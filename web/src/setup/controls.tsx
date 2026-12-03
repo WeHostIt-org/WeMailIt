@@ -109,6 +109,7 @@ interface ChoiceProps {
   description: string;
   icon?: ReactNode;
   describedBy?: string | undefined;
+  disabled?: boolean;
 }
 
 /** A radio button drawn as a card. */
@@ -121,6 +122,7 @@ export function Choice({
   description,
   icon,
   describedBy: described,
+  disabled = false,
 }: ChoiceProps) {
   return (
     <div className="choice">
@@ -129,6 +131,7 @@ export function Choice({
         name={name}
         id={id}
         checked={checked}
+        disabled={disabled}
         onChange={onSelect}
         {...(described ? { "aria-describedby": described } : {})}
       />

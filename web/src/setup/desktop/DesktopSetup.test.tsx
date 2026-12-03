@@ -1,10 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../../App.tsx";
 import { FakeServer } from "../../api/fake.ts";
 import { DesktopLinkGate } from "../../link/DesktopLinkGate.tsx";
-import { fakeLink, LINKED, Refusal, SERVER, STANDALONE } from "../../link/fakeLink.ts";
+import { fakeLink, LINKED, PENDING, Refusal, SERVER, STANDALONE } from "../../link/fakeLink.ts";
 import { usePreferences } from "../../preferences/usePreferences.ts";
 import { memoryFirstRunStore } from "../../start/firstRun.ts";
 import { engineOk } from "../../test/renderApp.tsx";
@@ -70,13 +70,11 @@ describe("desktop first run", () => {
     click("Continue");
 
     await heading("Link To A WeMailIt Server");
-    fireEvent.click(screen.getByRole("radio", { name: /Link To A WeMailIt Server/ }));
-    // Without the desktop app there is nothing to link with.
+    // Without the desktop app there is nothing to link with, so nothing to choose; Continue
+    // goes on.
     expect(screen.getByText("This app cannot be linked to a WeMailIt server.")).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
     click("Continue");
-    expect(screen.getByText(/This app is not linked yet/)).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /Link To A WeMailIt Server/ })).toHaveFocus();
-    click("Skip This Step");
 
     await heading("Choose The Look");
     fireEvent.click(screen.getByLabelText(/^Dark/));
@@ -142,8 +140,10 @@ describe("desktop first run, step 3 with the link", () => {
       screen.getByText("For example webmail.example.com. Only https is used."),
     ).toBeInTheDocument();
     fireEvent.change(field, { target: { value: "webmail.example.com" } });
-    // Enter in the field checks the address; it does not continue to the next step.
-    fireEvent.keyDown(field, { key: "Enter" });
+    // Enter in the field checks the address. Its default (submitting the setup form, which
+    // would continue to the next step) is prevented: jsdom has no implicit submission, so
+    // the prevented default is what proves it.
+    expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(false);
     const warning = await screen.findByRole("heading", {
       name: "Linking Cannot Be Undone From This Computer",
     });
@@ -156,8 +156,9 @@ describe("desktop first run, step 3 with the link", () => {
       screen.getByRole("heading", { level: 1, name: "Link To A WeMailIt Server" }),
     ).toBeVisible();
 
-    // Cancel returns to the field; Check Server checks again.
+    // Cancel returns to the field, with the focus; Check Server checks again.
     click("Cancel");
+    expect(screen.getByLabelText("Server Address")).toHaveFocus();
     fireEvent.change(screen.getByLabelText("Server Address"), {
       target: { value: "webmail.example.com" },
     });
@@ -179,11 +180,17 @@ describe("desktop first run, step 3 with the link", () => {
     fireEvent.click(go);
     expect(await screen.findByText("K7Q-4MX")).toBeInTheDocument();
     expect(link.calls("link_start")[0]?.[1]).toEqual({ serverAddress: "webmail.example.com" });
+    // Continue while the code is shown says so too.
+    click("Continue");
+    expect(await screen.findByText(/This app is not linked yet/)).toBeInTheDocument();
+    expect(screen.getByText("K7Q-4MX")).toBeInTheDocument();
 
     act(() => {
       link.finish("linked");
     });
-    expect(await screen.findByRole("heading", { name: "Linked" })).toBeInTheDocument();
+    const linkedHeading = await screen.findByRole("heading", { name: "Linked" });
+    // The code panel that had the focus is gone: the Linked heading takes it.
+    expect(linkedHeading).toHaveFocus();
     expect(
       screen.getByText("This app is now linked to webmail.example.com.", { exact: false }),
     ).toBeInTheDocument();
@@ -216,7 +223,7 @@ describe("desktop first run, step 3 with the link", () => {
     click("Link And Sign In");
     await screen.findByText("K7Q-4MX");
     click("Cancel");
-    expect(await screen.findByLabelText("Server Address")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Server Address")).toHaveFocus();
     expect(link.calls("link_cancel").length).toBe(1);
 
     fireEvent.click(screen.getByRole("radio", { name: /Use On This Computer Only/ }));
@@ -249,6 +256,119 @@ describe("desktop first run, step 3 with the link", () => {
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(field).toHaveFocus();
     expect(link.calls("link_start")).toEqual([]);
+  });
+
+  /** Choose Link, check the address, tick and press Link And Sign In. */
+  async function startLink() {
+    fireEvent.click(screen.getByRole("radio", { name: /Link To A WeMailIt Server/ }));
+    fireEvent.change(screen.getByLabelText("Server Address"), {
+      target: { value: "webmail.example.com" },
+    });
+    click("Check Server");
+    fireEvent.click(
+      await screen.findByLabelText("I Understand That Only My Administrator Can Unlink This App"),
+    );
+    click("Link And Sign In");
+  }
+
+  it("a waiting code is shown again after leaving the step and coming back", async () => {
+    const link = fakeLink(STANDALONE);
+    renderSetup(link);
+    await toStepThree();
+    await startLink();
+    await screen.findByText("K7Q-4MX");
+
+    click("Back");
+    await heading("Add Your Mail Account");
+    type("Password", PASSWORD);
+    click("Continue");
+    await heading("Link To A WeMailIt Server");
+    // The same code, never the address: no second link can be started.
+    expect(await screen.findByText("K7Q-4MX")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Server Address")).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Link To A WeMailIt Server/ })).toBeChecked();
+    expect(link.calls("link_start")).toHaveLength(1);
+    expect(link.calls("link_cancel")).toEqual([]);
+
+    // Finishing in the browser now links the app.
+    act(() => {
+      link.finish("linked");
+    });
+    expect(await screen.findByRole("heading", { name: "Linked" })).toBeInTheDocument();
+  });
+
+  it("Use On This Computer Only cancels a waiting request", async () => {
+    const link = fakeLink(STANDALONE);
+    renderSetup(link);
+    await toStepThree();
+    await startLink();
+    await screen.findByText("K7Q-4MX");
+
+    fireEvent.click(screen.getByRole("radio", { name: /Use On This Computer Only/ }));
+    await waitFor(() => {
+      expect(screen.queryByText("K7Q-4MX")).not.toBeInTheDocument();
+    });
+    expect(link.calls("link_cancel")).toHaveLength(1);
+    expect(screen.getByRole("radio", { name: /Use On This Computer Only/ })).toBeChecked();
+    expect(screen.queryByLabelText("Server Address")).not.toBeInTheDocument();
+    click("Continue");
+    await heading("Choose The Look");
+  });
+
+  it("Skip This Step cancels a waiting request", async () => {
+    const link = fakeLink(STANDALONE);
+    renderSetup(link);
+    await toStepThree();
+    await startLink();
+    await screen.findByText("K7Q-4MX");
+
+    click("Skip This Step");
+    await heading("Choose The Look");
+    expect(link.calls("link_cancel")).toHaveLength(1);
+    click("Back");
+    await heading("Link To A WeMailIt Server");
+    expect(screen.queryByText("K7Q-4MX")).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Use On This Computer Only/ })).toBeChecked();
+  });
+
+  it("while the app starts the link, not linking waits until it answers", async () => {
+    const link = fakeLink(STANDALONE);
+    let answer: (() => void) | null = null;
+    // Link And Sign In waits (the app's own confirmation window would be open meanwhile).
+    link.answers.link_start = () =>
+      new Promise((resolve) => {
+        answer = () => {
+          link.set({ ...STANDALONE, pending: PENDING });
+          resolve(PENDING);
+        };
+      });
+    renderSetup(link);
+    await toStepThree();
+    await startLink();
+
+    const alone = screen.getByRole("radio", { name: /Use On This Computer Only/ });
+    const skip = screen.getByRole("button", { name: "Skip This Step" });
+    await waitFor(() => {
+      expect(alone).toBeDisabled();
+    });
+    expect(skip).toBeDisabled();
+    expect(
+      screen.getByText(
+        "Waiting for WeMailIt to start the link. You can choose again when it answers.",
+      ),
+    ).toBeInTheDocument();
+    expect(link.calls("link_cancel")).toEqual([]);
+
+    act(() => {
+      answer?.();
+    });
+    expect(await screen.findByText("K7Q-4MX")).toBeInTheDocument();
+    expect(alone).toBeEnabled();
+    expect(skip).toBeEnabled();
+    fireEvent.click(alone);
+    await waitFor(() => {
+      expect(link.calls("link_cancel")).toHaveLength(1);
+    });
   });
 
   it("an app linked already shows the Linked view without the choice", async () => {

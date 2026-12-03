@@ -18,6 +18,13 @@
   margin: var(--space-0);
 }
 
+/* First Time Setup step 3: the step's own section spaces it, so no top margin of the
+   Settings page (`.page-sections`), the same gap between its parts. */
+.link-page--setup {
+  display: grid;
+  gap: var(--space-7);
+}
+
 .link-warn-list {
   margin: var(--space-0);
   padding-left: var(--space-8);

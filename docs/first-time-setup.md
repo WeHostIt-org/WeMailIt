@@ -295,8 +295,13 @@ The first time the desktop app starts it shows five steps:
    server in the separate WeMailIt window, then sign in in your browser and type the code
    the app shows. The step then shows **Linked**, and the choice is not offered again:
    only your administrator can unlink the app. **Cancel** on the warning or under the
-   code goes back to the address; nothing is linked. Pressing **Continue** after choosing
-   to link but before the link is done says so and stays on the step. The mail account
+   code goes back to the address; nothing is linked. Choosing **Use On This Computer
+   Only** or **Skip This Step** while the code is shown cancels the request the same way
+   (finishing in the browser afterwards links nothing); while WeMailIt is still starting
+   the link (its confirmation window may be open) both wait until it answers. Leaving the
+   step with **Back** keeps the request: coming back shows the same code. Pressing
+   **Continue** after choosing to link but before the link is done says so and stays on
+   the step. The mail account
    from step 2 stays on this computer either way, and its mail still goes directly
    between the app and your mail server.
 4. **Appearance**: theme (Match System, Light, Dark) and density (Comfortable,

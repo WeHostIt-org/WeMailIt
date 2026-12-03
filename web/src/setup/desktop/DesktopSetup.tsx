@@ -62,8 +62,16 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
   // it current); null without the desktop app, where linking is not possible.
   const linkApi = useLinkState();
   const link = linkApi?.state ?? null;
-  const linkedTo = link && link.state !== "standalone" ? link.server : null;
-  const linked = linkedTo !== null;
+  const linked = link !== null && link.state !== "standalone";
+  /** A link request waits for the browser: its code is shown, and leaving the link cancels it. */
+  const waiting = link?.pending ?? null;
+  /** Link And Sign In waits for the app (its confirmation window may be open). */
+  const [starting, setStarting] = useState(false);
+  /** Cancelling the waiting request because the person chose not to link. */
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelProblem, setCancelProblem] = useState<string | null>(null);
+  /** Use On This Computer Only and Skip This Step wait until a clean cancel is possible. */
+  const leaveBlocked = starting || cancelling;
   /** The address of the account added on this run, if any. */
   const [added, setAdded] = useState<string | null>(null);
   const [current, setCurrent] = useState(0);
@@ -85,7 +93,11 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
   });
 
   const stepId: DesktopStepId = DESKTOP_STEPS[current]?.id ?? "welcome";
-  const errors = attempted.has(stepId) ? validateDesktopStep(stepId, state, linked) : {};
+  const shownState: DesktopState = {
+    ...state,
+    server: { ...state.server, mode: waiting ? "server" : state.server.mode },
+  };
+  const errors = attempted.has(stepId) ? validateDesktopStep(stepId, shownState, linked) : {};
   const last = current === DESKTOP_STEPS.length - 1;
 
   const goTo = (index: number) => {
@@ -126,7 +138,7 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
       });
       return;
     }
-    const found = validateDesktopStep(stepId, state, linked);
+    const found = validateDesktopStep(stepId, shownState, linked);
     if (Object.keys(found).length > 0) {
       setAttempted((a) => new Set(a).add(stepId));
       focusNext.current = Object.keys(found)[0] ?? null;
@@ -137,17 +149,63 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
     goTo(current + 1);
   };
 
+  /**
+   * Not linking after all: a request waiting for the browser is cancelled first, as Cancel
+   * under the code does, so finishing in the browser afterwards links nothing. False when
+   * the app did not cancel it (the choice stays as it was and the step says why).
+   */
+  const cancelWaiting = async (): Promise<boolean> => {
+    if (!linkApi || !waiting) return true;
+    setCancelling(true);
+    setCancelProblem(null);
+    try {
+      const after = await linkApi.client.cancel();
+      linkApi.update({ ...after, pending: null });
+      return true;
+    } catch (err) {
+      setCancelProblem(
+        `${err instanceof Error ? err.message : "The desktop app did not answer."} The link request is still waiting; press Cancel under the code.`,
+      );
+      return false;
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  /** `then` at once when nothing waits, after the cancel otherwise. */
+  const afterCancel = (then: () => void) => {
+    if (leaveBlocked) return;
+    if (!waiting) {
+      then();
+      return;
+    }
+    void cancelWaiting().then((cancelled) => {
+      if (cancelled) then();
+    });
+  };
+
   const skipServer = () => {
-    setState((s) => ({
-      ...s,
-      server: { ...s.server, mode: "alone", decided: true, skipped: true },
-    }));
-    goTo(current + 1);
+    afterCancel(() => {
+      setState((s) => ({
+        ...s,
+        server: { ...s.server, mode: "alone", decided: true, skipped: true },
+      }));
+      goTo(current + 1);
+    });
+  };
+
+  const chooseAlone = () => {
+    afterCancel(() => {
+      setServer({ mode: "alone" });
+    });
   };
 
   const setServer = (patch: Partial<DesktopState["server"]>) => {
     setState((s) => ({ ...s, server: { ...s.server, ...patch } }));
   };
+
+  /** A waiting request keeps the link shown, whatever was chosen before it came. */
+  const mode = shownState.server.mode;
 
   const serverSub = linked
     ? "Linked"
@@ -305,26 +363,31 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
             This app is a mail client on its own. Linked to your organisation&apos;s WeMailIt
             server, it is still a mail client, and the server can administer it.
           </PanelHead>
+          {/* Without the desktop app's link there is nothing to choose. */}
+          {!linkApi && (
+            <p className="help section">This app cannot be linked to a WeMailIt server.</p>
+          )}
           {/* Once linked, only the server unlinks: the choice is not offered again. */}
-          {!linked && (
+          {linkApi && !linked && (
             <fieldset className="section">
               <legend className="visually-hidden">How To Use WeMailIt</legend>
               <div className="choices two">
                 <Choice
                   name="d-mode"
                   id="d-mode-alone"
-                  checked={state.server.mode === "alone"}
-                  onSelect={() => {
-                    setServer({ mode: "alone" });
-                  }}
+                  checked={mode === "alone"}
+                  disabled={leaveBlocked}
+                  onSelect={chooseAlone}
                   icon={<Icon name="monitor" />}
                   title="Use On This Computer Only"
                   description="Accounts and settings stay on this computer. Recommended for personal use."
+                  describedBy={leaveBlocked ? "d-leave-help" : undefined}
                 />
                 <Choice
                   name="d-mode"
                   id={DESKTOP_FIELD.link}
-                  checked={state.server.mode === "server"}
+                  checked={mode === "server"}
+                  disabled={cancelling}
                   onSelect={() => {
                     setServer({ mode: "server", skipped: false });
                   }}
@@ -335,11 +398,19 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
                 />
               </div>
               <FieldError id="d-link-err" message={err(DESKTOP_FIELD.link)} />
+              <FieldError id="d-cancel-err" message={cancelProblem ?? undefined} />
+              {leaveBlocked && (
+                <p className="help" id="d-leave-help" role="status">
+                  {cancelling
+                    ? "Cancelling the link request…"
+                    : "Waiting for WeMailIt to start the link. You can choose again when it answers."}
+                </p>
+              )}
             </fieldset>
           )}
-          {(linked || state.server.mode === "server") && (
+          {linkApi && (linked || mode === "server") && (
             <div className="section">
-              <ServerLinkFlow inSetup />
+              <ServerLinkFlow inSetup onStarting={setStarting} />
               <div className="callout callout--spaced">
                 <Icon name="info" />
                 <p>
@@ -415,9 +486,11 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
                   ],
                   [
                     "WeMailIt Server",
-                    linkedTo !== null
-                      ? `${serverName(linkedTo)} · Linked`
-                      : "Not linked, this computer only",
+                    !linked
+                      ? "Not linked, this computer only"
+                      : link.server
+                        ? `${serverName(link.server)} · Linked`
+                        : "Linked",
                   ],
                   ["Theme", THEME_LABELS[prefs.theme]],
                   ["Density", prefs.density === "compact" ? "Compact" : "Comfortable"],
@@ -463,6 +536,8 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
           }}
           busy={form.busy}
           onSkip={stepId === "server" ? skipServer : undefined}
+          skipDisabled={stepId === "server" && leaveBlocked}
+          skipDescribedBy={stepId === "server" && leaveBlocked ? "d-leave-help" : undefined}
           nextLabel={last ? "Open WeMailIt" : form.busy ? "Checking The Mail Server" : "Continue"}
           last={last}
         />

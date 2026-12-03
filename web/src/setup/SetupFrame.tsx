@@ -206,6 +206,9 @@ interface FooterProps {
   nextDisabled?: boolean;
   nextDescribedBy?: string | undefined;
   busy?: boolean;
+  /** Skip This Step cannot be used now; `skipDescribedBy` says why. */
+  skipDisabled?: boolean;
+  skipDescribedBy?: string | undefined;
 }
 
 export function WizardFooter({
@@ -219,6 +222,8 @@ export function WizardFooter({
   nextDisabled = false,
   nextDescribedBy,
   busy = false,
+  skipDisabled = false,
+  skipDescribedBy,
 }: FooterProps) {
   return (
     <footer className="wizard-foot">
@@ -231,7 +236,13 @@ export function WizardFooter({
       </span>
       <span className="wizard-foot__spacer" />
       {onSkip && (
-        <button type="button" className="btn btn-ghost" onClick={onSkip}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={skipDisabled}
+          {...(skipDescribedBy ? { "aria-describedby": skipDescribedBy } : {})}
+          onClick={onSkip}
+        >
           Skip This Step
         </button>
       )}
