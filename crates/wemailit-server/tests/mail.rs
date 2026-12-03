@@ -905,6 +905,10 @@ async fn administrators_cannot_read_other_peoples_mail() {
     b_ids.insert("calendarId", "1".to_owned());
     b_ids.insert("eventId", "1".to_owned());
     b_ids.insert("senderId", "1".to_owned());
+    // Lists, their undo and calendar transfers (merged from claude/next-wave).
+    b_ids.insert("listId", "1".to_owned());
+    b_ids.insert("changeId", "1".to_owned());
+    b_ids.insert("transferId", "1".to_owned());
 
     let mut admin = s.client();
     assert_eq!(
@@ -917,8 +921,11 @@ async fn administrators_cannot_read_other_peoples_mail() {
         .iter()
         .filter(|r| r.access == Access::Mail && r.path.contains('{'))
     {
+        // The open-move choice reads its body before the id (a valid one here).
+        let body = (r.path == "/mail/calendars/transfers/{transferId}")
+            .then(|| json!({ "choice": "keep_both" }));
         let res = admin
-            .send(r.method.clone(), &fill(r.path, &b_ids), None, &[])
+            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
             .await;
         assert_eq!(res.status, StatusCode::NOT_FOUND, "{} {}", r.method, r.path);
     }
