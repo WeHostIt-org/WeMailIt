@@ -1362,6 +1362,7 @@ mod tests {
     fn invalid_input_of_a_meeting_names_its_field() {
         let err = |field| MailError {
             retry_after: None,
+            picture: None,
             code: MailCode::InvalidInput,
             message: "x".into(),
             field,

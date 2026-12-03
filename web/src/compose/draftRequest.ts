@@ -6,13 +6,15 @@
 
 import type {
   AttachmentInputWire,
+  KeptPictureWire,
   MailAttachmentWire,
   MailFolderWire,
   OpenedDraftWire,
+  PictureInputWire,
   SaveDraftRequestWire,
   SentDraftWire,
 } from "../api/types.ts";
-import type { Account } from "../mail/model.ts";
+import type { Account, Attachment } from "../mail/model.ts";
 import { safeFileName } from "../mail/saveFile.ts";
 import { isCompleteAddress, type Recipient } from "./addresses.ts";
 import {
@@ -27,9 +29,13 @@ import {
   blocksFromHtml,
   blocksFromText,
   normaliseText,
+  picturesOf,
   toHtml,
   toText,
+  type WidthOf,
 } from "./editorModel.ts";
+import type { ShownType } from "../mail/pictures.ts";
+import { type DraftPicture, SMALL_PICTURE_BYTES } from "./inlinePictures.ts";
 import { base64Of, contentTypeOf, fileNameOf, utf8Bytes } from "./limits.ts";
 import { quoteBlocks } from "./replyDefaults.ts";
 
@@ -78,11 +84,44 @@ export function draftLink(draft: Draft): {
   return link?.messageId ? { kind: link.kind, messageId: link.messageId } : null;
 }
 
+/**
+ * What a forward offers of the original: its files, then the pictures its text shows, as
+ * files (decision 17). Only parts the server can name by number (their index).
+ */
+export function forwardOffer(draft: Draft): Attachment[] {
+  const body = draft.context?.body;
+  return [...(body?.attachments ?? []), ...(body?.pictureFiles ?? [])].filter((a) =>
+    /^\d{1,9}$/.test(a.id),
+  );
+}
+
+/** A picture of the original's text under 50 KB: it starts unticked (decision 17). */
+export function startsUnticked(draft: Draft, id: string): boolean {
+  const p = draft.context?.body?.pictureFiles?.find((a) => a.id === id);
+  return p !== undefined && p.sizeBytes < SMALL_PICTURE_BYTES;
+}
+
+/** Whether a forward sends this part of the original along. */
+export function forwardIncluded(draft: Draft, id: string): boolean {
+  return startsUnticked(draft, id)
+    ? draft.forwardPicked.includes(id)
+    : !draft.forwardLeftOut.includes(id);
+}
+
+/** Ticks or unticks one part of the original. */
+export function toggleForward(draft: Draft, id: string): Draft {
+  const flip = (list: string[]) =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  return startsUnticked(draft, id)
+    ? { ...draft, forwardPicked: flip(draft.forwardPicked) }
+    : { ...draft, forwardLeftOut: flip(draft.forwardLeftOut) };
+}
+
 /** The original's attachments a forward sends along (ticked, named by number). */
 export function forwardedIds(draft: Draft): string[] {
   if (draft.kind !== "reply" || draft.mode !== "forward") return [];
-  return (draft.context?.body?.attachments ?? [])
-    .filter((a) => /^\d{1,9}$/.test(a.id) && !draft.forwardLeftOut.includes(a.id))
+  return forwardOffer(draft)
+    .filter((a) => forwardIncluded(draft, a.id))
     .map((a) => a.id);
 }
 
@@ -138,8 +177,140 @@ export interface SavePlan {
   request: SaveDraftRequestWire;
   /** The saved copy's files: kept, then the original's forwarded along, then uploaded. */
   expect: Omit<SavedFile, "index">[];
+  /** The pictures in the text it carries, by Content-ID (the answer lists them by it). */
+  pictureIds: string[];
   /** Subject, text, HTML and every file: over 5 MB is a large draft. */
   bytes: number;
+}
+
+/** A picture's natural width for the HTML (a size never makes it larger). */
+export function widthOf(draft: Draft): WidthOf {
+  return (id) => draft.pictures.find((p) => p.id === id)?.width ?? null;
+}
+
+/** The pictures the text holds, each once, in order, as the draft knows them. */
+export function textPictures(draft: Draft, blocks: Block[]): DraftPicture[] {
+  const seen = new Set<string>();
+  const out: DraftPicture[] = [];
+  for (const b of picturesOf(blocks)) {
+    if (seen.has(b.id)) continue;
+    seen.add(b.id);
+    const p = draft.pictures.find((x) => x.id === b.id);
+    if (p) out.push(p);
+  }
+  return out;
+}
+
+/** What a save or a send carries of the text's pictures. */
+export interface PicturePlan {
+  /** Taken from the saved copy, by index: uploaded once already. */
+  kept: KeptPictureWire[];
+  /** Sent with their bytes. */
+  upload: DraftPicture[];
+  /** Both, by Content-ID, in order. */
+  ids: string[];
+  /** Their bytes together (they count in the message's size). */
+  bytes: number;
+  /**
+   * Pictures that can be neither kept nor sent: of a draft opened from Drafts, their
+   * bytes not loaded (still loading, or failed), and no saved copy that holds them. A
+   * save or a send without them would lose them, so neither is made.
+   */
+  missing: DraftPicture[];
+}
+
+export const NO_PICTURE_PLAN: PicturePlan = {
+  kept: [],
+  upload: [],
+  ids: [],
+  bytes: 0,
+  missing: [],
+};
+
+/**
+ * The text's pictures: those in the saved copy are kept from it by index, the others go
+ * with their bytes. A picture with neither is `missing` (never left out silently).
+ */
+export function picturePlan(draft: Draft, blocks: Block[]): PicturePlan {
+  const kept: KeptPictureWire[] = [];
+  const upload: DraftPicture[] = [];
+  const ids: string[] = [];
+  const missing: DraftPicture[] = [];
+  let bytes = 0;
+  for (const p of textPictures(draft, blocks)) {
+    const saved =
+      draft.server.savedCopyId === null
+        ? undefined
+        : draft.server.pictures.find((s) => s.id === p.id);
+    if (saved)
+      kept.push(p.keepDetails ? { index: saved.index, keepDetails: true } : { index: saved.index });
+    else if (p.blob) upload.push(p);
+    else {
+      missing.push(p);
+      continue;
+    }
+    ids.push(p.id);
+    bytes += p.size;
+  }
+  return { kept, upload, ids, bytes, missing };
+}
+
+/** Thrown by `savePlan` when pictures of the text cannot be carried (`missing`). */
+export class PicturesMissingError extends Error {
+  readonly pictures: DraftPicture[];
+  constructor(pictures: DraftPicture[]) {
+    super(missingPicturesText(pictures));
+    this.name = "PicturesMissingError";
+    this.pictures = pictures;
+  }
+}
+
+/** "Harbour.jpg is still loading …": which pictures, and what to do. */
+export function missingPicturesText(pictures: DraftPicture[]): string {
+  const names = pictures.map((p) => p.name);
+  const many = names.length > 1;
+  const list = many
+    ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`
+    : (names[0] ?? "A picture");
+  const loading = pictures.some((p) => !p.failed);
+  return loading
+    ? `${list} ${many ? "are" : "is"} still loading from the saved draft. WeMailIt saves and sends this message once ${many ? "they are" : "it is"} here, so ${many ? "they are" : "it is"} not lost.`
+    : `${list} could not be loaded from the saved draft, so this message is not saved or sent yet: without ${many ? "them" : "it"}, ${many ? "they" : "it"} would be lost. Try loading ${many ? "them" : "it"} again, or remove ${many ? "them" : "it"} from the text.`;
+}
+
+/** The pictures sent with their bytes, as the request has them. */
+export async function pictureInputs(upload: DraftPicture[]): Promise<PictureInputWire[]> {
+  return Promise.all(
+    upload.map(async (p) => {
+      if (!p.blob) throw new Error("A picture is not loaded.");
+      const input: PictureInputWire = {
+        contentId: p.id,
+        filename: fileNameOf(new File([], p.name)),
+        contentBase64: await base64Of(p.blob),
+      };
+      return p.keepDetails ? { ...input, keepDetails: true } : input;
+    }),
+  );
+}
+
+/**
+ * A save's answer split into the text's pictures (by the Content-IDs it carried) and the
+ * files; the pictures' indexes are what the next save keeps them by.
+ */
+export function splitSaved(
+  pictureIds: string[],
+  answer: MailAttachmentWire[],
+): { pictures: { id: string; index: number }[]; files: MailAttachmentWire[] } {
+  const wanted = new Set(pictureIds);
+  const pictures: { id: string; index: number }[] = [];
+  const files: MailAttachmentWire[] = [];
+  for (const a of answer) {
+    const id = a.inline ? a.contentId : null;
+    if (id && wanted.has(id) && !pictures.some((p) => p.id === id))
+      pictures.push({ id, index: a.index });
+    else files.push(a);
+  }
+  return { pictures, files };
 }
 
 /**
@@ -160,8 +331,11 @@ export function sentDraft(
   messageId: string,
   draftId: string | null,
   keptAttachments: number[],
+  keptPictures: KeptPictureWire[] = [],
 ): SentDraftWire {
-  return { messageId, draftId, keptAttachments };
+  return keptPictures.length > 0
+    ? { messageId, draftId, keptAttachments, keptPictures }
+    : { messageId, draftId, keptAttachments };
 }
 
 /** Builds the save of `draft` (reads the attached files; rejects when one cannot be read). */
@@ -174,7 +348,10 @@ export async function savePlan(
   if (missing.length > 0) throw new FilesMissingError(missing);
   const blocks = messageBlocks(draft, now);
   const text = normaliseText(toText(blocks));
-  const html = draft.format === "rich" ? toHtml(blocks) : null;
+  const html = draft.format === "rich" ? toHtml(blocks, widthOf(draft)) : null;
+  const pictures = html === null ? NO_PICTURE_PLAN : picturePlan(draft, blocks);
+  if (pictures.missing.length > 0) throw new PicturesMissingError(pictures.missing);
+  const pictureUploads = await pictureInputs(pictures.upload);
   const kept = keptFiles(draft);
   const keptLocal = new Set(kept.flatMap((f) => (f.localId === undefined ? [] : [f.localId])));
   const upload = draft.files.filter((f) => !keptLocal.has(f.id));
@@ -185,7 +362,7 @@ export async function savePlan(
     kept.flatMap((f) => (f.forwardId === undefined ? [] : [f.forwardId])),
   );
   const forwardNow = forwarding.filter((id) => !keptForward.has(id));
-  const original = draft.context?.body?.attachments ?? [];
+  const original = forwardOffer(draft);
   const attachments: AttachmentInputWire[] = await Promise.all(
     upload.map(async (f) => ({
       filename: fileNameOf(f.file),
@@ -199,6 +376,8 @@ export async function savePlan(
     ...(draft.server.draftId === null ? {} : { draftId: draft.server.draftId }),
     ...(draft.server.savedCopyId === null ? {} : { savedCopyId: draft.server.savedCopyId }),
     keptAttachments: kept.map((f) => f.index),
+    ...(pictures.kept.length > 0 ? { keptPictures: pictures.kept } : {}),
+    ...(pictureUploads.length > 0 ? { pictures: pictureUploads } : {}),
     from: account ? { name: account.name, address: account.address } : null,
     to: valid(draft.to),
     cc: valid(draft.cc),
@@ -236,8 +415,9 @@ export async function savePlan(
     utf8Bytes(request.subject) +
     utf8Bytes(text) +
     (html ? utf8Bytes(html) : 0) +
+    pictures.bytes +
     expect.reduce((n, f) => n + f.size, 0);
-  return { request, expect, bytes };
+  return { request, expect, pictureIds: pictures.ids, bytes };
 }
 
 /**
@@ -296,8 +476,34 @@ export function openedDraft(
       return r;
     });
   const html = wire.html ?? null;
+  // The copy's pictures its HTML shows by `cid:` come back into the text; every other
+  // part stays a file.
+  const parts = wire.attachments.flatMap((a) => {
+    const type = shownType(a.contentType);
+    return a.inline && a.contentId && type ? [{ a, id: a.contentId, type }] : [];
+  });
   const body =
-    html !== null && html.trim() !== "" ? blocksFromHtml(html) : blocksFromText(wire.text);
+    html !== null && html.trim() !== ""
+      ? blocksFromHtml(html, { known: (id) => parts.some((p) => p.id === id) })
+      : blocksFromText(wire.text);
+  const inText = new Set(picturesOf(body).map((b) => b.id));
+  const shown = parts.filter(
+    (p, i) => inText.has(p.id) && parts.findIndex((q) => q.id === p.id) === i,
+  );
+  // Not marked clean: another program's copy (or one saved with details kept) may still
+  // hold them, so Attach As File Instead asks first, as for any picture.
+  const pictures: DraftPicture[] = shown.map(({ a, id, type }) => ({
+    id,
+    name: safeFileName(a.filename ?? "picture"),
+    type,
+    blob: null,
+    url: null,
+    size: a.size,
+    width: null,
+    height: null,
+    keepDetails: false,
+  }));
+  const pictureIndexes = new Set(shown.map((p) => p.a.index));
   const cc = people(wire.cc);
   const bcc = people(wire.bcc);
   return {
@@ -310,6 +516,7 @@ export function openedDraft(
     subject: wire.subject.replace(/[\r\n]+/g, " "),
     format: html !== null && html.trim() !== "" ? "rich" : "plain",
     body,
+    pictures,
     opened: {
       messageId: wire.messageId,
       link: wire.link ? { kind: wire.link.kind, messageId: wire.link.messageId ?? null } : null,
@@ -321,11 +528,20 @@ export function openedDraft(
       savedCopyId: wire.messageId,
       folderId,
       savedEdit: 0,
-      files: openedFiles(wire.attachments),
+      files: openedFiles(wire.attachments.filter((a) => !pictureIndexes.has(a.index))),
+      pictures: shown.map((p) => ({ id: p.id, index: p.a.index })),
       copies: [wire.messageId],
       state: "saved",
     },
   };
+}
+
+/** A declared picture type the text can hold; the bytes decide again once loaded. */
+function shownType(contentType: string): ShownType | null {
+  const t = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return t === "image/png" || t === "image/jpeg" || t === "image/gif" || t === "image/webp"
+    ? t
+    : null;
 }
 
 /** The saved files of a draft opened from Drafts: every file stays on the server. */

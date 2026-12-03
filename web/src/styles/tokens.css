@@ -177,6 +177,10 @@
   --avatar-sm: 24px;
   --avatar-md: 32px;
   --avatar-lg: 52px;
+  /* Picture sizes in the text while writing (the widths the sent HTML asks for). */
+  --pic-small: 200px;
+  --pic-medium: 400px;
+  --pic-large: 640px;
   --control-h: 30px;
   --mail-frame-h: 480px; /* the HTML mail frame: fixed (no script measures it), resizable */
   --mail-frame-min-h: 120px;

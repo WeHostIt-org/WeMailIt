@@ -420,6 +420,8 @@ async fn the_limits_come_from_the_engine() {
             "maxRecipients": l.max_recipients,
             "maxRequestBytes": 2 * l.max_draft_size + 1024 * 1024,
             "maxActionMessages": l.max_action_messages,
+            "maxPictureBytes": wemailit_core::MAX_PICTURE_BYTES,
+            "maxPictures": wemailit_core::MAX_PICTURES_IN_TEXT,
         })
     );
 }

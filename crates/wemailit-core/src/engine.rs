@@ -2365,7 +2365,7 @@ fn check_folder_list(remote: &[RemoteFolder]) -> Result<()> {
 }
 
 /// The size a draft counts against [`EngineLimits::max_draft_size`]: subject,
-/// text, HTML and the attachments' content.
+/// text, HTML, the attachments' content and the pictures in the text.
 fn draft_size(draft: &Draft) -> usize {
     draft
         .attachments
@@ -2374,6 +2374,7 @@ fn draft_size(draft: &Draft) -> usize {
             n.saturating_add(a.data.len())
         })
         .saturating_add(draft.html.as_ref().map_or(0, String::len))
+        .saturating_add(crate::compose::pictures::pictures_size(&draft.pictures))
 }
 
 /// Checks a draft against the per-message limits before anything is contacted.
@@ -2400,6 +2401,13 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
             reason: "files can only be kept from a saved copy of the draft".into(),
         });
     }
+    if !draft.kept_pictures.is_empty() && draft.saved_copy.is_none() {
+        return Err(Error::InvalidDraft {
+            field: "kept_pictures",
+            reason: "pictures can only be kept from a saved copy of the draft".into(),
+        });
+    }
+    crate::compose::pictures::check_pictures(draft)?;
     if !crate::compose::duplicate_places(&draft.kept_attachments).is_empty() {
         return Err(Error::InvalidDraft {
             field: "kept_attachments",
@@ -5613,6 +5621,14 @@ impl Scope {
         }
     }
 
+    /// What `draft` leaves of the message size limit.
+    fn room_left(&self, draft: &Draft) -> usize {
+        self.inner()
+            .limits
+            .max_draft_size
+            .saturating_sub(draft_size(draft))
+    }
+
     /// Composes and submits the message. Consumes the account access, which keeps
     /// the account from being removed until the SMTP session ends.
     async fn submit(
@@ -5625,23 +5641,40 @@ impl Scope {
         let account_id = account.id;
         let threading = self.threading_for(account_id, draft.link).await?;
         let mut draft = draft;
+        let mut kept_pictures = Vec::new();
+        let from_copy = draft.saved_copy.is_some();
         if let Some(copy) = draft.saved_copy {
             // The saved draft must be this owner's, in a Drafts folder: any
             // other id reads like a missing one, and nothing is sent.
             let kept = std::mem::take(&mut draft.kept_attachments);
-            let room = self
-                .inner()
-                .limits
-                .max_draft_size
-                .saturating_sub(draft_size(&draft));
+            let wanted = std::mem::take(&mut draft.kept_pictures);
+            let room = self.room_left(&draft);
             let draft_id = draft.saved_draft_id.take();
-            let files = self
-                .sent_draft_files(copy, draft_id.as_deref(), kept, room)
+            let (files, pictures) = self
+                .sent_draft_files(copy, draft_id.as_deref(), kept, wanted, room)
                 .await?;
+            kept_pictures = pictures;
             let mut all = files;
             all.append(&mut draft.attachments);
             draft.attachments = all;
+        }
+        if from_copy || !draft.pictures.is_empty() {
+            // Every picture is checked and its details removed off the async
+            // threads; then the real sizes are checked again.
+            let new = std::mem::take(&mut draft.pictures);
+            let html = draft.html.clone();
+            draft.pictures = blocking(move || {
+                crate::compose::pictures::prepare_pictures(kept_pictures, new, html.as_deref())
+            })
+            .await?;
             check_draft(&draft, &self.inner().limits)?;
+        } else {
+            // No pictures: the text must not show one of WeMailIt's own either.
+            crate::compose::pictures::prepare_pictures(
+                Vec::new(),
+                Vec::new(),
+                draft.html.as_deref(),
+            )?;
         }
         if !draft.forward_attachments.is_empty() {
             // `threading_for` found the original in this account; `check_draft`
@@ -5654,11 +5687,7 @@ impl Scope {
             let indices = std::mem::take(&mut draft.forward_attachments);
             // What the draft leaves of the size limit, so the extraction stops
             // as soon as the files do not fit.
-            let room = self
-                .inner()
-                .limits
-                .max_draft_size
-                .saturating_sub(draft_size(&draft));
+            let room = self.room_left(&draft);
             let forwarded = self.forwarded_attachments(original, indices, room).await?;
             draft.attachments.extend(forwarded);
             // The real sizes, now that the content is here.

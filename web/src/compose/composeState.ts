@@ -13,6 +13,7 @@ import type {
 import type { Account, Conversation, Message, MessageBody } from "../mail/model.ts";
 import { type Recipient, sameAddress } from "./addresses.ts";
 import type { Block } from "./editorModel.ts";
+import type { DraftPicture } from "./inlinePictures.ts";
 import type { AttachedFile } from "./limits.ts";
 import { defaultRecipients, replySubject, type ReplyMode, targetMessage } from "./replyDefaults.ts";
 
@@ -78,12 +79,22 @@ export interface Draft {
   subject: string;
   format: "rich" | "plain";
   body: Block[];
+  /**
+   * The pictures put in the text, by Content-ID (decisions 7 to 18). Their places and
+   * descriptions are in `body`; a picture no longer in the text is not saved or sent.
+   */
+  pictures: DraftPicture[];
   files: AttachedFile[];
   /**
    * Forward drafts: the original's attachments (by id) the person unticked. Every other one
    * goes along; the server takes it from the original, nothing is uploaded again.
    */
   forwardLeftOut: string[];
+  /**
+   * Forward drafts: pictures of the original's text under 50 KB (logos, signatures) start
+   * unticked (decision 17); these are the ones the person ticked.
+   */
+  forwardPicked: string[];
   status: "editing" | "sending" | "maybe";
   banner: Banner | null;
   /** Field errors from the server (`to[0].address` …) shown on the rows. */
@@ -161,6 +172,12 @@ export interface DraftServer {
   savedEdit: number | null;
   /** The saved copy's files. */
   files: SavedFile[];
+  /**
+   * The pictures in the saved copy's text, by Content-ID and their `index` there: the next
+   * save (and the send) keeps them from the copy (`keptPictures`), so each picture is
+   * uploaded once.
+   */
+  pictures: { id: string; index: number }[];
   /** A forward's original files were copied into the saved draft. */
   forwardCopied: boolean;
   /** Every copy this composer saved or opened (to tell a draft already open). */
@@ -200,6 +217,7 @@ export const NO_SERVER: DraftServer = {
   savedAt: null,
   savedEdit: null,
   files: [],
+  pictures: [],
   forwardCopied: false,
   copies: [],
   state: "idle",
@@ -253,8 +271,10 @@ export function emptyDraft(key: DraftKey, accountId: string): Draft {
     subject: "",
     format: "rich",
     body: [],
+    pictures: [],
     files: [],
     forwardLeftOut: [],
+    forwardPicked: [],
     status: "editing",
     banner: null,
     serverErrors: {},

@@ -2031,6 +2031,7 @@ pub(super) fn attachment_view(a: wemailit_core::Attachment) -> MailAttachmentVie
         content_type: a.content_type,
         size: a.size,
         inline: a.inline,
+        content_id: a.content_id.filter(|_| a.inline),
     }
 }
 
@@ -2218,10 +2219,14 @@ pub struct MailAttachmentView {
     /// Shown inline (e.g. an embedded image).
     pub inline: bool,
     /// Can be sent along with a forward (`forwardAttachments` of `POST
-    /// /mail/accounts/{accountId}/send`): every file except an inline part
-    /// the HTML shows by `cid:` (inline with a `Content-ID`). An inline part
-    /// without a `Content-ID` (as some phones send photos) is forwardable.
+    /// /mail/accounts/{accountId}/send`): every part is. A picture the HTML
+    /// shows by `cid:` (inline with a `Content-ID`) goes along as an
+    /// ordinary file.
     pub forwardable: bool,
+    /// Its `Content-ID` (without angle brackets) when it is shown inline by
+    /// `cid:`, else `null`. The sender's text. The composer finds the
+    /// pictures in the text of a saved draft by it (`keptPictures`).
+    pub content_id: Option<String>,
 }
 
 /// The text of a message.

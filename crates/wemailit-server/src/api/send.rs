@@ -255,6 +255,10 @@ pub struct MailLimitsView {
     /// Most messages one change (flags or move) may name, counted after
     /// conversations are expanded to their messages in the folder.
     pub max_action_messages: u64,
+    /// Largest picture in the text (bytes, after any shrinking).
+    pub max_picture_bytes: u64,
+    /// Most pictures in the text of one message (new and kept together).
+    pub max_pictures: u64,
 }
 
 impl MailLimitsView {
@@ -267,6 +271,8 @@ impl MailLimitsView {
             max_recipients: n(limits.max_recipients),
             max_request_bytes: n(max_request_bytes(limits)),
             max_action_messages: n(limits.max_action_messages),
+            max_picture_bytes: n(wemailit_core::MAX_PICTURE_BYTES),
+            max_pictures: n(wemailit_core::MAX_PICTURES_IN_TEXT),
         }
     }
 }
@@ -296,6 +302,61 @@ pub struct AttachmentInput {
     pub content_type: String,
     /// The file content, standard base64 with padding.
     pub content_base64: String,
+}
+
+/// A picture put in the text, new in this request (its bytes come once; the
+/// saved draft keeps it afterwards, see `keptPictures`).
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PictureInput {
+    /// Its Content-ID, made by the client: 32 random lowercase hexadecimal
+    /// characters, then `@wemailit`. The HTML shows it with `<img
+    /// src="cid:…">`.
+    #[schema(example = "0123456789abcdef0123456789abcdef@wemailit")]
+    pub content_id: String,
+    /// File name of the part (1 to 255 characters, no control characters).
+    pub filename: String,
+    /// The picture: PNG, JPEG, GIF or WebP (decided by its bytes), at most
+    /// `maxPictureBytes`, standard base64 with padding.
+    pub content_base64: String,
+    /// Keep its location and camera details. Left out or `false`: they are
+    /// removed before it is saved or sent.
+    #[serde(default)]
+    pub keep_details: bool,
+}
+
+impl From<PictureInput> for wemailit_core::PictureInput {
+    fn from(p: PictureInput) -> Self {
+        Self {
+            content_id: p.content_id,
+            filename: p.filename,
+            content_base64: p.content_base64,
+            keep_details: p.keep_details,
+        }
+    }
+}
+
+/// A picture in the text of the saved draft to keep.
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeptPictureInput {
+    /// Its `index` in the saved copy (from the save's `attachments`, the
+    /// entry with its `contentId`).
+    #[schema(minimum = 0, maximum = 4_294_967_295_u64, format = Int64)]
+    pub index: u32,
+    /// Keep its location and camera details. Left out or `false`: they are
+    /// removed (again).
+    #[serde(default)]
+    pub keep_details: bool,
+}
+
+impl From<KeptPictureInput> for wemailit_core::KeptPicture {
+    fn from(k: KeptPictureInput) -> Self {
+        Self {
+            index: k.index,
+            keep_details: k.keep_details,
+        }
+    }
 }
 
 /// How the message relates to a stored message.
@@ -352,6 +413,12 @@ pub struct SendMessageRequest {
     /// Attachments.
     #[serde(default)]
     pub attachments: Vec<AttachmentInput>,
+    /// Pictures put in the text, new in this request (with `html`). Their
+    /// location and camera details are removed unless `keepDetails`. They
+    /// count towards `maxPictures` with `draft.keptPictures`, and towards
+    /// `maxMessageBytes`, not towards `maxAttachments`.
+    #[serde(default)]
+    pub pictures: Vec<PictureInput>,
     /// The message this one replies to or forwards. Once the message went out,
     /// the server marks that message answered (a reply) or forwarded (a
     /// forward) on the mail server, when the folder allows it; a mark that
@@ -360,8 +427,8 @@ pub struct SendMessageRequest {
     pub link: Option<LinkInput>,
     /// Attachments of the forwarded message (`link.kind` `forward`) to send
     /// along, by their `index` in `GET /mail/messages/{messageId}/body`. The
-    /// server takes them from the original itself; inline images of its HTML
-    /// cannot be named. They count towards `maxAttachments`,
+    /// server takes them from the original itself; pictures sent inside it
+    /// go along as ordinary files. They count towards `maxAttachments`,
     /// `maxAttachmentBytes` and `maxMessageBytes` like `attachments`.
     #[serde(default)]
     #[schema(schema_with = forward_attachments_schema)]
@@ -401,6 +468,11 @@ pub struct SentDraftInput {
     #[serde(default)]
     #[schema(schema_with = kept_attachments_schema)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures in the text of the saved copy to send along, by their
+    /// `index` in it. The server takes them from the copy itself, with their
+    /// own Content-ID.
+    #[serde(default)]
+    pub kept_pictures: Vec<KeptPictureInput>,
 }
 
 /// A field that must be present but may be `null` (serde treats a missing
@@ -447,8 +519,8 @@ pub(super) fn forward_attachments_schema() -> utoipa::openapi::schema::Array {
         .description(Some(
             "Attachments of the forwarded message (`link.kind` `forward`) to send along, by \
              their `index` (0 to 4294967295) in `GET /mail/messages/{messageId}/body`. The \
-             server takes them from the original itself; inline images of its HTML \
-             (`attachments[].forwardable` false) cannot be named. They count towards \
+             server takes them from the original itself; pictures sent inside it go \
+             along as ordinary files. They count towards \
              `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. \
              Default: none.",
         ))
@@ -762,6 +834,10 @@ pub(super) struct DraftFields {
     pub kept_attachments: Vec<u32>,
     /// The saved copy of the draft, already parsed.
     pub saved_copy: Option<MessageId>,
+    /// New pictures in the text.
+    pub pictures: Vec<PictureInput>,
+    /// Pictures in the text kept from the saved copy.
+    pub kept_pictures: Vec<KeptPictureInput>,
 }
 
 /// Validates `req` for sending from `account`: `422` with every problem found, or
@@ -780,13 +856,14 @@ fn prepare(
             "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.",
         );
     }
-    let (saved_copy, saved_draft_id, kept_attachments) = match req.draft {
+    let (saved_copy, saved_draft_id, kept_attachments, kept_pictures) = match req.draft {
         Some(d) => (
             saved_copy_id(&mut errors, "draft.messageId", &d.message_id),
             d.draft_id,
             d.kept_attachments,
+            d.kept_pictures,
         ),
-        None => (None, None, Vec::new()),
+        None => (None, None, Vec::new(), Vec::new()),
     };
     let fields = DraftFields {
         from: req.from,
@@ -804,6 +881,8 @@ fn prepare(
         forward_attachments: req.forward_attachments,
         kept_attachments,
         saved_copy,
+        pictures: req.pictures,
+        kept_pictures,
     };
     let (mut draft, recipients) = prepare_fields(fields, account, limits, errors, true)?;
     // Checked by the engine against the copy's own record: a mismatch reads
@@ -1024,15 +1103,33 @@ pub(super) fn prepare_fields(
             ),
         }
     }
+    let kept_pictures: Vec<wemailit_core::KeptPicture> =
+        req.kept_pictures.into_iter().map(Into::into).collect();
+    let pictures = wemailit_core::read_picture_inputs(
+        req.pictures.into_iter().map(Into::into).collect(),
+        &kept_pictures,
+        if sending {
+            "draft.keptPictures"
+        } else {
+            "keptPictures"
+        },
+        req.saved_copy.is_some(),
+    );
+    for f in pictures.invalid {
+        errors.add(f.field, f.code, f.message);
+    }
+    too_large.extend(pictures.too_large.into_iter().map(field_error));
     if !errors.is_empty() {
         return Err(AppError::validation(errors.into_vec()));
     }
+    let pictures = pictures.pictures;
     let size = attachments
         .iter()
         .fold(req.subject.len() + req.text.len(), |n, a| {
             n.saturating_add(a.data.len())
         })
-        .saturating_add(req.html.as_ref().map_or(0, String::len));
+        .saturating_add(req.html.as_ref().map_or(0, String::len))
+        .saturating_add(pictures.iter().map(|p| p.data.len()).sum::<usize>());
     if too_large.is_empty() && size > limits.max_draft_size {
         too_large.push(field_error(message_over_limit(limits.max_draft_size)));
     }
@@ -1062,9 +1159,23 @@ pub(super) fn prepare_fields(
             // Set by the caller from `draft.draftId`.
             saved_draft_id: None,
             kept_attachments: req.kept_attachments,
+            pictures,
+            kept_pictures,
         },
         recipients,
     ))
+}
+
+/// The engine's refusal of a picture in the text ([`MailError::picture`]):
+/// `413` or `422` with the picture's field, worded like the desktop app's.
+pub(super) fn picture_refused(err: &MailError, kept_prefix: &str) -> Option<AppError> {
+    let (too_large, f) = wemailit_core::picture_answer(err, kept_prefix)?;
+    let fields = vec![field_error(f)];
+    Some(if too_large {
+        message_too_large(fields)
+    } else {
+        AppError::validation(fields)
+    })
 }
 
 fn field_error(e: SendFieldError) -> FieldError {
@@ -1160,6 +1271,9 @@ fn send_error(
              again.",
         ),
         MailCode::ServerRejected if !err.rejected.is_empty() => recipients_refused(err, recipients),
+        // A picture in the text the engine refused, by its place.
+        _ if err.picture.is_some() => picture_refused(err, "draft.keptPictures")
+            .unwrap_or_else(|| AppError::validation(Vec::new())),
         // Kept files of the saved draft it no longer has (or a saved draft
         // that is gone while files of it are kept), by place.
         _ if matches!(err.field, Some(KEPT_FILES_FIELD | SAVED_COPY_FIELD)) => {
@@ -1605,6 +1719,7 @@ mod tests {
             auth: None,
             forward,
             retry_after: None,
+            picture: None,
         };
         let answer = |e: AppError| match e {
             AppError::Api { status, body } => (

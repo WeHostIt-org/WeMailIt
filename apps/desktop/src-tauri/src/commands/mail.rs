@@ -1053,6 +1053,7 @@ async fn body(host: &MailHost, args: MessageArgs) -> Result<MessageBodyView, Com
             .map(|a| MailAttachmentView {
                 forwardable: wemailit_core::forwardable(&a),
                 index: a.index,
+                content_id: a.content_id.filter(|_| a.inline),
                 filename: a.filename,
                 content_type: a.content_type,
                 size: a.size,
@@ -2094,6 +2095,7 @@ mod tests {
         use wemailit_core::{AuthDetail, ErrorCode, MailError};
         let error = |code: ErrorCode, auth: Option<AuthDetail>| MailError {
             retry_after: None,
+            picture: None,
             code,
             message: "x".to_owned(),
             field: None,

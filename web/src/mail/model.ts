@@ -154,6 +154,11 @@ export interface MessageBody {
   /** How the HTML part can be shown; null without one. */
   html: MessageHtml | null;
   attachments: Attachment[];
+  /**
+   * The pictures its text shows (by `cid:`), which a forward offers as files (decision
+   * 17). Not listed with the files when reading.
+   */
+  pictureFiles?: Attachment[];
 }
 
 /** A thread as shown in the message list (no message bodies). */

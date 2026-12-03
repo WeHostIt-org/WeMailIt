@@ -886,7 +886,9 @@ async fn a_forward_sends_the_named_files_of_the_original() {
         .iter()
         .find(|a| a.content_id.is_some())
         .unwrap();
-    assert!(image.inline && !crate::compose::forwardable(image));
+    // Since decision 17 a picture in the original's text can be forwarded as a
+    // file too; this forward names only the PDF.
+    assert!(image.inline && crate::compose::forwardable(image));
 
     let (report, _) = f
         .send(Draft {
@@ -938,12 +940,6 @@ async fn bad_forwarded_files_send_nothing() {
         .find(|a| a.filename.as_deref() == Some("report.pdf"))
         .unwrap()
         .index;
-    let image = body
-        .attachments
-        .iter()
-        .find(|a| a.content_id.is_some())
-        .unwrap()
-        .index;
     let forward = Some(DraftLink::Forward(original));
     let one = || OutgoingAttachment {
         filename: "a.txt".into(),
@@ -961,7 +957,6 @@ async fn bad_forwarded_files_send_nothing() {
             vec![u32::MAX],
             vec![],
         ),
-        (refused(&[(0, NotFound)]), "", forward, vec![image], vec![]),
         (
             refused(&[(1, Duplicate)]),
             "",
@@ -974,7 +969,7 @@ async fn bad_forwarded_files_send_nothing() {
             refused(&[(0, NotFound), (1, NotFound)]),
             "",
             forward,
-            vec![99, image],
+            vec![99, 98],
             vec![],
         ),
         (
@@ -1129,6 +1124,8 @@ fn the_shared_check_of_forwarded_files() {
         content_id: cid.map(str::to_owned),
     };
     let available = [
+        // A picture in the original's text: forwarded as a file since
+        // decision 17.
         file(0, 5, true, Some("img@x")),
         file(1, 5, false, None),
         file(2, 50, false, None),
@@ -1140,12 +1137,11 @@ fn the_shared_check_of_forwarded_files() {
         problems,
         [
             (2, ForwardProblem::Duplicate),
-            (3, ForwardProblem::NotFound),
             (4, ForwardProblem::TooLarge),
             (5, ForwardProblem::NotFound),
         ]
     );
-    assert_eq!(total, 9);
+    assert_eq!(total, 14);
     assert_eq!(check_forward_attachments(&available, &[], 10), (vec![], 0));
 }
 

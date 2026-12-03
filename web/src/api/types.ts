@@ -840,10 +840,12 @@ export interface MailAttachmentWire {
   size: number;
   inline: boolean;
   /**
-   * Can be sent along with a forward (`forwardAttachments`): every file except an inline
-   * part with a Content-ID (an image the HTML shows by `cid:`).
+   * Can be sent along with a forward (`forwardAttachments`). Every part is now, pictures
+   * in the text included (they go along as files, decision 17).
    */
   forwardable: boolean;
+  /** An inline part's Content-ID, without `<>` (a picture the HTML shows by `cid:`). */
+  contentId?: string | null;
 }
 
 /** Wire: `MessageHtmlView`: whether the HTML part can be shown, and what was left out. */
@@ -984,6 +986,26 @@ export interface MailLimits {
   maxRequestBytes: number;
   /** Most messages one flag change or move may name (conversations counted as their messages). */
   maxActionMessages: number;
+  /** One picture in the text (decoded); counted in `maxMessageBytes` too. Older servers leave it out. */
+  maxPictureBytes?: number;
+  /** Pictures in the text of one message (not counted as attachments). */
+  maxPictures?: number;
+}
+
+/** Wire: `PictureInput`, a picture put in the text since the last save. */
+export interface PictureInputWire {
+  /** 32 random lowercase hex characters, then `@wemailit`; the HTML names it `cid:`. */
+  contentId: string;
+  filename: string;
+  contentBase64: string;
+  /** Keep its location and camera details (left out: they are removed). */
+  keepDetails?: boolean;
+}
+
+/** Wire: `KeptPictureInput`, a picture in the saved copy's text, by its `index` there. */
+export interface KeptPictureWire {
+  index: number;
+  keepDetails?: boolean;
 }
 
 /** Wire: `FlagsRequest`, the body of `POST /mail/folders/{folderId}/flags`. */
@@ -1077,6 +1099,8 @@ export interface SendRequestWire {
    * towards the attachment limits.
    */
   forwardAttachments?: number[];
+  /** Pictures in the text, with their bytes (the HTML names each by `cid:`). */
+  pictures?: PictureInputWire[];
   /**
    * The saved draft this message is sent from. Once the copy in Sent is saved, the server
    * removes the draft from Drafts; without a Sent copy the draft stays.
@@ -1097,6 +1121,8 @@ export interface SentDraftWire {
   draftId: string | null;
   /** Files of the saved copy to send along, by their `index` in it. */
   keptAttachments: number[];
+  /** Pictures in the saved copy's text to send, by their `index` in it. */
+  keptPictures?: KeptPictureWire[];
 }
 
 // ------------------------------------------------- drafts saved on the server (round one)
@@ -1153,6 +1179,10 @@ export interface SaveDraftRequestWire {
   savedCopyId?: string;
   /** Files of the saved copy to keep, by `index`. Only with `savedCopyId`. */
   keptAttachments: number[];
+  /** Pictures in the saved copy's text to keep, by `index`. Only with `savedCopyId`. */
+  keptPictures?: KeptPictureWire[];
+  /** Pictures put in the text since the last save, with their bytes. */
+  pictures?: PictureInputWire[];
   from?: AddressInputWire | null;
   to: AddressInputWire[];
   cc: AddressInputWire[];
