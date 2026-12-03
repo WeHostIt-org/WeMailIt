@@ -609,8 +609,20 @@ async fn result_view(
                 map.insert("count".into(), deleted.into());
                 map.insert("finished".into(), run.finished.into());
             }
-            mail.audit_contacts("mail.contacts_merged", run.account, Some(run.book), extra)
-                .await?;
+            // The writes happened: the steps (and the merge's id) are
+            // answered even when the audit entry cannot be written
+            // (recheck L-h), which is logged.
+            if let Err(err) = mail
+                .audit_contacts("mail.contacts_merged", run.account, Some(run.book), extra)
+                .await
+            {
+                tracing::error!(
+                    code = "contacts_merge_audit_failed",
+                    account = %run.account.0,
+                    error = ?err,
+                    "a merge wrote to the mail server but its audit entry could not be written"
+                );
+            }
             run_view(run)
         }
         MergeResult::Changed(cards) => MergeResultView {
@@ -951,13 +963,24 @@ pub async fn undo_merge(
         .iter()
         .filter(|p| !matches!(p.state, UndoState::Restored | UndoState::Untouched))
         .count();
-    mail.audit_contacts(
-        "mail.merge_undone",
-        undone.account,
-        None,
-        serde_json::json!({ "restored": restored, "left": left }),
-    )
-    .await?;
+    // As for a merge: what Undo did is answered even when its audit entry
+    // cannot be written (recheck L-h), which is logged.
+    if let Err(err) = mail
+        .audit_contacts(
+            "mail.merge_undone",
+            undone.account,
+            None,
+            serde_json::json!({ "restored": restored, "left": left }),
+        )
+        .await
+    {
+        tracing::error!(
+            code = "contacts_merge_audit_failed",
+            account = %undone.account.0,
+            error = ?err,
+            "an undo wrote to the mail server but its audit entry could not be written"
+        );
+    }
     Ok(Json(undo_view(undone)))
 }
 
