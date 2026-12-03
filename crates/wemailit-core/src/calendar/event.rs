@@ -946,7 +946,7 @@ fn read_event(v: &Component, zones: &Zones<'_>) -> Option<Event> {
 }
 
 /// `UNTIL` in the frame of `start`, and its parts for showing it.
-fn until(value: &str, start: &Moment) -> Option<(i64, RuleParts)> {
+pub(crate) fn until(value: &str, start: &Moment) -> Option<(i64, RuleParts)> {
     if value.len() == 8 {
         let day = parse_date(value)?;
         let local = if start.kind == Kind::Date {

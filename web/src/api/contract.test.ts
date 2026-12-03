@@ -379,6 +379,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/deleted/restore",
       "POST /mail/calendars/events/{eventId}/answer",
       "POST /mail/calendars/events/{eventId}/delete",
+      "POST /mail/calendars/events/{eventId}/split",
       "POST /mail/calendars/events/{eventId}/transfer",
       "POST /mail/calendars/reminders/state",
       "POST /mail/calendars/transfers/{transferId}",
@@ -3068,6 +3069,106 @@ describe("contract with api/openapi.json", () => {
       mail.transferEvent?.("e5", { calendarId: "k5", mode: "copy" }),
     ).rejects.toMatchObject({ status: 502 });
     fake.calendar.failWrites = null;
+    expectContract(fake);
+  });
+
+  it("calendar: This One And All After It (a series split) matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const swim = await mail.eventEditor?.("e11");
+    const base = swim?.fields;
+    if (!swim || !base) throw new Error("the editor");
+    // Four weeks after its first Friday, at 17:30 (frame seconds: the wall-clock time
+    // written as if it were UTC, as the server words an occurrence).
+    const [y, m, d] = base.startDate.split("-").map(Number);
+    const occ = (days: number, minute = 30) =>
+      Math.floor(Date.UTC(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days, 17, minute) / 1000);
+    const day = await mail.eventEditor?.("e11", occ(28));
+    const later = { ...base, ...(day?.fields ?? {}), repeat: base.repeat, startTime: "18:00" };
+    later.endTime = "19:00";
+    // Stale, not one of its days, nobody's: nothing changed.
+    expect(
+      await mail.splitSeries?.("e11", {
+        occurrence: occ(28),
+        revision: '"old"',
+        base,
+        fields: later,
+      }),
+    ).toMatchObject({ outcome: "changed", current: { eventId: "e11" } });
+    await expect(
+      mail.splitSeries?.("e11", {
+        occurrence: occ(28, 31),
+        revision: swim.revision ?? "",
+        base,
+        fields: later,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    await expect(
+      mail.splitSeries?.("not-mine", {
+        occurrence: occ(28),
+        revision: swim.revision ?? "",
+        base,
+        fields: later,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    // Split: a new series from that day; the original ends before it.
+    const split = await mail.splitSeries?.("e11", {
+      occurrence: occ(28),
+      revision: swim.revision ?? "",
+      base,
+      fields: later,
+    });
+    expect(split).toMatchObject({ outcome: "split" });
+    expect(split?.eventId).not.toBe("e11");
+    const ended = await mail.eventEditor?.("e11");
+    expect(ended?.fields?.repeat).toMatchObject({
+      kind: "rule",
+      until: expect.any(String) as string,
+    });
+    expect(await mail.eventEditor?.(split?.eventId ?? "")).toMatchObject({
+      fields: { startTime: "18:00", repeat: { kind: "rule", frequency: "weekly" } },
+    });
+    // Half way: listed with the day it was split at; Finish The Split ends the original.
+    // (As the engine: the original's end got no answer, read again unchanged.)
+    fake.calendar.halfDone = "removal_unanswered";
+    const now = await mail.eventEditor?.(split?.eventId ?? "");
+    const nb = now?.fields;
+    if (!now || !nb) throw new Error("the new series");
+    const [y2, m2, d2] = nb.startDate.split("-").map(Number);
+    const at = Math.floor(Date.UTC(y2 ?? 1970, (m2 ?? 1) - 1, (d2 ?? 1) + 7, 18, 0) / 1000);
+    const half = await mail.splitSeries?.(now.eventId, {
+      occurrence: at,
+      revision: now.revision ?? "",
+      base: nb,
+      fields: { ...nb, summary: "Swimming Club" },
+    });
+    expect(half).toMatchObject({
+      outcome: "half_done",
+      transfer: { place: "both", splitAt: at, canRemove: true },
+    });
+    fake.calendar.halfDone = null;
+    expect(await mail.resolveTransfer?.(half?.transfer?.id ?? "", "remove_original")).toMatchObject(
+      { outcome: "moved" },
+    );
+    // A series with people invited is never split.
+    const meeting = await mail.createEvent?.("k1", {
+      ...base,
+      summary: "Weekly Sync",
+      attendees: ["lee.chen@example.test"],
+    });
+    const mf = (await mail.eventEditor?.(meeting?.eventId ?? ""))?.fields;
+    const mr = (await mail.eventEditor?.(meeting?.eventId ?? ""))?.revision ?? "";
+    if (!mf) throw new Error("the meeting");
+    await expect(
+      mail.splitSeries?.(meeting?.eventId ?? "", {
+        occurrence: occ(28),
+        revision: mr,
+        base: mf,
+        fields: mf,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
     expectContract(fake);
   });
 

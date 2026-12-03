@@ -126,6 +126,9 @@ pub enum HalfDone {
     MoveUnanswered,
     /// The program stopped between the steps of the move.
     Interrupted,
+    /// A split's original series is no longer in the calendar (deleted or
+    /// moved elsewhere meanwhile); its copy is under Recently Deleted.
+    OriginalGone,
 }
 
 impl HalfDone {
@@ -140,6 +143,7 @@ impl HalfDone {
             Self::CopyUnanswered => "copy_unanswered",
             Self::MoveUnanswered => "move_unanswered",
             Self::Interrupted => "interrupted",
+            Self::OriginalGone => "original_gone",
         }
     }
 
@@ -153,6 +157,7 @@ impl HalfDone {
             "copy_differs" => Self::CopyDiffers,
             "copy_unanswered" => Self::CopyUnanswered,
             "move_unanswered" => Self::MoveUnanswered,
+            "original_gone" => Self::OriginalGone,
             _ => Self::Interrupted,
         }
     }
@@ -223,6 +228,47 @@ pub struct OpenTransfer {
     /// The copy of the original kept under Recently Deleted, if any.
     pub copy: Option<i64>,
     pub started_at: i64,
+    /// A split series ("This One And All After It", [`SeriesSplit`]): the
+    /// occurrence it was split at (frame seconds). Then the "original" is
+    /// the series as it was, "removing" it means ending it before that
+    /// day, and the "copy" is the new series in the same calendar.
+    pub split_at: Option<i64>,
+}
+
+/// How "This One And All After It" ended (a series split in two,
+/// [`super::edit::split_series`]).
+#[allow(missing_docs)] // the fields are described on each variant
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeriesSplit {
+    /// Done: the new series written and checked, the original ended before
+    /// the day. `event` is the new series here (`None` until the next sync
+    /// when it could not be stored here). The first occurrence of a series
+    /// is the whole series: it is changed as All Events In The Series and
+    /// answered so.
+    Split { event: Option<CalendarEventId> },
+    /// Not finished, or not known whether it was: the recorded split, with
+    /// where both series are as far as known.
+    Half(Box<OpenTransfer>),
+    /// Changed elsewhere since it was read: nothing was done; the series as
+    /// it is there now, if read.
+    Changed(Option<Box<EventEditor>>),
+    /// The series is no longer on the server.
+    Gone,
+    /// The fields asked for have problems: nothing was done.
+    Invalid(Vec<crate::contacts::edit::FieldProblem>),
+    /// No copy could be kept under Recently Deleted, so nothing was done.
+    CopyNotKept,
+}
+
+/// The occurrence a recorded transfer's `way` splits at (`split:<frame
+/// seconds>`), when it is a split.
+pub fn split_of(way: &str) -> Option<i64> {
+    way.strip_prefix("split:")?.parse().ok()
+}
+
+/// The `way` recorded for a split at `occurrence`.
+pub fn split_way(occurrence: i64) -> String {
+    format!("split:{occurrence}")
 }
 
 /// What the person chose for an [`OpenTransfer`].
@@ -257,6 +303,14 @@ pub enum TransferResolved {
         /// The original's account.
         account: crate::model::AccountId,
         /// The original's calendar.
+        calendar: crate::model::DavCollectionId,
+    },
+    /// The split is finished (the original series ended before the day, or
+    /// found so): its account and calendar.
+    Split {
+        /// The series' account.
+        account: crate::model::AccountId,
+        /// The series' calendar.
         calendar: crate::model::DavCollectionId,
     },
     /// Forgotten as it is (Keep Both, or nothing moved).
@@ -489,6 +543,30 @@ const CLIENT_STATE: &[&str] = &[
     "X-MOZ-SEND-INVITATIONS",
     "X-MOZ-SEND-INVITATIONS-UNDISCLOSED",
 ];
+
+/// Leaves out of event `c` of `doc` what one calendar program noted for
+/// itself ([`CLIENT_STATE`]; a reminder seen); with `alarm_ids`, also its
+/// reminders' own identities (`UID`, `X-WR-ALARMUID`), so two items never
+/// share them (a split's new series, review L3).
+pub(super) fn drop_client_state(doc: &mut Doc<'_>, c: usize, alarm_ids: bool) {
+    for name in CLIENT_STATE {
+        for i in doc.props(c, name) {
+            doc.set(i, Edit::Remove);
+        }
+    }
+    let alarm_lines: &[&str] = if alarm_ids {
+        &["ACKNOWLEDGED", "X-MOZ-LASTACK", "UID", "X-WR-ALARMUID"]
+    } else {
+        &["ACKNOWLEDGED", "X-MOZ-LASTACK"]
+    };
+    for alarm in doc.children(c, "VALARM") {
+        for name in alarm_lines {
+            for i in doc.props(alarm, name) {
+                doc.set(i, Edit::Remove);
+            }
+        }
+    }
+}
 
 /// The item `raw` as a new event of its own (decision 7): every event of it
 /// (the series and its changed days) gets `uid`; organizer and attendee

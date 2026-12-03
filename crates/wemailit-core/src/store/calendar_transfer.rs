@@ -9,9 +9,14 @@ use wemailit_sql::{params, params_from_iter, OptionalExt, Row, Value};
 
 use super::contacts::visible_clause;
 use super::{SqlResult, Store, Visible};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::{AccountId, DavCollectionId};
 use crate::owner::OwnerId;
+
+/// A move or split of an event that has one open (running or half done).
+pub(crate) const TRANSFER_OPEN: &str = "A move or split of this event is not finished yet. Finish \
+                                        it or keep it as it is under Half Done first. Nothing was \
+                                        changed";
 
 /// How long a row is kept (as Recently Deleted copies).
 const TRANSFER_KEEP_SECS: i64 = 30 * 86_400;
@@ -117,8 +122,27 @@ impl Store {
             "DELETE FROM calendar_transfers WHERE account_id = ?1 AND started_at < ?2",
             params![t.account.0, at - TRANSFER_KEEP_SECS],
         )?;
+        // One open move or split per event (running, or half done): a
+        // second one would work from a version the first may change, and
+        // the first's Half Done would read the second's work as its own.
+        let open: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM calendar_transfers WHERE account_id = ?1 \
+                     AND state IN ('running', 'half') \
+                     AND ((from_calendar = ?2 AND from_href = ?3) \
+                       OR (to_calendar = ?2 AND to_href = ?3)) LIMIT 1",
+                params![t.account.0, t.from_calendar.0, t.from_href],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if open.is_some() {
+            return Err(Error::Refused(TRANSFER_OPEN.into()));
+        }
+        // Only rows done with (kept copies) make room: an open one is
+        // still the person's to finish.
         tx.execute(
-            "DELETE FROM calendar_transfers WHERE account_id = ?1 AND id NOT IN \
+            "DELETE FROM calendar_transfers WHERE account_id = ?1 \
+                 AND state NOT IN ('running', 'half') AND id NOT IN \
                  (SELECT id FROM calendar_transfers WHERE account_id = ?1 \
                   ORDER BY started_at DESC, id DESC LIMIT ?2)",
             params![t.account.0, MAX_TRANSFERS_PER_ACCOUNT - 1],

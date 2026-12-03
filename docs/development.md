@@ -2435,6 +2435,7 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
 | `mail_calendar_event_delete` | `{eventId, request: DeleteEventRequest}` | `EventDeleteView` | `POST /mail/calendars/events/{id}/delete` |
 | `mail_calendar_event_transfer` | `{eventId, request: TransferEventRequest}` | `EventTransferView` | `POST /mail/calendars/events/{id}/transfer` |
+| `mail_calendar_event_split` | `{eventId, request: SplitSeriesRequest}` | `SeriesSplitView` | `POST /mail/calendars/events/{id}/split` |
 | `mail_calendar_transfers` | `{}` | `OpenTransfersView` | `GET /mail/calendars/transfers` |
 | `mail_calendar_transfer_resolve` | `{transferId, request: ResolveTransferRequest}` | `TransferResolvedView` | `POST /mail/calendars/transfers/{transferId}` |
 | `mail_calendar_deleted` | `{}` | `DeletedEventView[]` | `GET /mail/calendars/deleted` |
@@ -7082,7 +7083,8 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   `transfer` as read now). `OpenTransferView`: `id`, `account`, `fromCalendarId`,
   `toCalendarId`, `summary`, `why` (`not_removed`, `original_changed`,
   `removal_unanswered`, `not_checked`, `copy_differs`, `copy_unanswered`,
-  `move_unanswered`, `interrupted`), `place` (`both`, `target_only`, `source_only`,
+  `move_unanswered`, `interrupted`, and for a split `original_gone`: the original series
+  is no longer in the calendar, so it is not a split), `place` (`both`, `target_only`, `source_only`,
   `neither`, `unknown`), `originalEventId`, `eventId`, `canRemove`, `deletedId`,
   `startedAt`. Another person's or a missing id is `404`; a move still running in this
   run of the program is `429 busy`; a bad choice `422`. `remove_original` works only when
@@ -7097,7 +7099,9 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   meeting is never copied and removed, and an organizer-only event moved to another
   account loses its `ORGANIZER` (`without_organizer`). Before anything is sent the move
   is recorded (`calendar_transfers`, SQLite migration 25, PostgreSQL step 4:
-  `store/calendar_transfer.rs`, at most 50 per account, kept 30 days) with the
+  `store/calendar_transfer.rs`, kept 30 days; beyond 50 per account the oldest finished
+  rows go, never a running or half done one; one open move or split per event: a second
+  is refused with `422 mail_action_refused` until the first is settled) with the
   Recently Deleted copy's id; that copy is hidden from Recently Deleted while the row is
   `running` (`NOT_MOVING` in `store/calendar_write.rs`) and dropped as soon as the move is
   known to have happened. Put Back of a copy whose move arrived in the target answers
@@ -7159,6 +7163,80 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   account (WeMailIt falls back to copy, check, remove when it does not), which answer
   SOGo gives when `MOVE` is not supported, and which compared properties SOGo rewrites
   (a copy it rewrites is `copy_differs`, and the original stays).
+
+### Series Split (This One And All After It)
+
+- **Engine, pure** (`calendar/split.rs`, a child of `calendar/edit.rs` so it uses the
+  editor's helpers): `split_series(raw, key, occurrence, uid, now, own)` gives the
+  original shortened and the new series. The original ends before the occurrence: a
+  `COUNT` series gets `COUNT` = the days before it; otherwise `UNTIL` is the day before
+  as a `DATE` (all-day), the local time a second before (floating), or the UTC instant a
+  second before with `Z` (UTC and zoned: the zone's own offset on that day, so a change
+  of the clocks is followed). The new series has a new UID, `DTSTART` = the occurrence
+  (its parameters kept), `DTEND` the same length (whole days for all-day), the `COUNT`
+  that was left, a new `DTSTAMP`, `SEQUENCE` 0 and new `CREATED`/`LAST-MODIFIED` when
+  present. Days changed or left out before the occurrence stay with the original; from
+  it on they go to the new series (a `DATE` in a timed series compared by day). The
+  change is then made with `edit::apply` on the new series (series scope, so its changed
+  and left-out days move with a new start). Refused: an override key, no rule, the first
+  day (the engine changes the whole series instead), a time that is not one of its days
+  or was left out (`not_an_occurrence`); `RDATE`, `EXRULE`, several `RRULE`s, a rule that
+  cannot be read or expanded (`rule_unsupported`); someone else's meeting, a cancelled
+  event. `split_fields` keeps the new series' own repeat when the repeat was not changed,
+  and its `COUNT`/`UNTIL` when only other parts of the repeat were. Tests:
+  `calendar/split_tests.rs` (a zoned series across a change of the clocks, `COUNT`,
+  floating, all-day, UTC, the refusals, changed days moving with the new start).
+- **Engine** (`engine/calendar_split.rs`, a child of `engine/calendar_transfer.rs`):
+  `split_calendar_series(event, occurrence, revision, base, fields, gate)`. The checks
+  first (read-only, no version, a stale revision → `Changed`, too large), then a series
+  with people invited is refused (`SPLIT_MEETING`: a new series would send them new
+  invitations). The first day goes to `update_calendar_event` (the whole series). Then
+  `base` must be what the series reads as (else `Changed`), the new series' fields are
+  checked, and one database call records the split in `calendar_transfers` (from = to =
+  the calendar, `to_href` the new item, `sent` its body, `way` = `split:<occurrence>`, no
+  migration) together with a Recently Deleted copy of the series as it was (hidden while
+  the split runs; none → `CopyNotKept`, nothing written). The new series is written first
+  (`If-None-Match: *`; a name taken is refused; no answer → re-read) and read back and
+  compared; only then is the original shortened (`If-Match` the version read; `412` →
+  `original_changed`; `404` or missing → `original_gone`; no answer → re-read). It counts
+  as done only when the original read back is the shortened body this split sent
+  (`Orig::Ours`: `still_holds` false and `transfer::same_copy`; Half Done remakes that
+  body from the kept copy, `deleted_event_raw`); an original ended or changed by another
+  app reads as still holding (`Both`, the days may show twice), a missing one is
+  `original_gone` with no original, which Check Again never calls done and Keep Both
+  leaves with its copy under Recently Deleted. The people the new series invites go
+  through the `SendGate` as for an update (`people_told(new, fields, 0)`: checked before
+  the record, counted once written). `start_transfer` refuses a second running or half
+  done move or split of the same item (`TRANSFER_OPEN`). Only a split that ends half done
+  stays recorded, with its copy. In the record, "source" means the original still has
+  the days from the split on and "target" the new series is there; **Finish The Split**
+  (`remove_original`) writes the shortened original over `from_etag`, and a finished
+  split answers `TransferResolved::Split` (`moved` on the wire). The new series leaves out
+  other programs' state lines and its reminders' `UID`/`X-WR-ALARMUID`
+  (`transfer::drop_client_state`); a day changed on its own is not split at, nor a series
+  with a `RANGE` override. Tests: `dav/calendar_split_tests.rs` (the fake DAV server's
+  `Canned::hang_up` is a real lost answer), `tests/calendar_write.rs`
+  (`a_series_is_split_through_the_route`).
+- **Server**: `POST /mail/calendars/events/{eventId}/split` (`split_calendar_series`,
+  `SplitSeriesRequest` → `SeriesSplitView`: `split`, `half_done` with `transfer`,
+  `changed` with `current`, `gone`, `copy_not_kept`); audited as
+  `mail.calendar_event_changed` with `scope: split`. `OpenTransferView.splitAt` is the
+  occurrence for a split, null for a move.
+- **Desktop**: `mail_calendar_event_split` (`commands/calendar_write.rs`).
+- **Web**: `splitSeries` (optional in `CalendarMethods`). `eventDrag.ts` has `fromDay`
+  (the series' fields from one of its days), `isFirstDay` and `SPLIT_MEETING_TEXT`.
+  Moving (`eventMoves.ts`) reads the series and the day and offers **This One And All
+  After It** only for a later day, not changed on its own, of a series without people
+  (with people: hidden, and the question says why); the series rules for a change of
+  day apply to it too. The editor (`CalendarView.tsx`, `RepeatQuestion`) offers it the
+  same way and opens the series' editor from that day (`split` on `EventEditor`), whose
+  Save splits. Half Done of a split (`SplitHalfDone` in `EventMove.tsx`) says what is
+  known and offers **Finish The Split** only when the server says it is safe. The fake
+  mirrors the route (`halfDone`, `noDeletedCopy`, `changedElsewhere`, `failWrites`).
+  Tests: `EventMove.test.tsx`, `CalendarWrite.test.tsx`, the contract and Tauri tests.
+- **Needs a real SOGo test**: that SOGo keeps a series' days changed on their own when
+  the original's `UNTIL` is shortened, how it shows a split series to other devices, and
+  whether its answers to the new series' `PUT` carry an `ETag`.
 ## API Contract
 
 The OpenAPI document is generated from the server code with `utoipa` and committed as

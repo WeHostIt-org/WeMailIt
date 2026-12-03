@@ -357,6 +357,15 @@ impl Store {
         })
     }
 
+    /// The item kept as copy `id` of account `account` (`None`: not kept).
+    pub(crate) fn deleted_event_raw(&self, account: AccountId, id: i64) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT raw FROM calendar_deleted WHERE id = ?1 AND account_id = ?2")?
+            .query_row(params![id, account.0], |r| r.get(0))
+            .optional()?)
+    }
+
     /// Drops copy `id` of account `account` (the delete did not happen, or
     /// the event was put back).
     pub(crate) fn remove_deleted_event(&mut self, account: AccountId, id: i64) -> Result<()> {

@@ -86,6 +86,8 @@ import {
   type EventSaveWire,
   type EventTransferRequestWire,
   type EventTransferWire,
+  type SeriesSplitRequestWire,
+  type SeriesSplitWire,
   type EventHalfDone,
   type OpenTransferWire,
   type TransferChoice,
@@ -2195,6 +2197,7 @@ export interface MailExchange {
   updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
   deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply>;
   transferEvent(eventId: string, request: EventTransferRequestWire): Promise<Reply>;
+  splitSeries(eventId: string, request: SeriesSplitRequestWire): Promise<Reply>;
   openTransfers(): Promise<Reply>;
   resolveTransfer(transferId: string, request: { choice: TransferChoice }): Promise<Reply>;
   deletedEvents(): Promise<Reply>;
@@ -2712,6 +2715,15 @@ class HttpMailExchange implements MailExchange {
     return this.http.request(
       "POST",
       `/mail/calendars/events/${encodeURIComponent(eventId)}/transfer`,
+      "session",
+      request,
+    );
+  }
+
+  splitSeries(eventId: string, request: SeriesSplitRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/split`,
       "session",
       request,
     );
@@ -4174,6 +4186,29 @@ export class ReplyMailClient implements MailClient {
     };
   }
 
+  /** POST /mail/calendars/events/{id}/split `{ occurrence, revision, base, fields }` → 200. */
+  async splitSeries(eventId: string, request: SeriesSplitRequestWire): Promise<SeriesSplitWire> {
+    const reply = await this.exchange.splitSeries(eventId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Changing the event", this.texts, "event");
+    const body = reply.body;
+    const transfer =
+      isObject(body) && isObject(body.transfer) ? openTransferOf(body.transfer) : null;
+    if (
+      !isObject(body) ||
+      !SERIES_SPLIT_OUTCOMES.includes(body.outcome as string) ||
+      !isOptionalString(body.eventId) ||
+      (body.outcome === "half_done" && !transfer)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      outcome: body.outcome as SeriesSplitWire["outcome"],
+      eventId: typeof body.eventId === "string" ? body.eventId : null,
+      transfer,
+      current: isObject(body.current) ? editorOf(body.current) : null,
+    };
+  }
+
   /** GET /mail/calendars/transfers → 200 `{ transfers }`. */
   async openTransfers(): Promise<OpenTransferWire[]> {
     const reply = await this.exchange.openTransfers();
@@ -4611,6 +4646,7 @@ const EVENT_HALF_DONE = [
   "copy_unanswered",
   "move_unanswered",
   "interrupted",
+  "original_gone",
 ];
 const TRANSFER_PLACES = ["both", "target_only", "source_only", "neither", "unknown"];
 
@@ -4642,8 +4678,10 @@ function openTransferOf(t: Record<string, unknown>): OpenTransferWire | null {
     canRemove: t.canRemove,
     deletedId: text(t.deletedId),
     startedAt: t.startedAt,
+    splitAt: typeof t.splitAt === "number" ? t.splitAt : null,
   };
 }
+const SERIES_SPLIT_OUTCOMES = ["split", "half_done", "changed", "gone", "copy_not_kept"];
 const EVENT_RESTORE_OUTCOMES = ["restored", "exists", "calendar_gone", "unavailable", "not_tried"];
 const EDITOR_SCOPES = ["single", "series", "occurrence"];
 

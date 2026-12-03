@@ -275,6 +275,7 @@ const MAIL: &[(&str, &str)] = &[
     ("PUT", "/mail/calendars/events/{eventId}"),
     ("POST", "/mail/calendars/events/{eventId}/delete"),
     ("POST", "/mail/calendars/events/{eventId}/transfer"),
+    ("POST", "/mail/calendars/events/{eventId}/split"),
     ("GET", "/mail/calendars/transfers"),
     ("POST", "/mail/calendars/transfers/{transferId}"),
     ("GET", "/mail/calendars/deleted"),

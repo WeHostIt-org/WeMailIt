@@ -152,10 +152,21 @@ details fill the screen, with **Back**.
 ### Repeating Events
 
 Changing or deleting one day of a repeating event asks **This Event Only** or **All
-Events In The Series**.
+Events In The Series**; changing a later day of your own series also offers **This One
+And All After It** between the two.
 
 - **This Event Only** changes only that day; the other days stay as they are. Its
   repeat cannot be changed (that belongs to the series).
+- **This One And All After It** opens the editor for the series from that day on
+  (**Edit This One And All After It**); earlier days stay as they are. Saving splits the
+  series in two: the series ends the day before, and a new series starts on that day with
+  your change. Days changed on their own or left out keep to their side of the split
+  (those from that day on move along with the new series). The first day of a series is
+  the whole series, so it is not offered there, nor for a day changed on its own. A
+  series with people invited is never split, because the calendar server would send them
+  a new series: the question says so, and you can change only this one or the whole
+  series. See [Splitting A Series](#splitting-a-series) for what happens if it stops half
+  way.
 - **All Events In The Series** changes every day. Days you changed on their own keep
   their own changes; moving the series moves them along with it, and the editor says
   so.
@@ -261,15 +272,18 @@ is there. If the save fails (for example the mail server does not answer), the e
 goes back to where it was, the note says why, and **Try Again** saves it again. The
 **Undo** note stays while the pointer is on it or it has the focus.
 
-- **A repeating event** asks first: **Only This One** (chosen at first) or **All Events
-  In The Series**. Days of the series changed on their own keep their own times. A change
+- **A repeating event** asks first: **Only This One** (chosen at first), **This One And
+  All After It** (a later day of your own series without people, as in the editor: the
+  series is split there, with no **Undo**) or **All Events In The Series**. Days of the
+  series changed on their own keep their own times. A change
   of time on the same day can always go to the whole series. A move to another day goes
   to the whole series only when every day of it follows the start: every day, every
   week on the start's own weekday, every month on its day up to the 28th, every year on
   its date (not 29 February). A series on several weekdays (Monday, Wednesday and
   Friday; Monday to Friday), on a weekday's place in the month ("the 2nd Wednesday"), or
   with a rule made elsewhere offers only **Only This One**, and the question says why;
-  change the series' days in the editor instead.
+  change the series' days in the editor instead. The same holds for **This One And All
+  After It**.
 - **A meeting you organize** asks **Send The New Time To N People?** before anything is
   saved: **Cancel The Move**, **Edit The Event First** (the editor opens with the new
   time, nothing saved yet) or **Move And Send**. Nothing is sent without one of these.
@@ -346,6 +360,61 @@ finished.
 Moving between calendars has not met a real Mailcow (SOGo) server yet: whether SOGo moves
 events itself is not known, so WeMailIt tries that first and copies, checks and removes
 when SOGo refuses.
+
+Moving or copying to another calendar always takes the whole series: one day of a
+series, or a series from one day on, cannot be in another calendar than the rest of it.
+To move only the days from one day on, change the series with **This One And All After
+It** first, then move the new series.
+
+### Splitting A Series
+
+**This One And All After It** (from the editor or when moving a day) splits a series in
+two, in this order, so nothing is lost:
+
+1. WeMailIt writes down the split it is about to make and keeps a copy of the series as
+   it was (not listed under **Recently Deleted** while the split runs).
+2. It writes the new series (from that day on, with your change), reads it back and
+   compares it with what it sent.
+3. Only then does it end the original series the day before: when the series ends after
+   a number of times, the original keeps the times before that day and the new series
+   the rest; otherwise the original ends the day before (for an event with a time, a
+   second before that day's start in the event's own time zone, so a change of the clocks
+   does not move it).
+4. Once both are done, the copy is dropped.
+
+If the mail server refuses the new series, nothing was changed and the note says why. If
+it stops after the new series was written, **Half Done** says what was read just now:
+**The Split Is Not Finished** (the new series is there and the original still has those
+days, so they show twice), **The Split Happened** (only when the original ends exactly
+as this split ended it), **The Series Was Not Split**, **The Original Series Is Gone**
+(it was deleted or moved elsewhere meanwhile, so this is not a split), or not known. When
+another app ended or changed the original meanwhile, it is not taken as this split: the
+days may show twice, and Half Done says so. **Check Again** reads the calendar again;
+**Finish The Split** ends the original before that day, and is offered only when the new
+series was compared and the original has not changed since; **Keep Both** (or **Leave It
+As It Is**) changes nothing; **Later** keeps it open, and it is shown again the next time
+the Calendar opens. While it is open, the copy of the series as it was is kept under
+**Recently Deleted**; when the original is gone, Leave It As It Is keeps that copy there,
+to put back. Nothing is deleted for good.
+
+While a move or split of an event is not finished (running, or open in Half Done), another
+move or split of the same event is refused until the first is settled.
+
+Adding people to the new series sends them invitations, so it counts toward your sending
+limits as any change of a meeting does; over the limits, nothing is changed.
+
+Splitting has been tested only against a fake server shaped like SOGo. Whether a real
+Mailcow (SOGo) keeps the days changed on their own when the original series is ended
+earlier, and how its other devices show the two series, is not known yet.
+
+A split has no **Undo**. To go back, do both steps, in this order:
+
+1. Delete the new series (**All Events In The Series**; it goes to **Recently Deleted**).
+2. Open the original series and set its repeat end back to what it was (no end, the date
+   it had, or the number of times it had in all). Until you do, the original stops before
+   the day of the split, so the days from it on are missing.
+
+Deleting the new series alone loses every day from the split on.
 
 ## Meetings
 

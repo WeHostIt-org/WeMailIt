@@ -2622,6 +2622,8 @@ export interface CalendarMethods {
   deleteEvent?(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire>;
   /** Moves or copies a whole event to another calendar. */
   transferEvent?(eventId: string, request: EventTransferRequestWire): Promise<EventTransferWire>;
+  /** "This One And All After It": splits a series at one occurrence (the new series first). */
+  splitSeries?(eventId: string, request: SeriesSplitRequestWire): Promise<SeriesSplitWire>;
   /** Moves that ended half done, unknown, or stopped between their steps (both calendars read). */
   openTransfers?(): Promise<OpenTransferWire[]>;
   /** The person's choice for an open move. */
@@ -2986,7 +2988,8 @@ export type EventHalfDone =
   | "copy_differs"
   | "copy_unanswered"
   | "move_unanswered"
-  | "interrupted";
+  | "interrupted"
+  | "original_gone";
 
 /** Where a half done move's event is, as read just now. */
 export type TransferPlace = "both" | "target_only" | "source_only" | "neither" | "unknown";
@@ -3008,6 +3011,39 @@ export interface OpenTransferWire {
   /** The original's copy kept under Recently Deleted, if any. */
   deletedId?: string | null;
   startedAt: number;
+  /**
+   * A series split by "This One And All After It": the occurrence it was split at (frame
+   * seconds). Then the original is the series as it was ("source": it still has the days from
+   * the split on), the event is the new series ("target"), and `remove_original` ends the
+   * original before that day. `null`: a move.
+   */
+  splitAt?: number | null;
+}
+
+/** The body of `splitSeries`: "This One And All After It". */
+export interface SeriesSplitRequestWire {
+  /** The occurrence (its key's number); the series' first one changes the whole series. */
+  occurrence: number;
+  /** The series' revision as read. */
+  revision: string;
+  /** The series' fields as read (its editor without an occurrence). */
+  base: EventFieldsWire;
+  /** The new series' fields: from the occurrence on, with the change. */
+  fields: EventFieldsWire;
+}
+
+/** Wire: `SeriesSplitView`. */
+export interface SeriesSplitWire {
+  /**
+   * `split`: done (the first occurrence: the whole series changed); `half_done`: not finished,
+   * or not known whether it was (`transfer`); `changed`: changed elsewhere, nothing done;
+   * `copy_not_kept`: no copy could be kept under Recently Deleted, nothing done.
+   */
+  outcome: "split" | "half_done" | "changed" | "gone" | "copy_not_kept";
+  /** `split`: the new series (null until the next sync when not stored here). */
+  eventId?: string | null;
+  transfer?: OpenTransferWire | null;
+  current?: EventEditorWire | null;
 }
 
 /** Wire: `TransferResolvedView`. */

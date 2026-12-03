@@ -37,6 +37,7 @@ import {
 import { writeErrorText } from "./writeHelpers.ts";
 import { MoveDialogs } from "./EventMove.tsx";
 import { useEventMoves, type MoveCalendar } from "./eventMoves.ts";
+import { fromDay, isFirstDay, SPLIT_MEETING_TEXT } from "./eventDrag.ts";
 import { replyStateOf, replyText } from "./meetingWords.ts";
 import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
 import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
@@ -194,13 +195,24 @@ interface Open {
 /** Round two: where making, changing or deleting an event stands. */
 type WriteStep =
   /** "Change (or Delete) A Repeating Event": this day or the series. */
-  | { kind: "ask"; action: "change" | "delete"; occ: OccurrenceWire; attendees?: number }
+  | {
+      kind: "ask";
+      action: "change" | "delete";
+      occ: OccurrenceWire;
+      attendees?: number;
+      /** Change: This One And All After It, from the series and this day as read. */
+      after?: { series: EventEditorWire; day: EventEditorWire };
+      /** Change: why This One And All After It is not offered (a meeting). */
+      afterReason?: string;
+    }
   /** The editor: an event read for editing, or a new one (`editor` null). */
   | {
       kind: "edit";
       editor: EventEditorWire | null;
       initial?: EventFieldsWire;
       calendarId?: string;
+      /** This One And All After It: Save splits the series at this occurrence. */
+      split?: { occurrence: number };
       n: number;
     }
   /** "Delete X?" for an event that does not repeat. */
@@ -1184,7 +1196,48 @@ export function CalendarView({
         setStepBusy(false);
       }
     }
+    // This One And All After It: a later day (not the first, not one changed on its own) of
+    // a series without people; for a meeting the question says why it is not offered.
+    if (writer?.splitSeries && !occ.changed) {
+      setStepBusy(true);
+      try {
+        const series = await editorFor(occ, true);
+        const sf = series.fields;
+        if (sf && series.editable && sf.attendees.length > 0) {
+          setStep({ kind: "ask", action: "change", occ, afterReason: SPLIT_MEETING_TEXT });
+          return;
+        }
+        if (sf && series.editable) {
+          const day = await editorFor(occ, false);
+          if (
+            day.fields &&
+            day.editable &&
+            day.occurrence !== null &&
+            !isFirstDay(sf, day.fields)
+          ) {
+            setStep({ kind: "ask", action: "change", occ, after: { series, day } });
+            return;
+          }
+        }
+      } catch (e) {
+        failed("The Event Cannot Be Opened", e);
+        return;
+      } finally {
+        setStepBusy(false);
+      }
+    }
     setStep({ kind: "ask", action: "change", occ });
+  };
+  /** This One And All After It: the series' editor, from this day, saved as a split. */
+  const openSplit = (series: EventEditorWire, day: EventEditorWire) => {
+    if (!series.fields || !day.fields || day.occurrence == null) return;
+    setStep({
+      kind: "edit",
+      editor: series,
+      initial: fromDay(series.fields, day.fields),
+      split: { occurrence: day.occurrence },
+      n: Date.now(),
+    });
   };
   const startDelete = async (occ: OccurrenceWire, event: EventWire | null) => {
     const role = roleOf(event);
@@ -2255,12 +2308,16 @@ export function CalendarView({
           calendarName={calName(writeStep.occ.calendarId)}
           changedDay={writeStep.occ.changed}
           attendees={writeStep.action === "delete" ? (writeStep.attendees ?? 0) : 0}
+          after={!!writeStep.after}
+          afterReason={writeStep.afterReason ?? null}
           busy={stepBusy}
           onCancel={() => {
             setStep(null);
           }}
-          onChoose={(series, tell) => {
-            if (writeStep.action === "change") void openEditor(writeStep.occ, series);
+          onChoose={(series, tell, fromHere) => {
+            if (writeStep.action === "change" && fromHere && writeStep.after)
+              openSplit(writeStep.after.series, writeStep.after.day);
+            else if (writeStep.action === "change") void openEditor(writeStep.occ, series);
             else
               void doDelete(
                 writeStep.occ,
@@ -2309,6 +2366,13 @@ export function CalendarView({
           editor={writeStep.editor}
           {...(writeStep.initial ? { initial: writeStep.initial } : {})}
           {...(writeStep.calendarId ? { initialCalendarId: writeStep.calendarId } : {})}
+          {...(writeStep.split ? { split: writeStep.split } : {})}
+          onSplitHalf={(t) => {
+            setStep(null);
+            setDraftState(null);
+            reload();
+            moves.showHalf(t);
+          }}
           zone={settings?.timeZone ?? zone}
           phone={phone}
           online={online}

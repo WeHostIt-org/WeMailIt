@@ -59,6 +59,7 @@
     "allow-mail-calendar-event-update",
     "allow-mail-calendar-event-delete",
     "allow-mail-calendar-event-transfer",
+    "allow-mail-calendar-event-split",
     "allow-mail-calendar-transfers",
     "allow-mail-calendar-transfer-resolve",
     "allow-mail-calendar-deleted",

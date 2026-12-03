@@ -1191,3 +1191,6 @@ mod meeting_tests;
 
 #[path = "calendar_transfer_tests.rs"]
 mod transfer_tests;
+
+#[path = "calendar_split_tests.rs"]
+mod split_tests;

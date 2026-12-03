@@ -291,6 +291,49 @@ describe("TauriMailClient", () => {
     );
     expect(calls).toHaveLength(2);
   });
+  it("splits a series with an integer id, the fields as they are", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_event_split: { outcome: "split", eventId: "14" },
+    });
+    const mail = new TauriMailClient(invoke);
+    const fields = {
+      summary: "Stand-up",
+      location: "",
+      description: "",
+      allDay: false,
+      startDate: "2026-12-07",
+      startTime: "10:00",
+      endDate: "2026-12-07",
+      endTime: "10:15",
+      startZone: null,
+      endZone: null,
+      repeat: { kind: "none" as const },
+      reminder: null,
+      free: false,
+      attendees: [],
+    };
+    expect(
+      await mail.splitSeries("12", {
+        occurrence: 1_800_000_000,
+        revision: '"e"',
+        base: fields,
+        fields,
+      }),
+    ).toMatchObject({ outcome: "split", eventId: "14" });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_event_split",
+        args: {
+          eventId: 12,
+          request: { occurrence: 1_800_000_000, revision: '"e"', base: fields, fields },
+        },
+      },
+    ]);
+    await expect(
+      mail.splitSeries("x", { occurrence: 1, revision: '"e"', base: fields, fields }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(1);
+  });
   it("lists and resolves open moves with integer ids", async () => {
     const open = {
       id: "7",

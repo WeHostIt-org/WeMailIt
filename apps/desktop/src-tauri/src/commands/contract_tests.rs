@@ -276,6 +276,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     (
+        "mail_calendar_event_split",
+        "post",
+        "/mail/calendars/events/{eventId}/split",
+        200,
+    ),
+    (
         "mail_calendar_transfers",
         "get",
         "/mail/calendars/transfers",
@@ -1950,6 +1956,7 @@ fn open_transfer(full: bool) -> cwr::OpenTransferView {
         can_remove: full,
         deleted_id: full.then(|| "3".into()),
         started_at: 1_700_000_000,
+        split_at: full.then_some(1_700_003_600),
     }
 }
 
@@ -2034,6 +2041,17 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                     event_id: full.then(|| "13".into()),
                     way: full.then(|| "copy_then_remove".into()),
                     without_people: full,
+                    transfer: full.then(|| open_transfer(full)),
+                    current: full.then(|| event_editor(false)),
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_event_split",
+                200,
+                to_value(cwr::SeriesSplitView {
+                    outcome: if full { "half_done" } else { "split" }.into(),
+                    event_id: full.then(|| "13".into()),
                     transfer: full.then(|| open_transfer(full)),
                     current: full.then(|| event_editor(false)),
                 }),
@@ -2125,6 +2143,7 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
     all
 }
 
+#[allow(clippy::too_many_lines)] // one entry per calendar write command
 fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -2175,6 +2194,18 @@ fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
                     calendar_id: 5,
                     mode: "move".into(),
                     revision: Some("\"1\"".into()),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_event_split",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: cwr::SplitSeriesRequest {
+                    occurrence: 1_700_003_600,
+                    revision: "\"1\"".into(),
+                    base: event_fields(true),
+                    fields: event_fields(true),
                 },
             }),
         ),
