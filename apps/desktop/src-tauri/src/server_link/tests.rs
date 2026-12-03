@@ -381,21 +381,52 @@ impl Browser for FakeBrowser {
 }
 
 /// The native confirmation: answers `yes` (unless told otherwise) and
-/// records the servers it named.
-#[derive(Debug)]
+/// records the servers it named. With `hold` set, a dialog stays open until
+/// [`FakeConfirm::release`]; `opened` says when one is on screen. No test
+/// waits a set time for a dialog: the dialog runs on a blocking thread whose
+/// start is not ordered with the test.
+#[derive(Debug, Default)]
 struct FakeConfirm {
     no: AtomicBool,
     asked: Mutex<Vec<String>>,
-    /// How long the person takes to answer (milliseconds).
-    think_ms: std::sync::atomic::AtomicU64,
+    hold: AtomicBool,
+    released: Mutex<bool>,
+    answer_now: std::sync::Condvar,
+    opened: tokio::sync::Notify,
+}
+
+impl FakeConfirm {
+    /// The servers named so far (the lock is not held after this returns).
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// The person answers every held dialog.
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.answer_now.notify_all();
+    }
+}
+
+/// Releases held dialogs when dropped, also when a test fails while one is
+/// held (its blocking thread would otherwise wait forever).
+struct ReleaseOnDrop(Arc<FakeConfirm>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 impl LinkConfirm for FakeConfirm {
     fn confirm(&self, server: &str) -> bool {
         self.asked.lock().unwrap().push(server.to_owned());
-        let think = self.think_ms.load(Ordering::SeqCst);
-        if think > 0 {
-            std::thread::sleep(Duration::from_millis(think));
+        self.opened.notify_one();
+        if self.hold.load(Ordering::SeqCst) {
+            let mut released = self.released.lock().unwrap();
+            while !*released {
+                released = self.answer_now.wait(released).unwrap();
+            }
         }
         !self.no.load(Ordering::SeqCst)
     }
@@ -474,11 +505,7 @@ impl App {
                 clock: Arc::new(TestClock::new(START)),
                 mail: MailHost::new(None),
                 browser: Arc::new(FakeBrowser::default()),
-                confirm: Arc::new(FakeConfirm {
-                    no: AtomicBool::new(false),
-                    asked: Mutex::new(Vec::new()),
-                    think_ms: std::sync::atomic::AtomicU64::new(0),
-                }),
+                confirm: Arc::new(FakeConfirm::default()),
                 events: Arc::new(FakeEvents::default()),
                 device: DeviceInfo::new("x", "x", "x"),
                 unit: Duration::from_millis(5),
@@ -488,11 +515,7 @@ impl App {
             tokens: Arc::new(MemoryDeviceTokenStore::default()),
             clock: Arc::new(TestClock::new(START)),
             browser: Arc::new(FakeBrowser::default()),
-            confirm: Arc::new(FakeConfirm {
-                no: AtomicBool::new(false),
-                asked: Mutex::new(Vec::new()),
-                think_ms: std::sync::atomic::AtomicU64::new(0),
-            }),
+            confirm: Arc::new(FakeConfirm::default()),
             events: Arc::new(FakeEvents::default()),
             pace,
             dir,
@@ -1765,8 +1788,9 @@ async fn nothing_is_sent_until_the_person_confirms_the_server() {
 async fn one_confirmation_at_a_time_and_a_pause_after_a_decline() {
     let fake = Fake::start().await;
     let app = App::new("one-dialog");
-    // The person takes a while to answer the first dialog.
-    app.confirm.think_ms.store(300, Ordering::SeqCst);
+    // The first dialog stays open until the person answers it (no).
+    app.confirm.hold.store(true, Ordering::SeqCst);
+    let _answered = ReleaseOnDrop(app.confirm.clone());
     app.confirm.no.store(true, Ordering::SeqCst);
     let first = {
         let host = app.host.clone();
@@ -1775,7 +1799,8 @@ async fn one_confirmation_at_a_time_and_a_pause_after_a_decline() {
             link::dispatch(&host, "link_start", json!({ "serverAddress": url })).await
         })
     };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Waits for the dialog itself, not for a set time.
+    app.confirm.opened.notified().await;
     let err = app
         .call(
             "link_start",
@@ -1785,26 +1810,27 @@ async fn one_confirmation_at_a_time_and_a_pause_after_a_decline() {
         .unwrap_err();
     assert_eq!(err.status, 409, "{}", err.message);
     assert_eq!(
-        app.confirm.asked.lock().unwrap().len(),
-        1,
+        app.confirm.asked(),
+        std::slice::from_ref(&fake.url),
         "no second dialog"
     );
+    app.confirm.release();
     assert_eq!(first.await.unwrap().unwrap_err().status, 409, "declined");
 
     // Right after a decline: a pause, no dialog.
-    app.confirm.think_ms.store(0, Ordering::SeqCst);
+    app.confirm.hold.store(false, Ordering::SeqCst);
     app.confirm.no.store(false, Ordering::SeqCst);
     let err = app
         .call("link_start", json!({ "serverAddress": fake.url }))
         .await
         .unwrap_err();
     assert_eq!(err.status, 429);
-    assert_eq!(app.confirm.asked.lock().unwrap().len(), 1);
+    assert_eq!(app.confirm.asked().len(), 1);
     app.clock.pass(6);
     app.call("link_start", json!({ "serverAddress": fake.url }))
         .await
         .unwrap();
-    assert_eq!(app.confirm.asked.lock().unwrap().len(), 2);
+    assert_eq!(app.confirm.asked().len(), 2);
 
     // A host name longer than a DNS name is refused before any dialog.
     let long = format!("https://{}.example.com", vec!["a".repeat(60); 5].join("."));
