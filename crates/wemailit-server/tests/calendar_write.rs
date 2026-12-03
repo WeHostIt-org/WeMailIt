@@ -678,11 +678,13 @@ async fn a_series_is_split_through_the_route() {
         .get(&format!("{CALENDARS}/events/{board}/editor"))
         .await
         .json();
+    assert_eq!(board_editor["notEditable"], "meeting", "{board_editor}");
+    // Its editor gives no fields, so any well-formed ones are sent.
     let r = c
         .post(
             &split(&board),
             &json!({ "occurrence": board_at, "revision": board_editor["revision"],
-                     "base": board_editor["fields"], "fields": board_editor["fields"] }),
+                     "base": editor["fields"], "fields": later }),
         )
         .await;
     assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
