@@ -583,7 +583,7 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
     let mut added: Vec<String> = Vec::new();
     let mut added_keys: HashSet<String> = HashSet::new();
     for m in &change.add {
-        let Some(key) = m.key(style) else {
+        let Some(mut key) = m.key(style) else {
             return Err(ListRefused::Invalid(vec![problem(
                 "add",
                 "not_member",
@@ -593,10 +593,37 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
         if removing.remove(key.as_str()) {
             continue;
         }
+        let mut m = m.clone();
         if existing.contains(key.as_str()) || added_keys.contains(&key) {
-            continue;
+            // A SOGo list naming this card already, at another address
+            // (a merge pointing a second line to the kept contact): that
+            // address is kept as a plain member line, never dropped
+            // (recheck L-d). One it names already is not written twice. A
+            // change that removes nothing (Add To List) skips it as before.
+            if change.remove.is_empty() {
+                continue;
+            }
+            let (
+                MemberLine::Card {
+                    email: Some(email),
+                    name,
+                    ..
+                },
+                Style::Sogo,
+            ) = (&m, style)
+            else {
+                continue;
+            };
+            m = MemberLine::Address {
+                address: email.clone(),
+                name: name.clone(),
+            };
+            match m.key(style) {
+                Some(k) if !existing.contains(k.as_str()) && !added_keys.contains(&k) => key = k,
+                _ => continue,
+            }
         }
-        let address = match m {
+        let address = match &m {
             MemberLine::Card { email, .. } => email.as_deref(),
             MemberLine::Address { address, .. } => Some(address.as_str()),
         }

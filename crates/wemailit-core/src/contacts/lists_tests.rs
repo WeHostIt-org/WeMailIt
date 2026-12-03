@@ -298,6 +298,46 @@ fn a_sogo_list_change_keeps_its_format_and_has_no_rev() {
 }
 
 #[test]
+fn a_sogo_line_pointed_to_a_member_already_there_keeps_its_address() {
+    // Recheck L-d: Ada merged into Ben, who is in the list already at
+    // another address: Ada's address stays, as a plain line.
+    let change = ListChange {
+        name: None,
+        add: vec![person("ben-2", "ben.vcf", "ada@example.org", "Ben")],
+        remove: vec!["f:ada.vcf".into()],
+    };
+    let after = changed(apply_change(SOGO, &change, NOW).unwrap());
+    let t = text(&after);
+    assert!(!t.contains("ada.vcf"), "{t}");
+    assert!(
+        t.contains("CARD;EMAIL=ben@example.org;FN=Ben:ben.vcf\r\n"),
+        "{t}"
+    );
+    assert!(
+        t.contains("CARD;EMAIL=\"ada@example.org\";FN=\"Ben\":\r\n"),
+        "{t}"
+    );
+    // At the address Ben's line names already: nothing added twice.
+    let change = ListChange {
+        name: None,
+        add: vec![person("ben-2", "ben.vcf", "ben@example.org", "Ben")],
+        remove: vec!["f:ada.vcf".into()],
+    };
+    let t = text(&changed(apply_change(SOGO, &change, NOW).unwrap()));
+    assert_eq!(t.matches("ben@example.org").count(), 1, "{t}");
+    // Add To List (nothing removed) of one there already changes nothing.
+    let change = ListChange {
+        name: None,
+        add: vec![person("ben-2", "ben.vcf", "ben@home.example", "Ben")],
+        remove: Vec::new(),
+    };
+    assert_eq!(
+        apply_change(SOGO, &change, NOW).unwrap(),
+        Applied::Unchanged
+    );
+}
+
+#[test]
 fn nothing_to_change_is_unchanged() {
     // Adding a member already there, and removing one that is not.
     let change = ListChange {
