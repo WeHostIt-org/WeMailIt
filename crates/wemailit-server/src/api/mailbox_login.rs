@@ -514,6 +514,7 @@ async fn fail(
 /// "Add the mailbox automatically": adds the mailbox to `user`'s mail, or replaces
 /// the stored password of the account already there, in the background; waits for
 /// it at most [`MailOptions::auto_add_wait`]. Failures are logged only.
+#[allow(clippy::too_many_lines)] // a hidden kept account first, then the shown one, in order
 pub(super) async fn add_mailbox(
     state: &AppState,
     user: &User,
@@ -583,34 +584,34 @@ pub(super) async fn add_mailbox(
                 .into_iter()
                 .find(|a| a.config.email.eq_ignore_ascii_case(&config.email));
             match existing {
-            Some(a) if a.config.imap == config.imap && a.config.smtp == config.smtp => {
-                // The password first, then the filter host: at no moment does
-                // the account point at a newly set filter host (Sieve Host)
-                // while it still holds the previously stored password, so a
-                // filters read meanwhile never sends that password there.
-                handle.set_password(a.id, secret).await?;
-                if a.config.filters != config.filters {
-                    handle
-                        .set_filter_server(a.id, config.filters.clone())
-                        .await?;
-                }
-                // Changed again while this ran: follow it once more.
-                if let Some(again) =
-                    current_account_config(&task_state, &checked, &email, &name).await
-                {
-                    if again.filters != config.filters {
-                        handle.set_filter_server(a.id, again.filters).await?;
+                Some(a) if a.config.imap == config.imap && a.config.smtp == config.smtp => {
+                    // The password first, then the filter host: at no moment does
+                    // the account point at a newly set filter host (Sieve Host)
+                    // while it still holds the previously stored password, so a
+                    // filters read meanwhile never sends that password there.
+                    handle.set_password(a.id, secret).await?;
+                    if a.config.filters != config.filters {
+                        handle
+                            .set_filter_server(a.id, config.filters.clone())
+                            .await?;
                     }
+                    // Changed again while this ran: follow it once more.
+                    if let Some(again) =
+                        current_account_config(&task_state, &checked, &email, &name).await
+                    {
+                        if again.filters != config.filters {
+                            handle.set_filter_server(a.id, again.filters).await?;
+                        }
+                    }
+                    Ok(a.id)
                 }
-                Ok(a.id)
-            }
-            Some(a) => {
-                // A shown account at the same IMAP server, other settings (for
-                // example the SMTP side changed): replace the account.
-                handle.remove_account(a.id).await?;
-                handle.add_account(config, secret).await.map(|a| a.id)
-            }
-            None => handle.add_account(config, secret).await.map(|a| a.id),
+                Some(a) => {
+                    // A shown account at the same IMAP server, other settings (for
+                    // example the SMTP side changed): replace the account.
+                    handle.remove_account(a.id).await?;
+                    handle.add_account(config, secret).await.map(|a| a.id)
+                }
+                None => handle.add_account(config, secret).await.map(|a| a.id),
             }
         };
         if let Ok(account) = stored {
@@ -751,7 +752,10 @@ async fn forget_password(handle: &wemailit_core::OwnerHandle, account: wemailit_
         wemailit_core::SecretKind::SmtpPassword,
     ] {
         if let Err(e) = handle.remove_password(account, kind).await {
-            tracing::warn!(code = e.code.as_str(), "could not remove a stored password again");
+            tracing::warn!(
+                code = e.code.as_str(),
+                "could not remove a stored password again"
+            );
         }
     }
 }

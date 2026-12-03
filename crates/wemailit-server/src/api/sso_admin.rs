@@ -1313,7 +1313,8 @@ pub async fn remove_link(
                     "You cannot remove your own link. Ask another administrator.",
                 )));
             }
-            let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, false, now)? else {
+            let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, false, now)?
+            else {
                 return Ok(Err(AppError::new(
                     StatusCode::CONFLICT,
                     ErrorCode::Conflict,

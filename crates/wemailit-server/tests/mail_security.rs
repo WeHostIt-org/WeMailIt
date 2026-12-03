@@ -694,7 +694,10 @@ async fn a_custom_verifier_session_cannot_unlink_the_mail_server_account() {
     let r = atk.login_mailbox(BEA, ATTACKER_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let r = atk
-        .post("/api/v1/account/confirm", &json!({ "password": ATTACKER_PASSWORD }))
+        .post(
+            "/api/v1/account/confirm",
+            &json!({ "password": ATTACKER_PASSWORD }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     for id in [account.as_str(), "1", "2", "3"] {

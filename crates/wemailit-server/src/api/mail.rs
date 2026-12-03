@@ -248,9 +248,9 @@ pub async fn authorize(
                 .accounts()
                 .await
                 .map_err(|e| Box::new(mail_error(&e).into_response()))?;
-            let usable = at_server.iter().any(|a| {
-                !hidden.contains(&a.id.0) && versions.iter().any(|(id, _)| *id == a.id.0)
-            });
+            let usable = at_server
+                .iter()
+                .any(|a| !hidden.contains(&a.id.0) && versions.iter().any(|(id, _)| *id == a.id.0));
             if !usable {
                 return Err(no_mail());
             }

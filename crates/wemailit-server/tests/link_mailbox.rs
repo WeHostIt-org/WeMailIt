@@ -305,7 +305,10 @@ async fn address_rules_and_other_peoples_addresses() {
         .filter(|(_, a, _)| a == "mail.mailbox_link_refused")
         .map(|(_, _, d)| d["reason"].clone())
         .collect();
-    assert_eq!(reasons, vec![json!("wrong_password"), json!("another_person")]);
+    assert_eq!(
+        reasons,
+        vec![json!("wrong_password"), json!("another_person")]
+    );
 }
 
 #[tokio::test]
@@ -491,7 +494,10 @@ async fn linking_again_after_the_mail_server_changed_shows_the_kept_account() {
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0]["id"], id);
     assert_eq!(
-        count(&s, "SELECT count(*) FROM mail_account_links WHERE state = 'unlinked'"),
+        count(
+            &s,
+            "SELECT count(*) FROM mail_account_links WHERE state = 'unlinked'"
+        ),
         0
     );
 }
@@ -520,7 +526,10 @@ async fn a_mailbox_login_never_removes_a_kept_account() {
     assert_eq!(accounts.len(), 1, "{accounts:?}");
     assert_eq!(accounts[0]["id"], id);
     assert_eq!(
-        count(&s, "SELECT count(*) FROM mail_account_links WHERE state = 'linked'"),
+        count(
+            &s,
+            "SELECT count(*) FROM mail_account_links WHERE state = 'linked'"
+        ),
         1
     );
 }

@@ -4825,11 +4825,19 @@ async fn single_sign_on_mail_needs_a_password_at_the_mail_server() {
     // A password stored for another server (as a custom Mailbox Login server
     // would have checked it): the Mail Server's change deletes Ada's, so it is
     // put back to stand for one.
-    sql(&s, "CREATE TABLE kept_secrets AS SELECT * FROM mail_secrets").await;
+    sql(
+        &s,
+        "CREATE TABLE kept_secrets AS SELECT * FROM mail_secrets",
+    )
+    .await;
     common::mailfake::point_mail_server(&s, common::mailfake::closed_port()).await;
     sql(&s, "INSERT INTO mail_secrets SELECT * FROM kept_secrets").await;
     assert_eq!(
-        count(&s, "SELECT count(*) FROM mail_secrets WHERE kind = 'imap-password'").await,
+        count(
+            &s,
+            "SELECT count(*) FROM mail_secrets WHERE kind = 'imap-password'"
+        )
+        .await,
         1
     );
     let r = d.get("/api/v1/mail/accounts").await;
@@ -4848,12 +4856,15 @@ async fn single_sign_on_mail_closes_when_the_mail_server_password_is_gone() {
     let other = wemailit_core::testing::FakeImap::start().await;
     other.add_user(ADA, ADA_PASSWORD);
     let first_imap = wemailit_core::testing::FakeImap::start().await;
-    let (idp, _imap, s) =
-        sso_with_mail_at(first_imap, &[other.certificate_der().to_vec()]).await;
+    let (idp, _imap, s) = sso_with_mail_at(first_imap, &[other.certificate_der().to_vec()]).await;
     let (mut c, mut d, first) = ada_linked_both_ways(&s, &idp).await;
     // The Mail Server moves to a second server (the first account's password
     // is put back, as above); Ada links her mailbox there.
-    sql(&s, "CREATE TABLE kept_secrets AS SELECT * FROM mail_secrets").await;
+    sql(
+        &s,
+        "CREATE TABLE kept_secrets AS SELECT * FROM mail_secrets",
+    )
+    .await;
     common::mailfake::point_mail_server(&s, other.port()).await;
     sql(&s, "INSERT INTO mail_secrets SELECT * FROM kept_secrets").await;
     c.confirm_password(common::USER_PASSWORD).await;
@@ -4885,7 +4896,11 @@ async fn single_sign_on_mail_closes_when_the_mail_server_password_is_gone() {
         .await
         .unwrap();
     assert_eq!(
-        count(&s, "SELECT count(*) FROM mail_secrets WHERE kind = 'imap-password'").await,
+        count(
+            &s,
+            "SELECT count(*) FROM mail_secrets WHERE kind = 'imap-password'"
+        )
+        .await,
         1
     );
     let r = d.get("/api/v1/mail/accounts").await;

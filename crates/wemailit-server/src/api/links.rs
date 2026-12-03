@@ -794,9 +794,7 @@ pub async fn link_mailbox(
                 Err(super::mailbox_login::RestoreFailure::Engine(e)) => {
                     return Err(store_error(&e))
                 }
-                Err(super::mailbox_login::RestoreFailure::CheckFailed) => {
-                    return Err(unreachable())
-                }
+                Err(super::mailbox_login::RestoreFailure::CheckFailed) => return Err(unreachable()),
             }
         }
         None => (
@@ -865,8 +863,7 @@ async fn session_reaches(
     fingerprint: &str,
 ) -> ApiResult<bool> {
     let method = current.session.method.as_str();
-    if method == store::SESSION_METHOD_LOCAL || method.starts_with(&store::session_method_sso(""))
-    {
+    if method == store::SESSION_METHOD_LOCAL || method.starts_with(&store::session_method_sso("")) {
         return Ok(true);
     }
     if method != store::SESSION_METHOD_MAILBOX {
@@ -1178,6 +1175,44 @@ pub async fn sign_in_methods(
     }))
 }
 
+/// Confirm It Is You for linking single sign-on (code review M5): the
+/// password, and the code when two-step verification is on, in the request.
+async fn check_link_proof(
+    state: &AppState,
+    user: &User,
+    ip: std::net::IpAddr,
+    body: SsoLinkRequest,
+    now: i64,
+) -> ApiResult<()> {
+    let Some(password) = body.password.filter(|p| !p.expose().is_empty()) else {
+        return Err(field_error(
+            "password",
+            "required",
+            "Enter your WeMailIt password to confirm it is you.",
+        ));
+    };
+    if user.two_step_enabled && body.code.as_ref().is_none_or(|c| c.expose().is_empty()) {
+        return Err(field_error(
+            "code",
+            "required",
+            "Enter a code from your authenticator app to confirm it is you.",
+        ));
+    }
+    if !super::auth::verify_own_password(state, user, &password, now).await? {
+        return Err(field_error(
+            "password",
+            "incorrect",
+            "The password is incorrect.",
+        ));
+    }
+    if user.two_step_enabled {
+        if let Some(code) = body.code {
+            super::account::check_own_code(state, user, &ip.to_string(), code, now).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Link single sign-on: after Confirm It Is You, sends the browser to the
 /// provider (the answer carries the flow cookie); the callback links.
 #[utoipa::path(
@@ -1265,34 +1300,7 @@ pub async fn sso_link(
             "Your administrator removed this link. Ask them to allow you to link it again.",
         ));
     }
-    // Confirm It Is You for this action: the password, and the code when
-    // two-step verification is on (code review M5).
-    let Some(password) = body.password.filter(|p| !p.expose().is_empty()) else {
-        return Err(field_error(
-            "password",
-            "required",
-            "Enter your WeMailIt password to confirm it is you.",
-        ));
-    };
-    if user.two_step_enabled && body.code.as_ref().is_none_or(|c| c.expose().is_empty()) {
-        return Err(field_error(
-            "code",
-            "required",
-            "Enter a code from your authenticator app to confirm it is you.",
-        ));
-    }
-    if !super::auth::verify_own_password(&state, &user, &password, now).await? {
-        return Err(field_error(
-            "password",
-            "incorrect",
-            "The password is incorrect.",
-        ));
-    }
-    if user.two_step_enabled {
-        if let Some(code) = body.code {
-            super::account::check_own_code(&state, &user, &ip.to_string(), code, now).await?;
-        }
-    }
+    check_link_proof(&state, &user, ip, body, now).await?;
     let link = crate::oidc::SelfLink {
         user_id: user.id,
         session: current.token_hash,
