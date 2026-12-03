@@ -481,6 +481,54 @@ describe("Searching events: the panel", () => {
     expect(options()[2]).toHaveTextContent("Repeats Every Week On Tuesday");
   });
 
+  it("shows markup in a title, place or excerpt as text", async () => {
+    const { client, now } = await signedIn();
+    const { slow, calls } = held(client);
+    show(slow, now, "review");
+    await loaded();
+    await waitFor(() => {
+      expect(live(calls)).toHaveLength(1);
+    });
+    const at = Math.floor(now.getTime() / 1000) + 86_400;
+    live(calls)[0]?.resolve({
+      from: 0,
+      to: 0,
+      now: at - 86_400,
+      timeZone: ZONE,
+      truncated: false,
+      results: [
+        {
+          upcoming: true,
+          matched: ["title", "place", "notes"],
+          excerpt: "…the <script>review</script> notes…",
+          occurrence: {
+            key: "1@1",
+            eventId: "1",
+            calendarId: "k1",
+            accountId: "a1",
+            summary: '<img src=x onerror="alert(1)"> Review <b>Now</b>',
+            location: "<i>Room</i> review",
+            start: at,
+            end: at + 3600,
+            allDay: false,
+            status: "confirmed",
+            free: false,
+            repeats: false,
+            changed: false,
+            ruleUnsupported: false,
+            readOnly: false,
+          },
+        },
+      ],
+    });
+    await results(1);
+    const row = options()[0];
+    if (!row) throw new Error("a result");
+    expect(row).toHaveTextContent('<img src=x onerror="alert(1)"> Review <b>Now</b>');
+    expect(row.querySelector("img, b, i, script")).toBeNull();
+    expect(panel().querySelector("img, script")).toBeNull();
+  });
+
   it("asks for a connection on the web when offline, and sends nothing", async () => {
     const { fake, client, now } = await signedIn();
     show(client, now, "call", { online: false });
