@@ -475,6 +475,9 @@ pub struct EventSearchHitView {
     pub matched: Vec<SearchFieldName>,
     /// When the title did not match: a piece of the notes, or the person.
     pub excerpt: Option<String>,
+    /// How a repeating event repeats (absent for one that does not, and for
+    /// a day changed on its own).
+    pub rule: Option<RuleView>,
 }
 
 /// What a search of events found.
@@ -491,7 +494,8 @@ pub struct EventSearchView {
     pub time_zone: String,
     /// Upcoming ones first (soonest first), then past ones (newest first).
     pub results: Vec<EventSearchHitView>,
-    /// Some were left out.
+    /// Not everything could be searched or shown: the results may be
+    /// incomplete, even when there are none.
     pub truncated: bool,
 }
 
@@ -518,6 +522,7 @@ fn search_view(found: SearchResults, time_zone: String) -> EventSearchView {
                     })
                     .collect(),
                 excerpt: h.excerpt,
+                rule: h.rule.map(rule_view),
             })
             .collect(),
         truncated: found.truncated,

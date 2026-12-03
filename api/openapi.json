@@ -10977,7 +10977,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "Searches the events of the shown calendars in WeMailIt's copy, from two\nyears back to two years ahead (nothing is asked of the mail server):\ntitles, places, notes, and the organizer's and attendees' names and\naddresses. Hidden calendars are not searched (they are not downloaded);\nshow one to search it. A repeating event is found once, at its next\noccurrence (a day changed on its own by its own text, at its own time).\nBounded: at most 100 upcoming and 100 past results, and a bounded amount\nof reading and time (`truncated`); a search takes one of the person's two\nevents-query turns.",
+        "summary": "Searches the events of the shown calendars in WeMailIt's copy, from two\nyears back to two years ahead (nothing is asked of the mail server):\ntitles, places, notes, and the organizer's and attendees' names and\naddresses. Hidden calendars are not searched (they are not downloaded);\nshow one to search it. A repeating event is found once, at its next\noccurrence (a day changed on its own by its own text, at its own time).\nBounded: at most 100 upcoming and 100 past results, and a bounded amount\nof reading and time (`truncated`, which may come with no results: show\nthat the search did not finish, never \"nothing found\"); a search takes\none of the person's two events-query turns and one of the server's few\nsearch turns (`429` with `retryAfterSeconds` when they are taken, or no\ndatabase connection is free in time: ask again).",
         "description": "The words travel in the body, so they are not part of the URL that a\nreverse proxy logs; WeMailIt never logs or audits them. A `POST` that\nchanges nothing (it needs the CSRF token like every `POST`).",
         "operationId": "search_calendar_events",
         "requestBody": {
@@ -21990,6 +21990,17 @@
             "$ref": "#/components/schemas/OccurrenceView",
             "description": "The occurrence shown: a repeating event's next one (or, with none\nahead, its latest one); a day changed on its own, its own. Open it as\nan occurrence of a range (`key`, `eventId`)."
           },
+          "rule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RuleView",
+                "description": "How a repeating event repeats, to show in words; absent for one that\ndoes not repeat and for a day changed on its own."
+              }
+            ]
+          },
           "upcoming": {
             "type": "boolean",
             "description": "Not ended yet at `now`."
@@ -22061,7 +22072,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "Some were left out (more than 100 of a kind, or the search read as\nmuch as it may): add words to narrow it."
+            "description": "Not everything could be searched or shown (more than 100 of a kind,\nor the search read as much, or ran as long, as it may): the results\nmay be incomplete, even when there are none. Never show such an\nanswer as complete."
           }
         }
       },

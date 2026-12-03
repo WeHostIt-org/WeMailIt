@@ -1116,8 +1116,9 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .mail_read("/mail/calendars/events", calendar::events)
         .mail_read("/mail/calendars/events/{eventId}", calendar::event)
-        // Searching events: a POST only so its words travel in the body.
-        .mail(Method::POST, "/mail/calendars/search", calendar::search)
+        // Searching events: a POST only so its words travel in the body;
+        // passive when the panel searches again by itself (after a sync).
+        .mail_lookup("/mail/calendars/search", calendar::search)
         // Calendars, round two (see `calendar_write`): events written to the
         // calendars on the mail server, only the writable ones.
         .mail_read(

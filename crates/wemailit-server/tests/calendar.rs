@@ -87,8 +87,13 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let r = c.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let accounts = r.json();
+    let id = accounts[0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an account: {accounts}"))
+        .to_owned();
     (c, id)
 }
 
@@ -508,13 +513,15 @@ async fn events_are_searched_in_the_shown_calendars_only_for_their_owner() {
         )
         .await
         .json();
-    let standups = r["results"]
+    let standups: Vec<&Value> = r["results"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|h| h["occurrence"]["summary"] == "Stand-up")
-        .count();
-    assert_eq!(standups, 1, "{r}");
+        .collect();
+    assert_eq!(standups.len(), 1, "{r}");
+    // With how it repeats, to show in words.
+    assert!(standups[0]["rule"]["frequency"].is_string(), "{r}");
     let r = c
         .post(SEARCH, &json!({ "q": "team day", "timeZone": "UTC" }))
         .await

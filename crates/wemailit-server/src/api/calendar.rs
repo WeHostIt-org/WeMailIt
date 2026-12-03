@@ -499,6 +499,9 @@ pub struct EventSearchHitView {
     /// When the title did not match: a short piece of the notes, or the
     /// person (`Name <address>`), where a word was found. Show as text only.
     pub excerpt: Option<String>,
+    /// How a repeating event repeats, to show in words; absent for one that
+    /// does not repeat and for a day changed on its own.
+    pub rule: Option<RuleView>,
 }
 
 /// What a search of events found.
@@ -516,8 +519,10 @@ pub struct EventSearchView {
     /// Upcoming ones first (soonest first), then past ones (newest first);
     /// each event once. At most 100 of each.
     pub results: Vec<EventSearchHitView>,
-    /// Some were left out (more than 100 of a kind, or the search read as
-    /// much as it may): add words to narrow it.
+    /// Not everything could be searched or shown (more than 100 of a kind,
+    /// or the search read as much, or ran as long, as it may): the results
+    /// may be incomplete, even when there are none. Never show such an
+    /// answer as complete.
     pub truncated: bool,
 }
 
@@ -544,6 +549,7 @@ fn search_view(found: SearchResults, time_zone: String) -> EventSearchView {
                     })
                     .collect(),
                 excerpt: h.excerpt,
+                rule: h.rule.map(rule_view),
             })
             .collect(),
         truncated: found.truncated,
@@ -1197,8 +1203,11 @@ pub async fn events(
 /// show one to search it. A repeating event is found once, at its next
 /// occurrence (a day changed on its own by its own text, at its own time).
 /// Bounded: at most 100 upcoming and 100 past results, and a bounded amount
-/// of reading and time (`truncated`); a search takes one of the person's two
-/// events-query turns.
+/// of reading and time (`truncated`, which may come with no results: show
+/// that the search did not finish, never "nothing found"); a search takes
+/// one of the person's two events-query turns and one of the server's few
+/// search turns (`429` with `retryAfterSeconds` when they are taken, or no
+/// database connection is free in time: ask again).
 ///
 /// The words travel in the body, so they are not part of the URL that a
 /// reverse proxy logs; WeMailIt never logs or audits them. A `POST` that
@@ -1247,6 +1256,19 @@ pub async fn search(
         // The zone was checked: only the words can be over the limits.
         Err(e) if e.code == wemailit_core::ErrorCode::InvalidInput => {
             return Err(validation(vec![("q", "too_long", search_too_long())]));
+        }
+        // Too many searches or reads at once: ask again in a moment (never
+        // an empty answer).
+        Err(e) if e.code == wemailit_core::ErrorCode::Busy => {
+            return Err(AppError::Api {
+                status: axum::http::StatusCode::TOO_MANY_REQUESTS,
+                body: ApiError {
+                    code: super::error::ErrorCode::RateLimited,
+                    message: "Searching is busy. Wait a moment and try again.".to_owned(),
+                    fields: None,
+                    retry_after_seconds: Some(2),
+                },
+            });
         }
         Err(e) => return Err(mail_error(&e)),
     };
