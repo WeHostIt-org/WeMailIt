@@ -25945,7 +25945,7 @@
           },
           "why": {
             "type": "string",
-            "description": "Why: `not_removed` (the original could not be removed),\n`original_changed` (the original changed meanwhile and was kept),\n`removal_unanswered` (removing the original got no answer),\n`not_checked` (the copy could not be read back), `copy_differs` (the\ncopy read back is not what was sent), `copy_unanswered` (writing the\ncopy got no answer), `move_unanswered` (the mail server's move got no\nanswer that says), `interrupted` (the program stopped between the\nsteps)."
+            "description": "Why: `not_removed` (the original could not be removed),\n`original_changed` (the original changed meanwhile and was kept),\n`removal_unanswered` (removing the original got no answer),\n`not_checked` (the copy could not be read back), `copy_differs` (the\ncopy read back is not what was sent), `copy_unanswered` (writing the\ncopy got no answer), `move_unanswered` (the mail server's move got no\nanswer that says), `interrupted` (the program stopped between the\nsteps), `original_gone` (a split's original series is no longer in\nthe calendar: deleted or moved elsewhere meanwhile, so not a split)."
           }
         }
       },

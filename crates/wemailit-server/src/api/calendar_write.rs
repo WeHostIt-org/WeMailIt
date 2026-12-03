@@ -526,7 +526,8 @@ pub struct OpenTransferView {
     /// copy read back is not what was sent), `copy_unanswered` (writing the
     /// copy got no answer), `move_unanswered` (the mail server's move got no
     /// answer that says), `interrupted` (the program stopped between the
-    /// steps).
+    /// steps), `original_gone` (a split's original series is no longer in
+    /// the calendar: deleted or moved elsewhere meanwhile, so not a split).
     pub why: String,
     /// Where the event is, as read just now: `both`, `target_only`,
     /// `source_only`, `neither` or `unknown` (a calendar could not be read).
