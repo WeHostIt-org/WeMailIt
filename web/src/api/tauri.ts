@@ -626,8 +626,11 @@ export class TauriMailExchange implements MailExchange {
   }
 
   async searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply> {
-    const aborted = () => new ApiError("Aborted", 0, "aborted");
-    if (options?.signal?.aborted === true) throw aborted();
+    const signal = options?.signal;
+    const stop = () => {
+      if (signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
+    };
+    stop();
     const reply = await this.call("mail_calendar_search", () => ({
       request: {
         q: request.q,
@@ -637,7 +640,7 @@ export class TauriMailExchange implements MailExchange {
     }));
     // A command cannot be stopped from here: the answer of a search replaced by a newer one
     // is dropped, as an aborted request is.
-    if (options?.signal?.aborted === true) throw aborted();
+    stop();
     return reply;
   }
 

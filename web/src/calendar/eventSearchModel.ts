@@ -100,7 +100,9 @@ export function searchStatus(
 ): string {
   if (count === 0 && truncated) return `The search did not finish. ${STOPPED_TEXT}`;
   const found =
-    count === 0 ? "No events found." : `${String(count)} ${count === 1 ? "event" : "events"} found.`;
+    count === 0
+      ? "No events found."
+      : `${String(count)} ${count === 1 ? "event" : "events"} found.`;
   const cut = truncated ? ` ${CUT_TEXT}` : "";
   const later = syncing.length > 0 ? ` ${syncingText(syncing)}` : "";
   return `${found}${cut}${later}`;

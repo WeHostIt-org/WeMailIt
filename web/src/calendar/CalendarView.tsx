@@ -639,6 +639,10 @@ export function CalendarView({
    * window or the browser tab is hidden (it is read again when shown). Gives up after
    * `giveUpMs` and says so.
    */
+  // Each followed sync that ended (or was given up): what is stored may have changed, so an
+  // open search runs again. Counted where the sync ends, not from `running` going false: a
+  // sync that starts and ends before a render would never be seen running.
+  const [syncsEnded, setSyncsEnded] = useState(0);
   const followSync = useCallback(
     async (a: AccountRow, start: boolean) => {
       following.current.add(a.accountId);
@@ -660,6 +664,7 @@ export function CalendarView({
               `The calendar sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The events here are as of the last sync; press Sync to ask again.`,
             );
             setSyncs((s) => ({ ...s, [a.accountId]: { ...now, state: "idle", running: false } }));
+            setSyncsEnded((n) => n + 1);
             return;
           }
           await pause(wait);
@@ -675,9 +680,11 @@ export function CalendarView({
             reloadSoon();
           }
         }
+        setSyncsEnded((n) => n + 1);
         reloadAll();
       } catch (e) {
         if (!alive.current) return;
+        setSyncsEnded((n) => n + 1);
         setSyncError(errorOf(e).message);
         setSyncs((s) => {
           const was = s[a.accountId];
@@ -1489,13 +1496,6 @@ export function CalendarView({
     const day = o.allDay ? fromDayKey(o.startDate) : null;
     setAnchor(day ?? shownDate(o.start, shown));
   };
-  // What is stored changed (a sync ended): an open search runs again.
-  const [wasRunning, setWasRunning] = useState(running);
-  const [syncsEnded, setSyncsEnded] = useState(0);
-  if (wasRunning !== running) {
-    setWasRunning(running);
-    if (!running) setSyncsEnded((n) => n + 1);
-  }
   const hiddenCals = useMemo(() => calendars.filter((c) => !c.shown), [calendars]);
   const shownCals = calendars.length - hiddenCals.length;
   // Search It Too: the hidden calendars are shown (each starts a sync of its account). They

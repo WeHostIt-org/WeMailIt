@@ -235,6 +235,11 @@ export interface Reply {
 
 type Json = Record<string, unknown>;
 
+/** Whether the request was aborted (a call, so the check is never narrowed away). */
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -497,6 +502,8 @@ class Transport {
       const token = this.tokens[csrf];
       if (token) headers[CSRF_HEADER] = token;
     }
+    // A request aborted before it starts is never sent (fetch would refuse it too).
+    if (isAborted(options?.signal)) throw new ApiError("Aborted", 0, "aborted");
     let res: Response;
     try {
       res = await this.fetchImpl(`${API_BASE}${path}`, {
@@ -508,7 +515,7 @@ class Transport {
         ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch {
-      if (options?.signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
+      if (isAborted(options?.signal)) throw new ApiError("Aborted", 0, "aborted");
       throw new ApiError("Cannot reach the server", 0);
     }
     let parsed: unknown = null;

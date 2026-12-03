@@ -95,7 +95,9 @@ function notesExcerpt(notes: string, hit: (word: string) => boolean): string | n
   const start = Math.max(0, at - 5);
   const end = Math.min(words.length, at + 13);
   let out = `${start > 0 ? "…" : ""}${words.slice(start, end).join(" ")}${end < words.length ? "…" : ""}`;
-  if ([...out].length > 160) out = `${[...out].slice(0, 159).join("")}…`;
+  // Counted in code points, as the server counts characters.
+  const chars = Array.from(out);
+  if (chars.length > 160) out = `${chars.slice(0, 159).join("")}…`;
   return out;
 }
 
