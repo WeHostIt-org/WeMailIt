@@ -627,6 +627,127 @@ async fn one_operation_runs_on_a_merge_at_a_time() {
     all_back(&env, &b).await;
 }
 
+/// Recheck: the list's save is applied but its answer is lost. Try Again
+/// recognises the list as the merge wrote it (it is not written twice), and
+/// Undo then puts everything back.
+#[tokio::test]
+async fn a_list_save_applied_but_not_answered_is_recognised_then_undone() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    lose(&env, "PUT", &format!("{}family.vcf", b.personal));
+
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(!half.finished, "{half:?}");
+    assert!(
+        steps(&half).contains(&(StepKind::List, StepState::Unavailable)),
+        "{half:?}"
+    );
+    let family = text(&on_server(&env, &b.personal, "family.vcf").unwrap());
+    assert!(family.contains("urn:uuid:ben-1"), "the server did save it");
+    assert!(
+        on_server(&env, &b.personal, "benjamin.vcf").is_some(),
+        "nothing deleted while a list is not known to be saved"
+    );
+
+    env.dav.clear_log();
+    let finished = run(env.handle.finish_merge(half.merge).await.unwrap());
+    assert!(finished.finished, "{finished:?}");
+    let w = writes(&env);
+    assert!(
+        w.iter().all(|x| x.1 != "family.vcf" && x.1 != "ben.vcf"),
+        "not written twice: {w:?}"
+    );
+    assert!(on_server(&env, &b.personal, "benjamin.vcf").is_none());
+
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    assert!(
+        undone.parts.iter().all(|p| p.state == UndoState::Restored),
+        "{undone:?}"
+    );
+    all_back(&env, &b).await;
+}
+
+/// Recheck, the other order: Undo right after the lost list answer puts the
+/// list and Ben back; Benjamin was never deleted.
+#[tokio::test]
+async fn a_list_save_applied_but_not_answered_is_undone_first() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    lose(&env, "PUT", &format!("{}family.vcf", b.personal));
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(!half.finished);
+
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    let state = |kind: StepKind| {
+        undone
+            .parts
+            .iter()
+            .find(|p| p.kind == kind)
+            .map(|p| p.state)
+    };
+    assert_eq!(state(StepKind::Save), Some(UndoState::Restored));
+    assert_eq!(state(StepKind::List), Some(UndoState::Restored));
+    assert_eq!(state(StepKind::Delete), Some(UndoState::Untouched));
+    all_back(&env, &b).await;
+    assert!(env.handle.finish_merge(half.merge).await.is_err());
+}
+
+/// Recheck: Undo's own restore of Benjamin is applied but its answer is
+/// lost. That part is not known, so its copy stays; Undo again sees Benjamin
+/// back as he was and finishes without writing him twice.
+#[tokio::test]
+async fn an_undo_restore_applied_but_not_answered_is_recognised() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    let done = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(done.finished, "{done:?}");
+
+    lose(&env, "PUT", &format!("{}benjamin.vcf", b.personal));
+    let first = env.handle.undo_merge(done.merge).await.unwrap();
+    let state = |undone: &crate::contacts::merge::MergeUndo, kind: StepKind| {
+        undone
+            .parts
+            .iter()
+            .find(|p| p.kind == kind)
+            .map(|p| p.state)
+    };
+    assert_eq!(
+        state(&first, StepKind::Delete),
+        Some(UndoState::Unavailable),
+        "{first:?}"
+    );
+    assert_eq!(
+        on_server(&env, &b.personal, "benjamin.vcf").unwrap(),
+        BENJAMIN,
+        "the server did put him back"
+    );
+    let copies = env.handle.deleted_contacts().await.unwrap();
+    assert!(
+        copies.iter().any(|c| c.name == "Benjamin Castillo"),
+        "his copy stays while not known: {copies:?}"
+    );
+    assert!(env.handle.finish_merge(done.merge).await.is_err());
+
+    env.dav.clear_log();
+    let second = env.handle.undo_merge(done.merge).await.unwrap();
+    assert!(
+        second.parts.iter().all(|p| p.state == UndoState::Restored),
+        "{second:?}"
+    );
+    let w = writes(&env);
+    assert!(
+        w.iter().all(|x| x.1 != "benjamin.vcf"),
+        "not written twice: {w:?}"
+    );
+    all_back(&env, &b).await;
+}
+
 /// Reviews M4 and M5: a list of the merged-away contact's own (other) book
 /// names the kept contact by the address it used; a SOGo list keeps the
 /// address of its line; a member with no address to point to stays as it
@@ -675,19 +796,27 @@ async fn lists_of_another_book_keep_their_addresses_and_never_lose_a_member() {
         .unwrap()
         .id;
 
+    // The last delete's answer is lost, so Try Again finishes the merge
+    // (recheck L-c: its result still names the list skipped the first time).
+    lose(&env, "DELETE", &format!("{other}nobody.vcf"));
     let req = request(&env, ben, &[twin, nobody]).await;
-    let done = run(env.handle.merge_contacts(req).await.unwrap());
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(!half.finished, "{half:?}");
+    let skipped = |run: &MergeRun| -> Vec<(String, Option<crate::contacts::merge::StepReason>)> {
+        run.steps
+            .iter()
+            .filter(|s| s.state == StepState::Skipped)
+            .map(|s| (s.name.clone(), s.reason))
+            .collect()
+    };
+    let quiet = vec![(
+        "Quiet".to_owned(),
+        Some(crate::contacts::merge::StepReason::NoAddress),
+    )];
+    assert_eq!(skipped(&half), quiet);
+    let done = run(env.handle.finish_merge(half.merge).await.unwrap());
     assert!(done.finished, "{done:?}");
-    let skipped: Vec<_> = done
-        .steps
-        .iter()
-        .filter(|s| s.state == StepState::Skipped)
-        .map(|s| (s.name.as_str(), s.reason))
-        .collect();
-    assert_eq!(
-        skipped,
-        [("Quiet", Some(crate::contacts::merge::StepReason::NoAddress))]
-    );
+    assert_eq!(skipped(&done), quiet, "{done:?}");
     // The SOGo list sends to the same address, now by address.
     let club = text(&on_server(&env, &other, "club.vlf").unwrap());
     assert!(club.contains("EMAIL=\"ben@home.example\""), "{club}");
