@@ -366,10 +366,7 @@ fn order(a: &SearchHit, b: &SearchHit) -> std::cmp::Ordering {
 /// [`order`].
 fn better(a: &SearchHit, b: &SearchHit) -> bool {
     let off = |h: &SearchHit| h.occurrence.status == EventStatus::Cancelled;
-    off(a)
-        .cmp(&off(b))
-        .then_with(|| order(a, b))
-        .is_lt()
+    off(a).cmp(&off(b)).then_with(|| order(a, b)).is_lt()
 }
 
 /// Places each found row and keeps one result per stored item (a series

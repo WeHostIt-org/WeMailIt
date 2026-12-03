@@ -506,7 +506,10 @@ async fn a_cancelled_day_is_never_the_next_time_and_rules_come_in_words() {
         "the next day that is still on: {found:?}"
     );
     let hit = &found.hits[0];
-    assert_eq!(hit.occurrence.status, crate::calendar::EventStatus::Confirmed);
+    assert_eq!(
+        hit.occurrence.status,
+        crate::calendar::EventStatus::Confirmed
+    );
     let rule = hit.rule.as_ref().expect("a series comes with its rule");
     assert_eq!(rule.frequency, crate::calendar::Frequency::Weekly);
 

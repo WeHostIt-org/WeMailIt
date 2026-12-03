@@ -444,7 +444,9 @@ impl Store {
         let clause = visible_clause("c", visible, &mut values);
         values.push(Value::Integer(page.after));
         values.push(Value::Integer(upper));
-        values.push(Value::Integer(i64::try_from(page.limit).unwrap_or(i64::MAX)));
+        values.push(Value::Integer(
+            i64::try_from(page.limit).unwrap_or(i64::MAX),
+        ));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT e.id, e.item_id, e.collection_id, e.account_id, c.read_only, e.data, \
                  e.details \
