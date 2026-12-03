@@ -425,7 +425,10 @@ fn lose(env: &Env, method: &str, path: &str) {
 /// Every card is as it was before the merge, and no copy is left behind.
 async fn all_back(env: &Env, b: &Books) {
     assert_eq!(on_server(env, &b.personal, "ben.vcf").unwrap(), BEN);
-    assert_eq!(on_server(env, &b.personal, "benjamin.vcf").unwrap(), BENJAMIN);
+    assert_eq!(
+        on_server(env, &b.personal, "benjamin.vcf").unwrap(),
+        BENJAMIN
+    );
     assert_eq!(on_server(env, &b.personal, "family.vcf").unwrap(), FAMILY);
     let copies = env.handle.deleted_contacts().await.unwrap();
     assert!(copies.is_empty(), "{copies:?}");
@@ -512,7 +515,10 @@ async fn a_save_applied_but_not_answered_is_recognised_then_undone() {
     let finished = run(env.handle.finish_merge(half.merge).await.unwrap());
     assert!(finished.finished, "{finished:?}");
     let w = writes(&env);
-    assert!(w.iter().all(|x| x.1 != "ben.vcf"), "Ben not written twice: {w:?}");
+    assert!(
+        w.iter().all(|x| x.1 != "ben.vcf"),
+        "Ben not written twice: {w:?}"
+    );
     assert!(on_server(&env, &b.personal, "benjamin.vcf").is_none());
 
     let undone = env.handle.undo_merge(half.merge).await.unwrap();
@@ -561,8 +567,7 @@ async fn undo_keeps_every_copy_while_the_server_cannot_be_read() {
     let req = request(&env, ben, &[benjamin]).await;
     lose(&env, "DELETE", &format!("{}benjamin.vcf", b.personal));
     let half = run(env.handle.merge_contacts(req).await.unwrap());
-    env.dav
-        .canned("REPORT", &b.personal, Canned::status(503));
+    env.dav.canned("REPORT", &b.personal, Canned::status(503));
     let undone = env.handle.undo_merge(half.merge).await.unwrap();
     assert!(
         undone
@@ -592,8 +597,7 @@ async fn one_operation_runs_on_a_merge_at_a_time() {
     let (ben, benjamin) = people(&env).await;
     let req = request(&env, ben, &[benjamin]).await;
     let delete_path = format!("{}benjamin.vcf", b.personal);
-    env.dav
-        .canned("DELETE", &delete_path, Canned::status(503));
+    env.dav.canned("DELETE", &delete_path, Canned::status(503));
     let half = run(env.handle.merge_contacts(req).await.unwrap());
     env.dav.canned(
         "DELETE",
@@ -604,13 +608,10 @@ async fn one_operation_runs_on_a_merge_at_a_time() {
             ..Canned::default()
         },
     );
-    let (finish, undo) = tokio::join!(
-        env.handle.finish_merge(half.merge),
-        async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            env.handle.undo_merge(half.merge).await
-        }
-    );
+    let (finish, undo) = tokio::join!(env.handle.finish_merge(half.merge), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        env.handle.undo_merge(half.merge).await
+    });
     assert!(finish.is_ok(), "{finish:?}");
     let busy = undo.unwrap_err();
     assert_eq!(busy.code, crate::error::ErrorCode::Busy, "{busy:?}");
@@ -632,11 +633,6 @@ async fn one_operation_runs_on_a_merge_at_a_time() {
 /// was, and the list is said not to be changed.
 #[tokio::test]
 async fn lists_of_another_book_keep_their_addresses_and_never_lose_a_member() {
-    let env = env(DavState::default()).await;
-    let b = books(&env).await;
-    let other = env
-        .dav
-        .add_collection(DavKind::Contacts, "other", "Other");
     // Benjamin's twin in Other, a SOGo list naming it at his home address,
     // an Apple list naming it by UID, and Nobody (no address) with a list.
     const TWIN: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:twin-1\r\nFN:Ben Castillo\r\nEMAIL:ben@home.example\r\nEMAIL:ben@castillo.example\r\nEND:VCARD\r\n";
@@ -644,6 +640,9 @@ async fn lists_of_another_book_keep_their_addresses_and_never_lose_a_member() {
     const APPLE: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:team-1\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nFN:Team\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:twin-1\r\nEND:VCARD\r\n";
     const NOBODY: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:nobody-1\r\nFN:Nobody Here\r\nTEL:+44 20 7946 0181\r\nEND:VCARD\r\n";
     const QUIET: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:quiet-1\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nFN:Quiet\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:nobody-1\r\nEND:VCARD\r\n";
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let other = env.dav.add_collection(DavKind::Contacts, "other", "Other");
     for (name, card) in [
         ("twin.vcf", TWIN),
         ("club.vlf", SOGO),

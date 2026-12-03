@@ -148,6 +148,7 @@ pub struct Policy {
 impl Policy {
     /// The server's per-person numbers (one sync and one send at a time are not
     /// listed: they are always one).
+    #[allow(clippy::too_many_lines)] // one entry per limit
     pub fn desktop() -> Self {
         Self {
             syncs: WindowLimit {
@@ -217,7 +218,7 @@ impl Policy {
             },
             contacts_duplicates: WindowLimit {
                 max: 20,
-                window: Duration::from_secs(5 * 60),
+                window: Duration::from_mins(5),
             },
             contacts_complete: WindowLimit {
                 max: 300,

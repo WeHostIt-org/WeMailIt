@@ -76,7 +76,10 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let r = c.get("/api/v1/mail/accounts").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let accounts = r.json();
-    let id = accounts[0]["id"].as_str().unwrap_or_else(|| panic!("{}", r.body)).to_owned();
+    let id = accounts[0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{}", r.body))
+        .to_owned();
     (c, id)
 }
 

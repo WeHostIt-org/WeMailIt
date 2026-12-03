@@ -11,8 +11,8 @@ use wemailit_sql::{params, params_from_iter, OptionalExt, Value};
 use super::contacts::{
     placeholders, purge_deleted, visible_clause, Visible, WritableContact, KEYS_PER_STATEMENT,
 };
-use crate::contacts::merge::{phone_key, MAX_SHARED_VALUE};
 use super::{SqlResult, Store};
+use crate::contacts::merge::{phone_key, MAX_SHARED_VALUE};
 use crate::contacts::merge::{DupIndex, MAX_HIDDEN_PAIRS};
 use crate::contacts::{DELETED_KEEP_SECS, MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT};
 use crate::error::Result;
@@ -246,6 +246,8 @@ impl Store {
         only: Option<&[i64]>,
         limit: usize,
     ) -> Result<Vec<IndexedPerson>> {
+        // Id, file key, then the `dup_*` columns.
+        type Row = (i64, String, Option<String>, Option<String>, Option<String>);
         let mut values: Vec<Value> = vec![
             Value::Integer(account.0),
             Value::Text(owner.as_str().to_owned()),
@@ -264,13 +266,14 @@ impl Store {
             if only.is_empty() {
                 return Ok(Vec::new());
             }
-            let only = only.get(..only.len().min(KEYS_PER_STATEMENT)).unwrap_or(only);
+            let only = only
+                .get(..only.len().min(KEYS_PER_STATEMENT))
+                .unwrap_or(only);
             sql = format!("{sql} AND i.item_id IN ({})", placeholders(only.len()));
             values.extend(only.iter().map(|n| Value::Integer(*n)));
         }
         sql.push_str(" ORDER BY i.item_id LIMIT ?");
         values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
-        type Row = (i64, String, Option<String>, Option<String>, Option<String>);
         let rows = {
             let mut stmt = self.conn.prepare(&sql)?;
             let rows = stmt
@@ -282,25 +285,25 @@ impl Store {
         };
         let mut people: Vec<IndexedPerson> = Vec::with_capacity(rows.len());
         for (id, key, name, phones, changed) in rows {
-            let dup = match name {
-                Some(name) => DupIndex {
+            let dup = if let Some(name) = name {
+                DupIndex {
                     name,
                     phones: phones.unwrap_or_default(),
                     changed,
-                },
-                // Indexed before: its card, on its own.
-                None => {
-                    let raw: Option<Vec<u8>> = self
-                        .conn
-                        .query_row("SELECT raw FROM dav_items WHERE id = ?1", [id], |r| {
-                            r.get(0)
-                        })
-                        .optional()?;
-                    match raw.and_then(|raw| crate::contacts::index_row_guarded(&raw).dup) {
-                        Some(dup) => dup,
-                        None => continue,
-                    }
                 }
+            } else {
+                // Indexed before: its card, on its own.
+                let raw: Option<Vec<u8>> = self
+                    .conn
+                    .query_row("SELECT raw FROM dav_items WHERE id = ?1", [id], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                let Some(dup) = raw.and_then(|raw| crate::contacts::index_row_guarded(&raw).dup)
+                else {
+                    continue;
+                };
+                dup
             };
             people.push(IndexedPerson {
                 id: DavItemId(id),
@@ -323,11 +326,7 @@ impl Store {
             );
             let mut stmt = self.conn.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(chunk.iter()), |r| {
-                Ok((
-                    r.get::<i64>(0)?,
-                    r.get::<String>(1)?,
-                    r.get::<String>(2)?,
-                ))
+                Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<String>(2)?))
             })?;
             for row in rows {
                 let (id, k, address) = row?;

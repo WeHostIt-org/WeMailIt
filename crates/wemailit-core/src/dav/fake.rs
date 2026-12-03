@@ -460,6 +460,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+#[allow(clippy::too_many_lines)] // one branch per method the fake answers
 fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned {
     if request.method == "BAD" {
         return Canned {

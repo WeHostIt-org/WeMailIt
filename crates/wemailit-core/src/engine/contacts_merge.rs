@@ -45,9 +45,9 @@ use crate::contacts::lists::{self, ListChange, ListRefused, MemberLine};
 use crate::contacts::merge::{
     self, find_groups, indexed_candidate, merged_card, pair, revised, Built, DuplicateContact,
     DuplicateGroup, Duplicates, MergeBlock, MergePreview, MergeRequest, MergeResult, MergeRun,
-    MergeSide, MergeStep, MergeUndo, Source, StepKind, StepReason, StepState, UndoPart,
-    UndoState, MAX_DUPLICATE_CONTACTS, MAX_GROUPS, MAX_GROUP_CONTACTS, MAX_HIDE_CONTACTS,
-    MAX_MERGE, MIN_MERGE,
+    MergeSide, MergeStep, MergeUndo, Source, StepKind, StepReason, StepState, UndoPart, UndoState,
+    MAX_DUPLICATE_CONTACTS, MAX_GROUPS, MAX_GROUP_CONTACTS, MAX_HIDE_CONTACTS, MAX_MERGE,
+    MIN_MERGE,
 };
 use crate::contacts::vcard::{read_card, ReadCard};
 use crate::contacts::ContactCard;
@@ -143,6 +143,7 @@ enum Settle {
 
 impl Scope {
     /// [`OwnerHandle::contact_duplicates`](crate::OwnerHandle::contact_duplicates).
+    #[allow(clippy::too_many_lines)] // read, compare, then name the shown ones, in order
     pub(crate) async fn contact_duplicates(
         &self,
         account: AccountId,
@@ -235,10 +236,10 @@ impl Scope {
                     for (id, phone, changed) in members.into_iter().take(MAX_GROUP_CONTACTS) {
                         if let Some((summary, book_name)) = found.get(&id).cloned() {
                             contacts.push(DuplicateContact {
-                                changed,
                                 summary,
                                 book_name,
                                 phone,
+                                changed,
                             });
                         }
                     }
@@ -599,7 +600,9 @@ impl Scope {
         // List id → its name, and each member to point elsewhere with the
         // merged-away contact's first address (what a list naming the card
         // by UID sends to).
-        let mut plan: BTreeMap<i64, (String, Vec<(String, Option<String>)>)> = BTreeMap::new();
+        // Each member: its key, and the address the list used for it.
+        type Members = Vec<(String, Option<String>)>;
+        let mut plan: BTreeMap<i64, (String, Members)> = BTreeMap::new();
         for o in others {
             for m in self.contact_lists(o.id).await? {
                 let Some(key) = m.key else { continue };
@@ -617,7 +620,10 @@ impl Scope {
         let (uid, file, emails, name) = blocking(move || {
             let (emails, name) = match read_card(&merged_raw, false) {
                 ReadCard::Card(c) => (
-                    c.emails.iter().map(|e| e.address.clone()).collect::<Vec<_>>(),
+                    c.emails
+                        .iter()
+                        .map(|e| e.address.clone())
+                        .collect::<Vec<_>>(),
                     crate::contacts::display_name(&c),
                 ),
                 ReadCard::Unreadable(_) => (Vec::new(), String::new()),
@@ -956,8 +962,8 @@ impl Scope {
                     return None;
                 }
                 let written = row.body.as_deref();
-                let applied =
-                    role != MergeRole::MergedAway && written.is_some_and(|b| same_card(&item.body, b));
+                let applied = role != MergeRole::MergedAway
+                    && written.is_some_and(|b| same_card(&item.body, b));
                 let made = item.etag.clone();
                 self.store_fetched(row, item).await;
                 if applied {
@@ -1303,7 +1309,12 @@ impl Scope {
     /// The outcome of putting `row`'s copy back: restored (its copy removed
     /// only once the server is seen to hold it as it was), `refused` on a
     /// `412`, gone, or not known (the copy stays with the merge).
-    async fn after_restore(&self, row: &MergeRow, wrote: Wrote, refused: UndoState) -> (UndoState, Settle) {
+    async fn after_restore(
+        &self,
+        row: &MergeRow,
+        wrote: Wrote,
+        refused: UndoState,
+    ) -> (UndoState, Settle) {
         match wrote {
             Wrote::Done(_) => {
                 let verified = matches!(

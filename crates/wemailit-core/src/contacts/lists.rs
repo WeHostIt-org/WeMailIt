@@ -35,8 +35,7 @@ use super::edit::{
 };
 use super::vcard::{
     file_key, is_vlist, member_line_address, member_line_email, member_line_key, parse_line,
-    read_card, uid_key,
-    usable_address, CardKind, CardVersion, ReadCard, MAX_MEMBERS,
+    read_card, uid_key, usable_address, CardKind, CardVersion, ReadCard, MAX_MEMBERS,
 };
 use crate::model::DavItemId;
 

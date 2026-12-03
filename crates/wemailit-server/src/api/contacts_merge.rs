@@ -41,8 +41,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use wemailit_core::contacts::merge::{
     DuplicateGroup, Duplicates, MergeChoices, MergePreview, MergeRequest, MergeResult, MergeRun,
-    MergeUndo, StepKind, StepReason, StepState, UndoState, MAX_HIDE_CONTACTS, MAX_MERGE,
-    MIN_MERGE,
+    MergeUndo, StepKind, StepReason, StepState, UndoState, MAX_HIDE_CONTACTS, MAX_MERGE, MIN_MERGE,
 };
 use wemailit_core::{AccountId, DavItemId};
 
@@ -971,11 +970,13 @@ mod tests {
     }
 
     #[test]
-    fn hidden_is_true_or_false() {
-        assert!(!hidden_of(None).unwrap());
-        assert!(hidden_of(Some("hidden=true")).unwrap());
-        assert!(!hidden_of(Some("hidden=false&x=1")).unwrap());
-        assert!(hidden_of(Some("hidden=1")).is_err());
+    fn hidden_is_true_or_false_and_a_contact_may_be_named() {
+        assert!(!query_of(None).unwrap().0);
+        assert!(query_of(Some("hidden=true")).unwrap().0);
+        assert!(!query_of(Some("hidden=false&x=1")).unwrap().0);
+        assert!(query_of(Some("hidden=1")).is_err());
+        assert_eq!(query_of(None).unwrap().1, None);
+        assert!(query_of(Some("contactId=x")).is_err());
     }
 
     #[test]

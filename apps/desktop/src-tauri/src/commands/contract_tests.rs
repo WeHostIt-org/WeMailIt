@@ -1565,11 +1565,20 @@ fn merge_results() -> Vec<(&'static str, u16, Value, bool)> {
             outcome: "merged",
             merge_id: full.then(|| "12".into()),
             contact: full.then(|| contact_view(true)),
-            steps: vec![cm::MergeStepView {
-                kind: "save",
-                name: "Ben Castillo".into(),
-                state: "done",
-            }],
+            steps: vec![
+                cm::MergeStepView {
+                    kind: "save",
+                    name: "Ben Castillo".into(),
+                    state: "done",
+                    reason: None,
+                },
+                cm::MergeStepView {
+                    kind: "list",
+                    name: "Family".into(),
+                    state: "skipped",
+                    reason: full.then_some("read_only"),
+                },
+            ],
             finished: full,
             unknown_added: 1,
             changed: if full {

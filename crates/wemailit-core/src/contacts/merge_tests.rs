@@ -67,13 +67,19 @@ fn phone_numbers_are_the_same_only_by_the_full_digits() {
         phone_match("+1 415 555 0134", "+1 (415) 555-0134"),
         PhoneMatch::Same
     );
-    assert_eq!(phone_match("020 7946 0181", "20 7946 0181"), PhoneMatch::Equal);
+    assert_eq!(
+        phone_match("020 7946 0181", "20 7946 0181"),
+        PhoneMatch::Equal
+    );
     // The same last nine digits only: alike, never the same.
     assert_eq!(
         phone_match("+1 212 555 0134", "+1 312 555 0134"),
         PhoneMatch::Alike
     );
-    assert_eq!(phone_match("138 1234 5678", "158 1234 5678"), PhoneMatch::Alike);
+    assert_eq!(
+        phone_match("138 1234 5678", "158 1234 5678"),
+        PhoneMatch::Alike
+    );
     assert_eq!(
         phone_match("+1 312 555 0134", "212 555 0134"),
         PhoneMatch::Alike
@@ -131,7 +137,11 @@ fn alike_numbers_are_possible_and_both_kept() {
         panic!("not merged: {built:?}");
     };
     let phones: Vec<String> = read(&body).phones.into_iter().map(|p| p.text).collect();
-    assert_eq!(phones, ["+1 212 555 0134", "+1 312 555 0134"], "212-555-0134 is the first");
+    assert_eq!(
+        phones,
+        ["+1 212 555 0134", "+1 312 555 0134"],
+        "212-555-0134 is the first"
+    );
 }
 
 #[test]
@@ -315,7 +325,10 @@ fn the_chosen_name_moves_whole_with_its_hints_and_stored_values() {
     let t = text(&body);
     assert!(t.contains("\r\nN:Castillo;Benjamin;;Dr.;Jr.\r\n"), "{t}");
     assert!(t.contains("\r\nFN:Dr. Benjamin Castillo Jr.\r\n"), "{t}");
-    assert!(t.contains("FN;LANGUAGE=es:Dr. Benjamín Castillo Jr.\r\n"), "{t}");
+    assert!(
+        t.contains("FN;LANGUAGE=es:Dr. Benjamín Castillo Jr.\r\n"),
+        "{t}"
+    );
     assert!(!t.contains("FN:Ben Castillo"), "{t}");
     assert!(t.contains("X-PHONETIC-FIRST-NAME:benjamin\r\n"), "{t}");
     assert!(!t.contains("X-PHONETIC-FIRST-NAME:ben\r\n"), "{t}");

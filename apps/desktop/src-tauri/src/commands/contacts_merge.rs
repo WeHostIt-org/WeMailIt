@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wemailit_core::contacts::merge::{
     DuplicateGroup, MatchReason, MergeBlock, MergeChoices, MergePreview, MergeRequest, MergeResult,
-    MergeRun, MergeUndo, MAX_HIDE_CONTACTS, MAX_MERGE, MIN_MERGE,
+    MergeRun, MergeUndo, StepReason, MAX_HIDE_CONTACTS, MAX_MERGE, MIN_MERGE,
 };
 use wemailit_core::{AccountId, DavItemId, ErrorCode as MailCode, MailError};
 
@@ -389,7 +389,7 @@ fn run_view(run: MergeRun) -> MergeResultView {
                 kind: s.kind.as_str(),
                 name: s.name,
                 state: s.state.as_str(),
-                reason: s.reason.map(|r| r.as_str()),
+                reason: s.reason.map(StepReason::as_str),
             })
             .collect(),
         finished: run.finished,
