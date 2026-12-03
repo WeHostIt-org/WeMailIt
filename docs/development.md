@@ -6996,11 +6996,17 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
 - **Engine** (`calendar/search.rs`, `engine/calendar_search.rs`, owner operation
   `search_calendar_events(EventSearch { text, time_zone, show_declined })` →
   `SearchResults { hits, from, to, now, truncated }`). No new table and no migration:
-  `Store::calendar_search_scan` (`store/calendar.rs`) reads the `calendar_events` index
-  rows of the owner's shown calendars (`c.shown = 1`, the `visible_clause` of the
-  events query) whose span meets the window, by `e.id` in batches of `SEARCH_BATCH`
-  (500), and the words are matched in Rust, not in SQL, so SQLite and PostgreSQL find
-  the same rows in the same order. The window is now minus and plus 731 days
+  `Store::calendar_search_batch` (`store/calendar.rs`) reads one batch of the
+  `calendar_events` index rows of the owner's shown calendars (`c.shown = 1`, the
+  `visible_clause` of the events query) whose span meets the window: `SEARCH_BATCH`
+  (500) rows with `e.id` above the cursor and at most the highest id stored when the
+  search began (a keyset cursor, `ORDER BY e.id`), and the words are matched in Rust,
+  not in SQL, so SQLite and PostgreSQL find the same rows in the same order. **Each
+  batch is its own short `Db::read_within`**: the reader connection is given back
+  before the batch is parsed and matched on `spawn_blocking` (code review H-2), so a
+  search never holds a reader while it matches. A row changed between two batches may
+  be missed or read in either version, never twice (rows stored again under a new id
+  after the search began are above the bound). The window is now minus and plus 731 days
   (`SEARCH_BACK_SECONDS`, `SEARCH_AHEAD_SECONDS`), taken from the engine's clock.
   Matching is mail search's rule (`crate::search::search_terms(text, 200, 10)`,
   `tokens`: lower case, Latin accents removed, split at punctuation): every word must be
@@ -7014,26 +7020,51 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
   `occurrences_within` (EXDATE, RDATE and changed days respected): the first occurrence
   not ended at `now` (upcoming), else the latest one since `from`, looked for in 31-day
   steps back for a series (one step for a single event). Rows are grouped by stored item
-  (`calendar_events.item_id`: a series and its changed occurrences), keeping the soonest
-  upcoming, else the latest past; so a series shows once at its next time, and a day
-  changed on its own with its own words shows as that day. Order: upcoming soonest
-  first, then past newest first, then by event id and key.
+  (`calendar_events.item_id`: a series and its changed occurrences), keeping one that is
+  not cancelled over a cancelled one (a day the organizer called off is never the
+  series' "next time" while another is still on), then the soonest upcoming, else the
+  latest past; so a series shows once at its next time, and a day changed on its own
+  with its own words shows as that day. Order: upcoming soonest first, then past newest
+  first, then by event id and key. A series' result carries its `rule` (the
+  `RuleSummary` of the details), shown in words ("Repeats Every Week On Tuesday").
 - **Bounds.** At most `MAX_SEARCH_ROWS` (20,000) rows or `MAX_SEARCH_BYTES` (64 MiB)
-  read, `MAX_SEARCH_MATCHES` (2,000) matches, `SEARCH_TIME` (5 s) of reading, one
+  read (a row that would pass the byte cap is left out, so the cap is never passed;
+  the parsed matches kept are at most `MAX_SEARCH_MATCHES` (2,000) and each is smaller
+  than the row it came from), `SEARCH_TIME` (5 s) from the moment the first reader is
+  held to the last result placed (reading, matching and placing all check it), one
   `Budget::new(RANGE_WORK)` of expansion (off the runtime, `spawn_blocking`), and
-  `MAX_SEARCH_RESULTS` (100) upcoming plus 100 past; anything cut sets `truncated`. A
-  search takes one of the owner's range turns (`RangeTurn`, as an events query). Text
-  over 200 characters or 10 words is `InvalidInput`.
+  `MAX_SEARCH_RESULTS` (100) upcoming plus 100 past. Anything cut sets `truncated`,
+  also with no results: the clients then say the search did not finish, never "no
+  events match". The caps are a `SearchCaps` (smaller in the tests). Text over 200
+  characters or 10 words is `InvalidInput`.
+- **Turns.** A search takes one of the owner's range turns (`RangeTurn`, as an events
+  query) and one of the engine's `SEARCHES_ENGINE_WIDE` (2) search turns, fewer than
+  its `MAX_READERS` (4) reader connections (a compile-time check), so searches can never
+  take every reader. Waiting more than `SEARCH_WAIT` (2 s) for a turn, or
+  `SEARCH_READER_WAIT` (2 s) for the first batch's reader, answers `Busy` (try again),
+  never an empty result. When the caller goes away (the HTTP request was dropped, or
+  the web client aborted it), the future is dropped and the search stops at the next
+  batch, giving its turns back.
 - **Server**: `POST /mail/calendars/search` (`api/calendar.rs`, `search`, CSRF, the
   calendar rate window) with `{q, timeZone, showDeclined?}` → `EventSearchView`
   (`from`, `to`, `now`, `timeZone`, `results: [{occurrence, upcoming, matched,
-  excerpt}]`, `truncated`). A `POST` so the words are never in an address or an access
-  log line; nothing of them is logged. `422` for `q` missing or blank (`required`), too
-  long (`too_long`) and a bad `timeZone`; `400` for unknown fields.
+  excerpt, rule}]`, `truncated`). A `POST` so the words are never in an address or an
+  access log line; nothing of them is logged. Registered with `Routes::mail_lookup`: a
+  search the panel runs again by itself sends `X-Passive-Request` and does not refresh
+  the session's idle time. `422` for `q` missing or blank (`required`), too long
+  (`too_long`) and a bad `timeZone`; `400` for unknown fields; `429` "Searching is busy"
+  with `retryAfterSeconds` 2 when the engine answers `Busy`.
 - **Desktop**: `mail_calendar_search` with `{request: {q, timeZone, showDeclined?}}`,
   the same checks and view (in `COMMANDS`, `build.rs`, `capabilities/default.json`,
-  `contract_tests.rs`). It searches this computer's copy, also offline.
-- **Web**: `CalendarMethods.searchEvents` (optional; `calendarClient` passes it on).
+  `contract_tests.rs`). It searches this computer's copy, also offline. A command
+  cannot be stopped from the web view: `tauri.ts` drops the answer of a search whose
+  signal was aborted.
+- **Web**: `CalendarMethods.searchEvents(request, { signal, byItself })` (optional;
+  `calendarClient` passes it on). The panel aborts a search when a newer one replaces
+  it (an `AbortController` per search), sends `byItself` when it searches again without
+  the person (a sync ended, a busy answer), and asks a `429` again by itself after the
+  stated `retryAfterSeconds` (`ApiError.retryAfterSeconds`; at most 3 times, as the
+  week asks a busy range again).
   In Calendar the top bar's box is **Search Events** (`SearchBox` gained `placeholder`,
   `label`, `hint`, `onDown`, `controls`); AppShell holds its text, the query (after
   `SEARCH_DEBOUNCE_MS`, or Enter), whether it is open and Down's counter
@@ -7044,17 +7075,31 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
   Escape closes the search, not the event opened from it), `<mark>` from mail's
   `highlight`, a visually hidden "Found in the …" per result, the footer naming hidden
   calendars with **Search It Too** (it shows them through the existing set-shown call,
-  which starts a sync; the search runs again when the shown calendars change and when a
-  sync ends), the skeleton, None Found with the range and the number of calendars, the
-  failure with Try Again, "Search Needs A Connection" on the web offline, and on the
-  desktop offline "Offline: searched the events stored on this computer (synced HH:MM)".
-  The same words searched again keep the results shown until the new answer. Choosing a
-  result sets the calendar's day and opens the occurrence by its key (the reminder's
-  `pendingShow` path). The fake answers like the server (`failSearch` for tests). Tests:
-  `dav/calendar_search_tests.rs` and the unit tests in `calendar/search.rs` (engine, on
-  SQLite and on PostgreSQL), `tests/calendar.rs`
+  which starts a sync; until that sync ends the footer says "Family is now shown and
+  syncing; the results update when it is done", and the search runs again only once it
+  ended, `CalendarView`'s `searchShown`), the skeleton (a status with the text
+  "Searching…"), None Found with the range and the number of calendars, **Search Did
+  Not Finish** with Try Again when `truncated` came with no results, the "Not everything
+  could be searched" note (and the same words in the status line) when it came with
+  some, the failure with Try Again, "Search Needs A Connection" on the web offline, and
+  on the desktop offline "Offline: searched the events stored on this computer (synced
+  HH:MM)". Result rows say **Cancelled** and **Declined** in words (struck through as in
+  the grid) and the repeat in words (`ruleText`). Down pressed before the results came
+  does nothing later. Ctrl+K in Calendar goes to Search Events on a phone too; closing
+  the phone's search screen gives the focus back to its Search Events button. The same
+  words searched again keep the results shown until the new answer. Choosing a result
+  sets the calendar's day and opens the occurrence by its key (the reminder's
+  `pendingShow` path). The fake answers like the server (`failSearch`, `searchCap` for
+  tests; the same order, excerpt and rule). Tests: `dav/calendar_search_tests.rs` (each
+  cap and `truncated`, other reads going on while a search waits between batches, a
+  dropped search giving its turns back, a cancelled day, all-day events in three
+  zones) and the unit tests in `calendar/search.rs` (engine; on PostgreSQL with
+  `WEMAILIT_TEST_ENGINE_PG=1` and `--features postgres`), `tests/calendar.rs`
   (`events_are_searched_in_the_shown_calendars_only_for_their_owner`), the desktop
-  contract tests, `EventSearch.test.tsx` and the web contract test.
+  contract tests, `EventSearch.test.tsx` (a stale answer, the cut states, busy retries,
+  Cancelled and Declined) and the web contract test.
+- **Not found:** people invited after the first `MAX_ATTENDEES` (100) of a meeting are
+  not kept in the index's details, so they are not searched.
 
 ## API Contract
 

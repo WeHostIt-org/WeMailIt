@@ -132,16 +132,25 @@ through titles, places, notes, the organizer and the people invited.
 - Choosing a result moves the calendar to its day and opens it; the results stay until
   you close them (**Close Search** or Escape).
 - Hidden calendars are not searched; the panel names them. **Search It Too** (or
-  **Search Them Too**) shows them: their events are synced, and the search runs again.
+  **Search Them Too**) shows them (they stay shown in the week afterwards): while their
+  events are synced the panel says so, and the search runs again once the sync is done.
+- Cancelled events and meetings you declined say **Cancelled** or **Declined** in the
+  results, and a repeating event says how it repeats ("Repeats Every Week On Tuesday").
+  A day that was called off is never shown as a series' next time while another one is
+  still on.
 - With the keyboard: **Down** in the box moves to the results, the arrows, Home and End
   move between them, **Enter** opens one, **Up** on the first goes back to the box and
   **Escape** closes the search.
 - On a phone the search fills the screen, with **Back**.
 - On the web the search needs a connection. The desktop app searches the events on this
   computer also offline, and says when they were last synced.
-- To stay quick, a search shows at most 100 upcoming and 100 past events; when more
-  match, it says so (add words). Searching more than 200 characters or 10 words is
-  refused.
+- To stay quick, a search shows at most 100 upcoming and 100 past events, and stops
+  after reading a set amount or after a few seconds. When it stopped early it always
+  says so: with results, "Not everything could be searched" under them; with none,
+  **Search Did Not Finish** with **Try Again** (never "No Events Match"). When many
+  searches run at once it waits a moment and tries again by itself. Searching more than
+  200 characters or 10 words is refused.
+- People invited to a meeting beyond its first 100 are not searched.
 
 ## Adding And Changing Events
 
