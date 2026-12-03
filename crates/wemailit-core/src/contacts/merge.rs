@@ -749,6 +749,19 @@ impl StepReason {
             StepReason::NoAddress => "no_address",
         }
     }
+
+    /// The reason named `s` ([`StepReason::as_str`]).
+    pub(crate) fn of(s: &str) -> Option<Self> {
+        [
+            StepReason::ReadOnly,
+            StepReason::NoVersion,
+            StepReason::TooLarge,
+            StepReason::NotEditable,
+            StepReason::NoAddress,
+        ]
+        .into_iter()
+        .find(|r| r.as_str() == s)
+    }
 }
 
 impl StepState {

@@ -396,6 +396,7 @@ pub const TABLES: &[Table] = &[
             c("merge_busy", Text),
             c("merge_busy_at", Int),
             c("merge_undo", Flag),
+            c("merge_skipped", Text),
         ],
         key: &["id"],
         identity: &["id"],

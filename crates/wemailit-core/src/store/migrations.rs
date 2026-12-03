@@ -913,7 +913,9 @@ CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, start
     //    Again or Undo acts on it. `merge_busy`/`merge_busy_at` on the kept
     //    contact's row: the one operation (merge, Try Again, Undo) running on
     //    the merge, and when it last showed life; `merge_undo`: Undo started
-    //    (Try Again is then refused). Recently Deleted shows a
+    //    (Try Again is then refused); `merge_skipped`: the lists the merge
+    //    left as they were, one `reason<TAB>name` a line, so Try Again
+    //    still lists them. Recently Deleted shows a
     //    merged-away contact once deleted, and the kept one as Undo Merge
     //    once saved; list copies are never shown. `contact_not_same`: the
     //    pairs of contacts the person said are not the same person (by their
@@ -937,6 +939,7 @@ ALTER TABLE contact_deleted ADD COLUMN merge_tried INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE contact_deleted ADD COLUMN merge_busy TEXT;
 ALTER TABLE contact_deleted ADD COLUMN merge_busy_at INTEGER;
 ALTER TABLE contact_deleted ADD COLUMN merge_undo INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN merge_skipped TEXT;
 CREATE INDEX contact_deleted_merge ON contact_deleted (merge_of);
 
 CREATE TABLE contact_not_same (

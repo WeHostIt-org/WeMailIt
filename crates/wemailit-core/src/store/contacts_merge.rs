@@ -91,6 +91,9 @@ pub(crate) struct MergeRow {
     pub tried: bool,
     /// Undo started on the merge (the kept contact's row says).
     pub undoing: bool,
+    /// The kept contact's row: the lists the merge left as they were
+    /// (`reason<TAB>name` a line), listed again by Try Again (recheck L-c).
+    pub skipped: Option<String>,
 }
 
 /// How long an operation on a merge holds it without a sign of life before
@@ -421,11 +424,13 @@ impl Store {
     /// current, and they must fit the limits together (older copies are
     /// dropped for room as usual, never these). `copies[0]` is the kept
     /// contact: the merge's id is its copy's, and the merge is claimed for
-    /// the operation `claim` ([`Store::claim_merge`]).
+    /// the operation `claim` ([`Store::claim_merge`]). `skipped`: the lists
+    /// it leaves as they are ([`MergeRow::skipped`]).
     pub(crate) fn keep_merge_copies(
         &mut self,
         owner: &OwnerId,
         copies: &[MergeCopy<'_>],
+        skipped: Option<&str>,
         claim: &str,
         at: i64,
     ) -> Result<MergeKept> {
@@ -495,8 +500,8 @@ impl Store {
             if merge.is_none() {
                 tx.execute(
                     "UPDATE contact_deleted SET merge_of = ?1, merge_busy = ?2, \
-                         merge_busy_at = ?3 WHERE id = ?1",
-                    params![id, claim, at],
+                         merge_busy_at = ?3, merge_skipped = ?4 WHERE id = ?1",
+                    params![id, claim, at, skipped],
                 )?;
                 merge = Some(id);
             }
@@ -527,7 +532,7 @@ impl Store {
         let sql = format!(
             "SELECT d.id, d.merge_of, d.merge_role, d.account_id, d.host, d.collection_id, \
                  d.href, d.name, d.raw, d.copy_etag, d.merge_etag, d.merge_body, d.merge_done, \
-                 d.merge_tried, d.merge_undo \
+                 d.merge_tried, d.merge_undo, d.merge_skipped \
              FROM contact_deleted d JOIN accounts a ON a.id = d.account_id \
              WHERE d.merge_of = ? AND a.owner = ? AND d.deleted_at >= ? AND d.merge_role > 0 \
                  AND {clause} ORDER BY d.id"
@@ -552,6 +557,7 @@ impl Store {
                     done: r.get(12)?,
                     tried: r.get(13)?,
                     undoing: r.get(14)?,
+                    skipped: r.get(15)?,
                 },
             ))
         })?;
@@ -667,15 +673,31 @@ impl Store {
         Ok(())
     }
 
-    /// Makes copy `row` of a merge an ordinary copy under Recently Deleted
-    /// (its part could not be put back: the copy stays, with Restore).
-    pub(crate) fn release_merge_row(&mut self, account: AccountId, row: i64) -> Result<()> {
-        self.conn.execute(
-            "UPDATE contact_deleted SET merge_of = NULL, merge_role = 0, merge_body = NULL, \
-                 merge_done = 0, merge_etag = NULL, size = LENGTH(raw) \
-             WHERE id = ?1 AND account_id = ?2",
-            params![row, account.0],
-        )?;
+    /// What an Undo settled, in one transaction (recheck L-e): the copies
+    /// `release` become ordinary copies first, then the copies `remove`
+    /// (their parts put back and verified) go. All or nothing.
+    pub(crate) fn settle_merge_undo(
+        &mut self,
+        account: AccountId,
+        release: &[i64],
+        remove: &[i64],
+    ) -> Result<()> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        for id in release {
+            tx.execute(
+                "UPDATE contact_deleted SET merge_of = NULL, merge_role = 0, merge_body = NULL, \
+                     merge_done = 0, merge_etag = NULL, merge_skipped = NULL, size = LENGTH(raw) \
+                 WHERE id = ?1 AND account_id = ?2",
+                params![id, account.0],
+            )?;
+        }
+        for id in remove {
+            tx.execute(
+                "DELETE FROM contact_deleted WHERE id = ?1 AND account_id = ?2",
+                params![id, account.0],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }

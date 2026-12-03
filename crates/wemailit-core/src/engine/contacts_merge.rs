@@ -35,7 +35,7 @@
 //!   contact as it was; a part changed since stays as it is and its copy
 //!   stays under Recently Deleted.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use super::contacts::unix_now;
 use super::contacts_write::{blocking, fetch_one, refused, Put};
@@ -87,6 +87,45 @@ fn unique(ids: &[DavItemId]) -> Vec<DavItemId> {
         }
     }
     out
+}
+
+/// The lists a merge left as they are (`skipped` steps), as kept with its
+/// copies: one `reason<TAB>name` a line (`None` when there are none).
+fn skipped_text(skipped: &[MergeStep]) -> Option<String> {
+    let lines: Vec<String> = skipped
+        .iter()
+        .filter_map(|s| {
+            let reason = s.reason?.as_str();
+            let name: String = s
+                .name
+                .chars()
+                .map(|c| {
+                    if c == '\t' || c == '\n' || c == '\r' {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            Some(format!("{reason}\t{name}"))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The steps of [`skipped_text`] again.
+fn skipped_steps(text: &str) -> Vec<MergeStep> {
+    text.lines()
+        .filter_map(|line| {
+            let (reason, name) = line.split_once('\t')?;
+            Some(MergeStep {
+                kind: StepKind::List,
+                name: name.to_owned(),
+                state: StepState::Skipped,
+                reason: Some(StepReason::of(reason)?),
+            })
+        })
+        .collect()
 }
 
 /// A random claim for one operation on a merge.
@@ -537,6 +576,7 @@ impl Scope {
         };
         let token = claim_token();
         let claim = token.clone();
+        let skipped = skipped_text(&skipped);
         let kept_copies = self
             .db()
             .call(move |s| {
@@ -548,7 +588,7 @@ impl Scope {
                         body: body.clone(),
                     })
                     .collect();
-                s.keep_merge_copies(&owner, &copies, &claim, now)
+                s.keep_merge_copies(&owner, &copies, skipped.as_deref(), &claim, now)
             })
             .await?;
         let merge = match kept_copies {
@@ -570,11 +610,11 @@ impl Scope {
                 .call(move |s| s.merge_step_done(account, merge, None, now))
                 .await
             {
-                Ok(()) => self.run_merge(merge, skipped, Some(&ids), &token).await,
+                Ok(()) => self.run_merge(merge, Some(&ids), &token).await,
                 Err(e) => Err(e),
             }
         } else {
-            self.run_merge(merge, skipped, Some(&ids), &token).await
+            self.run_merge(merge, Some(&ids), &token).await
         };
         self.unclaim(account, merge, token).await;
         if let Ok(MergeResult::Run(run)) = &mut result {
@@ -757,7 +797,7 @@ impl Scope {
         }
         let account = rows.first().map_or(AccountId(0), |r| r.account);
         let token = self.claim(account, merge).await?;
-        let result = self.run_merge(merge, Vec::new(), None, &token).await;
+        let result = self.run_merge(merge, None, &token).await;
         self.unclaim(account, merge, token).await;
         result
     }
@@ -780,14 +820,21 @@ impl Scope {
     }
 
     /// Renews the claim `token` before a step (another operation could take
-    /// a claim not renewed for a while).
-    async fn renew(&self, account: AccountId, merge: i64, token: &str) {
+    /// a claim not renewed for a while). When it cannot be renewed (another
+    /// operation took it, or the store failed) the operation stops here
+    /// (recheck L-a): it never writes without holding the merge.
+    async fn renew(&self, account: AccountId, merge: i64, token: &str) -> Result<()> {
         let claim = token.to_owned();
         let now = unix_now();
-        let _ = self
+        let mine = self
             .db()
             .call(move |s| s.claim_merge(account, merge, &claim, now))
-            .await;
+            .await?;
+        if mine {
+            Ok(())
+        } else {
+            Err(Error::Busy(MERGE_BUSY.into()))
+        }
     }
 
     /// Gives the claim `token` up.
@@ -816,18 +863,30 @@ impl Scope {
     }
 
     /// Runs the steps of merge `merge` not done yet, in order, stopping at
-    /// the first that fails, under the claim `token`. `skipped` are lists
-    /// left as they are (the first run only); `fresh` the contacts of a merge
-    /// that wrote nothing yet: when its kept contact changed meanwhile, the
-    /// merge is dropped and the contacts as they are now answered.
+    /// the first that fails, under the claim `token`. The lists the merge
+    /// left as they are are listed every time (recheck L-c); `fresh` the
+    /// contacts of a merge that wrote nothing yet: when its kept contact
+    /// changed meanwhile, the merge is dropped and the contacts as they are
+    /// now answered.
     async fn run_merge(
         &self,
         merge: i64,
-        skipped: Vec<MergeStep>,
         fresh: Option<&[DavItemId]>,
         token: &str,
     ) -> Result<MergeResult> {
         let rows = self.merge_rows(merge).await?;
+        // Read again under the claim: an Undo that started (and perhaps
+        // ended) since Try Again looked is never carried forward (recheck
+        // L-b).
+        if rows.iter().any(|r| r.undoing) {
+            return Err(Error::Refused(MERGE_UNDOING.into()));
+        }
+        let skipped = rows
+            .iter()
+            .find(|r| r.role == MergeRole::Kept)
+            .and_then(|r| r.skipped.as_deref())
+            .map(skipped_steps)
+            .unwrap_or_default();
         let rank = |r: &MergeRow| match r.role {
             MergeRole::Kept => 0,
             MergeRole::List => 1,
@@ -854,7 +913,7 @@ impl Scope {
             } else if row.done {
                 StepState::Done
             } else {
-                self.renew(row.account, merge, token).await;
+                self.renew(row.account, merge, token).await?;
                 let wrote = self.step(row).await?;
                 match wrote {
                     Wrote::Done(made) => {
@@ -1190,7 +1249,9 @@ impl Scope {
         let mut parts = Vec::with_capacity(ordered.len());
         let mut settled: Vec<(i64, Settle)> = Vec::new();
         for row in ordered {
-            self.renew(account, merge, token).await;
+            // Not held any more: stop before writing (recheck L-a). Nothing
+            // is settled yet, so the next Undo Merge reads every part again.
+            self.renew(account, merge, token).await?;
             let (state, mut settle) = self.undo_part(row).await;
             // The kept contact's row holds the merge together: it stays
             // until every other part is settled (review L2), and is looked
@@ -1210,7 +1271,10 @@ impl Scope {
                 state,
             });
         }
-        let gone: HashSet<i64> = settled
+        // Settled together, in one transaction, releases first (recheck
+        // L-e): a store error leaves every row as it was for the next Undo,
+        // never a released copy hidden behind a merge that is gone.
+        let gone: Vec<i64> = settled
             .iter()
             .filter(|(_, s)| *s == Settle::Remove)
             .map(|(id, _)| *id)
@@ -1221,15 +1285,7 @@ impl Scope {
             .map(|(id, _)| *id)
             .collect();
         self.db()
-            .call(move |s| {
-                for id in &gone {
-                    s.remove_deleted(account, *id)?;
-                }
-                for id in &release {
-                    s.release_merge_row(account, *id)?;
-                }
-                Ok(())
-            })
+            .call(move |s| s.settle_merge_undo(account, &release, &gone))
             .await?;
         Ok(MergeUndo { parts, account })
     }

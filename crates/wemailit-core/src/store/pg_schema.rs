@@ -514,6 +514,7 @@ ALTER TABLE contact_deleted ADD COLUMN merge_busy TEXT COLLATE "C";
 ALTER TABLE contact_deleted ADD COLUMN merge_busy_at BIGINT;
 ALTER TABLE contact_deleted
     ADD COLUMN merge_undo SMALLINT NOT NULL DEFAULT 0 CHECK (merge_undo IN (0, 1));
+ALTER TABLE contact_deleted ADD COLUMN merge_skipped TEXT COLLATE "C";
 CREATE INDEX contact_deleted_merge ON contact_deleted (merge_of);
 
 CREATE TABLE contact_not_same (
