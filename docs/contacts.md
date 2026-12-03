@@ -299,7 +299,9 @@ Nothing is changed until you merge.
   drops out of a list. A list in another address book keeps that address as a plain
   address. A member WeMailIt cannot point anywhere stays as it was, and a list that could
   not be changed (it changed meanwhile, or is in a format WeMailIt does not write) is
-  reported as not changed, with the reason.
+  reported as not changed, with the reason; Try Again still names it. When a list that
+  names members by address already names the kept contact at another address, the
+  merged-away contact's address stays in it as a plain address.
 - **Nothing is lost.** Before anything is written, a copy of every contact (and every list
   that changes) is kept under **Recently Deleted**. Then the kept contact is saved, the
   lists are changed and the others are deleted, each only if nobody changed it on the
@@ -318,6 +320,12 @@ Nothing is changed until you merge.
   merged-away contacts there can be restored one by one. Undo puts every contact and
   list back as it was, unless it was changed since: then it is left as it is now, its
   copy stays under Recently Deleted, and the note says so.
+- **Known limits.** Recently Deleted keeps at most 1,000 copies (64 MiB) per account;
+  when it is full the oldest copies go first, and a merge whose kept contact's copy went
+  can no longer be undone or tried again (the contacts on the server are not affected).
+  A contacts server that rewrites a card when it saves it (reorders or adds lines) makes
+  the merge's own save look changed: Try Again then stops at that step, and Undo leaves
+  that contact as it is now and keeps its copy under Recently Deleted.
 - **Read-only books and other accounts.** Contacts in a book shared with you read only,
   or in different mail accounts, are not merged ("These Contacts Cannot Be Merged").
   **Copy Details Into …** copies what you choose into your own contact instead; only

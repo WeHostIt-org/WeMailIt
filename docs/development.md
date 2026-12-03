@@ -6367,7 +6367,13 @@ pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
   `merge_etag` (the version the merge wrote), `merge_body` (what it wrote),
   `merge_done`, `merge_tried` (a write was sent but its answer was lost, review H1),
   `merge_busy`/`merge_busy_at` (one operation per merge at a time, claimed in the store
-  on both back ends; another one gets "already in progress", M1) and `merge_undo`.
+  on both back ends; another one gets "already in progress", M1; renewed before every
+  write, and a renewal that fails stops the operation with `busy`), `merge_undo` (once
+  set, Try Again is refused, also when it is set after Try Again claimed the merge) and
+  `merge_skipped` on the kept copy (the lists skipped on the first run, one
+  `reason<TAB>name` per line, so Try Again still answers them). A SOGo list that already
+  names the kept card keeps the merged-away card's address as a plain line rather than
+  losing it (recheck L-d).
   Before Try Again or Undo acts on a tried step, the server's card is read: a PUT
   already applied (the card equals `merge_body`) is taken as done, a DELETE already
   applied as done, and Undo removes a copy only after it verified the same contact is
@@ -6381,9 +6387,18 @@ pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
   back with `If-None-Match: *` (`exists` when one is there again), then the lists and
   the kept contact with `If-Match` of `merge_etag`, so nothing changed since is written
   over (`changed`). Parts put back lose their copies; a part that could not be put back
-  is released as an ordinary copy (role 0) that Restore can still use. Every part and
+  is released as an ordinary copy (role 0) that Restore can still use. The releases and
+  removals are settled in one transaction at the end (`settle_merge_undo`), so a store
+  error cannot leave a released copy and a removed one half done. Every part and
   how it ended is answered (`restored`, `untouched`, `changed`, `gone`, `exists`,
-  `unavailable`).
+  `unavailable`). If the audit write fails after the merge or Undo wrote to the server,
+  the result is still answered and the failure logged (`contacts_merge_audit_failed`).
+- **Known limits.** Recently Deleted's caps (`MAX_DELETED_PER_ACCOUNT`,
+  `MAX_DELETED_BYTES_PER_ACCOUNT`) drop the oldest copies, merge copies included; a merge
+  whose kept copy went cannot be tried again or undone (the server's cards are
+  untouched). A server that rewrites card bodies on save (and answers no ETag the merge
+  can match) leaves the merge's own save looking `changed`: Try Again stops there and
+  Undo releases that copy rather than writing over the server's version.
 - **Routes** (`api/contacts_merge.rs`): the duplicates GET is counted in
   `mail_contacts_duplicates` (with `contactId`, in `mail_contacts_read`), the other GETs
   in `mail_contacts_read`, the POSTs in `mail_contacts_write`; the ids are checked before the work (another
