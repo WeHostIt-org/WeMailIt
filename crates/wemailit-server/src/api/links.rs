@@ -62,6 +62,7 @@
 //! the sessions signed in with it; refused while it is the person's only way
 //! in (no WeMailIt password they can use and no other link). Recorded as
 //! `sso.self_unlinked`.
+#![allow(clippy::missing_errors_doc)]
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -182,6 +183,7 @@ pub struct OwnSsoProviderView {
 }
 
 /// Settings → Sign-In Methods.
+#[allow(clippy::struct_excessive_bools)] // a JSON view: independent facts
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SignInMethodsResponse {
@@ -363,9 +365,7 @@ async fn facts(state: &AppState, owner: &str) -> ApiResult<Facts> {
             let sign_in = store::sign_in(c)?;
             Ok(Facts {
                 server: store::mail_server(c)?,
-                allowed_domains: sign_in
-                    .map(|s| s.mailbox.allowed_domains)
-                    .unwrap_or_default(),
+                allowed_domains: sign_in.map_or_default(|s| s.mailbox.allowed_domains),
                 hidden: store::links::hidden_accounts(c, &owner)?,
                 passwords: store::mail_secret_versions(c, &owner)?
                     .into_iter()

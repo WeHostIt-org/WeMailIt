@@ -85,7 +85,7 @@ async fn a_person_links_their_mailbox_unlinks_it_and_links_it_again() {
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
     assert_eq!(r.code(), "mail_authentication_failed");
     assert!(r.body.contains("Nothing was saved."), "{}", r.body);
-    assert!(mail_accounts(&mut c).await.is_empty());
+    assert_eq!(mail_accounts(&mut c).await, Vec::<Value>::new());
     assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 0);
 
     // The right one: linked, stored encrypted, shown in mail.
@@ -118,7 +118,7 @@ async fn a_person_links_their_mailbox_unlinks_it_and_links_it_again() {
     // Unlink: the link and the password go, the mail is kept hidden.
     let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
-    assert!(mail_accounts(&mut c).await.is_empty());
+    assert_eq!(mail_accounts(&mut c).await, Vec::<Value>::new());
     assert_eq!(c.get(MAILBOX).await.json()["mailboxes"], json!([]));
     let r = c.get(&format!("/api/v1/mail/accounts/{id}/folders")).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
@@ -204,7 +204,7 @@ async fn only_a_wemailit_password_session_links() {
     let r = link(&mut m, ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
     assert_eq!(r.code(), "forbidden");
-    assert!(actions(&s, "mail.mailbox_linked").is_empty());
+    assert_eq!(actions(&s, "mail.mailbox_linked"), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -234,7 +234,7 @@ async fn address_rules_and_other_peoples_addresses() {
     let r = link(&mut c, BEA, BEA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert!(r.body.contains("another WeMailIt account"), "{}", r.body);
-    assert!(mail_accounts(&mut c).await.is_empty());
+    assert_eq!(mail_accounts(&mut c).await, Vec::<Value>::new());
     assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 0);
     assert_eq!(
         actions(&s, "mail.mailbox_link_refused"),

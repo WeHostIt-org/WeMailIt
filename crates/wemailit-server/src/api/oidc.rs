@@ -638,7 +638,7 @@ async fn finish(
     };
     let first = FirstStepDone::from_request(
         &state,
-        &headers,
+        headers,
         SessionKind::Standard,
         &store::session_method_sso(&p.public_id),
         None,
