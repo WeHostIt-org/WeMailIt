@@ -90,6 +90,7 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("listId", "1".to_owned()),
         ("changeId", "1".to_owned()),
         ("transferId", "1".to_owned()),
+        ("mergeId", "1".to_owned()),
     ])
 }
 
@@ -453,6 +454,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "listId",
         "changeId",
         "transferId",
+        "mergeId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
