@@ -1087,6 +1087,12 @@ pub async fn unlink_mailbox(
             Ok(())
         })
         .await?;
+    // A Mailbox Login sign-in that stored a password between the removal
+    // above and the mark (it re-links, and does not take the guard) would
+    // leave a hidden account holding it: removed again, now that the account
+    // is hidden (security recheck L-D). A later sign-in links it again and
+    // shows it, password and all.
+    super::mailbox_login::forget_password(&handle, account.id).await;
     state.stop_background_sync_of(&user.public_id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1395,8 +1401,19 @@ pub async fn sso_unlink(
                     }
                 }
             }
+            // Mailbox Login admits nobody single sign-on created and nobody
+            // with a provider identity (security recheck L-E): it counts only
+            // when no other link is left after this one goes.
+            let still_linked = links.iter().any(|l| l.provider_id != provider_id);
+            let sso_origin: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND origin = ?2)",
+                wemailit_sql::params![u.id, store::ORIGIN_SINGLE_SIGN_ON],
+                |r| r.get(0),
+            )?;
             let mailbox_login = settings.as_ref().is_some_and(|s| s.mailbox.enabled)
                 && !administrator
+                && !still_linked
+                && !sso_origin
                 && has_linked_mailbox;
             if !password && !other_link && !mailbox_login {
                 return Ok(Err(conflict(

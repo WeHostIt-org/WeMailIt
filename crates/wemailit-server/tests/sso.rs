@@ -3816,6 +3816,43 @@ async fn an_administrator_cannot_remove_their_own_link() {
     assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
 }
 
+/// Security recheck L-C: after another administrator removed their link, an
+/// administrator (with a WeMailIt password, administrators allowed) cannot
+/// give themself the permission to link it again, alone or in bulk.
+#[tokio::test]
+async fn an_administrator_cannot_allow_themself_to_re_link() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    // (`d`: the administrator's own session, confirmed with the code.)
+    let (_a, mut a) = administrator_by_single_sign_on(&s, &idp).await;
+    // As another administrator's Remove Link leaves it.
+    sql(
+        &s,
+        "INSERT INTO sso_link_history (user_id, provider_id, unlinked_at, unlinked_by_person)
+         SELECT user_id, provider_id, 5, FALSE FROM sso_identities
+         ON CONFLICT (user_id, provider_id)
+         DO UPDATE SET unlinked_at = 5, unlinked_by_person = FALSE;
+         DELETE FROM sso_identities;",
+    )
+    .await;
+    let r = allow(&mut a, &s, ADMIN_EMAIL).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("allow yourself"), "{}", r.body);
+    let (provider, _) = row(&mut a, ADMIN_EMAIL).await;
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{provider}/allow-relink-all"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["allowed"], 0, "{}", r.body);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+}
+
 #[tokio::test]
 async fn a_removed_link_does_not_come_back_as_a_new_person() {
     let idp = FakeIdp::start().await;
@@ -4811,6 +4848,86 @@ async fn unlink_counts_mailbox_login_when_it_works() {
     body["mailboxLogin"] = json!({ "enabled": true, "allowedDomains": ["example.com"] });
     let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+}
+
+/// Security recheck L-E: with password sign-in off, Mailbox Login counts as
+/// another way in only for a person it would sign in: not while another
+/// provider link is left (even an unusable one), not for a person single
+/// sign-on created.
+#[tokio::test]
+async fn unlink_counts_mailbox_login_only_for_people_it_admits() {
+    use common::mailfake::ADA;
+    let (idp, _imap, s) = sso_with_mail().await;
+    let (mut c, _d, _id) = ada_linked_both_ways(&s, &idp).await;
+    let pid = own_provider(&mut c).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    body["mailboxLogin"] = json!({ "enabled": true, "allowedDomains": ["example.com"] });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Password sign-in off (as stored; Ada's session stays open here).
+    sql(
+        &s,
+        "UPDATE sign_in_methods SET settings = replace(settings, '\"enabled\":true', '\"enabled\":false')
+          WHERE method = 'local_accounts'",
+    )
+    .await;
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM sign_in_methods
+              WHERE method = 'local_accounts' AND settings LIKE '%\"enabled\":false%'"
+        )
+        .await,
+        1
+    );
+    // (b) A link to a provider that cannot be used: Mailbox Login would
+    // refuse Ada while it is there, so it does not count.
+    sql(
+        &s,
+        &format!(
+            "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name,
+                 issuer, client_id, scopes, email_claim, admin_group, new_people,
+                 require_verified_email, private_network, created_at, updated_at)
+             SELECT 'prov-unusable', 'unusable', position + 1, provider_type, 'Unusable',
+                 issuer, client_id || '-b', scopes, email_claim, admin_group, new_people,
+                 require_verified_email, private_network, created_at, updated_at
+               FROM sso_providers WHERE public_id = '{pid}';
+             INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at)
+             SELECT id, 'prov-unusable', 'https://unusable.example', 'b', 'sub-ada-b', 1
+               FROM users WHERE email = '{ADA}';"
+        ),
+    )
+    .await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("only way to sign in"), "{}", r.body);
+    sql(
+        &s,
+        "DELETE FROM sso_identities WHERE provider_id = 'prov-unusable'",
+    )
+    .await;
+    // (a) A person single sign-on created: never signed in by Mailbox Login.
+    sql(
+        &s,
+        &format!(
+            "CREATE TABLE ada_origin AS SELECT origin FROM users WHERE email = '{ADA}';
+             UPDATE users SET origin = 'single_sign_on' WHERE email = '{ADA}';"
+        ),
+    )
+    .await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    // Neither: Mailbox Login would sign Ada in, so the unlink goes through.
+    sql(
+        &s,
+        &format!("UPDATE users SET origin = (SELECT origin FROM ada_origin) WHERE email = '{ADA}'"),
+    )
+    .await;
     let r = unlink(&mut c, &pid).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
 }

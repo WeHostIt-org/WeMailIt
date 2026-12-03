@@ -252,7 +252,9 @@ navigation) links the person's own mailbox at the administrator's Mail Server
   removing a password fails, the answer is an error and the mailbox stays shown,
   without a saved password; Unlink again finishes it (removing is idempotent). The
   passwords go first so that a failure never leaves a hidden account with a usable
-  password. WeMailIt deletes nothing on the mail server and nothing in its own copy:
+  password, and are removed once more after the mark, in case a Mailbox Login sign-in
+  stored one in between. A restore of a kept account that fails at its filter server
+  also removes the password it stored. WeMailIt deletes nothing on the mail server and nothing in its own copy:
   the account and its cached mail are hidden, not deleted, and shown again when the
   same address at the same IMAP host is linked again ("shown again"), also after the
   administrator changed the Mail Server's ports or SMTP side (the kept account is moved
@@ -607,7 +609,9 @@ existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
   allowed a re-link that has not expired (`403`, `why=removed`). For this, the
   provider's page lists everyone with a WeMailIt password whose link an administrator
   removed, and **Allow Re-Link** can be given to them (whatever their origin or other
-  links); signing in with the provider still does not re-link them. **Allow Re-Link
+  links), but never by an administrator to themself (`409`, as for Remove Link; Allow
+  Re-Link For All leaves the administrator asking out too); signing in with the
+  provider still does not re-link them. **Allow Re-Link
   For All** still covers only the people it always did. A person's own Unlink does not count as a removal: they may link again, and the
   provider's page does not show them as "Link removed". The link history records who
   removed it.
@@ -616,8 +620,9 @@ existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
   person's only way in. Only ways that work now count: the WeMailIt password (password
   sign-in on and a password set); another linked provider that is usable (single
   sign-on on, its client secret present, and administrators allowed if the person is
-  one); or Mailbox Login (on, the person is not an administrator, and they have a
-  linked main mailbox at the Mail Server).
+  one); or Mailbox Login (on, the person is not an administrator, single sign-on did
+  not create them, no other provider link is left, and they have a linked main mailbox
+  at the Mail Server: only then would Mailbox Login sign them in).
 - **Linking a provider turns off Mailbox Login for that person** (security review L4):
   Mailbox Login refuses anyone with a provider identity, so a person who signed in with
   their mailbox password, set a WeMailIt password and then linked single sign-on gets

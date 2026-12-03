@@ -737,16 +737,21 @@ pub(super) async fn restore_hidden_account(
         }
     }
     if filters != config.filters {
-        handle
-            .set_filter_server(a.id, config.filters.clone())
-            .await
-            .map_err(RestoreFailure::Engine)?;
+        if let Err(e) = handle.set_filter_server(a.id, config.filters.clone()).await {
+            // The account stays hidden: it must not keep the password
+            // (security recheck L-D).
+            forget_password(&handle, a.id).await;
+            return Err(RestoreFailure::Engine(e));
+        }
     }
     Ok(a.id)
 }
 
 /// Removes the stored passwords of `account` again (best effort, logged).
-async fn forget_password(handle: &wemailit_core::OwnerHandle, account: wemailit_core::AccountId) {
+pub(super) async fn forget_password(
+    handle: &wemailit_core::OwnerHandle,
+    account: wemailit_core::AccountId,
+) {
     for kind in [
         wemailit_core::SecretKind::ImapPassword,
         wemailit_core::SecretKind::SmtpPassword,

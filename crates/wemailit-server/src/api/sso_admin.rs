@@ -509,6 +509,14 @@ pub async fn allow_relink(
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found("person")));
             };
+            // As for Remove Link: never for oneself (security recheck L-C).
+            if target.id == current.session.user.id {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "You cannot allow yourself to re-link. Ask another administrator.",
+                )));
+            }
             // A person who linked it themselves and whose link an
             // administrator removed may be allowed too (Settings → Sign-In
             // Methods uses the permission); see `store::relink_grant_refused`.
@@ -586,7 +594,10 @@ pub async fn allow_relink_all(
                 if row.link.is_some() || row.allowance.is_some() {
                     continue;
                 }
-                if store::relink_refused(&tx, &row.user, &p.public_id, admins)?.is_some() {
+                // Never the administrator asking (as for the single one).
+                if row.user.id == current.session.user.id
+                    || store::relink_refused(&tx, &row.user, &p.public_id, admins)?.is_some()
+                {
                     left_out += 1;
                     continue;
                 }
