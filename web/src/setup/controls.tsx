@@ -108,13 +108,30 @@ interface ChoiceProps {
   title: string;
   description: string;
   icon?: ReactNode;
+  describedBy?: string | undefined;
 }
 
 /** A radio button drawn as a card. */
-export function Choice({ name, id, checked, onSelect, title, description, icon }: ChoiceProps) {
+export function Choice({
+  name,
+  id,
+  checked,
+  onSelect,
+  title,
+  description,
+  icon,
+  describedBy: described,
+}: ChoiceProps) {
   return (
     <div className="choice">
-      <input type="radio" name={name} id={id} checked={checked} onChange={onSelect} />
+      <input
+        type="radio"
+        name={name}
+        id={id}
+        checked={checked}
+        onChange={onSelect}
+        {...(described ? { "aria-describedby": described } : {})}
+      />
       <label htmlFor={id}>
         <span className="c-title">
           {icon}

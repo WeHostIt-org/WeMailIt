@@ -286,8 +286,19 @@ The first time the desktop app starts it shows five steps:
    says what to fix. If reading mail works but the outgoing server refuses the password,
    an **Outgoing Password** field appears: enter the separate sending password there if
    your mail server uses one.
-3. **WeMailIt Server (Optional)**: connect to your organisation's WeMailIt server, or
-   skip to work on this computer only.
+3. **Link To A WeMailIt Server (Optional)**: choose **Use On This Computer Only** (or
+   **Skip This Step**), or **Link To A WeMailIt Server** if your organisation runs one and
+   asks you to link this app. Linking here is the same as in Settings → WeMailIt Server
+   (see [Linking The Desktop App To A WeMailIt Server](desktop-server-link.md)): type the
+   **Server Address** and press **Check Server** (or Enter), read **Linking Cannot Be
+   Undone From This Computer** and tick the box, press **Link And Sign In**, confirm the
+   server in the separate WeMailIt window, then sign in in your browser and type the code
+   the app shows. The step then shows **Linked**, and the choice is not offered again:
+   only your administrator can unlink the app. **Cancel** on the warning or under the
+   code goes back to the address; nothing is linked. Pressing **Continue** after choosing
+   to link but before the link is done says so and stays on the step. The mail account
+   from step 2 stays on this computer either way, and its mail still goes directly
+   between the app and your mail server.
 4. **Appearance**: theme (Match System, Light, Dark) and density (Comfortable,
    Compact). These are saved on this computer and can be changed later in the mail
    window's top bar or in Settings → Appearance.
@@ -301,9 +312,8 @@ downloaded only when you press Sync, there is no background sync. You can add mo
 accounts, change a password or remove an account later in **Settings → Accounts** (see
 [Desktop App: Accounts](#desktop-app-accounts)).
 
-Still not available in the desktop app: connecting to a WeMailIt server (**Check
-Server**), calendars and contacts, and the notification and start-up options (shown
-off; they cannot be changed yet).
+Still not available in the desktop app's first run: calendars and contacts, and the
+notification and start-up options (shown off; they cannot be changed yet).
 
 ## Desktop App: Accounts
 
@@ -383,7 +393,8 @@ WeMailIt never shows a saved password.
 | Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync |
 | Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |
 | Desktop Detect Settings | Works (looks for the Mailcow layout; shows IMAP and SMTP only, Sieve and CalDAV/CardDAV are not shown yet) |
-| Desktop Check Server (WeMailIt server) | Not available yet |
+| Desktop first run: Link To A WeMailIt Server (step 3) | Works, the same link as Settings → WeMailIt Server |
+| Desktop app: Mail Accounts and Sign-In Methods of a linked person | Not available; use the WeMailIt server's own pages in a browser |
 
 Developers can try the screens without a server against a built-in fake, see
 [Development](development.md#trying-setup-and-sign-in-without-a-server).
