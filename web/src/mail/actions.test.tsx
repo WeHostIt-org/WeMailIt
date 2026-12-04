@@ -1,9 +1,34 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { renderApp } from "../test/renderApp.tsx";
 import { READ_DWELL_MS } from "./MailView.tsx";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/**
+ * From here on the app's timers (the moment before a conversation is marked read among
+ * them) wait on a fake clock that only `dwell` moves. Once the timer under test has fired,
+ * `vi.useRealTimers()` hands back to the real clock for the answer that follows, so a busy
+ * machine can neither fire the timer early in the test's eyes nor eat the wait's budget.
+ */
+function holdTime() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+/** Moves the fake clock on by `ms` and lets the promises that follow settle. */
+async function dwell(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  for (let i = 0; i < 5; i += 1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+}
 
 const options = () =>
   within(screen.getByRole("listbox", { name: "Conversations" })).getAllByRole("option");
@@ -140,19 +165,19 @@ describe("mail actions with sample data", () => {
     await waitFor(() => {
       expect(readerTitle()).toHaveTextContent("Invoice #4471");
     });
-    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS * 1.5)));
+    holdTime();
+    await dwell(READ_DWELL_MS * 1.5);
     const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
     expect(invoice).toHaveAccessibleName(/Unread/);
     // Chosen (Enter on its row), it is marked read after the usual moment.
     fireEvent.keyDown(invoice, { key: "Enter" });
-    await waitFor(
-      () => {
-        expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
-          /Unread/,
-        );
-      },
-      { timeout: READ_DWELL_MS * 3 },
-    );
+    await dwell(READ_DWELL_MS);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
+        /Unread/,
+      );
+    });
   });
 
   it("flags and unflags the open conversation", async () => {
@@ -175,25 +200,26 @@ describe("mail actions with sample data", () => {
     await renderApp();
     const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
     expect(invoice).toHaveAccessibleName(/Unread/);
+    holdTime();
     fireEvent.click(invoice);
     expect(invoice).toHaveAccessibleName(/Unread/);
-    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS / 2)));
+    await dwell(READ_DWELL_MS / 2);
     expect(screen.getByRole("option", { name: /Invoice #4471/ })).toHaveAccessibleName(/Unread/);
-    await waitFor(
-      () => {
-        expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
-          /Unread/,
-        );
-      },
-      { timeout: READ_DWELL_MS * 3 },
-    );
+    await dwell(READ_DWELL_MS / 2);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
+        /Unread/,
+      );
+    });
   });
 
   it("does not mark a conversation read that was opened only briefly", async () => {
     await renderApp();
+    holdTime();
     fireEvent.click(screen.getByRole("option", { name: /Invoice #4471/ }));
     fireEvent.click(screen.getByRole("option", { name: /Nightly Build/ }));
-    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS * 1.5)));
+    await dwell(READ_DWELL_MS * 1.5);
     expect(screen.getByRole("option", { name: /Invoice #4471/ })).toHaveAccessibleName(/Unread/);
   });
 });
@@ -279,15 +305,13 @@ describe("mail actions with server mail", () => {
       .find((o) => /Unread/.test(o.getAttribute("aria-label") ?? ""));
     if (!unread) throw new Error("no unread conversation");
     fake.nextActions.push("unavailable");
+    holdTime();
     fireEvent.click(unread);
-    await waitFor(
-      () => {
-        expect(fake.exchanges.some((e) => e.path.endsWith("/flags") && e.status === 502)).toBe(
-          true,
-        );
-      },
-      { timeout: READ_DWELL_MS * 3 },
-    );
+    await dwell(READ_DWELL_MS);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(fake.exchanges.some((e) => e.path.endsWith("/flags") && e.status === 502)).toBe(true);
+    });
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(within(reader()).queryByRole("alert")).toBeNull();
   });
