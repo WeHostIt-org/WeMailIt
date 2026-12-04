@@ -320,8 +320,13 @@ keep open for about a second is marked read (see
   another mail program flags a message while WeMailIt marks it read, both changes stay.
   If both change the same flag, the later change wins. The next sync picks up whatever
   the server ends up with.
-- **Read-only folders and missing permissions** are reported as refused ("The mail
-  server does not allow changes in this folder"), and nothing changes.
+- **Undo** (see [The Mail Window](mail-window.md#undo)) is an ordinary change back. For a
+  move, the server reports each moved message's id in the folder it went to
+  (`movedToMessageId`, from the server's MOVE/COPYUID answer), and Undo moves those ids
+  back to the folder they came from through the same move route; a message without an
+  id cannot be undone that way. For a read or flag change, the server reports what each
+  message was before (`wasSeen`, `wasFlagged`), and Undo sets each one back. Undo of Junk
+  is a move out of Junk, so `
 - **Limits.** One change covers at most 1 000 messages (counting a conversation as its
   messages in the folder). A change waits up to 10 seconds for a running sync of the
   account, then reports that it is busy; marking read or flagging is cut off after 20
@@ -437,7 +442,6 @@ kept, until a new password is entered or a Sync you press works.
   local copy is searched.
 - Deleting mail permanently, or emptying Trash: WeMailIt never does either (see
   [Changing Mail](#changing-mail)).
-- Undoing a move, other than moving the message back by hand.
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
 - Very large mailboxes are synced from the oldest message on, with no way yet to start
   from recent mail only. This works but can take a while for tens of thousands of
