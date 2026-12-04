@@ -44,6 +44,7 @@ import {
   type FileEvent,
 } from "./fakeCalendarFiles.ts";
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
+import { FakeFreeBusy } from "./fakeFreeBusy.ts";
 
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -890,6 +891,8 @@ export class FakeCalendar {
    * (in stored order) are looked at, and the answer says it was cut (`truncated`).
    */
   searchCap: number | null = null;
+  /** The Scheduling Assistant's busy times, with its test knobs. */
+  readonly freeBusy = new FakeFreeBusy();
   private readonly people = new Map<string, CalendarOf>();
   private readonly clock: () => number;
 
@@ -3282,6 +3285,16 @@ export class FakeCalendar {
     if (path === "POST calendars/search") return this.search(of, body);
     const subscribed = this.subscribeRoute(of, method, parts, body, accountId);
     if (subscribed) return subscribed;
+    if (method === "POST" && parts.length === 3 && parts[2] === "free-busy") {
+      // The calendar must be the person's before the body is looked at.
+      if (!of.calendars.some((c) => c.id === parts[1])) return notFound;
+      return this.freeBusy.answer(parts[1] ?? "", body, owner, (from, to) =>
+        this.range(of, from, to)
+          // All-day events count as busy too, as SOGo reports them.
+          .filter((o) => !o.free)
+          .map((o) => ({ start: o.start, end: o.end, kind: "busy" as const })),
+      );
+    }
     const written = this.writeRoute(of, method, parts, query, body);
     if (written) return written;
     if (path === "GET calendars") {

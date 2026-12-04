@@ -104,6 +104,10 @@ import {
   type TransferResolvedWire,
   type EventAnswerRequestWire,
   type EventAnswerWire,
+  type FreeBusyRequestWire,
+  type FreeBusyWire,
+  type BusyPeriodWire,
+  type PersonBusyWire,
   type InvitationActionWire,
   type InvitationAnswerRequestWire,
   type InvitationChangeRequestWire,
@@ -1959,6 +1963,66 @@ function objects(body: unknown): Json[] | null {
   return Array.isArray(body) && body.every(isObject) ? body : null;
 }
 
+const FREE_BUSY_OUTCOMES: readonly string[] = [
+  "answered",
+  "not_offered",
+  "sign_in_refused",
+  "unavailable",
+];
+const PERSON_STATES: readonly string[] = ["known", "outside", "not_known"];
+const BUSY_KINDS: readonly string[] = ["busy", "tentative", "away"];
+
+/**
+ * The Scheduling Assistant's answer, rebuilt from only the fields of the contract (when,
+ * how busy, who), or null when it is not one.
+ */
+function freeBusyOf(body: unknown): FreeBusyWire | null {
+  if (
+    !isObject(body) ||
+    !FREE_BUSY_OUTCOMES.includes(body.outcome as string) ||
+    typeof body.from !== "number" ||
+    typeof body.to !== "number"
+  )
+    return null;
+  const rows = objects(body.people);
+  if (!rows) return null;
+  const people: PersonBusyWire[] = [];
+  for (const p of rows) {
+    const busy = objects(p.busy);
+    if (
+      typeof p.address !== "string" ||
+      typeof p.you !== "boolean" ||
+      !PERSON_STATES.includes(p.state as string) ||
+      typeof p.truncated !== "boolean" ||
+      !busy
+    )
+      return null;
+    const periods: BusyPeriodWire[] = [];
+    for (const b of busy) {
+      if (
+        typeof b.start !== "number" ||
+        typeof b.end !== "number" ||
+        !BUSY_KINDS.includes(b.kind as string)
+      )
+        return null;
+      periods.push({ start: b.start, end: b.end, kind: b.kind as BusyPeriodWire["kind"] });
+    }
+    people.push({
+      address: p.address,
+      you: p.you,
+      state: p.state as PersonBusyWire["state"],
+      busy: periods,
+      truncated: p.truncated,
+    });
+  }
+  return {
+    outcome: body.outcome as FreeBusyWire["outcome"],
+    from: body.from,
+    to: body.to,
+    people,
+  };
+}
+
 const SENT_COPY_STATUSES: readonly SentCopyStatus[] = [
   "saved",
   "no_sent_folder",
@@ -2429,6 +2493,7 @@ export interface MailExchange {
   importEvents(token: string, request: { calendarId: string; uids: string[] }): Promise<Reply>;
   forgetImport(token: string): Promise<Reply>;
   answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply>;
+  freeBusy(calendarId: string, request: FreeBusyRequestWire, options?: ReadOptions): Promise<Reply>;
   messageInvitation(messageId: string, timeZone?: string): Promise<Reply>;
   answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply>;
   updateInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply>;
@@ -3153,6 +3218,22 @@ class HttpMailExchange implements MailExchange {
       `/mail/calendars/events/${encodeURIComponent(eventId)}/answer`,
       "session",
       request,
+    );
+  }
+
+  freeBusy(
+    calendarId: string,
+    request: FreeBusyRequestWire,
+    options?: ReadOptions,
+  ): Promise<Reply> {
+    // A POST so the addresses travel in the body, never in the URL; aborted when the
+    // meeting's time or people change before the answer.
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/free-busy`,
+      "session",
+      { people: request.people, from: request.from, to: request.to },
+      options,
     );
   }
 
@@ -4988,6 +5069,44 @@ export class ReplyMailClient implements MailClient {
       sent: body.sent,
       eventId: typeof body.eventId === "string" ? body.eventId : null,
     };
+  }
+
+  /**
+   * POST /mail/calendars/{calendarId}/free-busy `{ people, from, to }` → 200 `FreeBusyView`.
+   * Only when, how busy and who are kept from the answer: anything else a server might add
+   * is dropped here too.
+   */
+  async freeBusy(
+    calendarId: string,
+    request: FreeBusyRequestWire,
+    options?: ReadOptions,
+  ): Promise<FreeBusyWire> {
+    const reply = await this.exchange.freeBusy(calendarId, request, options);
+    if (reply.status === 404)
+      throw new ApiError(
+        "This calendar is no longer available. Sync calendars to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status === 422) {
+      const first = isObject(reply.body) ? objects(reply.body.fields)?.[0] : undefined;
+      const message =
+        typeof first?.message === "string" ? first.message : "These busy times cannot be asked.";
+      throw new ApiError(message, 422, errorCode(reply.body));
+    }
+    if (reply.status === 429) {
+      const wait = isObject(reply.body) ? reply.body.retryAfterSeconds : undefined;
+      throw new ApiError(
+        "Too many busy-time questions at once. Wait a moment and try again.",
+        429,
+        errorCode(reply.body),
+        typeof wait === "number" && wait > 0 ? wait : undefined,
+      );
+    }
+    if (reply.status !== 200) throw calendarFailure(reply, "Finding busy times", this.texts);
+    const found = freeBusyOf(reply.body);
+    if (!found) throw new ApiError("Unexpected busy times from the server", 200);
+    return found;
   }
 
   /**

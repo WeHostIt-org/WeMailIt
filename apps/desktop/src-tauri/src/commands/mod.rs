@@ -27,9 +27,10 @@
 //!   `_settings`, `_set_settings`, `_reminders`, `_reminder_state`) in
 //!   [`calendar_write`], and meetings (`mail_calendar_event_answer`,
 //!   `mail_message_invitation`, `_answer`, `_update`, `_remove`) in
-//!   [`calendar_meeting`]; drafts saved on the server (`mail_drafts_folder`,
-//!   `mail_set_drafts_folder`, `mail_save_draft`, `mail_open_draft`,
-//!   `mail_choose_draft_copy`, `mail_save_draft_to_sent`) in
+//!   [`calendar_meeting`]; the Scheduling Assistant's busy times
+//!   (`mail_calendar_free_busy`) in [`calendar_freebusy`]; drafts saved on
+//!   the server (`mail_drafts_folder`, `mail_set_drafts_folder`,
+//!   `mail_save_draft`, `mail_open_draft`, `mail_choose_draft_copy`, `mail_save_draft_to_sent`) in
 //!   [`drafts`]; pictures in mail (`mail_pictures`, `mail_trust_sender`,
 //!   `mail_trusted_senders`, `mail_remove_trusted_sender`) in [`pictures`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
@@ -56,6 +57,7 @@
 pub mod accounts;
 pub mod attachments;
 pub mod calendar;
+pub mod calendar_freebusy;
 pub mod calendar_meeting;
 pub mod calendar_subscribe;
 pub mod calendar_write;
@@ -172,6 +174,7 @@ pub const COMMANDS: &[&str] = &[
     "mail_calendar_import_events",
     "mail_calendar_import_forget",
     "mail_calendar_event_answer",
+    "mail_calendar_free_busy",
     "mail_message_invitation",
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
@@ -355,6 +358,7 @@ mail_commands!(
     mail_calendar_import_events,
     mail_calendar_import_forget,
     mail_calendar_event_answer,
+    mail_calendar_free_busy,
     mail_message_invitation,
     mail_message_invitation_answer,
     mail_message_invitation_update,

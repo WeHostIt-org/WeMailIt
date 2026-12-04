@@ -37,6 +37,7 @@ import {
   customText,
   dateWords,
   editProblems,
+  instantOf,
   isAttendeeAddress,
   knownZone,
   MAX_ATTENDEES,
@@ -48,10 +49,12 @@ import {
   repeatPresets,
   sameFields,
   updatesSent,
+  wallText,
   withAllDay,
   withoutControls,
   type RepeatPreset,
 } from "./eventEdit.ts";
+import { SchedulingAssistant } from "./SchedulingAssistant.tsx";
 import { writeErrorText, zoneNames } from "./writeHelpers.ts";
 
 /** A calendar the editor can save a new event in. */
@@ -155,6 +158,16 @@ export function EventEditor({
   const [conflict, setConflict] = useState<{ current: EventEditorWire | null } | null>(null);
   const [gone, setGone] = useState(false);
   const [asking, setAsking] = useState(false);
+  // calendar-next.html, view 4: Details or the Scheduling Assistant (when the client has it).
+  const [view, setView] = useState<"details" | "assistant">("details");
+  // Problems found on Save show on Details, with the focus on the first one.
+  const formRef = useRef<HTMLFormElement>(null);
+  const showProblems = useRef(false);
+  useEffect(() => {
+    if (!showProblems.current) return;
+    showProblems.current = false;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [problems]);
   const [zonesOpen, setZonesOpen] = useState(
     () => !!start && !start.allDay && (start.startZone ?? zone) !== (start.endZone ?? zone),
   );
@@ -253,6 +266,8 @@ export function EventEditor({
     if (isNew && !calendars.some((c) => c.id === calendarId))
       list.push({ field: "calendar", code: "required", message: "Choose a calendar." });
     if (list.length > 0) {
+      showProblems.current = true;
+      setView("details");
       setProblems(problemsOf(list));
       return;
     }
@@ -301,8 +316,11 @@ export function EventEditor({
       }
       setGone(true);
     } catch (e) {
-      if (e instanceof FieldsError) setProblems(problemsOf(e.fields));
-      else setError(writeErrorText(e));
+      if (e instanceof FieldsError) {
+        showProblems.current = true;
+        setView("details");
+        setProblems(problemsOf(e.fields));
+      } else setError(writeErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -379,36 +397,39 @@ export function EventEditor({
         ? "Edit This Event Only"
         : "Edit Event";
   const calendar = calendars.find((c) => c.id === calendarId);
+  // The Scheduling Assistant (calendar-next.html, view 4): a timed event whose times exist,
+  // in a calendar of the person's (its account asks its own mail server).
+  const meetingZone = fields.startZone ?? zone;
+  const meetingStart = fields.allDay
+    ? null
+    : instantOf(fields.startDate, fields.startTime, meetingZone);
+  const meetingEnd = fields.allDay
+    ? null
+    : instantOf(fields.endDate, fields.endTime, fields.endZone ?? meetingZone);
+  const assistant =
+    writer.freeBusy && calendarId !== "" && meetingStart !== null && meetingEnd !== null
+      ? { ask: writer.freeBusy, start: meetingStart, end: Math.max(meetingStart, meetingEnd) }
+      : null;
+  const showAssistant = view === "assistant" && assistant !== null;
+  // The event's own time as read (not free): busy for everyone who has it, so the assistant
+  // takes it out and the meeting does not clash with itself.
+  const read = stored?.fields ?? null;
+  const readStart =
+    read && !read.allDay && !read.free
+      ? instantOf(read.startDate, read.startTime, read.startZone ?? zone)
+      : null;
+  const readEnd =
+    read && !read.allDay && !read.free
+      ? instantOf(read.endDate, read.endTime, read.endZone ?? read.startZone ?? zone)
+      : null;
+  const storedTime =
+    !isNew && readStart !== null && readEnd !== null && readEnd > readStart
+      ? { start: readStart, end: readEnd }
+      : null;
 
-  const form = (
-    <form className="ev-form" onSubmit={onSubmit} noValidate aria-labelledby={f("t")}>
-      {scope === "occurrence" && (
-        <p className="callout" role="note">
-          <Icon name="repeatOne" />
-          <span>Only this day of the series changes. The other days stay as they are.</span>
-        </p>
-      )}
-      {split && (
-        <p className="callout" role="note">
-          <Icon name="repeat" />
-          <span>
-            This day and the days after it change; earlier days stay as they are. The series is
-            split in two: a new series starts on this day.
-          </span>
-        </p>
-      )}
-      {!split && scope === "series" && (stored?.changedDays.length ?? 0) > 0 && (
-        <p className="callout" role="note">
-          <Icon name="repeat" />
-          <span>
-            You are changing every event in the series.{" "}
-            {plural(stored?.changedDays.length ?? 0, "day was", "days were")} changed on its own (
-            {stored?.changedDays.map((d) => dateWords(d)).join(", ")}) and keep{" "}
-            {(stored?.changedDays.length ?? 0) === 1 ? "its" : "their"} own changes; if the series
-            moves, they move with it.
-          </span>
-        </p>
-      )}
+  // The Details page; the other page is the Scheduling Assistant.
+  const details = (
+    <>
       <div className="field">
         <label htmlFor={f("title")}>Title</label>
         <input
@@ -905,6 +926,89 @@ export function EventEditor({
       <p className="help">
         Reminders are saved with the event, so other calendar programs show them too.
       </p>
+    </>
+  );
+
+  const form = (
+    <form ref={formRef} className="ev-form" onSubmit={onSubmit} noValidate aria-labelledby={f("t")}>
+      {scope === "occurrence" && (
+        <p className="callout" role="note">
+          <Icon name="repeatOne" />
+          <span>Only this day of the series changes. The other days stay as they are.</span>
+        </p>
+      )}
+      {split && (
+        <p className="callout" role="note">
+          <Icon name="repeat" />
+          <span>
+            This day and the days after it change; earlier days stay as they are. The series is
+            split in two: a new series starts on this day.
+          </span>
+        </p>
+      )}
+      {!split && scope === "series" && (stored?.changedDays.length ?? 0) > 0 && (
+        <p className="callout" role="note">
+          <Icon name="repeat" />
+          <span>
+            You are changing every event in the series.{" "}
+            {plural(stored?.changedDays.length ?? 0, "day was", "days were")} changed on its own (
+            {stored?.changedDays.map((d) => dateWords(d)).join(", ")}) and keep{" "}
+            {(stored?.changedDays.length ?? 0) === 1 ? "its" : "their"} own changes; if the series
+            moves, they move with it.
+          </span>
+        </p>
+      )}
+      {assistant && (
+        <div className="segmented ev-views" role="group" aria-label="Editor Page">
+          <button
+            type="button"
+            aria-pressed={!showAssistant}
+            onClick={() => {
+              setView("details");
+            }}
+          >
+            Details
+          </button>
+          <button
+            type="button"
+            aria-pressed={showAssistant}
+            onClick={() => {
+              setView("assistant");
+            }}
+          >
+            Scheduling Assistant
+          </button>
+        </div>
+      )}
+      {showAssistant ? (
+        <SchedulingAssistant
+          ask={assistant.ask}
+          calendarId={calendarId}
+          people={attendees}
+          start={assistant.start}
+          end={assistant.end}
+          stored={storedTime}
+          zone={zone}
+          phone={phone}
+          online={online}
+          locked={timeLocked}
+          onMove={(at) => {
+            if (timeLocked) return;
+            const w = wallText(at, meetingZone);
+            setFields((x) => (x ? moveStart(x, w.date, w.time) : x));
+            setProblems({});
+            setError(null);
+          }}
+        />
+      ) : (
+        details
+      )}
+      {showAssistant && badAttendee !== undefined && (
+        <p className="error" role="alert">
+          Save is off until {badAttendee} is corrected or removed on the Details page: it is not an
+          email address.
+        </p>
+      )}
       {gone && (
         <div className="callout bad" role="alert">
           <Icon name="alert" />

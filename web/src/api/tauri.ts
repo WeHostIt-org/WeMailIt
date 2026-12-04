@@ -38,6 +38,7 @@ import {
   ApiError,
   type CalendarSettingsWire,
   type EventAnswerRequestWire,
+  type FreeBusyRequestWire,
   type EventChangeWire,
   type EventDeleteRequestWire,
   type EventTransferRequestWire,
@@ -801,6 +802,26 @@ export class TauriMailExchange implements MailExchange {
         sendReply: request.sendReply,
       },
     }));
+  }
+
+  async freeBusy(
+    calendarId: string,
+    request: FreeBusyRequestWire,
+    options?: ReadOptions,
+  ): Promise<Reply> {
+    const signal = options?.signal;
+    const stop = () => {
+      if (signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
+    };
+    stop();
+    const reply = await this.call("mail_calendar_free_busy", () => ({
+      calendarId: id(calendarId),
+      request: { people: request.people, from: request.from, to: request.to },
+    }));
+    // A command cannot be stopped from here: the answer of a question replaced by a newer
+    // one is dropped, as an aborted request is.
+    stop();
+    return reply;
   }
 
   messageInvitation(messageId: string, timeZone?: string): Promise<Reply> {

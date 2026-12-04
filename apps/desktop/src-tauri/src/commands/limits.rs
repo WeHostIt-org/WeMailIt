@@ -140,6 +140,11 @@ pub struct Policy {
     /// decline) also check `sends` and `send_recipients` first and count one
     /// send when an answer went out.
     pub calendar_write: WindowLimit,
+    /// Busy-time questions of the Scheduling Assistant
+    /// (`mail_calendar_free_busy`: each asks the mail server), counted before
+    /// anything is looked at. Server: 30 per minute
+    /// (`mail_calendar_free_busy`).
+    pub calendar_free_busy: WindowLimit,
     /// Draft saves and Drafts folder changes (`mail_save_draft`,
     /// `mail_set_drafts_folder`), counted before anything is looked at.
     /// Server: 120 in 10 minutes (`mail_drafts`).
@@ -247,6 +252,10 @@ impl Policy {
             },
             calendar_write: WindowLimit {
                 max: 60,
+                window: Duration::from_secs(60),
+            },
+            calendar_free_busy: WindowLimit {
+                max: 30,
                 window: Duration::from_secs(60),
             },
             drafts: WindowLimit {

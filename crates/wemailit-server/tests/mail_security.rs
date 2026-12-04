@@ -137,6 +137,10 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/calendars/events/{eventId}" {
         return Some(json!({ "revision": "\"1\"", "base": event, "fields": event }));
     }
+    // The Scheduling Assistant's busy times: a valid question.
+    if path == "/mail/calendars/{calendarId}/free-busy" {
+        return Some(json!({ "people": ["lee@example.org"], "from": 0, "to": 3600 }));
+    }
     if path == "/mail/calendars/events/{eventId}/delete" {
         return Some(json!({ "revision": "\"1\"", "series": true }));
     }
@@ -535,6 +539,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/contacts/export",
         "/mail/contacts/recipients",
         "/mail/calendars/{calendarId}/events",
+        "/mail/calendars/{calendarId}/free-busy",
         "/mail/calendars/events/{eventId}",
         "/mail/calendars/events/{eventId}/editor",
         "/mail/calendars/events/{eventId}/delete",

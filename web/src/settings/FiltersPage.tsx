@@ -22,6 +22,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -358,7 +359,9 @@ export function FiltersPage({
   const [focusAfter, setFocusAfter] = useState<{ selector: string; n: number } | null>(null);
   const [lastHost, setLastHost] = useState<string | null>(null);
   const account = useRef<string | null>(null);
-  useEffect(() => {
+  // In the commit, before the page can be clicked: a passive effect runs a moment after
+  // the list is drawn, and a click in between found no account and saved nothing.
+  useLayoutEffect(() => {
     account.current = accountId;
   }, [accountId]);
   /** Bumped when the account changes: answers to an older account's requests are dropped. */
@@ -497,7 +500,8 @@ export function FiltersPage({
 
   const view = load.kind === "ready" ? load.view : null;
   const viewRef = useRef(view);
-  useEffect(() => {
+  // In the commit too (see `account`): the list shown is the list a click changes.
+  useLayoutEffect(() => {
     viewRef.current = view;
   }, [view]);
   const host = view?.host ?? lastHost;

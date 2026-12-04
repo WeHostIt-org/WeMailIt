@@ -14,6 +14,9 @@ type TransferMethods = "transferEvent" | "splitSeries" | "openTransfers" | "reso
 /** Searching events (calendar-next.html, view 3): read-only, kept beside the writer. */
 type SearchMethods = "searchEvents";
 
+/** The Scheduling Assistant (calendar-next.html, view 4): absent, the editor has no switch. */
+type FreeBusyMethods = "freeBusy";
+
 /** Subscribed calendars and calendar files (calendar-next.html, view 5). */
 type FeedMethods =
   | "subscribeCalendar"
@@ -28,9 +31,12 @@ type FeedMethods =
   | "forgetImport";
 
 export type CalendarWriter = Required<
-  Omit<CalendarMethods, ReadMethods | TransferMethods | SearchMethods | FeedMethods>
+  Omit<
+    CalendarMethods,
+    ReadMethods | TransferMethods | SearchMethods | FeedMethods | FreeBusyMethods
+  >
 > &
-  Pick<CalendarMethods, TransferMethods>;
+  Pick<CalendarMethods, TransferMethods | FreeBusyMethods>;
 
 /** Subscribing to calendars by address and importing calendar files. */
 export type CalendarFeeds = Required<Pick<CalendarMethods, FeedMethods>>;
@@ -107,6 +113,7 @@ export function calendarWriter(client: MailClient | null | undefined): CalendarW
     ...(client.splitSeries ? { splitSeries: client.splitSeries.bind(client) } : {}),
     ...(client.openTransfers ? { openTransfers: client.openTransfers.bind(client) } : {}),
     ...(client.resolveTransfer ? { resolveTransfer: client.resolveTransfer.bind(client) } : {}),
+    ...(client.freeBusy ? { freeBusy: client.freeBusy.bind(client) } : {}),
   };
 }
 

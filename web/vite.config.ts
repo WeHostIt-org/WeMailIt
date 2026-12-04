@@ -27,5 +27,11 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     css: true,
+    // One test file per physical core, not per logical processor (the default, less
+    // one). With a worker on every hardware thread the run competes with itself: the
+    // first test of each file, which starts while every other worker loads its own
+    // files, took up to 4 s (and more on a machine already busy with builds) and ran out
+    // of the 5 s test time. At half, the whole run is no slower and no test comes near it.
+    maxWorkers: "50%",
   },
 });

@@ -27,6 +27,10 @@ use wemailit_desktop_lib::commands::MailHost;
 use wemailit_desktop_lib::engine_host::{self, EngineHost, HostSecrets};
 use wemailit_desktop_lib::paths;
 
+#[cfg(windows)]
+#[path = "support/credential_manager_lock.rs"]
+mod credential_manager_lock;
+
 const ADA: &str = "ada@example.com";
 const ADA_PASSWORD: &str = "Ada-Mailbox-Secret-1";
 const NEW_PASSWORD: &str = "Ada-Mailbox-Secret-2";
@@ -1297,6 +1301,9 @@ async fn an_account_without_a_recorded_status_lists_state_null() {
 async fn removing_leaves_nothing_in_credential_manager() {
     use wemailit_desktop_lib::secrets::CredentialManagerStore;
 
+    // Held to the end: no other test process on this machine uses Credential
+    // Manager meanwhile (see the module).
+    let _machine = credential_manager_lock::credential_manager_lock();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());

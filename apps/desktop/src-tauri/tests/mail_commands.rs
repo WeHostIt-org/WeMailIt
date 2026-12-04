@@ -24,6 +24,10 @@ use wemailit_desktop_lib::commands::MailHost;
 use wemailit_desktop_lib::engine_host::{self, EngineHost, HostSecrets};
 use wemailit_desktop_lib::{mail_frame, paths};
 
+#[cfg(windows)]
+#[path = "support/credential_manager_lock.rs"]
+mod credential_manager_lock;
+
 const ADA: &str = "ada@example.com";
 const ADA_PASSWORD: &str = "Ada-Mailbox-Secret-1";
 const BEA: &str = "bea@example.net";
@@ -795,6 +799,17 @@ async fn an_invitation_is_read_and_answered_through_the_commands() {
         )
         .await;
     assert_eq!(e, CommandError::not_found());
+    // Busy times through a calendar that is not Ada's, before the request is
+    // read (nothing is asked of any server).
+    for calendar in [json!(987_654_321), json!(0), json!("7")] {
+        let e = f
+            .fail(
+                "mail_calendar_free_busy",
+                json!({ "calendarId": calendar, "request": { "x": 1 } }),
+            )
+            .await;
+        assert_eq!(e, CommandError::not_found(), "{calendar}");
+    }
 
     // A calendar that is not Ada's is not found, as a number or a string.
     for calendar in [json!(987_654_321), json!("987654321"), json!("x")] {
@@ -1180,6 +1195,9 @@ async fn two_data_directories_keep_their_passwords_apart() {
     use wemailit_core::AccountId;
     use wemailit_desktop_lib::secrets::CredentialManagerStore;
 
+    // Held to the end: no other test process on this machine uses Credential
+    // Manager meanwhile (see the module).
+    let _machine = credential_manager_lock::credential_manager_lock();
     let (imap, smtp, hooks) = fakes(FakeSmtpOptions::default()).await;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

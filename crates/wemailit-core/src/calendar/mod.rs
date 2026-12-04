@@ -44,6 +44,7 @@
 pub mod edit;
 pub(crate) mod event;
 pub mod file;
+pub mod freebusy;
 pub(crate) mod ical;
 pub mod itip;
 pub mod meeting;

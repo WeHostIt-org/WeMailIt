@@ -382,7 +382,8 @@ describe("contract with api/openapi.json", () => {
     // cancelled one; each only on a button press, never when a message is opened. Moving an
     // event to another calendar keeps a copy under Recently Deleted first; copying makes a new
     // event without people. Searching events is a POST only so its words travel in the body;
-    // it changes nothing.
+    // it changes nothing. The Scheduling Assistant's busy times are a POST only so the
+    // addresses travel in the body; it changes nothing and keeps nothing.
     // Drafts (round one): saving writes only the person's own draft into their Drafts
     // folder (replacing the copy it saved before); the Drafts-folder choice creates or
     // remembers one folder, only when the person asks. The vacation reply is written into
@@ -425,6 +426,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/search",
       "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
+      "POST /mail/calendars/{calendarId}/free-busy",
       "POST /mail/calendars/{calendarId}/import",
       "POST /mail/calendars/{calendarId}/shown",
       "POST /mail/calendars/{calendarId}/subscription/refresh",
@@ -3085,6 +3087,67 @@ describe("contract with api/openapi.json", () => {
     await expect(
       mail.searchEvents?.({ q: "stand", timeZone: "Not A Zone!" }),
     ).rejects.toMatchObject({ status: 422 });
+    expectContract(fake);
+  });
+
+  it("busy times (Scheduling Assistant): every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    await mail.calendarSyncStatus?.("a1");
+    const list = await mail.calendars?.();
+    const calendarId = list?.accounts[0]?.calendars[0]?.id ?? "";
+    const from = fake.now - (fake.now % 86_400);
+    const day = { from, to: from + 86_400 };
+    fake.calendar.freeBusy.setBusy("lee@example.test", [
+      { start: from + 9 * 3600, end: from + 10 * 3600, kind: "busy" },
+      { start: from + 11 * 3600, end: from + 12 * 3600, kind: "tentative" },
+      { start: from + 13 * 3600, end: from + 14 * 3600, kind: "away" },
+    ]);
+    const found = await mail.freeBusy?.(calendarId, {
+      people: ["lee@example.test", "kim@example.test", "out@elsewhere.test"],
+      ...day,
+    });
+    expect(found?.outcome).toBe("answered");
+    expect(found?.people.map((p) => [p.you, p.state])).toEqual([
+      [true, "known"],
+      [false, "known"],
+      [false, "not_known"],
+      [false, "outside"],
+    ]);
+    expect(found?.people[1]?.busy.map((b) => b.kind)).toEqual(["busy", "tentative", "away"]);
+    // The addresses travel in the body, never in the address.
+    expect(fake.exchanges.at(-1)?.path).not.toContain("lee");
+    for (const outcome of ["not_offered", "sign_in_refused", "unavailable"] as const) {
+      fake.calendar.freeBusy.outcome = outcome;
+      expect((await mail.freeBusy?.(calendarId, { people: [], ...day }))?.outcome).toBe(outcome);
+    }
+    fake.calendar.freeBusy.outcome = null;
+    // Refused: another person's calendar, bad values, too many questions.
+    await expect(mail.freeBusy?.("not-mine", { people: [], ...day })).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(
+      mail.freeBusy?.(calendarId, { people: ["not an address"], ...day }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.freeBusy?.(calendarId, { people: [], from: day.to, to: day.from }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.freeBusy?.(calendarId, { people: [], from, to: from + 15 * 86_400 }),
+    ).rejects.toMatchObject({ status: 422 });
+    fake.calendar.freeBusy.fail = 429;
+    await expect(mail.freeBusy?.(calendarId, { people: [], ...day })).rejects.toMatchObject({
+      status: 429,
+      retryAfterSeconds: 1,
+    });
+    fake.calendar.freeBusy.fail = null;
+    const stop = new AbortController();
+    stop.abort();
+    await expect(
+      mail.freeBusy?.(calendarId, { people: [], ...day }, { signal: stop.signal }),
+    ).rejects.toMatchObject({ status: 0, code: "aborted" });
     expectContract(fake);
   });
 

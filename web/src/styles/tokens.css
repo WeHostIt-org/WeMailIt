@@ -458,6 +458,11 @@
   --event-zone-w: 220px;
   --reminder-w: 340px;
   --z-reminders: 25; /* above the page toast, below dialogs */
+  /* The Scheduling Assistant (calendar-next.html, view 4) */
+  --sched-name-w: 220px; /* the mockup's --fb-name-w */
+  --sched-row-h: 30px; /* the mockup's --fb-row-h */
+  --sched-loading-opacity: 0.6; /* the empty track while busy times load */
+  --sched-band-mix: 40%; /* how much of the selected colour fills the meeting's band */
 
   color-scheme: light;
 }

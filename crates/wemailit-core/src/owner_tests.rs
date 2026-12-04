@@ -582,6 +582,15 @@ async fn attempt(
             .map(drop)],
         Operation::CalendarEvent => vec![handle.calendar_event(ids.event).await.map(drop)],
         Operation::CheckCalendar => vec![handle.check_calendar(ids.dav_collection).await.map(drop)],
+        Operation::CalendarFreeBusy => vec![handle
+            .calendar_free_busy(crate::calendar::freebusy::FreeBusyQuery {
+                calendar: ids.dav_collection,
+                people: vec!["lee@example.com".into()],
+                from: 0,
+                to: 3_600,
+            })
+            .await
+            .map(drop)],
         Operation::CheckCalendarEvent => {
             vec![handle.check_calendar_event(ids.event).await.map(drop)]
         }

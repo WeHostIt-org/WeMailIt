@@ -45,6 +45,7 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod calendar;
+pub mod calendar_freebusy;
 pub mod calendar_meeting;
 pub mod calendar_subscribe;
 pub mod calendar_write;
@@ -1196,6 +1197,13 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         // Searching events: a POST only so its words travel in the body;
         // passive when the panel searches again by itself (after a sync).
         .mail_lookup("/mail/calendars/search", calendar::search)
+        // The Scheduling Assistant's busy times (see `calendar_freebusy`):
+        // asked of the person's own mail server, busy times only.
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/free-busy",
+            calendar_freebusy::free_busy,
+        )
         // Calendars, round two (see `calendar_write`): events written to the
         // calendars on the mail server, only the writable ones.
         .mail_read(
@@ -1856,6 +1864,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar::events,
         calendar::event,
         calendar::search,
+        calendar_freebusy::free_busy,
         calendar_write::event_editor,
         calendar_write::create_event,
         calendar_write::update_event,

@@ -12734,6 +12734,124 @@
         ]
       }
     },
+    "/mail/calendars/{calendarId}/free-busy": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The busy times of the people of a meeting, for the Scheduling Assistant:\nasked of the mail server of the calendar's account (yours), through that\naccount, about you and the people on that mail server only. People\noutside it are `outside` and are never named to any server. Only busy,\ntentative and away times come back, never what anyone's events are.\nHow the calendar service answered is `outcome`; whether Mailcow (`SOGo`)\nanswers busy times for other people is not known yet (`not_offered`\nwhen it does not).",
+        "operationId": "calendar_free_busy",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id (the one the meeting is in)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FreeBusyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The busy times, or why there are none (`outcome`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreeBusyView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours (or not in an account this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `people` missing (`required`), over 30 (`too_many`) or not all email addresses (`invalid_address`); `from` or `to` missing (`required`), `to` not after `from` or outside 1970 to 9999 (`invalid`), over two weeks after it (`too_long`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (30 busy-time questions a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/{calendarId}/import": {
       "post": {
         "tags": [
@@ -20871,6 +20989,40 @@
         ],
         "description": "The answer of Block Person and of the Mailcow changes."
       },
+      "BusyKindName": {
+        "type": "string",
+        "description": "How busy.",
+        "enum": [
+          "busy",
+          "tentative",
+          "away"
+        ]
+      },
+      "BusyPeriodView": {
+        "type": "object",
+        "description": "One busy time: when and how busy, nothing else.",
+        "required": [
+          "start",
+          "end",
+          "kind"
+        ],
+        "properties": {
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, after `start`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BusyKindName",
+            "description": "How busy."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, within `from` and `to`."
+          }
+        }
+      },
       "CalendarOutcomeName": {
         "type": "string",
         "description": "How a calendar sync ended.",
@@ -25900,6 +26052,82 @@
           }
         }
       },
+      "FreeBusyOutcomeName": {
+        "type": "string",
+        "description": "How the calendar service answered.",
+        "enum": [
+          "answered",
+          "not_offered",
+          "sign_in_refused",
+          "unavailable"
+        ]
+      },
+      "FreeBusyRequest": {
+        "type": "object",
+        "description": "`POST /mail/calendars/{calendarId}/free-busy`.",
+        "properties": {
+          "from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Start of the time asked about (Unix seconds)."
+          },
+          "people": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The people of the meeting (email addresses, at most 30; may be\nempty). Your own address is left out (your row always comes first)."
+          },
+          "to": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "End of the time asked about (Unix seconds), after `from` and at most\ntwo weeks later."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FreeBusyView": {
+        "type": "object",
+        "description": "The busy times found.",
+        "required": [
+          "outcome",
+          "from",
+          "to",
+          "people"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start of the time asked about (Unix seconds)."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/FreeBusyOutcomeName",
+            "description": "How the calendar service answered."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonBusyView"
+            },
+            "description": "Your row first, then the people in the order asked (each once)."
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End of the time asked about (Unix seconds)."
+          }
+        }
+      },
       "FrequencyName": {
         "type": "string",
         "description": "How often a series repeats.",
@@ -29886,6 +30114,42 @@
           }
         }
       },
+      "PersonBusyView": {
+        "type": "object",
+        "description": "One person's row.",
+        "required": [
+          "address",
+          "you",
+          "state",
+          "busy",
+          "truncated"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address as asked (yours for the first row)."
+          },
+          "busy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BusyPeriodView"
+            },
+            "description": "The busy times, by start (only when `known`). Free time is not\nlisted."
+          },
+          "state": {
+            "$ref": "#/components/schemas/PersonStateName",
+            "description": "What is known of them."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More than 1,000 busy times: the rest are left out."
+          },
+          "you": {
+            "type": "boolean",
+            "description": "Your own row (the first)."
+          }
+        }
+      },
       "PersonDetail": {
         "type": "object",
         "description": "One person's panel.",
@@ -30052,6 +30316,15 @@
             "description": "How it signed in."
           }
         }
+      },
+      "PersonStateName": {
+        "type": "string",
+        "description": "What is known of one person.",
+        "enum": [
+          "known",
+          "outside",
+          "not_known"
+        ]
       },
       "PersonStatus": {
         "type": "string",

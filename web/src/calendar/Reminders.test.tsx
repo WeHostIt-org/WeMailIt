@@ -110,9 +110,19 @@ describe("reminder notices", () => {
     const now = start - 15 * 60;
     fake.now = now;
     const requestAttention = vi.fn(() => Promise.resolve());
+    // Polls whose answer has come back (a fixed sleep would not say a second one ran).
+    let answered = 0;
+    const counted: CalendarWriter = {
+      ...writer,
+      reminders: async (...args) => {
+        const list = await writer.reminders(...args);
+        answered += 1;
+        return list;
+      },
+    };
     render(
       <Reminders
-        writer={writer}
+        writer={counted}
         online
         onOpen={vi.fn()}
         hour12={false}
@@ -123,9 +133,16 @@ describe("reminder notices", () => {
       />,
     );
     await screen.findByRole("article", { name: "Dentist" });
-    expect(requestAttention).toHaveBeenCalledTimes(1);
+    // The flash is asked from an effect after the notice is drawn: wait for it, not assume it.
+    await waitFor(() => {
+      expect(requestAttention).toHaveBeenCalledTimes(1);
+    });
     // The next poll finds the same reminder: no new flash.
-    await new Promise((r) => setTimeout(r, 1200));
+    const before = answered;
+    await waitFor(() => {
+      expect(answered).toBeGreaterThan(before);
+    });
+    expect(await screen.findByRole("article", { name: "Dentist" })).toBeInTheDocument();
     expect(requestAttention).toHaveBeenCalledTimes(1);
   });
 
@@ -160,7 +177,9 @@ describe("reminder notices", () => {
     expect(
       await screen.findByRole("article", { name: "Dentist" }, { timeout: 3000 }),
     ).toBeInTheDocument();
-    expect(requestAttention).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(requestAttention).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("shows nothing before it is due, and nothing for an event already over", async () => {

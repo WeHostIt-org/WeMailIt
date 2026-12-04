@@ -527,7 +527,7 @@ describe("desktop first run with the engine", () => {
       await Promise.resolve();
     });
 
-    await screen.findByRole("heading", { level: 1, name: "Connect To A WeMailIt Server" });
+    await screen.findByRole("heading", { level: 1, name: "Link To A WeMailIt Server" });
     expect(calls(engine.invoke, "account_add")).toEqual([
       {
         displayName: "Ada Person",
@@ -541,7 +541,7 @@ describe("desktop first run with the engine", () => {
     await screen.findByRole("heading", { level: 1, name: "Add Your Mail Account" });
     expect(screen.getByLabelText("Password")).toHaveValue("");
     click("Continue");
-    await screen.findByRole("heading", { level: 1, name: "Connect To A WeMailIt Server" });
+    await screen.findByRole("heading", { level: 1, name: "Link To A WeMailIt Server" });
     expect(calls(engine.invoke, "account_add")).toHaveLength(1);
 
     click("Skip This Step");

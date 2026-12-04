@@ -317,6 +317,7 @@ pub fn run() -> ExitCode {
             commands::mail_calendar_import_events,
             commands::mail_calendar_import_forget,
             commands::mail_calendar_event_answer,
+            commands::mail_calendar_free_busy,
             commands::mail_message_invitation,
             commands::mail_message_invitation_answer,
             commands::mail_message_invitation_update,

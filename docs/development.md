@@ -2267,7 +2267,13 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
   Credential Manager at the same moment (any program: a browser, Git's credential
   helper, `cmdkey`) is outside the lock and could, by the same Windows behaviour,
   undo a write or a delete of ours after the read-back passed. The single-instance
-  lock rules out a second WeMailIt; nothing can rule out other programs.
+  lock rules out a second WeMailIt; nothing can rule out other programs. The tests
+  that use the real Credential Manager (`secrets.rs`, `engine_start`,
+  `account_commands`, `mail_commands`) run in several processes, also other checkouts'
+  test runs on the same machine, so each holds a machine-wide test lock for its whole
+  run (`apps/desktop/src-tauri/tests/support/credential_manager_lock.rs`: a listening
+  socket on `127.0.0.1:47613`, freed when the process ends). Without it one test
+  process's calls brought back an entry another had deleted.
 - **Other systems**: macOS and Linux have no store yet; `CredentialManagerStore` is a
   stub there whose every call fails, so start-up reports `credential_manager`.
 
@@ -2858,14 +2864,29 @@ server unlinks (no unlink command exists).
   makes inert every other child of `document.body` (portaled sheets, dialogs, notes)
   while locked, the app's toast renders inside the gate, and `Reminders` neither polls,
   sounds nor notifies while locked; `LinkStatusItem`: the offline
-  countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server;
+  countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server, its body
+  `ServerLinkFlow` also used `inSetup` by First Time Setup step 3
+  (`setup/desktop/DesktopSetup.tsx`: the address field with Check Server instead of the
+  Not Linked card, no form of its own inside the setup's form, Cancel instead of Back on
+  the warning; the step reads the gate's state through `useLinkState`);
   `fakeLink.ts` for tests, with the app's one-result-for-every-waiter rule).
   `web/src/api/desktopLinkWire.json` holds example views: the Rust test
   `the_link_views_match_what_the_web_client_reads` builds them with the real `LinkHost`
   (fields that depend on the moment are patched to the fixture's values) and compares,
   and `web/src/link/link.test.tsx` parses each with the real client.
+- **A waiting request in the web code.** `ServerLinkFlow` tells the gate about a request it
+  started (`pending`), and a `pending` in the state always shows its code instead of the
+  address or the Not Linked card, so leaving the page or setup step and coming back shows
+  the code again and a second link cannot be started. In setup, Use On This Computer Only
+  and Skip This Step cancel a waiting request with `link_cancel` first (as Cancel under the
+  code does), and are disabled while Link And Sign In waits for the app (`onStarting`: its
+  native confirmation window may be open) or while the cancel runs.
+- **Not in the desktop app:** Mail Accounts and Sign-In Methods (`web/src/settings/`). The
+  device token is accepted only on the `/device/` routes, and those pages need a WeMailIt
+  session, so showing them in the app would need new server authority; a linked person
+  uses them on the server's own pages in a browser.
 - **Run the tests:** `cargo test -p wemailit-desktop server_link` and, in `web/`,
-  `npx vitest run src/link`.
+  `npx vitest run src/link src/setup/desktop`.
 
 ## Checks
 
@@ -4402,7 +4423,15 @@ directory and the password file are for the current user only: on Windows `start
 sets their ACL to the current user every time (and fails if `icacls` fails); on
 Linux the default directory is under `$XDG_RUNTIME_DIR` (or `~/.cache`), mode 700,
 and the password file is created new and checked to be the user's own. `start`
-refuses a port another program already uses. `env` and `reset` read the port from
+refuses a port another program already uses. After the machine was restarted (or the
+server ended) without `stop`, `start` on Windows removes a `postmaster.pid` whose PID
+is not a `postgres` process of this data directory, and judges `pg_ctl` by its exit
+code alone: the warning `pg_ctl` then writes to stderr ("another server might be
+running") is shown, never treated as a failure, and the server recovers as usual.
+`pg_ctl`'s output goes through `pg_ctl.out` and `pg_ctl.err` in the data directory,
+not a pipe, which the started server would hold open. `WEMAILIT_PG_DATA` and
+`WEMAILIT_PG_PORT` choose another data directory and port, for a throwaway cluster
+beside the shared one. `env` and `reset` read the port from
 the running server's `postmaster.pid` and refuse when this cluster is not running,
 so they never point at another server. `status` shows whether it runs, `stop` stops
 it, `reset` drops every leftover test schema.
@@ -7565,7 +7594,9 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   inside the server's network). One read per person at a time and 8 fetches
   engine-wide (`busy`); a fetch slot is given back before the body is parsed, and
   parsing (subscriptions and imports) takes one of `READS_AT_ONCE` (2) engine-wide turns,
-  waiting at most `READ_WAIT` (10 s), else `busy`. Reads a person starts (subscribe,
+  waiting at most `READ_WAIT` (10 s), else `busy`; one person holds at most one of them
+  (`read_turns`), and the indexing of a refreshed feed (`mirror`) has its own
+  `READ_TIME_LIMIT`. Reads a person starts (subscribe,
   refused attempts included, and Refresh Now) count against `PERSON_FETCHES` (10) per
   `PERSON_FETCH_WINDOW` (10 minutes), and Refresh Now of one subscription waits
   `MANUAL_REFRESH_GAP_SECS` (60) from its last attempt; both are checked before anything
@@ -7601,7 +7632,9 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   AES-256-GCM ciphertext, the account id in the associated data) under a per-account key
   in the `SecretStore` (`SecretKind::CalendarFeedKey`, beside the mail passwords: the
   sealed `mail_secrets` table on the server, Windows Credential Manager on the desktop);
-  `feed_host` keeps the host shown. A lost key (the server wipes an account's secrets
+  `feed_host` keeps the host shown. A development database made by the build at
+  `0a36574` holds the addresses in plain text: discard it, never migrate it (the
+  migration was changed in place before release). A lost key (the server wipes an account's secrets
   when its person is blocked or its mail server changes; a failed password check wipes
   the passwords only) gives `address_lost`. The DAV sync, writes and moves skip
   subscribed rows; read-only always. A refresh replaces the events (the site's removals
@@ -7610,7 +7643,9 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   the background pass, per owner (`Store::forget_expired_removed_subscriptions`, called
   from `refresh_due_subscriptions`), never by a read; lists and the 20-per-account count
   leave out expired ones. Every change takes the owner, also inside the store. Moving
-  an account to another host keeps its subscriptions.
+  an account to another host keeps its subscriptions. Put Back keeps when the
+  subscription is next due (the wait after a failure included), so Remove then Put Back
+  never makes it read sooner.
 - **Refresh**: daily by default, every 6 hours at most often, or weekly; a failed one is
   tried again after 6 hours. The server refreshes due subscriptions after an account's
   background mail, contacts and calendar pass (`background.rs`, the same slot), so only
@@ -7621,14 +7656,22 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   same `UID` in the chosen calendar) or `unreadable`. Pending files also stop at
   `MAX_PENDING_BYTES` (64 MiB) engine-wide. Events are added at most 50 per request with
   `copy_as_own` (no `ORGANIZER`, `ATTENDEE` or `METHOD`, so nobody is sent anything),
-  then checked by `file::safe_to_send` (strict CRLF, no other control character, one
-  reading, nobody in it; else `unreadable`), and written to
+  then checked by `file::safe_to_send` (strict CRLF, no other control character; read
+  after unfolding, every name plain, so a grouped `X.ATTENDEE` is refused, and no
+  `ORGANIZER`, `ATTENDEE` or `METHOD`; one `VCALENDAR` of `VEVENT`s and `VTIMEZONE`s,
+  only `VALARM` in an event and `STANDARD`/`DAYLIGHT` in a zone, so no event hides in
+  another component; else `unreadable`), and written to
   `wemailit-import-<SHA-256 of the UID>.ics` with `If-None-Match: *`: a `412` means it is
   already there (`already_there`), so a retry after a lost answer never adds it twice.
   The batch stops at the first transport or server error (`failed`, with `problem`); the
   rest are `not_tried`. A token of another person, unknown, expired or forgotten is
   `404`, the same as a missing one. Imported events delete as any event, to Recently
-  Deleted.
+  Deleted. When pending files pass the engine's cap, the oldest file of the person
+  keeping the most bytes goes first, so one person's large files push out their own.
+  Copy To (`engine/calendar_transfer.rs`, `copy_event`) runs the same
+  `file::safe_to_send` on every copy, so an event of a subscribed calendar never reaches
+  the mail server with people in it (refused: "This event has lines WeMailIt cannot copy
+  safely").
 - **Server routes** (`api/calendar_subscribe.rs`; calendar write window, 60 a minute,
   except the list of removed subscriptions, a calendar read, passive when asked):
 
@@ -7681,7 +7724,113 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
 - **Not tried against a real SOGo server**: subscriptions never reach SOGo; imported
   events were written only to the SOGo-shaped fake. Check on a real SOGo that an
   imported event (from a file with lone carriage returns, or a person hidden behind one)
-  is taken as the person's own and sends nobody an invitation.
+  is taken as the person's own and sends nobody an invitation, and that SOGo sends no
+  invitation for an imported event or for one copied (Copy To) from a subscribed
+  calendar.
+- **Known limits**: a refresh that fetched but then found no free read is not
+  recorded, so the next background pass fetches it again; there is no budget per site.
+
+### Calendar: Scheduling Assistant
+
+Decisions 10 and 11 of `design/mockups/calendar-next.html` (view 4). User docs:
+[Calendar](calendar.md#scheduling-assistant).
+
+- **Engine** (`calendar/freebusy.rs`, `dav/freebusy.rs`, `engine/calendar_freebusy.rs`,
+  owner operation `calendar_free_busy(FreeBusyQuery { calendar, people, from, to })` →
+  `FreeBusy { outcome, from, to, people }`). No table, no migration: nothing is stored.
+  RFC 6638 free/busy: `PROPFIND` of `current-user-principal` (well-known path, then
+  `/SOGo/dav/`), `PROPFIND` of the principal's `C:schedule-outbox-URL` (resolved on the
+  mail host only), then a `POST` of a `VFREEBUSY` `METHOD:REQUEST` (`ORGANIZER` the
+  account, one `ATTENDEE` per address asked, `DTSTART`/`DTEND` UTC) with
+  `Content-Type: text/calendar`. The `C:schedule-response` is read per
+  `C:response`: the recipient, a `request-status` starting `2.` and the
+  `calendar-data`, of which **only `FREEBUSY` lines inside `VFREEBUSY`** are read
+  (`FBTYPE` `BUSY`, `BUSY-TENTATIVE`, `BUSY-UNAVAILABLE`; `FREE` dropped; periods as
+  start/end or start/duration in UTC; clipped to the range, at most `MAX_BUSY_PERIODS`
+  (1,000) per person then `truncated`, `MAX_ANSWER_PERIODS` (20,000) in all; a person
+  the answer budget cut off before any busy time was read is `not_known`, never free;
+  the answer is read up to `MAX_ANSWER_BYTES`, sized for the budget). No other
+  property reaches `BusyPeriod { start, end, kind }`, so a server that sends titles or
+  places cannot leak them (tested with a hostile answer). Recipients not asked are
+  ignored.
+- **Who is asked.** Only through the calendar's own account (`Scope::writable_cal`: a
+  foreign or missing calendar is `NotFound` before anything is read or asked), only of
+  its mail host (the DAV session's connect policy), and only about the account itself
+  and the people whose address has the account's domain (`on_own_server`). Everyone
+  else is `outside` and never named to any server. The own address is left out of
+  `people` and always comes first. `check_query`: at most `MAX_FREE_BUSY_PEOPLE` (30,
+  well below the 100 attendees of a meeting, so a question cannot try many addresses
+  of the domain at once), every entry an address (`attendee_address_ok`, letters beyond
+  ASCII allowed: addresses are compared without cutting inside a letter), `to` after
+  `from`, both within 1970..9999 and at most `MAX_FREE_BUSY_SECONDS` (14 days) apart;
+  duplicates (case aside) dropped. An account with no address is `NotFound`.
+- **Outcomes.** `answered`; `not_offered` (no `schedule-outbox-URL`, the `POST`
+  answered 403, 404, 405, 415 or 501, redirected, not a schedule response, or reading
+  it failed); `sign_in_refused` (401 anywhere, or 401/403 to either `PROPFIND`, as
+  discovery has it); `unavailable` (not reached, a 5xx, or over `FREE_BUSY_TIME`,
+  20 s). Nothing is written, so the DAV claim of a running sync is not taken; it runs
+  under the account's shared access and stops when the caller goes away. Only the
+  account id and the outcome are logged (debug).
+- **Server**: `POST /mail/calendars/{calendarId}/free-busy` (`api/calendar_freebusy.rs`,
+  CSRF, `Routes::mail`) with `{people, from, to}` → `FreeBusyView` (`outcome`, `from`,
+  `to`, `people: [{address, you, state, busy: [{start, end, kind}], truncated}]`).
+  Counted first (`mail_calendar_free_busy`, 30 a minute), then the calendar id (`404`),
+  then the body: `400` unknown fields, `415` not JSON, `422` `people`
+  (`required`, `too_many`, `invalid_address`), `from` (`required`), `to` (`required`,
+  `invalid`, `too_long`). Entries in `tests/mail.rs` and `tests/mail_security.rs`;
+  `tests/calendar_freebusy.rs` checks that hostile titles, places and notes never reach
+  the JSON, that outside people are never posted, the codes, another person's calendar
+  and the rate window.
+- **Desktop**: `mail_calendar_free_busy` (`commands/calendar_freebusy.rs`) with
+  `{calendarId, request: {people, from, to}}`, the same order and checks, its own
+  `calendar_free_busy` window (30 a minute); answers the server's view, built field by
+  field (an exact-keys test). In `COMMANDS`, `build.rs`,
+  `capabilities/default.json` and `contract_tests.rs`.
+- **Web**: `CalendarMethods.freeBusy(calendarId, request, { signal })` (optional; the
+  writer passes it on). `http.ts` rebuilds the answer from the contract's fields only.
+  `SchedulingAssistant.tsx` (with `schedulingModel.ts` and `schedulingAssistant.css`)
+  is the editor's second view (`CalendarWrite.tsx` shows the **Details / Scheduling
+  Assistant** switch, group "Editor Page", for a timed event when the client has
+  `freeBusy`; the Details fields are the `details` constant, so the form body is
+  `showAssistant ? <SchedulingAssistant/> : details`). It asks for the meeting's whole
+  day in the viewer's zone, 300 ms after the day or the people last changed (the older
+  question aborted, so quick Next Day presses ask once), only about valid addresses
+  (`isAttendeeAddress`; a mistyped one is its own "Not an email address" row) and at
+  most the first `MAX_FREE_BUSY_PEOPLE` (30). An existing event's stored time (when not
+  free) is passed as `stored` and taken out of every known row (`withoutMeeting`)
+  before suggestions, clashes, the phone's states and the bars; `clashes` skips you; a
+  `truncated` row is not counted. Moves snap to the viewer's quarter hours
+  (`stepQuarter`, `roundQuarter`) and are clamped into 08:00–19:00 (`clampStart`; the
+  slider is always rendered, pinned at the edge for a meeting outside); Home/End and
+  PageUp/PageDown work. With `locked` (the editor's `timeLocked`) the slider is
+  `aria-readonly` with no handlers, and no suggestions or Next Day show. `not_offered`
+  and `sign_in_refused` show the callout only. Save problems switch back to Details and
+  focus the first invalid field. The fake (`fakeFreeBusy.ts`, `fake.calendar.freeBusy`)
+  answers like the server (`setBusy`, `outcome`, `fail`, `asked`; your own busy times
+  from your events, all-day ones included). Tests: `schedulingModel.test.ts` (with the
+  days the clocks change), `SchedulingAssistant.test.tsx`, the web contract and Tauri
+  tests.
+
+#### Scheduling Assistant: Real SOGo Checks
+
+Built to the standard (RFC 6638) and tested only against the fake DAV server. To confirm
+on a real Mailcow before relying on it:
+
+1. The principal (`/SOGo/dav/<user>/`) answers `C:schedule-outbox-URL` to `PROPFIND`,
+   and where it points.
+2. A `POST` of `VFREEBUSY` `METHOD:REQUEST` to the outbox is answered with a
+   `C:schedule-response` for other users of the same server (or whether SOGo only
+   answers its own URL, `/SOGo/dav/<user>/freebusy.ifb`, which WeMailIt does not ask:
+   then everything shows `not_offered`).
+3. The `request-status` for an address SOGo does not know (`3.7` expected), and for
+   people who hide their busy times.
+4. The `FBTYPE` values sent (tentative and out-of-office events), and that periods are
+   in UTC.
+5. Whether the `calendar-data` carries anything beyond `FREEBUSY` (it is dropped either
+   way).
+6. What a `403` means (no right to see someone's busy times: shown as `not_offered`).
+7. Several domains on one Mailcow: people of another domain show `outside` though the
+   same server could answer for them.
 
 ## API Contract
 

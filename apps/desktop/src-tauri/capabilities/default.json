@@ -86,6 +86,7 @@
     "allow-mail-calendar-import-events",
     "allow-mail-calendar-import-forget",
     "allow-mail-calendar-event-answer",
+    "allow-mail-calendar-free-busy",
     "allow-mail-message-invitation",
     "allow-mail-message-invitation-answer",
     "allow-mail-message-invitation-update",

@@ -1495,6 +1495,27 @@ mod access {
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 
+        /// Counts one busy-time question towards `mail_calendar_free_busy`,
+        /// before anything else is looked at.
+        ///
+        /// # Errors
+        ///
+        /// `rate_limited` once the window is full.
+        pub fn count_calendar_free_busy(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_calendar_free_busy;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailCalendarFreeBusy,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
         /// Counts a mail action as running and takes a server-wide action permit
         /// (the request was counted by [`Self::count_action`]).
         ///
