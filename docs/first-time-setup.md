@@ -122,15 +122,21 @@ example your own) in **Find The Settings From An Email Address** and press **Loo
 The WeMailIt server asks that address's domain for the mail settings it publishes:
 first `https://autoconfig.<domain>/` (what Mailcow serves), then, only if nothing is
 there, the domain's web site. The address is sent to that domain only; no password is
-needed or sent. **Stop**, or changing the address, ends it.
+needed or sent. **Stop**, or changing the address, ends it on the server too, and the
+focus goes back to **Look Up**.
 
-- **Settings Found** shows both servers in full, with the main part of each name in
-  bold, and where they came from. Nothing is filled in yet: tick **I Have Checked Both
-  Server Names**, then press **Use These Settings**. Mailbox Login will send people's
-  passwords to these servers, so check that they are your mail provider's.
+- **Settings Found** shows both servers' names in full, exactly as they will be used,
+  and where they came from. Nothing is filled in yet: tick **I Have Checked Both Server
+  Names**, then press **Use These Settings**. Mailbox Login will send people's passwords
+  to these servers, so check that they are your mail provider's.
 - Servers outside the address's domain need a second tick, **Use Servers Outside
-  &lt;domain&gt;**. The warning is stronger when the settings came from the domain's web
-  site, which anyone running that site can change.
+  &lt;domain&gt;**, whose text names those servers in full. The warning is stronger when
+  the settings came from the domain's web site, which anyone running that site can
+  change.
+- A new address, or Look Up again, clears the servers an earlier **Use These Settings**
+  filled in (what you typed yourself stays). Changing a filled-in server or its port
+  and security afterwards replaces the found box with **Settings changed by you**: the
+  servers are then your own settings.
 - Use These Settings turns **This Mail Server Is On A Private Network** off: a
   looked-up server is never given the private-network allowance by itself. Tick it again
   yourself if the server really is on your private network. The WeMailIt server never
@@ -138,9 +144,12 @@ needed or sent. **Stop**, or changing the address, ends it.
 - Only encrypted settings are used (IMAP 993 or 143, SMTP 465 or 587; TLS preferred).
   When the domain publishes none, or nothing at all, the step says so and lists **What
   WeMailIt Tried**; enter the servers yourself.
-- Look Up shares Detect Settings' turn (one at a time) and has its own limits (10 per
-  setup session and per address in 15 minutes); each one is written to the audit log
-  with the domain and the outcome, never the address.
+- Look Up shares Detect Settings' turn (one at a time: **Try Again Shortly**) and has its
+  own limits (10 per setup session and per address in 15 minutes, and 10 in 10 minutes
+  for the whole server during setup: **Too Many Lookups**); each one is written to the
+  audit log with the domain and the outcome, never the address.
+- On a phone, Look Up goes under the address at full width, and the security of each
+  server is written under its address.
 
 Look Up exists only here. People linking their mailbox later (Settings → Mail
 Accounts) always use the mail server you set, never one taken from their address.
@@ -308,8 +317,15 @@ The first time the desktop app starts it shows five steps:
    in full and where they came from; nothing is filled in or signed in to until you
    tick **I Have Checked Both Server Names** and press **Use These Settings**. Servers
    outside your domain, or on a private network, each need their own tick. A login name
-   the settings name goes into **Login Name** under Server Settings. **Stop** ends a
-   lookup. Only when your domain publishes nothing does Detect Settings look for a
+   the settings name goes into **Login Name** under Server Settings (it is kept with the
+   account, but cannot be seen or changed later: remove and add the account again to
+   change it). Changing a used server, port, security or the Login Name shows
+   **Settings changed by you** instead of the found settings. A new address, or Detect
+   Settings again, clears what an earlier run filled in. **Stop** ends a lookup and the
+   Mailcow check alike. When a used server's name points to a private network by the
+   time you add the account, and you did not tick that, nothing is connected to. Only
+   when your domain publishes nothing (or the lookup cannot take your address) does
+   Detect Settings look for a
    Mailcow server at `mail.<your domain>`
    (IMAP on port 993 with TLS, SMTP on port 587 with STARTTLS), with the same checks
    as the web setup's [Detect Settings](#detect-settings): one lookup, the addresses

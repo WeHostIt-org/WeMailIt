@@ -902,7 +902,7 @@ private address is dropped, and using a suggestion clears **This Mail Server Is 
 Private Network**, so a looked-up server never gets that allowance unless you tick it
 again. It needs the setup session, shares Detect Settings' turn, and is limited (ten
 per setup session, ten per client address and a hundred per server every 15 minutes,
-on top of the engine's ten per 10 minutes). Each lookup is in the audit log as
+on top of the engine's ten per 10 minutes, which all setup sessions share). Each lookup is in the audit log as
 `setup.mail_settings_looked_up` with the domain and the outcome; the address is never
 logged. Your firewall needs outbound HTTPS for it; without it Look Up says nothing was
 found and you type the servers.

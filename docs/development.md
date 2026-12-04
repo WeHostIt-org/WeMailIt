@@ -3386,14 +3386,30 @@ desktop's First Time Setup; `accounts/useAccountForm.ts`, `accounts/AccountField
 first; only when every source simply had nothing (`not_published`, `unreachable`,
 `timed_out`, `refused`, `too_large`, `not_settings`) does it run `account_detect` (the
 Mailcow layout at `mail.<domain>`). After `no_secure_settings`, `redirected_elsewhere`
-or `server_not_public` it says why and opens Server Settings, without the fallback. A
-help line under the address says what is sent and to whom (D3). **Stop** (D10) calls
-`account_add_cancel`, which also stops a lookup; changing the address stops it too, and
-an answer for an older run is never shown.
+or `server_not_public` it says why and opens Server Settings, without the fallback. An
+address the lookup does not take (a `%`, a local part that is not printable ASCII) goes
+straight on to the Mailcow layout, as before the lookup existed. A help line under the
+address says what is sent and to whom, with the domain in ASCII (D3). While it runs the
+status names both sources ("Asking autoconfig.&lt;domain&gt; …, then its web site if it
+has none…"): the engine does not report which one it is asking. **Stop** (D10) calls
+`account_add_cancel`, which stops either step (the lookup or the Mailcow-layout check)
+and gives the check's place back at once, so the next Detect Settings or Add Account
+does not wait for the stopped one to wind down; the focus goes back to Detect Settings.
+Changing the address stops a running step the same way, and an answer for an older run
+is never shown. "WeMailIt Is Busy." (`429 mail_busy`: another lookup or account check
+runs) and "Too Many Lookups." (`429 rate_limited`: the engine's 10 in 10 minutes) are
+told apart.
+
+**What a lookup or detection filled in belongs to its address** (security review L1):
+when the address changes, or Detect Settings runs again, the hosts, ports, security and
+Login Name it filled in (and the ticks) are cleared; what the person typed stays. One
+address's password is never sent to another address's looked-up servers or login name.
 
 **Settings found** (D4 to D9): both servers with their port and security, each host in
-full ASCII with its registrable domain in bold, the source host in the head and the
-source address under the table, a line for a file that came from the web site, the
+full, in ASCII, with no part of it emphasised (who owns a name cannot be told without
+the public suffix list, so nothing guesses it; this replaces the "registrable domain
+emphasised" part of the security review's condition 5), the source host in the head and
+the source address under the table, a line for a file that came from the web site, the
 count of entries left out (D7), and a login name other than the address (D8: filled
 into the new **Login Name** field of Server Settings, sent as `username` with
 `account_add`; when IMAP and SMTP name different ones, none is filled in and a line
@@ -3406,25 +3422,62 @@ strongly when the file came from the domain's web site rather than from
 `autoconfig.<domain>`; this is stronger than D6, which recommended a neutral line
 without a confirmation. A host that resolves to a private, local or reserved address
 is marked "(private network)" and needs its own tick, **Use A Server On A Private
-Network** (condition 3). After Use These Settings, **Change Settings** opens the filled
-Server Settings (D5). When a server then refuses (Cannot Connect, Certificate), the
-message adds that the settings were published by the source host and may be out of
-date (D12). Nothing found shows **What WeMailIt Tried** (D11).
+Network** (condition 3). The Servers Elsewhere sentence names the outside hosts in
+full; whether a host is inside the address's domain is the engine's `place`. After Use
+These Settings, **Change Settings** opens the filled Server Settings (D5). **Changing any
+server, port, security or the Login Name there** makes the settings the person's own:
+the found box, its ticks and its "published by" go, and "Settings changed by you. They
+were found at &lt;source host&gt;; WeMailIt checks them when you add the account." is
+shown instead (the mockup's Changed By You). While they are unchanged and a server
+refuses (Cannot Connect, Certificate), the message adds that the settings were
+published by the source host and may be out of date (D12); once changed, it does not.
+Nothing found shows **What WeMailIt Tried** (D11). The Login Name is checked only when
+it is sent (with the server settings); a problem in it opens Server Settings.
 
 `account_lookup {email}` (`commands/accounts.rs`) returns the server's answer shape
 below, with `addresses` also `not_public` (kept and flagged on the desktop, never
 fetched from). It refuses unknown arguments (there is no private-network allowance),
 takes the check slot (one check or lookup at a time) and is stopped by
-`account_add_cancel` (`409 conflict`). `account_add` takes an optional `username`:
+`account_add_cancel` (`409 conflict`); so is `account_detect`, the Mailcow-layout step.
+A busy engine answers `429 mail_busy` (a few seconds), its limit `429 rate_limited`
+(600 seconds). `account_add` takes an optional `username`:
 printable ASCII without spaces, at most 256 characters, used for both servers; empty,
-`null` or the address itself mean the address.
+`null` or the address itself mean the address. A `:` is allowed: IMAP and SMTP send it
+quoted or inside `AUTH PLAIN`, where it is harmless, and the CalDAV/CardDAV client
+already refuses any user name with `:` before sending it (`dav/client.rs`
+`basic_auth`: HTTP Basic would split it), so it is never misread there. The Login Name is kept with the account
+and used after a restart, but it **cannot be seen or changed later**: Server Settings
+of an existing account has no Login Name (the approved mockup shows it only in Add
+Account); a wrong one means removing and adding the account again.
+
+`account_add` also takes `lookedUp: {hosts, privateNetwork}` when the servers came
+from Use These Settings unchanged (security review L2): the looked-up host names (at
+most two) and whether **Use A Server On A Private Network** was ticked. Without the
+tick, each of those hosts must resolve to public addresses only **at each connection
+of that add** (the incoming check, the outgoing check and the save): the dialer
+resolves once, checks every address and connects only to the checked ones
+(`ConnectPolicy::require_public`). A name that answered a public address to the lookup
+and a private one at connection time is refused (`not_allowed`, "this server's name
+now points to a private network …") and nothing is connected to. The rule holds for
+that add only: later syncs use the desktop's own policy, which allows private addresses
+for servers the person chose. Settings changed after Use are sent without `lookedUp`,
+as settings typed in.
 
 **Web: the administrator's setup step only** (D2, condition 4). First Time Setup →
 Mail Server → Use A Different Mail Server has **Find The Settings From An Email
 Address** with **Look Up** and Stop (`setup/web/MailServerStep.tsx`). The same found
 box and ticks are shown; Use These Settings fills IMAP and SMTP and clears **This Mail
 Server Is On A Private Network**, so the allowance is never applied silently to a
-looked-up host (condition 3; the administrator may tick it again). Link Mailbox
+looked-up host (condition 3; the administrator may tick it again). A new address or a
+new Look Up clears the servers an earlier Use filled in; changing a filled server or
+its port and security after Use shows Changed By You instead of the found box (D5).
+Stop ends the request, which stops the lookup on the server, and puts the focus back on
+Look Up. A refusal with a wait under a minute ("A lookup or detection is already
+running") is titled "Try Again Shortly."; the limits are "Too Many Lookups.". **At
+phone width** (under 720 px, mockup view 7) Look Up and Detect Settings go under their
+field at full width, the found table drops its Security column and writes the security
+under each address (`data-sec`), and the server fields stack one per row
+(`setup/setup.css`). Link Mailbox
 (Settings → Mail Accounts) never takes a server from a lookup: the lookup exists only
 on the setup client. There is no Administration → Mail Server form on the web yet, so
 D2's "and the same form under Administration" has nothing to attach to; the route
@@ -3438,17 +3491,21 @@ the engine would refuse gives `422` on `email` before anything else. It shares t
 setup session's detection claim (one Detect Settings or Look Up at a time per session,
 2 server-wide: `429`), then the limits `setup_lookup_session` (10 per 15 minutes),
 `setup_lookup_ip` (10 per 15 minutes per client address) and `setup_lookup_global` (100
-per 15 minutes), then the engine's own (owner `setup-<session prefix>`, 10 per 10
-minutes). A suggestion naming a host that is not public is dropped
+per 15 minutes), then the engine's own (the fixed owner `setup-lookup`, shared by every
+setup session, so 10 per 10 minutes for the whole server during setup; nothing derived
+from the setup token is used or logged). The engine's limit answers `429` with
+`Retry-After: 600` and "Too many lookups in a short time"; a busy engine `429` with 5
+seconds; an address it refuses `422` on `email`; any other fault `500`, never "Enter a
+full email address". A suggestion naming a host that is not public is dropped
 (`server_not_public`), so the answer's `addresses` is only `public` or `not_found`.
 Closing the request (Stop) stops the lookup. The answer is
 `{domain, found: {source, sourceAddress, imap, smtp, refused} | null, tried}` with
 each server `{host, port, security, place, addresses, username}`. It writes the audit
 entry `setup.mail_settings_looked_up` with the domain and the outcome (`found`,
 `not_found` with the problems tried, or `cancelled`); the address is never logged or
-recorded. **Registrable domain:** the bold part is an approximation without the public
-suffix list: the last two labels, or three when the last is a two-letter country code
-and the one before it has at most three letters (`example.co.uk`).
+recorded. Each suggested server's port must belong with its security (IMAP 993 TLS or
+143 STARTTLS, SMTP 465 TLS or 587 STARTTLS); the screens refuse an answer with any other
+pair.
 
 **Tests** (`autoconfig_tests.rs`, `engine/mail_settings.rs`) run against a fake HTTPS
 site on 127.0.0.1 with a test certificate (`calendar_feed_tests::Site`); suggested
@@ -3470,10 +3527,14 @@ full, every fetch slot taken, and the per-person limit. The route's tests
 (`crates/wemailit-server/tests/setup_lookup.rs`) cover who may call it, the limits per
 session, per client address and per person, the shared claim, the private-address
 refusal, `privateNetwork` refused, an address never logged nor in the audit row, and
-the web site asked only after autoconfig; the desktop's
+the web site asked only after autoconfig, Detect and Look Up of one session one at a
+time, a client that leaves mid-lookup (recorded `cancelled`, the session freed),
+`elsewhere`, and the engine limit for every setup session together; the desktop's
 (`apps/desktop/src-tauri/tests/account_lookup.rs`, with `testing::FakeSettingsSite`)
-cover the answer, a private host flagged, a host elsewhere, nothing published, Stop and
-the Login Name; the screens' tests are in `accounts/accounts.test.tsx`,
+cover the answer, a private host flagged, a host elsewhere, nothing published, Stop of
+both steps (the check's place freed at once), busy against the limit, the Login Name
+(also after a restart), and a name that answers a public address to the lookup and a
+private one at `account_add` (`TestHooks::with_mail_names`); the screens' tests are in `accounts/accounts.test.tsx`,
 `setup/web/WebSetup.test.tsx`, `api/lookup.test.ts`, `api/http.test.ts` and
 `api/contract.test.ts`. **Needs a real Mailcow:** what
 a real Mailcow's `autoconfig.<domain>` answers (its server list and order) and whether
