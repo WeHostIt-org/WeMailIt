@@ -74,6 +74,7 @@ mod dav;
 mod drafts;
 mod inbox_watch;
 mod mail_settings;
+pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
@@ -962,6 +963,17 @@ pub struct TestHooks {
     /// subscription): a test asks for more, faster, than a person would.
     #[cfg(feature = "test-support")]
     feed_budget: Option<(usize, i64)>,
+    /// Names the fetcher of subscribed calendars and of mail settings
+    /// resolves from this table instead of the system's resolver (a test's
+    /// names for its local listener and for suggested servers); names not
+    /// in it are not found.
+    #[cfg(feature = "test-support")]
+    feed_names: Option<Arc<std::collections::HashMap<String, Vec<std::net::IpAddr>>>>,
+    /// Names the mail connections (IMAP, SMTP, filters) and Detect Settings
+    /// resolve from this table instead of the system's resolver; names not in
+    /// it are not found.
+    #[cfg(feature = "test-support")]
+    mail_names: Option<Arc<std::collections::HashMap<String, Vec<std::net::IpAddr>>>>,
     /// The filter service (ManageSieve) is asked on this port of the
     /// account's mail host instead of 4190 (a test's local listener).
     #[cfg(feature = "test-support")]
@@ -1027,6 +1039,22 @@ impl TestHooks {
     }
 }
 
+/// A test's table of names: lower case, without a trailing dot.
+#[cfg(feature = "test-support")]
+fn names_table(
+    names: &[(&str, std::net::IpAddr)],
+) -> std::collections::HashMap<String, Vec<std::net::IpAddr>> {
+    let mut table: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
+        std::collections::HashMap::new();
+    for (name, ip) in names {
+        table
+            .entry(name.trim_end_matches('.').to_ascii_lowercase())
+            .or_default()
+            .push(*ip);
+    }
+    table
+}
+
 #[cfg(feature = "test-support")]
 impl TestHooks {
     /// Trust only these DER-encoded root certificates instead of the platform
@@ -1045,6 +1073,8 @@ impl TestHooks {
             picture_loopback_port: None,
             feed_loopback_port: None,
             feed_budget: None,
+            feed_names: None,
+            mail_names: None,
             sieve_port: None,
             dav_port: None,
             filters_time: None,
@@ -1107,6 +1137,27 @@ impl TestHooks {
     #[must_use]
     pub fn allow_feed_loopback_port(mut self, port: u16) -> Self {
         self.feed_loopback_port = Some(port);
+        self
+    }
+
+    /// Resolves the names of calendar fetches and mail settings lookups
+    /// (and the servers a lookup suggests) from `names` instead of the
+    /// system's resolver; any other name is not found. Every other check
+    /// still applies.
+    #[must_use]
+    pub fn with_feed_names(mut self, names: &[(&str, std::net::IpAddr)]) -> Self {
+        self.feed_names = Some(Arc::new(names_table(names)));
+        self
+    }
+
+    /// Resolves the names of mail connections (IMAP, SMTP, filters) and of
+    /// Detect Settings from `names` instead of the system's resolver; any
+    /// other name is not found. Apart from [`TestHooks::with_feed_names`],
+    /// so a test can give a name one answer for a lookup and another when it
+    /// is connected to. Every other check still applies.
+    #[must_use]
+    pub fn with_mail_names(mut self, names: &[(&str, std::net::IpAddr)]) -> Self {
+        self.mail_names = Some(Arc::new(names_table(names)));
         self
     }
 
@@ -2570,6 +2621,20 @@ impl Default for Engine {
     }
 }
 
+/// [`Engine::require_public`]: the hosts stay held to public addresses until
+/// this is dropped.
+#[derive(Debug)]
+pub struct PublicOnlyHold {
+    dialer: crate::net::Dialer,
+    hosts: Vec<String>,
+}
+
+impl Drop for PublicOnlyHold {
+    fn drop(&mut self) {
+        self.dialer.release_public(&self.hosts);
+    }
+}
+
 impl Engine {
     /// Creates an **ephemeral** engine: an in-memory mail store and an in-memory
     /// secret store, with the default [`EngineLimits`] and the `server`
@@ -2601,6 +2666,14 @@ impl Engine {
         let db = Db::new(options.store);
         db.open_now()?;
         // One dialer shared by IMAP and SMTP, so `set_policy` changes both.
+        #[cfg(feature = "test-support")]
+        let dialer = match options.test_hooks.mail_names.clone() {
+            Some(names) => {
+                Dialer::with_resolver(options.policy, crate::net::Resolver::Table(names))
+            }
+            None => Dialer::new(options.policy),
+        };
+        #[cfg(not(feature = "test-support"))]
         let dialer = Dialer::new(options.policy);
         let connector = Connector::default().with_dialer(dialer.clone());
         let sieve = crate::managesieve::ManageSieveConnector::with_dialer(dialer.clone());
@@ -2619,7 +2692,11 @@ impl Engine {
         #[cfg(feature = "test-support")]
         let feeds = crate::calendar_feed::FeedFetcher::for_tests(
             options.test_hooks.tls.clone(),
-            crate::net::Resolver::default(),
+            options
+                .test_hooks
+                .feed_names
+                .clone()
+                .map_or_else(crate::net::Resolver::default, crate::net::Resolver::Table),
             options.test_hooks.feed_loopback_port,
         );
         #[cfg(feature = "test-support")]
@@ -2630,6 +2707,8 @@ impl Engine {
         let filters_time = options.test_hooks.filters_time;
         #[cfg(feature = "test-support")]
         let mailcow_accounts = options.test_hooks.mailcow_accounts;
+        #[cfg(feature = "test-support")]
+        let detect_names = options.test_hooks.mail_names.clone();
         #[cfg(feature = "test-support")]
         let detect_setup = options.test_hooks.detect_ports.map(|(imap, smtp)| {
             crate::detect::DetectSetup::for_tests(
@@ -2647,6 +2726,7 @@ impl Engine {
                         .unwrap_or(crate::detect::Ports::MAILCOW.dav),
                 },
             )
+            .with_resolver(detect_names.map(crate::net::Resolver::Table))
         });
         #[cfg(feature = "test-support")]
         let (connector, smtp, sieve) = match options.test_hooks.tls {
@@ -2912,6 +2992,19 @@ impl Engine {
         }
         self.inner.connector.dialer().set_policy(policy);
         Ok(())
+    }
+
+    /// Requires `hosts` to resolve to public addresses only
+    /// ([`ConnectPolicy::require_public`]) for every connection (IMAP, SMTP,
+    /// ManageSieve, DAV) while the returned hold lives. Holds are counted per
+    /// host under the policy's lock, so two holders of one host never undo each
+    /// other, and [`Engine::set_policy`] keeps them. IP addresses and empty
+    /// names add nothing.
+    #[must_use = "the requirement ends when the hold is dropped"]
+    pub fn require_public(&self, hosts: Vec<String>) -> PublicOnlyHold {
+        let dialer = self.inner.connector.dialer().clone();
+        dialer.hold_public(&hosts);
+        PublicOnlyHold { dialer, hosts }
     }
 
     /// Checks a mailbox password by logging in to `imap` and logging out again.

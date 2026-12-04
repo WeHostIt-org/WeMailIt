@@ -134,6 +134,7 @@ const COMMANDS: &[&str] = &[
     "mail_remove_trusted_sender",
     "account_list",
     "account_detect",
+    "account_lookup",
     "account_add",
     "account_add_cancel",
     "account_change_password",

@@ -208,6 +208,71 @@ describe("HTTP setup client", () => {
     await expect(clients.setup.detectMailServer("x", false)).rejects.toThrow();
   });
 
+  it("maps every Look Up answer and refuses one that is not a lookup", async () => {
+    const server = (host: string, port: number, security: string) => ({
+      host,
+      port,
+      security,
+      place: "in_domain",
+      addresses: "public",
+      username: null,
+    });
+    const found = {
+      domain: "example.test",
+      found: {
+        source: "autoconfig_host",
+        sourceAddress: "https://autoconfig.example.test/mail/config-v1.1.xml",
+        imap: server("Mail.Example.Test", 993, "tls"),
+        smtp: server("mail.example.test", 465, "tls"),
+        refused: 1,
+      },
+      tried: [],
+    };
+    const replies = [
+      json(200, found),
+      apiError(422, "validation_failed", {
+        fields: [{ field: "email", code: "invalid", message: "Enter a full email address." }],
+      }),
+      apiError(429, "rate_limited", { retryAfterSeconds: 60 }),
+      apiError(401, "setup_session_required"),
+      apiError(409, "setup_completed"),
+      // An unencrypted port, a host with a space, an unknown problem: not a lookup.
+      json(200, {
+        ...found,
+        found: { ...found.found, imap: server("mail.example.test", 110, "tls") },
+      }),
+      json(200, { ...found, found: { ...found.found, smtp: server("mail example", 465, "tls") } }),
+      json(200, { ...found, tried: [{ source: "well_known", problem: "anything" }] }),
+    ];
+    const { clients, fetchMock } = setup(() => replies.shift() ?? json(500, {}));
+    const done = await clients.setup.lookUpMailSettings("priya@example.test");
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/api\/v1\/setup\/mail-server\/look-up$/);
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ email: "priya@example.test" }),
+    );
+    // Host names are shown in lower case, as they are used.
+    expect(done).toMatchObject({
+      kind: "done",
+      lookup: { found: { imap: { host: "mail.example.test" }, refused: 1 } },
+    });
+    await expect(clients.setup.lookUpMailSettings("x")).resolves.toEqual({
+      kind: "invalid",
+      message: "Enter a full email address.",
+    });
+    await expect(clients.setup.lookUpMailSettings("x")).resolves.toMatchObject({
+      kind: "throttled",
+      retryAfterSeconds: 60,
+    });
+    await expect(clients.setup.lookUpMailSettings("x")).resolves.toEqual({
+      kind: "sessionExpired",
+    });
+    await expect(clients.setup.lookUpMailSettings("x")).resolves.toEqual({
+      kind: "alreadyComplete",
+    });
+    for (let i = 0; i < 3; i += 1)
+      await expect(clients.setup.lookUpMailSettings("x")).rejects.toThrow();
+  });
+
   it("reads the newer Detect Settings outcomes and findings", async () => {
     const service = (port: number, security: string, result: string) => ({
       port,

@@ -103,6 +103,7 @@
     "allow-mail-remove-trusted-sender",
     "allow-account-list",
     "allow-account-detect",
+    "allow-account-lookup",
     "allow-account-add",
     "allow-account-add-cancel",
     "allow-account-change-password",

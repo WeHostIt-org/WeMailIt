@@ -366,6 +366,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .add(
             Method::POST,
+            "/setup/mail-server/look-up",
+            SetupSession,
+            setup::look_up_mail_settings,
+        )
+        .add(
+            Method::POST,
             "/setup/sso/test",
             SetupSession,
             setup::test_sso,
@@ -1691,6 +1697,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         setup::create_session,
         setup::get_session,
         setup::detect_mail_server,
+        setup::look_up_mail_settings,
         setup::test_sso,
         setup::complete,
         auth::methods,

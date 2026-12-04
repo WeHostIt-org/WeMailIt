@@ -123,6 +123,69 @@ export type DetectResult =
   /** Someone else finished setup in the meantime. */
   | { kind: "alreadyComplete" };
 
+/** Where looked-up settings came from: `autoconfig.<domain>` or the domain's web site. */
+export type LookupSource = "autoconfig_host" | "well_known";
+
+/** Why a source gave no settings (wire: `LookupProblem` / the desktop's `problem`). */
+export type LookupProblem =
+  | "not_published"
+  | "unreachable"
+  | "timed_out"
+  | "refused"
+  | "too_large"
+  | "not_settings"
+  | "no_secure_settings"
+  | "redirected_elsewhere"
+  | "server_not_public"
+  /** Not asked now: the site had its share of requests, or asked WeMailIt to wait. */
+  | "busy";
+
+/** One server a lookup suggests (wire: `SuggestedServer`). */
+export interface SuggestedServer {
+  /** In ASCII (an international name in its `xn--` form). */
+  host: string;
+  port: number;
+  security: TransportSecurity;
+  /** In the address's domain (or a subdomain of it), or elsewhere. */
+  place: "in_domain" | "elsewhere";
+  /**
+   * What the host resolves to. `not_public` only on the desktop app (the server drops such
+   * suggestions); `not_found`: it does not resolve now.
+   */
+  addresses: "public" | "not_public" | "not_found";
+  /** A login name other than the email address, if the file names one. */
+  username: string | null;
+}
+
+/** Settings a lookup found (wire: `FoundMailSettings`). */
+export interface FoundMailSettings {
+  source: LookupSource;
+  /** The address that answered, without its query. */
+  sourceAddress: string;
+  imap: SuggestedServer;
+  smtp: SuggestedServer;
+  /** IMAP and SMTP entries of the file that were refused (unencrypted ones). */
+  refused: number;
+}
+
+/** What a lookup found (wire: `LookUpMailSettingsResponse`). */
+export interface MailSettingsLookup {
+  /** The domain asked, in ASCII. */
+  domain: string;
+  found: FoundMailSettings | null;
+  /** The sources that gave nothing, in order. */
+  tried: { source: LookupSource; problem: LookupProblem }[];
+}
+
+export type LookupResult =
+  | { kind: "done"; lookup: MailSettingsLookup }
+  /** The address was refused; `message` says what is wrong. */
+  | { kind: "invalid"; message: string }
+  /** A lookup or detection is running, or too many were run. */
+  | { kind: "throttled"; retryAfterSeconds: number; message: string }
+  | { kind: "sessionExpired" }
+  | { kind: "alreadyComplete" };
+
 /** Answer of a check (test a provider) the server cannot do yet. */
 export type CheckResult =
   /** The server cannot do this yet; `message` is its explanation. */
@@ -256,6 +319,12 @@ export interface SetupClient {
     privateNetwork: boolean,
     signal?: AbortSignal,
   ): Promise<DetectResult>;
+  /**
+   * Looks up the settings an email address's domain publishes (`autoconfig.<domain>`, then
+   * the domain's web site), without credentials. Only for the administrator's setup step.
+   * `signal` aborts it like `detectMailServer`.
+   */
+  lookUpMailSettings(email: string, signal?: AbortSignal): Promise<LookupResult>;
   testSso(request: SsoTestRequest): Promise<CheckResult>;
   complete(request: SetupCompleteRequest): Promise<CompleteSetupResult>;
   /** The redirect URL to register at an identity provider for a provider slug. */

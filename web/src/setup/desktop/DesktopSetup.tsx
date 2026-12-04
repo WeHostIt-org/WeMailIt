@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { AccountFields } from "../../accounts/AccountFields.tsx";
-import { checkingText, useAccountForm } from "../../accounts/useAccountForm.ts";
+import { checkingText, detectControls, useAccountForm } from "../../accounts/useAccountForm.ts";
 import type { DesktopAccountsClient } from "../../api/tauriAccounts.ts";
 import { useLinkState } from "../../link/linkState.ts";
 import { serverName } from "../../link/linkText.ts";
@@ -319,7 +319,7 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
                 }
                 detect={
                   accounts
-                    ? { state: form.detect, onDetect: form.runDetect }
+                    ? detectControls(form)
                     : {
                         inert: (
                           <InertButton label="Detect Settings" className="btn btn-secondary">

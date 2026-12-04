@@ -8,7 +8,7 @@ import { useEffect, useRef, type SubmitEvent } from "react";
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { AccountFields } from "./AccountFields.tsx";
-import { checkingText, useAccountForm } from "./useAccountForm.ts";
+import { checkingText, detectControls, useAccountForm } from "./useAccountForm.ts";
 
 interface AddAccountPageProps {
   client: DesktopAccountsClient;
@@ -65,7 +65,7 @@ export function AddAccountPage({ client, onAdded, onCancel, toast }: AddAccountP
             onChange={form.change}
             problems={form.problems}
             passwordHelp="Your mailbox password or an app password. Stored in Windows Credential Manager."
-            detect={{ state: form.detect, onDetect: form.runDetect }}
+            detect={detectControls(form)}
             busy={form.busy}
           />
         </div>

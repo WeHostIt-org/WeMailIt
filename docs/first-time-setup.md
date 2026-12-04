@@ -102,7 +102,8 @@ recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone 
   Whatever it finds, the host name is saved as you entered it.
 - **Use A Different Mail Server**: the IMAP host (993 with TLS or 143 with STARTTLS) and
   the SMTP host (465 with TLS or 587 with STARTTLS). A Sieve host and a calendar and
-  contacts (CalDAV/CardDAV) address are optional.
+  contacts (CalDAV/CardDAV) address are optional. **Find The Settings From An Email
+  Address** can fill in IMAP and SMTP for you (see [Look Up](#look-up)).
 - **This Mail Server Is On A Private Network** (off by default): tick it when the mail
   server is on the same private network as WeMailIt, for example a Mailcow on a `10.x`
   or `192.168.x` address reached by its host name. WeMailIt refuses private addresses
@@ -113,6 +114,49 @@ recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone 
 
 Saving does not connect to the mail server; only **Detect Settings** does, when you
 press it. Otherwise WeMailIt first connects when someone signs in with Mailbox Login.
+
+##### Look Up
+
+Under **Use A Different Mail Server**, type an address on your mail server (for
+example your own) in **Find The Settings From An Email Address** and press **Look Up**.
+The WeMailIt server asks that address's domain for the mail settings it publishes:
+first `https://autoconfig.<domain>/` (what Mailcow serves), then, only if nothing is
+there, the domain's web site. The address is sent to that domain only; no password is
+needed or sent. **Stop**, or changing the address, ends it on the server too, and the
+focus goes back to **Look Up**.
+
+- **Settings Found** shows both servers' names in full, exactly as they will be used,
+  and where they came from. Nothing is filled in yet: tick **I Have Checked Both Server
+  Names**, then press **Use These Settings**. Mailbox Login will send people's passwords
+  to these servers, so check that they are your mail provider's.
+- Servers outside the address's domain need a second tick, **Use Servers Outside
+  &lt;domain&gt;**, whose text names those servers in full. The warning is stronger when
+  the settings came from the domain's web site, which anyone running that site can
+  change.
+- A new address, or Look Up again, clears the servers an earlier **Use These Settings**
+  filled in (what you typed yourself stays). Changing a filled-in server or its port
+  and security afterwards replaces the found box with **Settings changed by you**: the
+  servers are then your own settings.
+- Use These Settings turns **This Mail Server Is On A Private Network** off: a
+  looked-up server is never given the private-network allowance by itself. Tick it again
+  yourself if the server really is on your private network; ticking it after Use These
+  Settings counts as a change, so the step shows **Settings changed by you** and no
+  longer says the looked-up servers are public. The WeMailIt server never
+  suggests a server on a private address; it says **Settings Not Used** instead.
+- Only encrypted settings are used (IMAP 993 or 143, SMTP 465 or 587; TLS preferred).
+  When the domain publishes none, or nothing at all, the step says so and lists **What
+  WeMailIt Tried**; enter the servers yourself.
+- Look Up shares Detect Settings' turn (one at a time: **Try Again Shortly**) and has its
+  own limits (10 per setup session and per address in 15 minutes, and 10 in 10 minutes
+  for the whole server during setup: **Too Many Lookups**); each one is written to the
+  audit log with the domain and the outcome, never the address.
+- When `autoconfig.<domain>` was asked often in the last minutes, or asked WeMailIt to
+  wait, the step says **Try Again Shortly** and does not ask the web site instead.
+- On a phone, Look Up goes under the address at full width, and the security of each
+  server is written under its address.
+
+Look Up exists only here. People linking their mailbox later (Settings → Mail
+Accounts) always use the mail server you set, never one taken from their address.
 
 ##### Detect Settings
 
@@ -271,7 +315,24 @@ The first time the desktop app starts it shows five steps:
 
 1. **Welcome**: what the app will do, and the language.
 2. **Add Mail Account**: your name, email address and mailbox password (or an app
-   password). **Detect Settings** looks for a Mailcow server at `mail.<your domain>`
+   password). **Detect Settings** first asks your mail domain for the settings it
+   publishes (`autoconfig.<your domain>`, then its web site; your address is sent to
+   that domain only, never your password). When it finds some, it shows both servers
+   in full and where they came from; nothing is filled in or signed in to until you
+   tick **I Have Checked Both Server Names** and press **Use These Settings**. Servers
+   outside your domain, or on a private network, each need their own tick. A login name
+   the settings name goes into **Login Name** under Server Settings (it is kept with the
+   account, but cannot be seen or changed later: remove and add the account again to
+   change it). Changing a used server, port, security or the Login Name shows
+   **Settings changed by you** instead of the found settings. A new address, or Detect
+   Settings again, clears what an earlier run filled in. **Stop** ends a lookup and the
+   Mailcow check alike. When a used server's name points to a private network by the
+   time you add the account, and the private-network tick did not name that server,
+   nothing is connected to; this still holds after you type a Login Name or change a
+   port, for every used server name you left as it was. Only
+   when your domain publishes nothing (or the lookup cannot take your address) does
+   Detect Settings look for a
+   Mailcow server at `mail.<your domain>`
    (IMAP on port 993 with TLS, SMTP on port 587 with STARTTLS), with the same checks
    as the web setup's [Detect Settings](#detect-settings): one lookup, the addresses
    vetted first, at most two of them contacted, nothing sent without encryption. As
@@ -394,6 +455,7 @@ WeMailIt never shows a saved password.
 | Single Sign-On | Works (see [Sign-In](sign-in.md#single-sign-on)); its sessions open mail once the person has linked a mailbox (see [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)) |
 | Self-registration | Saved during setup; not available yet |
 | Mailcow Detect Settings (web setup) | Works: checks IMAP, SMTP, Sieve and CalDAV/CardDAV on the Mailcow host without signing in |
+| Look Up from an email address (web setup, desktop Detect Settings) | Works against the test site; not yet tried against a real Mailcow's `autoconfig.<domain>` |
 | Single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
 | Connecting to the mail server | Works: the server syncs and sends each person's own mail (see [Mail Sync](mail-sync.md)) |
 | Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync and in the background |

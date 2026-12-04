@@ -706,6 +706,284 @@ describe("web setup: mail server detection", () => {
   });
 });
 
+describe("web setup: look up settings from an email address (D2)", () => {
+  const LOOKUP = /Find The Settings From An Email Address/;
+  const PRIVATE = "This Mail Server Is On A Private Network";
+
+  async function toOther() {
+    await toMail();
+    fireEvent.click(screen.getByLabelText(/Use A Different Mail Server/));
+  }
+
+  it("is offered only under Use A Different Mail Server", async () => {
+    renderSetup();
+    await toMail();
+    expect(screen.queryByLabelText(LOOKUP)).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Use A Different Mail Server/));
+    expect(screen.getByLabelText(LOOKUP)).toHaveAccessibleDescription(
+      /the address is sent to that domain only\. No password is needed\./,
+    );
+  });
+
+  it("fills the servers in only after both names are confirmed, and never keeps the private-network allowance (conditions 1, 3)", async () => {
+    const fake = renderSetup();
+    await toOther();
+    fireEvent.click(screen.getByRole("checkbox", { name: PRIVATE }));
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+    expect(fake.sent("/setup/mail-server/look-up")).toEqual([{ email: "priya@example.test" }]);
+    // Nothing is filled in yet.
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    const use = screen.getByRole("button", { name: "Use These Settings" });
+    expect(use).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("I Have Checked Both Server Names"));
+    expect(screen.getByLabelText("I Have Checked Both Server Names")).toHaveAccessibleDescription(
+      /Mailbox Login sends people's passwords to these servers/,
+    );
+    click("Use These Settings");
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("mail.example.test");
+    expect(screen.getByLabelText("SMTP Host")).toHaveValue("mail.example.test");
+    expect(screen.getByLabelText("SMTP Port And Security")).toHaveValue("587-starttls");
+    expect(screen.getByRole("checkbox", { name: PRIVATE })).not.toBeChecked();
+    // No login name on the web: each person signs in as themselves.
+    expect(screen.queryByText("Sign In As")).toBeNull();
+  });
+
+  it("asks a separate, stronger confirmation for servers elsewhere named by a web site (condition 2)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@elsewhere.test");
+    click("Look Up");
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+    expect(screen.getByText(/Whoever runs that web site can name any server/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("I Have Checked Both Server Names"));
+    expect(screen.getByRole("button", { name: "Use These Settings" })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("Use Servers Outside elsewhere.test"));
+    click("Use These Settings");
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("imap.mailhost.example");
+  });
+
+  it("says what was tried when nothing is published (D11)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@nothing.test");
+    click("Look Up");
+    expect(await screen.findByText("No Settings Found.")).toBeInTheDocument();
+    expect(screen.getByText("What WeMailIt Tried")).toBeInTheDocument();
+    expect(screen.getByText("autoconfig.nothing.test")).toBeInTheDocument();
+    expect(screen.getByText("nothing.test/.well-known/autoconfig")).toBeInTheDocument();
+  });
+
+  it("never continues with found servers that were not used (condition 1)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+    // Neither ticked nor used: the servers are not in the fields, so Continue stops.
+    click("Continue");
+    expect(screen.getByText("Enter the IMAP host name.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Connect Your Mail Server" })).toBeInTheDocument();
+    // Ticked but not used: the same.
+    fireEvent.click(screen.getByLabelText("I Have Checked Both Server Names"));
+    click("Continue");
+    expect(screen.getByText("Enter the IMAP host name.")).toBeInTheDocument();
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByRole("heading", { name: "Connect Your Mail Server" })).toBeInTheDocument();
+  });
+
+  it("stops when the provider's own source is busy, without asking the web site", async () => {
+    const fake = renderSetup();
+    await toOther();
+    fake.nextLookup = {
+      domain: "example.test",
+      found: null,
+      tried: [{ source: "autoconfig_host", problem: "busy" }],
+    };
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Try Again Shortly.")).toBeInTheDocument();
+    expect(
+      screen.getByText("asked too often just now, or it asked WeMailIt to wait"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No Settings Found.")).toBeNull();
+  });
+  it("refuses an address that is not one, without asking", async () => {
+    const fake = renderSetup();
+    await toOther();
+    type(LOOKUP, "not an address");
+    click("Look Up");
+    expect(
+      await screen.findByText("Enter a full email address, such as name@example.com."),
+    ).toBeInTheDocument();
+    expect(fake.sent("/setup/mail-server/look-up")).toEqual([]);
+  });
+
+  it("stops a running lookup with Stop and when the address changes (D10)", async () => {
+    const fake = renderSetup();
+    let release: () => void = () => undefined;
+    fake.lookupHold = new Promise((resolve) => {
+      release = resolve;
+    });
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(
+      await screen.findByText(
+        "Asking autoconfig.example.test for the mail settings of example.test, then its web site if it has none…",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Look Up" })).toBeDisabled();
+    click("Stop");
+    await waitFor(() => {
+      expect(fake.detectAborts).toBe(1);
+    });
+    expect(screen.queryByText(/Asking autoconfig/)).toBeNull();
+    // CR L5: the focus goes back to Look Up.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Look Up" })).toHaveFocus();
+    });
+
+    click("Look Up");
+    await screen.findByText(/Asking autoconfig\.example\.test/);
+    type(LOOKUP, "priya@other.test");
+    await waitFor(() => {
+      expect(fake.detectAborts).toBe(2);
+    });
+    expect(screen.queryByText(/Asking autoconfig/)).toBeNull();
+    // A lookup for the new address, answered once the hold ends: only its answer is
+    // shown, never the stopped one's for example.test.
+    click("Look Up");
+    await screen.findByText(/Asking autoconfig\.other\.test/);
+    release();
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+    expect(screen.getAllByText("mail.other.test").length).toBeGreaterThan(0);
+    expect(screen.queryByText("mail.example.test")).toBeNull();
+    // The two stopped requests ended unanswered; only the third was answered.
+    expect(fake.sent("/setup/mail-server/look-up")).toEqual([{ email: "priya@other.test" }]);
+  });
+
+  it("clears the servers a lookup filled in when the address changes or Look Up runs again (sec L1)", async () => {
+    renderSetup();
+    await toOther();
+    const useFor = async (email: string) => {
+      type(LOOKUP, email);
+      click("Look Up");
+      fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+      click("Use These Settings");
+      expect(screen.getByLabelText("IMAP Host")).toHaveValue(`mail.${email.split("@")[1] ?? ""}`);
+    };
+    await useFor("priya@example.test");
+    // A typed value is the administrator's own and stays.
+    type("SMTP Host", "smtp.typed.test");
+    type(LOOKUP, "priya@other.test");
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByLabelText("IMAP Port And Security")).toHaveValue("993-tls");
+    expect(screen.getByLabelText("SMTP Host")).toHaveValue("smtp.typed.test");
+
+    type("SMTP Host", "");
+    await useFor("priya@other.test");
+    click("Look Up");
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByLabelText("SMTP Host")).toHaveValue("");
+    expect(screen.getByLabelText("SMTP Port And Security")).toHaveValue("465-tls");
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+  });
+
+  it("shows Changed By You once a used server is edited (D5)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+    click("Use These Settings");
+    expect(screen.getByText(/The servers were filled in below\./)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("SMTP Port And Security"), {
+      target: { value: "465-tls" },
+    });
+    expect(
+      screen.getByText(
+        "Settings changed by you. They were found at autoconfig.example.test; WeMailIt checks them when you add the account.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Settings Found")).toBeNull();
+    expect(screen.queryByLabelText("I Have Checked Both Server Names")).toBeNull();
+    expect(screen.queryByText(/Published by/)).toBeNull();
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("mail.example.test");
+  });
+
+  it("never says looked-up servers are public once the private-network box is ticked (sec N4)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+    click("Use These Settings");
+    expect(screen.getByText(/looked-up servers are public\./)).toBeInTheDocument();
+    // Ticked after Use These Settings: a change by the administrator (D5).
+    fireEvent.click(screen.getByRole("checkbox", { name: PRIVATE }));
+    expect(screen.getByRole("checkbox", { name: PRIVATE })).toBeChecked();
+    expect(screen.queryByText(/looked-up servers are public/)).toBeNull();
+    expect(screen.queryByText("Settings Found")).toBeNull();
+    expect(
+      screen.getByText(
+        "Settings changed by you. They were found at autoconfig.example.test; WeMailIt checks them when you add the account.",
+      ),
+    ).toBeInTheDocument();
+    // The servers stay as filled in; unticking does not bring the found box back.
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("mail.example.test");
+    fireEvent.click(screen.getByRole("checkbox", { name: PRIVATE }));
+    expect(screen.queryByText(/looked-up servers are public/)).toBeNull();
+    expect(screen.queryByText("Settings Found")).toBeNull();
+  });
+
+  it("writes the security under each address for the phone layout (view 7)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    const table = (await screen.findByText("Settings Found")).closest(".detected");
+    const cells = [...(table?.querySelectorAll("td.addr") ?? [])];
+    expect(cells.map((c) => c.getAttribute("data-sec"))).toEqual(["TLS", "STARTTLS"]);
+    expect(document.querySelector(".panel.mail-step")).not.toBeNull();
+  });
+
+  it("says when too many lookups were run (D13)", async () => {
+    renderSetup();
+    await toOther();
+    for (let i = 0; i < 10; i += 1) {
+      type(LOOKUP, `priya${String(i)}@example.test`);
+      click("Look Up");
+      await screen.findByText("Settings Found");
+    }
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Too Many Lookups.")).toBeInTheDocument();
+    expect(screen.getByText(/Too many lookups in a short time\./)).toBeInTheDocument();
+  });
+
+  it("says a lookup is already running apart from too many lookups (CR L3)", async () => {
+    const fake = renderSetup();
+    await toOther();
+    fake.nextLookupBusy = true;
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Try Again Shortly.")).toBeInTheDocument();
+    expect(screen.getByText(/A lookup or detection is already running\./)).toBeInTheDocument();
+    expect(screen.queryByText("Too Many Lookups.")).toBeNull();
+    expect(screen.queryByText(/Enter a full email address/)).toBeNull();
+  });
+
+  it("is never offered for linking a mailbox (condition 4)", () => {
+    // Link Mailbox (Settings → Mail Accounts) takes no server from the person: its client
+    // has no way to send one, and the lookup lives on the setup client only.
+    const fake = new FakeServer({ start: "setupRequired" });
+    expect("lookUpMailSettings" in fake.account).toBe(false);
+    expect(typeof fake.setup.lookUpMailSettings).toBe("function");
+  });
+});
+
 describe("web setup: private network", () => {
   const PRIVATE = "This Mail Server Is On A Private Network";
 

@@ -6,11 +6,13 @@
 
 import type { ReactNode } from "react";
 
+import { emailDomain, lookingUpText, stoppedText, type LookupConfirm } from "../api/lookup.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError, Result, SecretInput } from "../setup/controls.tsx";
 import { SECURITY_OPTIONS } from "../setup/web/model.ts";
 import { Icon } from "../ui/Icon.tsx";
 import type { AccountDraft, DetectState, FormProblems } from "./accountForm.ts";
+import { FoundBox, TriedList } from "./LookedUp.tsx";
 
 interface AccountFieldsProps {
   /** Prefix of the field ids, for example "d" gives "d-name", "d-email". */
@@ -26,12 +28,22 @@ interface AccountFieldsProps {
    */
   outgoingHelp?: string | undefined;
   /** Detect Settings: the button (or an inert one) and what it found. */
-  detect: { state: DetectState; onDetect: () => void } | { inert: ReactNode };
+  detect: DetectControls | { inert: ReactNode };
   /** A check is running: the fields are locked. */
   busy: boolean;
 }
 
-function DetectedTable({ host }: { host: string }) {
+/** Detect Settings and what it found (`useAccountForm`). */
+export interface DetectControls {
+  state: DetectState;
+  onDetect: () => void;
+  /** Stop (D10). */
+  onStop?: (() => void) | undefined;
+  onConfirm?: ((patch: Partial<LookupConfirm>) => void) | undefined;
+  onUse?: (() => void) | undefined;
+}
+
+function DetectedTable({ host, domain }: { host: string; domain: string | null }) {
   return (
     <div className="detected">
       <div className="detected-head">
@@ -42,6 +54,12 @@ function DetectedTable({ host }: { host: string }) {
           Found at {host}. Checked when you add the account.
         </span>
       </div>
+      {domain !== null && (
+        <p className="detected-src">
+          {domain} publishes no mail settings, so WeMailIt tried the usual Mailcow layout at{" "}
+          <strong>{host}</strong>.
+        </p>
+      )}
       <table className="endpoints">
         <thead>
           <tr>
@@ -76,9 +94,12 @@ function DetectedTable({ host }: { host: string }) {
 function ServerCallout({
   id,
   problem,
+  lookedUpFrom,
 }: {
   id: string;
   problem: NonNullable<FormProblems["server"]>;
+  /** D12: the settings came from this host. */
+  lookedUpFrom: string | null;
 }) {
   const [first, ...rest] = problem.text.paragraphs;
   return (
@@ -91,9 +112,107 @@ function ServerCallout({
         {rest.map((p) => (
           <p key={p}>{p}</p>
         ))}
+        {lookedUpFrom !== null && (
+          <p>
+            These settings were published by {lookedUpFrom} and may be out of date. Check them with
+            your mail provider.
+          </p>
+        )}
       </div>
     </div>
   );
+}
+
+/**
+ * D5, Changed By You: after Use These Settings a server setting was changed. The found
+ * table, its ticks and its "published by" are gone (design/mockups/account-setup-from-address.html).
+ */
+export function ChangedByYou({ from }: { from: string }) {
+  return (
+    <div className="result busy">
+      <Icon name="pen" size="sm" />
+      <div>
+        Settings changed by you. They were found at {from}; WeMailIt checks them when you add the
+        account.
+      </div>
+    </div>
+  );
+}
+
+/** What Detect Settings shows in the status region. */
+function DetectStatus({
+  idPrefix,
+  detect,
+  busy,
+}: {
+  idPrefix: string;
+  detect: DetectControls;
+  busy: boolean;
+}): ReactNode {
+  const state = detect.state;
+  switch (state.kind) {
+    case "idle":
+      return null;
+    case "busy":
+      return (
+        <Result tone="busy">
+          {state.step === "lookup"
+            ? lookingUpText(state.domain)
+            : `Trying the usual Mailcow layout at mail.${state.domain}…`}
+        </Result>
+      );
+    case "failed":
+      return (
+        <Result tone="bad">
+          <strong>{state.title}</strong> {state.message}
+        </Result>
+      );
+    case "changed":
+      // D5: the found box is gone; the settings below are the person's own now.
+      return <ChangedByYou from={state.from} />;
+    case "found":
+      return <DetectedTable host={state.host} domain={state.lookup ? state.lookup.domain : null} />;
+    case "notFound":
+      return state.lookup ? (
+        <Result tone="bad">
+          <strong>No Settings Found.</strong> {state.domain} publishes no mail settings, and no
+          Mailcow server answered at mail.{state.domain}. Enter the settings below; your mail
+          provider can tell you what they are.
+          <TriedList
+            domain={state.lookup.domain}
+            tried={state.lookup.tried}
+            extra={[[`mail.${state.domain}`, "no mail server answered"]]}
+          />
+        </Result>
+      ) : (
+        <Result tone="bad">
+          <strong>No Settings Found.</strong> WeMailIt tried the usual Mailcow layout for{" "}
+          {state.domain} and found no mail server there. Enter the settings below.
+        </Result>
+      );
+    case "notUsable": {
+      const text = stoppedText(state.lookup);
+      return (
+        <Result tone="bad">
+          <strong>{text?.title ?? "Settings Not Used."}</strong> {text?.text}
+          <TriedList domain={state.lookup.domain} tried={state.lookup.tried} />
+        </Result>
+      );
+    }
+    case "lookedUp":
+      return (
+        <FoundBox
+          idPrefix={idPrefix}
+          lookup={state.lookup}
+          confirm={state.confirm}
+          onConfirm={detect.onConfirm ?? (() => undefined)}
+          onUse={detect.onUse ?? (() => undefined)}
+          used={state.used}
+          passwordNote="WeMailIt sends your password to these servers when you add the account."
+          disabled={busy}
+        />
+      );
+  }
 }
 
 export function AccountFields({
@@ -111,19 +230,10 @@ export function AccountFields({
   const imapProblem = problems.server?.where === "imap" ? problems.server : undefined;
   const smtpProblem = problems.server?.where === "smtp" ? problems.server : undefined;
   const state = "state" in detect ? detect.state : null;
-
-  let status: ReactNode = null;
-  if (state?.kind === "busy")
-    status = <Result tone="busy">Looking up settings for {state.email}…</Result>;
-  else if (state?.kind === "notFound")
-    status = (
-      <Result tone="bad">
-        <strong>No Settings Found.</strong> WeMailIt tried the usual Mailcow layout for{" "}
-        {state.domain} and found no mail server there. Enter the settings below.
-      </Result>
-    );
-  else if (state?.kind === "failed") status = <Result tone="bad">{state.message}</Result>;
-  else if (state?.kind === "found") status = <DetectedTable host={state.host} />;
+  const status: ReactNode =
+    "state" in detect ? <DetectStatus idPrefix={p} detect={detect} busy={busy} /> : null;
+  const emailDomainName = emailDomain(d.email);
+  const usedLookup = state?.kind === "lookedUp" && state.used;
 
   return (
     <>
@@ -160,30 +270,63 @@ export function AccountFields({
             value={d.email}
             disabled={busy}
             aria-invalid={Boolean(problems.email)}
-            aria-describedby={describedBy(problems.email && id("email-err"))}
+            aria-describedby={describedBy(
+              problems.email && id("email-err"),
+              "state" in detect && id("email-help"),
+            )}
             onChange={(e) => {
               onChange({ email: e.target.value });
+            }}
+            onKeyDown={(e) => {
+              if ("state" in detect && e.key === "Enter") {
+                e.preventDefault();
+                if (!busy && state?.kind !== "busy") detect.onDetect();
+              }
             }}
           />
           {"inert" in detect ? (
             detect.inert
           ) : (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy || state?.kind === "busy"}
-              onClick={detect.onDetect}
-            >
-              <Icon name="wand" size="sm" />
-              Detect Settings
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                id={id("detect")}
+                disabled={busy || state?.kind === "busy"}
+                onClick={detect.onDetect}
+              >
+                <Icon name="wand" size="sm" />
+                Detect Settings
+              </button>
+              {state?.kind === "busy" && detect.onStop && (
+                <button type="button" className="btn btn-ghost" onClick={detect.onStop}>
+                  <Icon name="x" size="sm" />
+                  Stop
+                </button>
+              )}
+            </>
           )}
         </div>
         <FieldError id={id("email-err")} message={problems.email} />
+        {"state" in detect && (
+          <p className="help" id={id("email-help")}>
+            Detect Settings asks your mail domain
+            {emailDomainName ? ` (${emailDomainName})` : ""} for its settings. Your address is sent
+            to that domain only, never your password.
+          </p>
+        )}
       </div>
-      <div role="status" aria-live="polite" hidden={status === null}>
+      <div role="status" aria-live="polite" hidden={status === null || state?.kind === "idle"}>
         {status}
       </div>
+      {problems.lookup && (
+        <div className="callout bad" role="alert" id={id("lookup-err")}>
+          <Icon name="alert" />
+          <div>
+            <p>{problems.lookup}</p>
+          </div>
+        </div>
+      )}
       <div className="field narrow">
         <label htmlFor={id("password")}>Password</label>
         <SecretInput
@@ -238,9 +381,19 @@ export function AccountFields({
             onChange({ manual: !d.manual });
           }}
         >
-          Enter Settings Manually
+          {usedLookup || state?.kind === "changed"
+            ? "Change Settings"
+            : d.lookedUp !== null
+              ? "Server Settings"
+              : "Enter Settings Manually"}
         </button>
       </div>
+      {usedLookup && d.manual && d.lookedUp !== null && (
+        <Result tone="info">
+          Settings found at {d.lookedUp.from}; anything you change below is used instead. WeMailIt
+          checks them when you add the account.
+        </Result>
+      )}
       {d.manual && (
         <div className="server-block" id={id("manual")}>
           <div className="fields two">
@@ -286,7 +439,13 @@ export function AccountFields({
                 ))}
               </select>
             </div>
-            {imapProblem && <ServerCallout id={serverErrId} problem={imapProblem} />}
+            {imapProblem && (
+              <ServerCallout
+                id={serverErrId}
+                problem={imapProblem}
+                lookedUpFrom={d.lookedUp?.from ?? null}
+              />
+            )}
             <p className="sub-head in-grid span-all">Outgoing Mail</p>
             <div className="field">
               <label htmlFor={id("smtp")}>SMTP Host</label>
@@ -329,7 +488,38 @@ export function AccountFields({
                 ))}
               </select>
             </div>
-            {smtpProblem && <ServerCallout id={serverErrId} problem={smtpProblem} />}
+            {smtpProblem && (
+              <ServerCallout
+                id={serverErrId}
+                problem={smtpProblem}
+                lookedUpFrom={d.lookedUp?.from ?? null}
+              />
+            )}
+            <div className="field span-all">
+              <label htmlFor={id("login")}>Login Name</label>
+              <input
+                className="input mono"
+                id={id("login")}
+                type="text"
+                placeholder={d.email.trim() || "name@example.com"}
+                spellCheck={false}
+                autoComplete="off"
+                value={d.username}
+                disabled={busy}
+                aria-invalid={Boolean(problems.username)}
+                aria-describedby={describedBy(
+                  problems.username && id("login-err"),
+                  id("login-help"),
+                )}
+                onChange={(e) => {
+                  onChange({ username: e.target.value });
+                }}
+              />
+              <FieldError id={id("login-err")} message={problems.username} />
+              <p className="help" id={id("login-help")}>
+                Leave empty to sign in with your email address.
+              </p>
+            </div>
             <p className="help span-all">
               Connections without TLS or STARTTLS are not offered. The server's certificate is
               always checked.

@@ -334,6 +334,7 @@ pub fn run() -> ExitCode {
             commands::mail_remove_trusted_sender,
             commands::account_list,
             commands::account_detect,
+            commands::account_lookup,
             commands::account_add,
             commands::account_add_cancel,
             commands::account_change_password,

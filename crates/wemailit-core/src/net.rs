@@ -24,7 +24,7 @@
 //! allows the standard mail ports. An administrator allow-list of host names,
 //! addresses and networks, and of extra ports, overrides the address rules.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -436,6 +436,10 @@ enum Mode {
 ///   [`ConnectPolicy::allow_host`] and [`ConnectPolicy::allow_port`], for example a
 ///   Mailcow server on the private network next to WeMailIt.
 ///
+/// Both presets can also require named hosts to resolve to public addresses
+/// only ([`ConnectPolicy::require_public`]): mail servers a person took from a
+/// lookup without saying they are on a private network.
+///
 /// Changing the policy affects new connections only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectPolicy {
@@ -444,6 +448,9 @@ pub struct ConnectPolicy {
     allowed_hosts: BTreeSet<String>,
     allowed_networks: Vec<Network>,
     endpoints: BTreeSet<AllowedEndpoint>,
+    /// Host names that must resolve to public addresses only, whatever else
+    /// allows ([`ConnectPolicy::require_public`]).
+    public_only: BTreeSet<String>,
 }
 
 /// One entry of [`ConnectPolicy::allow_endpoint`].
@@ -476,6 +483,7 @@ impl fmt::Debug for ConnectPolicy {
             .field("extra_ports", &self.extra_ports)
             .field("allowed_hosts", &self.allowed_hosts)
             .field("endpoints", &self.endpoints)
+            .field("public_only", &self.public_only)
             .field(
                 "allowed_networks",
                 &self
@@ -509,7 +517,36 @@ impl ConnectPolicy {
             allowed_hosts: BTreeSet::new(),
             allowed_networks: Vec::new(),
             endpoints: BTreeSet::new(),
+            public_only: BTreeSet::new(),
         }
+    }
+
+    /// Requires `host` to resolve to public addresses only, on either preset
+    /// and whatever else allows it: every address is checked at each
+    /// connection (all or nothing) and only checked addresses are connected
+    /// to. For mail servers taken from a lookup of published settings without
+    /// the person saying they are on a private network, so a name that answers
+    /// with a private address later (DNS rebinding) is never connected to.
+    /// An IP address or an empty name adds nothing.
+    #[must_use]
+    pub fn require_public(mut self, host: &str) -> Self {
+        let host = endpoint_host(host);
+        if !host.is_empty() && host.parse::<IpAddr>().is_err() {
+            self.public_only.insert(host);
+        }
+        self
+    }
+
+    /// Takes back [`ConnectPolicy::require_public`] for `host`.
+    #[must_use]
+    pub fn without_required_public(mut self, host: &str) -> Self {
+        self.public_only.remove(&endpoint_host(host));
+        self
+    }
+
+    /// Whether [`ConnectPolicy::require_public`] holds for `host`.
+    pub fn requires_public(&self, host: &str) -> bool {
+        self.public_only.contains(&endpoint_host(host))
     }
 
     /// The restrictive preset for a server shared by many users. See
@@ -654,6 +691,14 @@ impl ConnectPolicy {
     /// host and port.
     pub(crate) fn check_endpoint_address(&self, host: &str, port: u16, ip: IpAddr) -> Result<()> {
         let class = classify(ip);
+        // A host that must be public: nothing else can allow another address.
+        if class != AddressClass::Public && self.requires_public(host) {
+            return Err(Error::PolicyDenied(format!(
+                "{host} resolves to {ip}, a {} address, and was not confirmed as a server on a \
+                 private network",
+                class.describe()
+            )));
+        }
         // An endpoint entry never allows a cloud metadata address, whether the
         // administrator named it as an address or as a host name that resolves to
         // it: a mail server or identity provider is never the metadata service.
@@ -873,6 +918,11 @@ pub(crate) enum Resolver {
     /// Fixed answers (tests only). Names not in the map fail; IP literals work.
     #[cfg(test)]
     Fixed(Arc<FixedDns>),
+    /// A fixed table of names (other crates' tests, through
+    /// `TestHooks::with_feed_names`; absent from release builds). Names not
+    /// in it fail; IP literals work.
+    #[cfg(feature = "test-support")]
+    Table(Arc<HashMap<String, Vec<IpAddr>>>),
 }
 
 /// Answers of the test resolver, changeable while in use (to simulate DNS
@@ -929,6 +979,8 @@ impl fmt::Debug for Resolver {
             Self::Pinned { .. } => f.write_str("Pinned"),
             #[cfg(test)]
             Self::Fixed(_) => f.write_str("Fixed"),
+            #[cfg(feature = "test-support")]
+            Self::Table(_) => f.write_str("Table"),
         }
     }
 }
@@ -968,6 +1020,14 @@ impl Resolver {
                         message: "unknown host".into(),
                     })
             }
+            #[cfg(feature = "test-support")]
+            Self::Table(table) => table
+                .get(&normalize_host(host))
+                .map(|ips| ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
+                .ok_or_else(|| Error::Io {
+                    context: crate::error::RESOLVING,
+                    message: "unknown host".into(),
+                }),
         }
     }
 }
@@ -979,12 +1039,56 @@ impl Resolver {
 /// connection uses the policy that was current when it started.
 #[derive(Debug, Clone)]
 pub(crate) struct Dialer {
-    policy: Arc<std::sync::RwLock<Arc<ConnectPolicy>>>,
+    policy: Arc<std::sync::RwLock<DialerPolicy>>,
     resolver: Resolver,
     /// The DAV rule's port instead of 443 (a test's listener;
     /// [`Dialer::with_dav_test_port`]).
     #[cfg(any(test, feature = "test-support"))]
     dav_test_port: Option<u16>,
+}
+
+/// A dialer's policy: the one set, the public-only holds counted per host
+/// ([`Dialer::hold_public`]), and the two combined, which every connection
+/// uses. All three change together under one lock.
+#[derive(Debug)]
+struct DialerPolicy {
+    /// The policy last set ([`Dialer::set_policy`]).
+    set: ConnectPolicy,
+    /// Normalised host name to the number of holds on it.
+    holds: BTreeMap<String, usize>,
+    /// `set` with [`ConnectPolicy::require_public`] for every held host.
+    current: Arc<ConnectPolicy>,
+}
+
+impl DialerPolicy {
+    fn new(policy: ConnectPolicy) -> Self {
+        Self {
+            current: Arc::new(policy.clone()),
+            set: policy,
+            holds: BTreeMap::new(),
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.current = Arc::new(
+            self.holds
+                .keys()
+                .fold(self.set.clone(), |p, h| p.require_public(h)),
+        );
+    }
+}
+
+/// The hosts [`Dialer::hold_public`] counts: normalised names, without IP
+/// addresses, empty names or repeats.
+fn public_hold_hosts(hosts: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for host in hosts {
+        let host = endpoint_host(host);
+        if !host.is_empty() && host.parse::<IpAddr>().is_err() && !out.contains(&host) {
+            out.push(host);
+        }
+    }
+    out
 }
 
 impl Default for Dialer {
@@ -996,7 +1100,7 @@ impl Default for Dialer {
 impl Dialer {
     pub fn new(policy: ConnectPolicy) -> Self {
         Self {
-            policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
+            policy: Arc::new(std::sync::RwLock::new(DialerPolicy::new(policy))),
             resolver: Resolver::default(),
             #[cfg(any(test, feature = "test-support"))]
             dav_test_port: None,
@@ -1007,30 +1111,71 @@ impl Dialer {
     /// ([`Resolver::Pinned`]), or a test's fixed answers.
     pub fn with_resolver(policy: ConnectPolicy, resolver: Resolver) -> Self {
         Self {
-            policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
+            policy: Arc::new(std::sync::RwLock::new(DialerPolicy::new(policy))),
             resolver,
             #[cfg(any(test, feature = "test-support"))]
             dav_test_port: None,
         }
     }
 
-    /// The current policy. Replacing it is a plain assignment that cannot panic, so
-    /// a poisoned lock still holds a complete policy and is used as is.
+    /// The current policy, with every public-only hold
+    /// ([`Dialer::hold_public`]). Changing it cannot panic, so a poisoned lock
+    /// still holds a complete policy and is used as is.
     pub fn policy(&self) -> Arc<ConnectPolicy> {
         match self.policy.read() {
-            Ok(p) => p.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
+            Ok(p) => p.current.clone(),
+            Err(poisoned) => poisoned.into_inner().current.clone(),
         }
     }
 
+    fn update(&self, change: impl FnOnce(&mut DialerPolicy)) {
+        let mut guard = match self.policy.write() {
+            Ok(p) => p,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        change(&mut guard);
+        guard.refresh();
+    }
+
     /// Replaces the policy for connections started from now on, in this dialer and
-    /// all its clones.
+    /// all its clones. Public-only holds stay.
     pub fn set_policy(&self, policy: ConnectPolicy) {
-        let policy = Arc::new(policy);
-        match self.policy.write() {
-            Ok(mut p) => *p = policy,
-            Err(poisoned) => *poisoned.into_inner() = policy,
+        self.update(|p| p.set = policy);
+    }
+
+    /// Requires `hosts` to resolve to public addresses only
+    /// ([`ConnectPolicy::require_public`]) until [`Dialer::release_public`]
+    /// with the same hosts. Counted per host under the policy's lock: holds of
+    /// two callers on one host never undo each other, and a host stays held
+    /// until its last holder releases it.
+    pub fn hold_public(&self, hosts: &[String]) {
+        let hosts = public_hold_hosts(hosts);
+        if hosts.is_empty() {
+            return;
         }
+        self.update(|p| {
+            for host in hosts {
+                *p.holds.entry(host).or_default() += 1;
+            }
+        });
+    }
+
+    /// Takes back one [`Dialer::hold_public`] of `hosts`.
+    pub fn release_public(&self, hosts: &[String]) {
+        let hosts = public_hold_hosts(hosts);
+        if hosts.is_empty() {
+            return;
+        }
+        self.update(|p| {
+            for host in hosts {
+                if let Some(count) = p.holds.get_mut(&host) {
+                    *count -= 1;
+                    if *count == 0 {
+                        p.holds.remove(&host);
+                    }
+                }
+            }
+        });
     }
 
     /// Checks the port, resolves `host` and vets every address it resolves to,
