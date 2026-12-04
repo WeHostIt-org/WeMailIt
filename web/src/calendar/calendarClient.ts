@@ -154,7 +154,8 @@ export function useCalendarClient(): CalendarClient | null {
 }
 
 /** Round three: the invitation card of a message in the reader. */
-export type InvitationClient = Required<InvitationMethods>;
+export type InvitationClient = Required<Omit<InvitationMethods, "addInvitation">> &
+  Pick<InvitationMethods, "addInvitation">;
 
 /** The round-three invitation methods of `client`, when it has them all. */
 export function invitationClient(client: MailClient | null | undefined): InvitationClient | null {
@@ -170,6 +171,7 @@ export function invitationClient(client: MailClient | null | undefined): Invitat
     answerInvitation: client.answerInvitation.bind(client),
     updateInvitation: client.updateInvitation.bind(client),
     removeInvitation: client.removeInvitation.bind(client),
+    ...(client.addInvitation ? { addInvitation: client.addInvitation.bind(client) } : {}),
   };
 }
 

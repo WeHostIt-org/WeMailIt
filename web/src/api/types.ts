@@ -2979,8 +2979,11 @@ export interface CalendarMethods {
   resolveTransfer?(transferId: string, choice: TransferChoice): Promise<TransferResolvedWire>;
   /** Events under Recently Deleted. */
   deletedEvents?(): Promise<DeletedEventWire[]>;
-  /** Puts deleted events back. */
-  restoreEvents?(ids: string[]): Promise<EventRestoreWire[]>;
+  /**
+   * Puts deleted events back. `inviteAgain`: Put Back And Invite Again, required when any is
+   * your meeting with people (`people` above 0), else 422 on `inviteAgain` (Meetings D6).
+   */
+  restoreEvents?(ids: string[], inviteAgain?: boolean): Promise<EventRestoreWire[]>;
   /** Settings → Calendar. */
   calendarSettings?(): Promise<CalendarSettingsWire>;
   /** Saves Settings → Calendar. */
@@ -3058,6 +3061,14 @@ export interface InvitationMethods {
     messageId: string,
     request: InvitationChangeRequestWire,
   ): Promise<InvitationActionWire>;
+  /**
+   * Add To My Calendar Only (Meetings D3): an invitation not addressed to you, added as your
+   * own event without people. Nothing is sent, now or later.
+   */
+  addInvitation?(
+    messageId: string,
+    request: InvitationAddRequestWire,
+  ): Promise<InvitationActionWire>;
 }
 
 /** Wire: the organizer of an invitation. */
@@ -3084,7 +3095,10 @@ export interface InvitationWire {
   /** The organizer's zone, when it gave one. */
   timeZone?: string | null;
   repeats: boolean;
-  /** About one day of a series. */
+  /**
+   * About one day of a series. With the series in your calendar: `update` is Update This Day
+   * In My Calendar and `remove` is Remove This Day From My Calendar (Meetings D2).
+   */
   occurrence: boolean;
   organizer: InvitationPersonWire;
   senderAddress?: string | null;
@@ -3104,7 +3118,11 @@ export interface InvitationWire {
   /** The times are known (a reply or cancellation without them and no copy: 0). */
   timesKnown?: boolean;
   attendeeCount: number;
-  /** Set when you are not among the attendees by the address the mail went to. */
+  /**
+   * Set when your address is not among the people invited (a list, another address of
+   * yours): answering is only as this address, your account's, and only with
+   * `answerAsSelf`. WeMailIt knows no aliases (Meetings D3, D4).
+   */
   youAnswerAs?: string | null;
   addressedToYou: boolean;
   yourAnswer?: MyAnswer | null;
@@ -3149,7 +3167,8 @@ export interface InvitationWire {
   calendars: { id: string; name: string }[];
   /** Who sends your answer. */
   replyBy?: "server" | "wemailit" | null;
-  actions: { answer: boolean; update: boolean; remove: boolean };
+  /** `addOnly`: Add To My Calendar Only (missing from older servers: false). */
+  actions: { answer: boolean; update: boolean; remove: boolean; addOnly?: boolean };
   /** The engine's text when actions are off. */
   reason?: string | null;
 }
@@ -3169,6 +3188,14 @@ export interface InvitationAnswerRequestWire {
   calendarId: string | null;
   /** `event.revision` for `current`. */
   revision: string | null;
+  /** Answer As your own address: required when the card has `youAnswerAs`. */
+  answerAsSelf?: boolean;
+}
+
+/** Body of `addInvitation` (Add To My Calendar Only). */
+export interface InvitationAddRequestWire {
+  /** One of `calendars`. */
+  calendarId: string;
 }
 
 /** Body of `updateInvitation` and `removeInvitation`. */
@@ -3467,6 +3494,17 @@ export interface DeletedEventWire {
   calendarName: string;
   account: string;
   deletedAt: number;
+  /**
+   * Your meeting: how many people Put Back invites again (the calendar server sends them the
+   * invitation; ask first, Meetings D6). Missing from older servers: 0.
+   */
+  people?: number;
+  /** Someone else's meeting you were invited to. */
+  invited?: boolean;
+  /** `invited`: your answer in the copy. */
+  yourAnswer?: MyAnswer | null;
+  /** `invited`: WeMailIt answers for it, so putting it back sends nothing. */
+  answersByWemailit?: boolean;
 }
 
 /** Wire: `EventRestoreView`. */

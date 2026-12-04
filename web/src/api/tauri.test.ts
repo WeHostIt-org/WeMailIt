@@ -252,6 +252,7 @@ describe("TauriMailClient", () => {
       mail_message_invitation_answer: action,
       mail_message_invitation_update: action,
       mail_message_invitation_remove: { ...action, outcome: "deleted", sent: false },
+      mail_message_invitation_add: { ...action, sent: false, added: true },
     });
     const mail = new TauriMailClient(invoke);
     expect(
@@ -284,6 +285,20 @@ describe("TauriMailClient", () => {
     await mail.updateInvitation("20", { revision: '"e"', confirmUnverified: true });
     expect(await mail.removeInvitation("20", { revision: '"e"' })).toMatchObject({
       outcome: "deleted",
+      sent: false,
+    });
+    // Meetings D3: Answer As is sent only when chosen; Add To My Calendar Only.
+    await mail.answerInvitation("20", {
+      answer: "declined",
+      sendReply: true,
+      comment: "",
+      calendarId: null,
+      revision: null,
+      answerAsSelf: true,
+    });
+    expect(await mail.addInvitation("20", { calendarId: "3" })).toMatchObject({
+      outcome: "saved",
+      added: true,
       sent: false,
     });
     expect(calls).toEqual([
@@ -321,10 +336,28 @@ describe("TauriMailClient", () => {
         command: "mail_message_invitation_remove",
         args: { messageId: 20, request: { revision: '"e"' } },
       },
+      {
+        command: "mail_message_invitation_answer",
+        args: {
+          messageId: 20,
+          request: {
+            answer: "declined",
+            sendReply: true,
+            comment: "",
+            calendarId: null,
+            revision: null,
+            answerAsSelf: true,
+          },
+        },
+      },
+      {
+        command: "mail_message_invitation_add",
+        args: { messageId: 20, request: { calendarId: 3 } },
+      },
     ]);
     // A message id that is not one is a 404 without a call.
     await expect(mail.messageInvitation("not-a-number")).rejects.toMatchObject({ status: 404 });
-    expect(calls).toHaveLength(7);
+    expect(calls).toHaveLength(9);
   });
   it("asks for busy times with an integer calendar id, keeping only when and how busy", async () => {
     const { invoke, calls } = fakeInvoke({

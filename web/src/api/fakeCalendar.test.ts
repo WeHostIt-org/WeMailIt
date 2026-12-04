@@ -83,8 +83,10 @@ describe("the fake's check order: invitation answers", () => {
     expect(a.status).toBe(422);
     expect(code(a)).toBe("validation_failed");
     expect(fieldOf(a)).toBe("comment");
+    // Not your address: Answer As is asked for first (Meetings D3), as the engine.
+    expect(fieldOf(answerInvitation("m20", { ...good, calendarId: null }))).toBe("answerAsSelf");
     // From outside, Accept without a calendar: the calendar is asked for.
-    const b = answerInvitation("m20", { ...good, calendarId: null });
+    const b = answerInvitation("m20", { ...good, calendarId: null, answerAsSelf: true });
     expect(fieldOf(b)).toBe("calendarId");
   });
 
@@ -181,16 +183,99 @@ describe("the fake: what the card and the answers say", () => {
       answer: "declined",
       sendReply: false,
       calendarId: null,
+      answerAsSelf: true,
     });
     expect(a.body).toMatchObject({ outcome: "not_added", reply: "not_sent", added: false });
     expect(fake.calendar.sent).toEqual([]);
-    const b = answerInvitation("m20", { ...good, answer: "declined", calendarId: null });
+    const b = answerInvitation("m20", {
+      ...good,
+      answer: "declined",
+      calendarId: null,
+      answerAsSelf: true,
+    });
     expect(b.body).toMatchObject({ outcome: "sent", reply: "sent", added: false, sent: true });
   });
 
   it("accepting a new invitation adds it and WeMailIt sends the answer", () => {
-    const a = answerInvitation("m20", good);
+    const a = answerInvitation("m20", { ...good, answerAsSelf: true });
     expect(a.body).toMatchObject({ outcome: "saved", reply: "sent", added: true });
+    // Your copy names you now: no more Answer As.
+    expect(view("m20").youAnswerAs).toBeNull();
+  });
+
+  it("Add To My Calendar Only: only for an invitation not for you; nothing sent (D3)", () => {
+    const add = (id: string, body: unknown) =>
+      fake.calendar.invitationRoute("POST", "add", id, true, false, body, OWNER);
+    expect(view("m20")).toMatchObject({
+      addressedToYou: false,
+      youAnswerAs: OWNER,
+      actions: { answer: true, addOnly: true },
+    });
+    expect(add("m20", { calendarId: "k1", extra: 1 }).status).toBe(400);
+    expect(add("m20", { calendarId: "not-mine" }).status).toBe(404);
+    // Addressed to you (from a colleague): answer it instead.
+    expect(code(add("m21", { calendarId: "k1" }))).toBe("mail_action_refused");
+    const a = add("m20", { calendarId: "k1" });
+    expect(a.body).toMatchObject({ outcome: "saved", added: true, sent: false, reply: "not_sent" });
+    expect(fake.calendar.sent).toEqual([]);
+    const after = view("m20");
+    expect(after.youAnswerAs).toBeNull();
+    expect(after.actions).toMatchObject({ answer: false, addOnly: false });
+    // Not twice.
+    expect(code(add("m20", { calendarId: "k1" }))).toBe("mail_action_refused");
+  });
+
+  it("one day of a series: Update and Remove only for copies WeMailIt answers for (D2)", () => {
+    fake.calendar.setAboutOneDay(OWNER, "m23", "server");
+    expect(view("m23")).toMatchObject({
+      occurrence: true,
+      actions: { remove: false },
+    });
+    fake.calendar.setAboutOneDay(OWNER, "m23", "wemailit");
+    const card = view("m23");
+    expect(card.actions).toMatchObject({ answer: false, remove: true, update: false });
+    const remove = fake.calendar.invitationRoute(
+      "POST",
+      "remove",
+      "m23",
+      true,
+      false,
+      { revision: card.event?.revision ?? "" },
+      OWNER,
+    );
+    expect(remove.body).toMatchObject({ outcome: "saved", sent: false, deletedId: null });
+    expect(fake.calendar.eventOf(OWNER, "e10")).toBeDefined();
+    expect(view("m23").actions).toMatchObject({ remove: false });
+    expect(fake.calendar.sent).toEqual([]);
+  });
+
+  it("putting back your meeting with people needs Invite Again (D6)", () => {
+    const route = (method: string, parts: string[], body?: unknown) =>
+      fake.calendar.route(method, parts, "", body, OWNER, "a1") ?? { status: 0, body: undefined };
+    const rev = `"${String(fake.calendar.eventOf(OWNER, "e5")?.rev ?? 1)}"`;
+    route("POST", ["calendars", "events", "e5", "delete"], {
+      series: true,
+      revision: rev,
+      tell: false,
+    });
+    const items = (
+      route("GET", ["calendars", "deleted"]).body as {
+        items: { id: string; people: number; invited: boolean }[];
+      }
+    ).items;
+    const d = items[0];
+    expect(d).toMatchObject({ invited: false });
+    expect(d?.people).toBeGreaterThan(0);
+    const ids = [d?.id ?? ""];
+    expect(
+      route("POST", ["calendars", "deleted", "restore"], { ids, inviteAgain: "yes" }).status,
+    ).toBe(400);
+    const asked = route("POST", ["calendars", "deleted", "restore"], { ids });
+    expect(asked.status).toBe(422);
+    expect(fieldOf(asked)).toBe("inviteAgain");
+    expect(fake.calendar.eventOf(OWNER, "e5")).toBeUndefined();
+    const back = route("POST", ["calendars", "deleted", "restore"], { ids, inviteAgain: true });
+    expect(back.status).toBe(200);
   });
 
   it("the card says whether the sender was verified; Update and Remove then need a say-so", () => {

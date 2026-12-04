@@ -272,6 +272,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/messages/{messageId}/invitation/answer",
       "/mail/messages/{messageId}/invitation/update",
       "/mail/messages/{messageId}/invitation/remove",
+      "/mail/messages/{messageId}/invitation/add",
       "/mail/calendars/{calendarId}/events",
       "/mail/calendars/deleted",
       "/mail/calendars/deleted/restore",
@@ -453,6 +454,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/messages/{messageId}/draft/choose",
       "POST /mail/messages/{messageId}/draft/save-to-sent",
       "POST /mail/messages/{messageId}/images",
+      "POST /mail/messages/{messageId}/invitation/add",
       "POST /mail/messages/{messageId}/invitation/answer",
       "POST /mail/messages/{messageId}/invitation/remove",
       "POST /mail/messages/{messageId}/invitation/update",
@@ -3715,14 +3717,30 @@ describe("contract with api/openapi.json", () => {
     expect(fake.calendar.sent.length).toBe(sentBefore);
     // From outside: Accept adds it to the chosen calendar and sends the answer.
     const outside = await mail.messageInvitation?.("m20");
-    expect(outside).toMatchObject({ replyBy: "wemailit", youAnswerAs: FAKE_MAILBOX.email });
+    expect(outside).toMatchObject({
+      replyBy: "wemailit",
+      youAnswerAs: FAKE_MAILBOX.email,
+      addressedToYou: false,
+      actions: { answer: true, addOnly: true },
+    });
     expect(outside?.conflicts.map((c) => c.summary)).toContain("Lunch With Alex");
+    // Not your address: answering needs the deliberate Answer As (Meetings D3).
+    await expect(
+      mail.answerInvitation?.("m20", {
+        answer: "accepted",
+        sendReply: true,
+        comment: "",
+        calendarId: outside?.calendars[0]?.id ?? null,
+        revision: null,
+      }),
+    ).rejects.toMatchObject({ status: 422, fields: [{ field: "answerAsSelf" }] });
     const added = await mail.answerInvitation?.("m20", {
       answer: "accepted",
       sendReply: true,
       comment: "See you there.",
       calendarId: outside?.calendars[0]?.id ?? null,
       revision: null,
+      answerAsSelf: true,
     });
     expect(added).toMatchObject({ outcome: "saved", sent: true, invitation: { kind: "current" } });
     expect(fake.calendar.sent.at(-1)).toMatchObject({ kind: "answer", comment: "See you there." });
@@ -3739,12 +3757,47 @@ describe("contract with api/openapi.json", () => {
       ).rejects.toMatchObject({ status: 422 });
     // Remove From Calendar of a cancellation: nobody is told.
     const cancelled = await mail.messageInvitation?.("m23");
-    expect(cancelled?.actions).toEqual({ answer: false, update: false, remove: true });
+    expect(cancelled?.actions).toEqual({
+      answer: false,
+      update: false,
+      remove: true,
+      addOnly: false,
+    });
     const sentNow = fake.calendar.sent.length;
     expect(
       await mail.removeInvitation?.("m23", { revision: cancelled?.event?.revision ?? "" }),
     ).toMatchObject({ outcome: "deleted", sent: false });
     expect(fake.calendar.sent.length).toBe(sentNow);
+    expectContract(fake);
+  });
+
+  it("meetings: Add To My Calendar Only, and Put Back asks before inviting again", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    fake.calendar.withInvitations = true;
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    await mail.syncCalendars?.("a1");
+    // D3: an invitation not for your address, added as your own event; nothing sent.
+    const added = await mail.addInvitation?.("m20", { calendarId: "k1" });
+    expect(added).toMatchObject({ outcome: "saved", added: true, sent: false });
+    expect(added?.invitation?.youAnswerAs ?? null).toBeNull();
+    await expect(mail.addInvitation?.("m21", { calendarId: "k1" })).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(fake.calendar.sent).toEqual([]);
+    // D6: your meeting with people is put back only with Invite Again.
+    const budget = await mail.event?.("e5");
+    await mail.deleteEvent?.("e5", { series: true, revision: budget?.revision ?? "", tell: false });
+    const deleted = await mail.deletedEvents?.();
+    expect(deleted?.[0]).toMatchObject({ invited: false });
+    expect(deleted?.[0]?.people).toBeGreaterThan(0);
+    const ids = [deleted?.[0]?.id ?? ""];
+    await expect(mail.restoreEvents?.(ids)).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "inviteAgain" }],
+    });
+    expect((await mail.restoreEvents?.(ids, true))?.[0]).toMatchObject({ outcome: "restored" });
     expectContract(fake);
   });
 
