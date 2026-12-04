@@ -42,6 +42,7 @@
 //! The app never acts as a server and never relays mail; there is no unlink
 //! here: only the server unlinks.
 
+mod account_pages;
 pub mod clock;
 mod flow;
 pub mod saved;
@@ -71,6 +72,7 @@ use saved::{
     OFFLINE_LIMIT_BOUNDS,
 };
 
+pub use account_pages::{AccountPage, AccountPageView};
 pub use flow::{FlowKind, NativeLinkConfirm, PendingView, WaitOutcome};
 
 /// Where the server's API is, below its address.
@@ -154,6 +156,20 @@ fn this_platform() -> String {
 pub trait Browser: Send + Sync + std::fmt::Debug + 'static {
     /// Opens `url`; whether it was handed to the browser.
     fn open(&self, url: &Url) -> bool;
+
+    /// Opens `url` and waits for the system's answer: whether it was really
+    /// handed to a browser (Open In Your Browser, [`AccountPage`]). Blocks;
+    /// called on a blocking thread. Required (no default): an answer that is
+    /// not the system's own would make "opened" mean nothing.
+    fn open_and_wait(&self, url: &Url) -> bool;
+
+    /// How long Open In Your Browser waits for [`Browser::open_and_wait`]
+    /// before it shows the address to open by hand (the system may be
+    /// showing a dialog of its own, for example "How do you want to open
+    /// this?").
+    fn answer_within(&self) -> Duration {
+        account_pages::OPEN_WAIT
+    }
 }
 
 /// The system browser ([`crate::links::open_server_page`]).
@@ -163,6 +179,10 @@ pub struct SystemBrowser;
 impl Browser for SystemBrowser {
     fn open(&self, url: &Url) -> bool {
         crate::links::open_server_page(url, cfg!(debug_assertions))
+    }
+
+    fn open_and_wait(&self, url: &Url) -> bool {
+        crate::links::open_server_page_and_wait(url, cfg!(debug_assertions)).is_ok()
     }
 }
 

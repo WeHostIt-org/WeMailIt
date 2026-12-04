@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
@@ -43,6 +43,15 @@ import {
   type OwnSettingsPage,
 } from "./settings/ownPages.ts";
 import { SignInMethodsPage } from "./settings/SignInMethodsPage.tsx";
+import {
+  forgetReturnPage,
+  keptReturnPageEntry,
+  rememberReturnPage,
+  returnPageOfPath,
+  takeReturnPage,
+  type PendingReturnPage,
+  type ReturnPage,
+} from "./settings/returnPage.ts";
 import type { SyncStatusSource } from "./shell/useSyncStatus.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
 import { DesktopLinkGate } from "./link/DesktopLinkGate.tsx";
@@ -155,15 +164,41 @@ export function App({
     };
   }, [loadEngineInfo, attempt]);
 
+  /**
+   * `/settings/mail-accounts` or `/settings/sign-in-methods` (the desktop app's Open In Your
+   * Browser): that page opens once signed in, by any sign-in method. Only a page name from a
+   * fixed list is kept (in this tab, for the single sign-on round trip), never an address
+   * (settings/returnPage.ts).
+   */
+  const [returnPage] = useState<PendingReturnPage | null>(() => {
+    if (runtime !== "web") return null;
+    const fromPath = returnPageOfPath(pathProp ?? window.location.pathname);
+    if (fromPath) {
+      const at = Date.now();
+      rememberReturnPage(fromPath, at);
+      return { page: fromPath, at };
+    }
+    return keptReturnPageEntry();
+  });
+  /**
+   * Still to open: taken by the first signed-in start, or by `openMail` after a sign-in, and
+   * only while fresh (`takeReturnPage`). Forgotten by a sign-out or a new start of the sign-in.
+   */
+  const pendingReturn = useRef(returnPage);
   useEffect(() => {
-    let cancelled = false;
-    void resolveStart(runtime, clients, firstRun, path, desktop).then((next) => {
-      if (!cancelled) setStart(next);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [runtime, clients, firstRun, path, desktop, startAttempt]);
+    if (runtime === "web" && returnPageOfPath(window.location.pathname))
+      window.history.replaceState(null, "", "/");
+  }, [runtime]);
+  /** The page asked for, once, if still fresh (memory and `sessionStorage` are both cleared). */
+  const takePendingReturn = useCallback((): ReturnPage | null => {
+    const memory = pendingReturn.current;
+    pendingReturn.current = null;
+    return runtime === "web" ? takeReturnPage(memory) : null;
+  }, [runtime]);
+  const dropPendingReturn = useCallback(() => {
+    pendingReturn.current = null;
+    if (runtime === "web") forgetReturnPage();
+  }, [runtime]);
 
   const retryEngine = useCallback(() => {
     setEngine({ kind: "loading" });
@@ -171,9 +206,11 @@ export function App({
   }, []);
 
   const recheck = useCallback(() => {
+    // A sign-in started again (or a sign-out): a page asked for earlier is not opened for it.
+    dropPendingReturn();
     setStart({ kind: "checking" });
     setStartAttempt((n) => n + 1);
-  }, []);
+  }, [dropPendingReturn]);
 
   /**
    * A single sign-on self-link comes back to `/settings/sign-in-methods?sso=…`: that page
@@ -193,11 +230,30 @@ export function App({
     setSsoReturn(null);
   }, []);
   /** Mail, or a settings page from the account menu (kept in memory, not in the address). */
+  // A page asked for by its address is opened by the sign-in that takes it (below), not here.
   const [page, setPage] = useState<"mail" | AccountPage>(ssoReturn ? "security" : "mail");
   /** Which of your own settings pages is open (beside Account Security). */
   const [ownPage, setOwnPage] = useState<OwnSettingsPage>(
     ssoReturn ? "sign-in-methods" : "security",
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    void resolveStart(runtime, clients, firstRun, path, desktop).then((next) => {
+      if (cancelled) return;
+      // Already signed in (a session, or back from single sign-on): the page asked for.
+      const target = next.kind === "mail" && next.user ? takePendingReturn() : null;
+      if (target) {
+        setOwnPage(target);
+        setPage("security");
+      }
+      setStart(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, clients, firstRun, path, desktop, startAttempt, takePendingReturn]);
+
   const openAccountPage = useCallback((next: AccountPage) => {
     if (next === "security") setOwnPage("security");
     setPage(next);
@@ -230,10 +286,17 @@ export function App({
       if (runtime === "web" && window.location.pathname === RECOVERY_PATH)
         window.history.replaceState(null, "", "/");
       setPath("/");
-      setPage("mail");
+      // Signed in (password, two-step, recovery): the page asked for opens, once.
+      const target = takePendingReturn();
+      if (target) {
+        setOwnPage(target);
+        setPage("security");
+      } else {
+        setPage("mail");
+      }
       setStart({ kind: "mail", user });
     },
-    [runtime],
+    [runtime, takePendingReturn],
   );
 
   /** The password was accepted; the second step comes next. */
@@ -343,15 +406,17 @@ export function App({
   }, [serverSource]);
 
   const signOut = useCallback(async () => {
+    dropPendingReturn();
     await clients.auth.logout();
     setPage("mail");
     recheck();
-  }, [clients, recheck]);
+  }, [clients, recheck, dropPendingReturn]);
 
   const signedOut = useCallback(() => {
+    dropPendingReturn();
     setPage("mail");
     recheck();
-  }, [recheck]);
+  }, [recheck, dropPendingReturn]);
 
   const version = engine.kind === "ready" ? ` · Version ${engine.info.version}` : "";
 

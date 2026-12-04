@@ -344,6 +344,61 @@ pub fn open_server_page(url: &Url, plain_loopback: bool) -> bool {
         .is_ok()
 }
 
+/// Why [`open_server_page_and_wait`] did not open a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerPageNotOpened {
+    /// The address is not one a server page may have ([`server_page_allowed`]).
+    Refused,
+    /// The system did not hand it to a browser (on Windows `ShellExecuteExW`
+    /// failed, for example with no program for `https`).
+    Failed,
+}
+
+/// Opens a WeMailIt server's page in the default browser and waits for the
+/// system's answer: `Ok` once the address was handed to a browser, the
+/// reason otherwise (see [`server_page_allowed`]). Blocks: call it on a
+/// blocking thread. On Windows (`open`'s `shellexecute-on-windows`) the
+/// answer is `ShellExecuteExW`'s; it says the address was handed over, not
+/// that the page loaded.
+///
+/// # Errors
+///
+/// [`ServerPageNotOpened`].
+pub fn open_server_page_and_wait(
+    url: &Url,
+    plain_loopback: bool,
+) -> Result<(), ServerPageNotOpened> {
+    open_server_page_with(url, plain_loopback, |address| {
+        open::that_detached(address).is_ok()
+    })
+}
+
+/// [`open_server_page_and_wait`] with the opener given (tests pass a fake;
+/// nothing is opened before the address is allowed).
+///
+/// # Errors
+///
+/// [`ServerPageNotOpened`].
+pub fn open_server_page_with(
+    url: &Url,
+    plain_loopback: bool,
+    opener: impl FnOnce(&str) -> bool,
+) -> Result<(), ServerPageNotOpened> {
+    if !server_page_allowed(url, plain_loopback) {
+        tracing::warn!(code = "server_page_refused", "a server page was not opened");
+        return Err(ServerPageNotOpened::Refused);
+    }
+    if opener(url.as_str()) {
+        Ok(())
+    } else {
+        tracing::warn!(
+            code = "server_page_open_failed",
+            "the browser could not be opened"
+        );
+        Err(ServerPageNotOpened::Failed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +418,33 @@ mod tests {
         assert!(!ok("https://u:p@webmail.example.com/", false));
         assert!(!ok("file:///C:/Windows", true));
         assert!(!ok("https://webmail.example.com/a|b", false));
+    }
+
+    /// The opener's answer is the result; a refused address never reaches it.
+    #[test]
+    fn a_server_page_reports_what_the_opener_answered() {
+        let page = Url::parse("https://webmail.example.com/settings/mail-accounts").unwrap();
+        let mut asked = Vec::new();
+        let ok = open_server_page_with(&page, false, |a| {
+            asked.push(a.to_owned());
+            true
+        });
+        assert_eq!(ok, Ok(()));
+        let failed = open_server_page_with(&page, false, |a| {
+            asked.push(a.to_owned());
+            false
+        });
+        assert_eq!(failed, Err(ServerPageNotOpened::Failed));
+        assert_eq!(asked, [page.as_str(), page.as_str()]);
+
+        let refused = Url::parse("http://webmail.example.com/settings/mail-accounts").unwrap();
+        let mut reached = false;
+        let answer = open_server_page_with(&refused, false, |_| {
+            reached = true;
+            true
+        });
+        assert_eq!(answer, Err(ServerPageNotOpened::Refused));
+        assert!(!reached, "a refused address was handed to the opener");
     }
 
     const APP: &str = "http://tauri.localhost";

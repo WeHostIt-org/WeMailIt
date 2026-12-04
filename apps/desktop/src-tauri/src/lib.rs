@@ -345,6 +345,7 @@ pub fn run() -> ExitCode {
             commands::link_cancel,
             commands::link_sign_in_again,
             commands::link_check_now,
+            commands::link_open_account_page,
         ])
         // Closing the main window while the page has a contact with changes
         // not saved: held, and the page asks "Discard Your Changes?"

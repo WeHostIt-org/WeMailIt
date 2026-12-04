@@ -830,6 +830,28 @@ Requests that change something must come from the WeMailIt page itself: the serv
 checks the `Origin` and `Sec-Fetch-Site` headers and a per-session `X-CSRF-Token`
 header.
 
+### Opening Mail Accounts Or Sign-In Methods From Their Address
+
+`https://<server>/settings/mail-accounts` and `https://<server>/settings/sign-in-methods`
+open that settings page. Signed out, the sign-in page comes first; once signed in (with
+the password, with two-step verification, or with single sign-on) the page asked for
+opens instead of Mail, once. The desktop app's **Open In Your Browser** buttons use these
+two addresses ([Linking The Desktop App](desktop-server-link.md#your-wemailit-account-settings)).
+
+Only these two exact paths count. The page remembers a page name, never an address, so
+nothing in an address can send the browser elsewhere: other paths and other spellings
+(a trailing slash, capitals, encoded characters, `//host`, full addresses) open Mail as
+before. Only the path is read: a query or a `#…` after one of the two paths is ignored
+(the page opens and the address becomes `/`), and what the browser itself tidies before
+the page sees it (`/settings/./mail-accounts`, `\` for `/`) is the page as well.
+
+The page name belongs to the sign-in it was asked for. For single sign-on, which leaves
+for the provider and comes back to `/`, it is kept in this browser tab; in the tab and in
+the page's memory it lasts 30 minutes and is removed once used. Signing out, being signed
+out, or starting the sign-in again (for example **Sign Out** on the two-step page) forgets
+it, so whoever signs in next in that tab gets Mail. The server itself is unchanged: it
+sends nobody to a return address.
+
 ## Wrong Passwords and Lockouts
 
 Wrong passwords get the same answer (`401 invalid_credentials`), after the same amount

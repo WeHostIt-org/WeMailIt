@@ -21,7 +21,8 @@ use wemailit_core::{ConnectPolicy, HtmlWorker, MemorySecretStore};
 use super::clock::{Clock, TestClock};
 use super::saved::{self, LINK_FILE};
 use super::{
-    Browser, CheckIn, DeviceInfo, LinkConfig, LinkConfirm, LinkEvents, LinkHost, Pace, WaitOutcome,
+    AccountPage, AccountPageView, Browser, CheckIn, DeviceInfo, LinkConfig, LinkConfirm,
+    LinkEvents, LinkHost, Pace, WaitOutcome,
 };
 use crate::commands::{accounts, attachments, link, mail, MailHost};
 use crate::engine_host::{self, EngineHost, HostSecrets};
@@ -371,12 +372,60 @@ fn answer(
 #[derive(Debug, Default)]
 struct FakeBrowser {
     opened: Mutex<Vec<String>>,
+    /// Open In Your Browser: the addresses asked for with a wait for the answer.
+    waited: Mutex<Vec<String>>,
+    /// The system answers that no browser took the address.
+    fail: AtomicBool,
+    /// The system does not answer (a dialog of its own stays open) until
+    /// [`FakeBrowser::release`]; the app then waits only `limit`.
+    hold: AtomicBool,
+    released: Mutex<bool>,
+    answer_now: std::sync::Condvar,
+    /// How long the app waits for an answer (the app's own limit if `None`).
+    limit: Mutex<Option<Duration>>,
+}
+
+impl FakeBrowser {
+    /// The system answers every held call (its blocking thread ends).
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.answer_now.notify_all();
+    }
 }
 
 impl Browser for FakeBrowser {
     fn open(&self, url: &Url) -> bool {
         self.opened.lock().unwrap().push(url.to_string());
         true
+    }
+
+    fn open_and_wait(&self, url: &Url) -> bool {
+        self.waited.lock().unwrap().push(url.to_string());
+        if self.hold.load(Ordering::SeqCst) {
+            let mut released = self.released.lock().unwrap();
+            while !*released {
+                released = self.answer_now.wait(released).unwrap();
+            }
+            // Answered too late: "opened", which the app no longer hears.
+            return true;
+        }
+        !self.fail.load(Ordering::SeqCst)
+    }
+
+    fn answer_within(&self) -> Duration {
+        self.limit
+            .lock()
+            .unwrap()
+            .unwrap_or(super::account_pages::OPEN_WAIT)
+    }
+}
+
+/// Releases a held browser call when dropped, also when a test fails.
+struct ReleaseBrowserOnDrop(Arc<FakeBrowser>);
+
+impl Drop for ReleaseBrowserOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
@@ -1367,6 +1416,24 @@ async fn the_link_views_match_what_the_web_client_reads() {
         .unwrap(),
         wire["address"]
     );
+    assert_eq!(
+        wire["accountPages"],
+        json!([AccountPage::MailAccounts, AccountPage::SignInMethods])
+    );
+    assert_eq!(
+        serde_json::to_value(AccountPageView {
+            page: AccountPage::MailAccounts,
+            address: super::account_pages::page_address(
+                "https://webmail.example.com",
+                AccountPage::MailAccounts
+            )
+            .unwrap()
+            .to_string(),
+            opened: true,
+        })
+        .unwrap(),
+        wire["accountPage"]
+    );
 }
 
 #[test]
@@ -2130,4 +2197,206 @@ async fn the_loop_checks_in_on_time_and_waits_for_retry_after() {
     }
     assert_eq!(app.state().await["state"], "linked");
     task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// Open In Your Browser (account pages)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn open_in_your_browser_opens_only_the_linked_servers_two_pages() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages");
+    app.link(&fake).await;
+    let sent_before = fake.lock().seen.len();
+
+    let mail = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        mail,
+        json!({
+            "page": "mailAccounts",
+            "address": format!("{}/settings/mail-accounts", fake.url),
+            "opened": true,
+        })
+    );
+    let methods = app
+        .call("link_open_account_page", json!({ "page": "signInMethods" }))
+        .await
+        .unwrap();
+    assert_eq!(
+        methods["address"],
+        format!("{}/settings/sign-in-methods", fake.url)
+    );
+    assert_eq!(
+        *app.browser.waited.lock().unwrap(),
+        [
+            format!("{}/settings/mail-accounts", fake.url),
+            format!("{}/settings/sign-in-methods", fake.url),
+        ]
+    );
+    // Nothing went to the server: the browser signs in there on its own.
+    assert_eq!(fake.lock().seen.len(), sent_before);
+    // Never the device token in what the window gets.
+    let token = app.stored_token().unwrap();
+    assert!(!mail.to_string().contains(&token));
+}
+
+#[tokio::test]
+async fn open_in_your_browser_takes_a_page_name_and_nothing_else() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages-args");
+    app.link(&fake).await;
+    for args in [
+        json!({}),
+        json!({ "page": "security" }),
+        json!({ "page": "/settings/mail-accounts" }),
+        json!({ "page": "https://evil.example/" }),
+        json!({ "page": "//evil.example" }),
+        json!({ "page": "mailAccounts", "address": "https://evil.example/" }),
+        json!({ "page": "mailAccounts", "path": "/admin" }),
+        json!(["mailAccounts"]),
+    ] {
+        let err = app
+            .call("link_open_account_page", args.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 400, "{args}");
+    }
+    assert!(app.browser.waited.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn open_in_your_browser_reports_a_browser_that_did_not_open() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages-failed");
+    app.link(&fake).await;
+    app.browser.fail.store(true, Ordering::SeqCst);
+    let view = app
+        .call("link_open_account_page", json!({ "page": "signInMethods" }))
+        .await
+        .unwrap();
+    assert_eq!(view["opened"], false);
+    // The address to open by hand: the server's public address and the path.
+    assert_eq!(
+        view["address"],
+        format!("{}/settings/sign-in-methods", fake.url)
+    );
+}
+
+#[tokio::test]
+async fn open_in_your_browser_needs_a_link_that_is_not_locked() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages-state");
+    // Standalone: nothing to open.
+    let err = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 409);
+
+    app.link(&fake).await;
+    // Unreachable: still linked, so the browser may still try.
+    fake.lock().check_in_status = Some(503);
+    assert_eq!(app.host.check_in().await, CheckIn::NotReached);
+    assert_eq!(app.state().await["unreachable"], true);
+    let view = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap();
+    assert_eq!(view["opened"], true);
+
+    // Locked by the administrator: refused, nothing opened.
+    fake.lock().check_in_status = None;
+    fake.set_verdict("locked:administrator");
+    app.host.check_in().await;
+    assert_eq!(app.state().await["state"], "locked");
+    let opened = app.browser.waited.lock().unwrap().len();
+    let err = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(app.browser.waited.lock().unwrap().len(), opened);
+}
+
+#[tokio::test]
+async fn open_in_your_browser_stops_waiting_for_a_system_that_does_not_answer() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages-held");
+    app.link(&fake).await;
+    // The system shows a dialog of its own and does not return.
+    app.browser.hold.store(true, Ordering::SeqCst);
+    *app.browser.limit.lock().unwrap() = Some(Duration::from_millis(200));
+    let _release = ReleaseBrowserOnDrop(app.browser.clone());
+    let view = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap();
+    // Not confirmed in time: shown as not opened, with the address to open
+    // by hand (Your Browser Could Not Be Opened).
+    assert_eq!(view["opened"], false);
+    assert_eq!(
+        view["address"],
+        format!("{}/settings/mail-accounts", fake.url)
+    );
+    assert_eq!(app.browser.waited.lock().unwrap().len(), 1);
+    // The app still answers other commands while that call is held.
+    assert_eq!(app.state().await["state"], "linked");
+    app.browser.release();
+}
+
+#[tokio::test]
+async fn open_in_your_browser_is_refused_after_an_unlink_or_a_block() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages-unlinked");
+    app.link(&fake).await;
+    fake.set_verdict("locked:person_blocked");
+    app.host.check_in().await;
+    assert_eq!(app.state().await["state"], "locked");
+    let err = app
+        .call("link_open_account_page", json!({ "page": "signInMethods" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status, err.message.as_str()),
+        (409, "This app is locked.")
+    );
+
+    fake.set_verdict("unlinked");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    assert_eq!(app.state().await["state"], "standalone");
+    let err = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status, err.message.as_str()),
+        (409, "This app is not linked to a WeMailIt server.")
+    );
+    assert!(app.browser.waited.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn open_in_your_browser_is_paced_with_the_other_link_commands() {
+    let fake = Fake::start().await;
+    let app = App::with_pace(
+        "account-pages-paced",
+        Pace {
+            burst: 2,
+            every: Duration::from_secs(60),
+        },
+    );
+    app.link(&fake).await; // one of the two
+    app.call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap();
+    let err = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 429);
+    assert_eq!(app.browser.waited.lock().unwrap().len(), 1);
 }

@@ -145,6 +145,7 @@ const COMMANDS: &[&str] = &[
     "link_cancel",
     "link_sign_in_again",
     "link_check_now",
+    "link_open_account_page",
 ];
 
 /// A release build in development mode loads `devUrl`; `build_guard` makes
