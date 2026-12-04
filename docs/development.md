@@ -81,7 +81,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
 | `serve.rs` | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
 | `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `PendingSignIn`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
-| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), Detect Settings for Mailcow (see [Detect Settings](#detect-settings-mailcow)), the not-yet-available SSO test endpoint, `complete` |
+| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), Detect Settings for Mailcow (see [Detect Settings](#detect-settings-mailcow)), Look Up from an email address (see [Account Setup From An Email Address](#account-setup-from-an-email-address)), the not-yet-available SSO test endpoint, `complete` |
 | `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
 | `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
 | `api/oidc.rs` | Single sign-on routes outside `/api/v1`: `GET /auth/oidc/{slug}/start` and `/callback` (both `Public`, in their own classified table `api::sso_routes`, throttled per address), the flow cookie, the order of checks, the linking rule, uniform refusals to `/?sso=failed` (module docs) |
@@ -2604,8 +2604,9 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 |---|---|---|---|
 | `account_list` | `{}` | `AccountView[]` | The accounts with their servers, last sync and status. |
 | `account_detect` | `{email}` | `{found, imap, smtp}` | Runs the engine's Detect Settings on `mail.<domain>` (one lookup, addresses vetted and pinned, private addresses allowed, loopback/link-local/metadata never), without signing in; `found` is whether IMAP on 993 with TLS answered. |
-| `account_add` | `{displayName, email, password, smtpPassword?, imap?, smtp?}` | `AccountView` | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). |
-| `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
+| `account_lookup` | `{email}` | `{domain, found, tried}` | Looks up the settings the address's domain publishes (`autoconfig.<domain>`, then its web site), without signing in; see [Account Setup From An Email Address](#account-setup-from-an-email-address). A private suggested host is flagged `not_public`, never allowed silently. |
+| `account_add` | `{displayName, email, password, smtpPassword?, imap?, smtp?, username?}` | `AccountView` | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). `username`: Login Name, for both servers (printable ASCII, at most 256). |
+| `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`, or a running `account_lookup`. |
 | `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
 | `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
 | `account_set_filter_server` | `{accountId, server: {host, port} | null}` | `AccountView` (with `filterServer`) | Server Settings → Filters (ManageSieve): holds the check slot (`mail_busy` while another check or confirmation runs); a new host is first confirmed in a native dialog (declined: `409 conflict`); validated like a mail server endpoint (`server.host`, `server.port`); contacts nothing; keeps the saved password and the downloaded mail. `null`: the IMAP host on 4190. |
@@ -3251,13 +3252,10 @@ and timings over a slow network. See [Tests Against a Real Server](#tests-agains
 
 `OwnerHandle::lookup_mail_settings(email)` (`crates/wemailit-core/src/autoconfig.rs`,
 limits in `engine/mail_settings.rs`) finds the IMAP and SMTP settings the domain of an
-email address publishes. It is built in the engine only: **no screen, no server route
-and no desktop command use it yet.** Where it appears waits for the mockup
-`design/mockups/account-setup-from-address.html` (its decisions D1 to D15): on the
-desktop it would run inside Detect Settings, and on the web only where an
-administrator types a mail server (Link Mailbox never uses a server taken from the
-address), so a route or command now would have to guess the session it takes and the
-shape of its answer.
+email address publishes. The screens follow the approved mockup
+`design/mockups/account-setup-from-address.html` (decisions D1 to D15, all as
+recommended) and the security review's binding conditions, which are stricter than the
+mockup where they differ (see [Where It Appears](#where-the-lookup-appears) below).
 
 **Where it looks, in this order** (the first source with usable settings wins):
 
@@ -3376,11 +3374,81 @@ characters); one lookup per person at a time; 10 per person in 10 minutes
 engine (`LOOKUPS_AT_ONCE`, half of the 8 fetch slots shared with subscribed
 calendars, so calendar refresh always keeps at least 4); one of those 8 fetch slots.
 Each limit answers `busy` and fetches nothing. The log has the outcome and the source
-at info level, the domain at debug level, never the address. **A future route** that
-lets someone look up before they are a signed-in person (a setup step, a shared
-owner) needs its own limits **per session and per client address** as well: these
-limits are per owner, so a shared owner would give every caller one turn and one
-budget, and a fresh owner per request would give no limit at all.
+at info level, the domain at debug level, never the address. These limits are per
+owner, so the setup route below adds its own **per setup session, per client address
+and server-wide**.
+
+#### Where The Lookup Appears
+
+**Desktop: Detect Settings** (Settings → Accounts → Add Account, and step 2 of the
+desktop's First Time Setup; `accounts/useAccountForm.ts`, `accounts/AccountFields.tsx`,
+`accounts/LookedUp.tsx`). One button, two steps (D1): the command `account_lookup`
+first; only when every source simply had nothing (`not_published`, `unreachable`,
+`timed_out`, `refused`, `too_large`, `not_settings`) does it run `account_detect` (the
+Mailcow layout at `mail.<domain>`). After `no_secure_settings`, `redirected_elsewhere`
+or `server_not_public` it says why and opens Server Settings, without the fallback. A
+help line under the address says what is sent and to whom (D3). **Stop** (D10) calls
+`account_add_cancel`, which also stops a lookup; changing the address stops it too, and
+an answer for an older run is never shown.
+
+**Settings found** (D4 to D9): both servers with their port and security, each host in
+full ASCII with its registrable domain in bold, the source host in the head and the
+source address under the table, a line for a file that came from the web site, the
+count of entries left out (D7), and a login name other than the address (D8: filled
+into the new **Login Name** field of Server Settings, sent as `username` with
+`account_add`; when IMAP and SMTP name different ones, none is filled in and a line
+says so). **Nothing signs in until it is confirmed** (binding condition 1): the
+settings are filled in only by **Use These Settings**, which needs **I Have Checked
+Both Server Names**; Add Account refuses while found settings are neither used nor
+replaced by settings typed in Server Settings. Hosts outside the address's domain need
+a separate tick, **Use Servers Outside &lt;domain&gt;** (condition 2), worded more
+strongly when the file came from the domain's web site rather than from
+`autoconfig.<domain>`; this is stronger than D6, which recommended a neutral line
+without a confirmation. A host that resolves to a private, local or reserved address
+is marked "(private network)" and needs its own tick, **Use A Server On A Private
+Network** (condition 3). After Use These Settings, **Change Settings** opens the filled
+Server Settings (D5). When a server then refuses (Cannot Connect, Certificate), the
+message adds that the settings were published by the source host and may be out of
+date (D12). Nothing found shows **What WeMailIt Tried** (D11).
+
+`account_lookup {email}` (`commands/accounts.rs`) returns the server's answer shape
+below, with `addresses` also `not_public` (kept and flagged on the desktop, never
+fetched from). It refuses unknown arguments (there is no private-network allowance),
+takes the check slot (one check or lookup at a time) and is stopped by
+`account_add_cancel` (`409 conflict`). `account_add` takes an optional `username`:
+printable ASCII without spaces, at most 256 characters, used for both servers; empty,
+`null` or the address itself mean the address.
+
+**Web: the administrator's setup step only** (D2, condition 4). First Time Setup →
+Mail Server → Use A Different Mail Server has **Find The Settings From An Email
+Address** with **Look Up** and Stop (`setup/web/MailServerStep.tsx`). The same found
+box and ticks are shown; Use These Settings fills IMAP and SMTP and clears **This Mail
+Server Is On A Private Network**, so the allowance is never applied silently to a
+looked-up host (condition 3; the administrator may tick it again). Link Mailbox
+(Settings → Mail Accounts) never takes a server from a lookup: the lookup exists only
+on the setup client. There is no Administration → Mail Server form on the web yet, so
+D2's "and the same form under Administration" has nothing to attach to; the route
+takes the setup session only.
+
+**The route: `POST /api/v1/setup/mail-server/look-up`** (`api/setup.rs`,
+`look_up_mail_settings`), setup session plus CSRF token, `409 setup_completed` after
+setup; a signed-in session and a device token get `401`. It is not under `/mail`.
+Body `{email}` only (unknown fields, such as `privateNetwork`, give `400`); an address
+the engine would refuse gives `422` on `email` before anything else. It shares the
+setup session's detection claim (one Detect Settings or Look Up at a time per session,
+2 server-wide: `429`), then the limits `setup_lookup_session` (10 per 15 minutes),
+`setup_lookup_ip` (10 per 15 minutes per client address) and `setup_lookup_global` (100
+per 15 minutes), then the engine's own (owner `setup-<session prefix>`, 10 per 10
+minutes). A suggestion naming a host that is not public is dropped
+(`server_not_public`), so the answer's `addresses` is only `public` or `not_found`.
+Closing the request (Stop) stops the lookup. The answer is
+`{domain, found: {source, sourceAddress, imap, smtp, refused} | null, tried}` with
+each server `{host, port, security, place, addresses, username}`. It writes the audit
+entry `setup.mail_settings_looked_up` with the domain and the outcome (`found`,
+`not_found` with the problems tried, or `cancelled`); the address is never logged or
+recorded. **Registrable domain:** the bold part is an approximation without the public
+suffix list: the last two labels, or three when the last is a two-letter country code
+and the one before it has at most three letters (`example.co.uk`).
 
 **Tests** (`autoconfig_tests.rs`, `engine/mail_settings.rs`) run against a fake HTTPS
 site on 127.0.0.1 with a test certificate (`calendar_feed_tests::Site`); suggested
@@ -3398,7 +3466,16 @@ a name with one refused address next to the listener's own good one never asked
 (against a control that does reach it); a suggested host that is not public dropped on
 the server and flagged on the desktop; `in_domain` against `elsewhere`; answers over
 64 KB stopped; and in the engine a second lookup while one runs, the lookup places
-full, every fetch slot taken, and the per-person limit. **Needs a real Mailcow:** what
+full, every fetch slot taken, and the per-person limit. The route's tests
+(`crates/wemailit-server/tests/setup_lookup.rs`) cover who may call it, the limits per
+session, per client address and per person, the shared claim, the private-address
+refusal, `privateNetwork` refused, an address never logged nor in the audit row, and
+the web site asked only after autoconfig; the desktop's
+(`apps/desktop/src-tauri/tests/account_lookup.rs`, with `testing::FakeSettingsSite`)
+cover the answer, a private host flagged, a host elsewhere, nothing published, Stop and
+the Login Name; the screens' tests are in `accounts/accounts.test.tsx`,
+`setup/web/WebSetup.test.tsx`, `api/lookup.test.ts`, `api/http.test.ts` and
+`api/contract.test.ts`. **Needs a real Mailcow:** what
 a real Mailcow's `autoconfig.<domain>` answers (its server list and order) and whether
 installs have that DNS name and certificate.
 

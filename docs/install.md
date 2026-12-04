@@ -891,7 +891,23 @@ default `false`). The statement applies to all configured mail endpoints
 (including Mailbox Login's custom IMAP server), and only to those (host, port) pairs;
 cloud metadata addresses (such as `169.254.169.254`) stay refused even then.
 
-**Detect Settings during setup.** The Mailcow step's **Detect Settings** is the one
+**Look Up during setup.** Under **Use A Different Mail Server**, **Look Up** fetches the
+mail settings an email address's domain publishes, from the server: one HTTPS `GET`
+to `autoconfig.<domain>` (port 443, the address in the query), and only if nothing is
+there one to the domain's web site (without the address); each at most 64 KB and 10
+seconds, redirects followed only inside that domain, never to a private, loopback,
+link-local, metadata, shared or reserved address (`WEMAILIT_IMAGES_DENY` applies too).
+The servers it suggests are only looked up in DNS, never connected to; one on a
+private address is dropped, and using a suggestion clears **This Mail Server Is On A
+Private Network**, so a looked-up server never gets that allowance unless you tick it
+again. It needs the setup session, shares Detect Settings' turn, and is limited (ten
+per setup session, ten per client address and a hundred per server every 15 minutes,
+on top of the engine's ten per 10 minutes). Each lookup is in the audit log as
+`setup.mail_settings_looked_up` with the domain and the outcome; the address is never
+logged. Your firewall needs outbound HTTPS for it; without it Look Up says nothing was
+found and you type the servers.
+
+**Detect Settings during setup.** The Mailcow step's **Detect Settings** is the other
 setup action that connects out: from the server, to the host typed, on TCP 993 (IMAP,
 TLS), 587 (SMTP, STARTTLS), 4190 (ManageSieve, STARTTLS) and 443 (one HTTPS `PROPFIND`
 to `/SOGo/dav/`, no redirect followed), after one DNS lookup, at no more than two of
