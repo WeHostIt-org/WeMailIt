@@ -1104,7 +1104,13 @@ export interface DetailsAnswer {
   busy: boolean;
   /** Why the buttons are off (offline…), or null. */
   disabled: string | null;
-  onAnswer: (answer: AnswerChoice) => void;
+  /**
+   * Meetings D3: the event does not name your address among its people. Your account's own
+   * address, offered under Answer As…; the answer buttons show only once it is chosen.
+   */
+  answerAs?: string | null;
+  /** `asSelf`: sent only after Answer As… was chosen. */
+  onAnswer: (answer: AnswerChoice, asSelf: boolean) => void;
 }
 
 /** Round three: Remove From Calendar of an event its organizer cancelled. */
@@ -1167,6 +1173,38 @@ export function EventDetails({
   useEffect(() => {
     if (removeAsking) removeYes.current?.focus();
   }, [removeAsking]);
+  // Meetings D3: Answer As…, chosen on purpose for this event only.
+  // Kept per occurrence: another event starts without the choice and with the menu shut.
+  const [asChosenFor, setAsChosenFor] = useState<string | null>(null);
+  const [asMenuFor, setAsMenuFor] = useState<string | null>(null);
+  const asChosen = asChosenFor === occ.key;
+  const asMenu = asMenuFor === occ.key;
+  const asWrap = useRef<HTMLDivElement>(null);
+  const asButton = useRef<HTMLButtonElement>(null);
+  const asItem = useRef<HTMLButtonElement>(null);
+  const firstAnswer = useRef<HTMLButtonElement>(null);
+  const chosenNow = useRef(false);
+
+  useEffect(() => {
+    if (asMenu) asItem.current?.focus();
+  }, [asMenu]);
+  useEffect(() => {
+    if (asChosen && chosenNow.current) {
+      chosenNow.current = false;
+      firstAnswer.current?.focus();
+    }
+  }, [asChosen]);
+  // The menu closes on a press outside it.
+  useEffect(() => {
+    if (!asMenu) return;
+    const away = (e: globalThis.PointerEvent) => {
+      if (asWrap.current && !asWrap.current.contains(e.target as Node)) setAsMenuFor(null);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+    };
+  }, [asMenu]);
   const readOnly = event?.readOnly ?? occ.readOnly;
   const status = event?.status ?? occ.status;
   const changed = event?.changed ?? occ.changed;
@@ -1209,31 +1247,102 @@ export function EventDetails({
   const organizerWho = event?.organizer
     ? clean(event.organizer.name) || clean(event.organizer.address) || "the organizer"
     : "the organizer";
+  const asAddress = answer?.answerAs ? clean(answer.answerAs) : "";
+  /** Not named among the people and Answer As… not chosen yet: no answer buttons. */
+  const asFirst = asAddress !== "" && !asChosen;
   const answerGroup = answer ? (
     <div className={phone ? "det-answer det-answer--bar" : "det-answer"}>
       <span className="q" id={`${labelId}-ans`}>
         Your Answer
       </span>
-      <div className="answer" role="group" aria-labelledby={`${labelId}-ans`}>
-        {ANSWER_BUTTONS.map((b) => (
+      {asFirst ? (
+        <div className="menu-wrap" ref={asWrap}>
           <button
-            key={b.answer}
             type="button"
             className="btn btn-secondary"
-            aria-pressed={answer.value === b.answer}
-            disabled={answer.busy || answer.disabled !== null}
+            ref={asButton}
+            aria-haspopup="menu"
+            aria-expanded={asMenu}
+            aria-controls={asMenu ? `${labelId}-as` : undefined}
             aria-describedby={`${labelId}-ans-h`}
+            disabled={answer.busy || answer.disabled !== null}
             onClick={() => {
-              answer.onAnswer(b.answer);
+              setAsMenuFor((o) => (o === occ.key ? null : occ.key));
             }}
           >
-            <Icon name={b.icon} size="sm" />
-            {b.label}
+            Answer As…
+            <Icon name="chevronDown" size="sm" />
           </button>
-        ))}
-      </div>
+          {asMenu && (
+            <div
+              className="menu"
+              role="menu"
+              id={`${labelId}-as`}
+              aria-label="Answer As"
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                e.preventDefault();
+                e.stopPropagation();
+                setAsMenuFor(null);
+                asButton.current?.focus();
+              }}
+              onBlur={(e) => {
+                if (!asWrap.current?.contains(e.relatedTarget)) setAsMenuFor(null);
+              }}
+            >
+              <button
+                type="button"
+                className="menu-item"
+                role="menuitem"
+                ref={asItem}
+                onClick={() => {
+                  setAsMenuFor(null);
+                  chosenNow.current = true;
+                  setAsChosenFor(occ.key);
+                }}
+              >
+                <bdi className="menu-item__label">{asAddress}</bdi>
+                <span className="help">You</span>
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="answer" role="group" aria-labelledby={`${labelId}-ans`}>
+          {ANSWER_BUTTONS.map((b, i) => (
+            <button
+              key={b.answer}
+              type="button"
+              className="btn btn-secondary"
+              ref={i === 0 ? firstAnswer : undefined}
+              aria-pressed={answer.value === b.answer}
+              disabled={answer.busy || answer.disabled !== null}
+              aria-describedby={`${labelId}-ans-h`}
+              onClick={() => {
+                answer.onAnswer(b.answer, asAddress !== "" && asChosen);
+              }}
+            >
+              <Icon name={b.icon} size="sm" />
+              {b.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {asAddress !== "" && asChosen && (
+        <span className="help">
+          You Answer As <bdi>{asAddress}</bdi>
+        </span>
+      )}
       <span className="help" id={`${labelId}-ans-h`}>
-        {answer.disabled ?? (
+        {answer.disabled ??
+          (asFirst ? (
+            <>
+              Your address is not among the people invited: this reached you through a list or
+              another address. Answering as yourself adds you to the organizer&apos;s list as a
+              person they did not invite.
+            </>
+          ) : null)}
+        {answer.disabled === null && !asFirst && (
           <>
             {event?.repliesBy === "wemailit" ? "WeMailIt" : "Your calendar server"} sends your
             answer to <bdi>{organizerWho}</bdi>.

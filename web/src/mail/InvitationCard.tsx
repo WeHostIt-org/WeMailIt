@@ -176,14 +176,17 @@ function actionNote(
     return {
       tone: "ok",
       icon: "checkCircle",
-      text: `This day was left out of the series in ${calendarName || "your calendar"}. Nobody was told.`,
+      text: `This day was left out of the series in ${calendarName || "your calendar"}. Nobody was told.${result.deletedId ? " WeMailIt keeps that day for 30 days under Recently Deleted." : ""}`,
     };
   if (action === "update") {
-    const reset = result.invitation?.yourAnswer === "needs_action";
+    // Meetings D2 (review M2): one day's time changed; the answer to the series stays.
+    const moved = inv.occurrence && inv.changes?.timeChanged === true;
+    // The whole event at a new time: the engine resets the answer, so it is asked again.
+    const reset = !inv.occurrence && result.invitation?.yourAnswer === "needs_action";
     return {
       tone: "ok",
       icon: "checkCircle",
-      text: `${inv.occurrence ? "This day now has the organizer's version in your calendar" : "Your calendar now has the new version"}. Nothing was sent.${reset ? " Your earlier answer was reset because the time changed; please answer again." : ""}`,
+      text: `${inv.occurrence ? "This day now has the organizer's version in your calendar" : "Your calendar now has the new version"}. Nothing was sent.${moved ? " That day's time changed; your answer to the series still stands with the organizer." : ""}${reset ? " Your earlier answer was reset because the time changed; please answer again." : ""}`,
     };
   }
   const state = replyStateOf(result, inv.replyBy);
@@ -330,9 +333,35 @@ function Card({
   const [asMenu, setAsMenu] = useState(false);
   const asButton = useRef<HTMLButtonElement>(null);
   const asItem = useRef<HTMLButtonElement>(null);
+  const asWrap = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (asMenu) asItem.current?.focus();
   }, [asMenu]);
+  // The Answer As menu closes on a press outside it.
+  useEffect(() => {
+    if (!asMenu) return;
+    const away = (e: PointerEvent) => {
+      if (asWrap.current && !asWrap.current.contains(e.target as Node)) setAsMenu(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+    };
+  }, [asMenu]);
+  /** Where the focus goes once the actions change under it (Answer As chosen, an action done). */
+  const focusNext = useRef<"answer" | "note" | null>(null);
+  const firstAnswer = useRef<HTMLButtonElement>(null);
+  const noteRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const next = focusNext.current;
+    if (next === "answer" && answerAs && firstAnswer.current) {
+      focusNext.current = null;
+      firstAnswer.current.focus();
+    } else if (next === "note" && note && noteRef.current) {
+      focusNext.current = null;
+      noteRef.current.focus();
+    }
+  }, [answerAs, note]);
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const askYes = useRef<HTMLButtonElement>(null);
@@ -404,6 +433,8 @@ function Card({
             : await client.removeInvitation(inv.messageId, request);
       }
       setNote(actionNote(result, action, inv, answer, target, sendReply));
+      // The Add, Update or Remove button goes away: the focus moves to what it did.
+      if (action !== "answer") focusNext.current = "note";
       if (action === "answer" && (result.outcome === "saved" || result.outcome === "sent")) {
         setGiven(answer);
         setChanging(false);
@@ -555,6 +586,15 @@ function Card({
             <dt>Invited</dt>
             {inv.addressedToYou || !inv.youAnswerAs ? (
               <dd>{others === 0 ? "You" : `You and ${plural(others, "other", "others")}`}</dd>
+            ) : inv.via ? (
+              // The list it came through: shown only, never answered as (Meetings D4).
+              <dd>
+                <bdi>{clean(inv.via)}</bdi>
+                {inv.attendeeCount > 1
+                  ? ` and ${plural(inv.attendeeCount - 1, "other", "others")}`
+                  : ""}
+                , <b>not you</b>
+              </dd>
             ) : (
               <dd>
                 {plural(inv.attendeeCount, "person", "people")}, <b>not you</b> (
@@ -638,7 +678,7 @@ function Card({
       notes.push({
         tone: "warn",
         icon: "alert",
-        text: `Your address is not among the people invited: this reached you through a list or another address. ${
+        text: `Your address is not among the people invited: this reached you through ${inv.via ? clean(inv.via) : "a list or another address"}. ${
           canAdd ? "Adding it to your calendar tells nobody. " : ""
         }Answering as yourself adds you to the organizer's list as a person they did not invite.`,
       });
@@ -817,7 +857,7 @@ function Card({
             {busy ? "Adding…" : "Add To My Calendar Only"}
           </button>
         )}
-        <div className="menu-wrap">
+        <div className="menu-wrap" ref={asWrap}>
           <button
             type="button"
             className="btn btn-secondary"
@@ -846,6 +886,10 @@ function Card({
                 setAsMenu(false);
                 asButton.current?.focus();
               }}
+              onBlur={(e) => {
+                // Tab out of the menu closes it.
+                if (!asWrap.current?.contains(e.relatedTarget)) setAsMenu(false);
+              }}
             >
               <button
                 type="button"
@@ -854,6 +898,7 @@ function Card({
                 ref={asItem}
                 onClick={() => {
                   setAsMenu(false);
+                  focusNext.current = "answer";
                   setAnswerAs(true);
                   setNote(null);
                 }}
@@ -870,11 +915,12 @@ function Card({
     acts = (
       <>
         <div className="answer" role="group" aria-label="Your Answer">
-          {ANSWERS.map((a) => (
+          {ANSWERS.map((a, i) => (
             <button
               key={a.answer}
               type="button"
               className="btn btn-secondary"
+              ref={i === 0 ? firstAnswer : undefined}
               aria-pressed={shownAnswer === a.answer}
               disabled={busy}
               onClick={() => {
@@ -1038,15 +1084,15 @@ function Card({
     acts =
       asking === "remove" ? (
         oneDay ? (
-          // Meetings D2: the day is left out of your copy of the series; no copy of the series
-          // is kept, so the text promises none.
+          // Meetings D2: the day is left out of your copy of the series and kept 30 days under
+          // Recently Deleted as an event of its own, without people.
           confirmGroup(
             "remove",
             <>
               Remove This Day Of <bdi>{clean(inv.summary) || "No Title"}</bdi> From{" "}
               <bdi>{calName || "Your Calendar"}</bdi>?
             </>,
-            `Only this day is left out of the series; the other days stay. It is not kept under Recently Deleted. Nobody is told; the organizer already cancelled it.${unverified ? ` WeMailIt cannot confirm that ${sender} sent this cancellation.` : ""}`,
+            `Only this day is left out of the series; the other days stay. WeMailIt keeps that day for 30 days under Recently Deleted. Nobody is told; the organizer already cancelled it.${unverified ? ` WeMailIt cannot confirm that ${sender} sent this cancellation.` : ""}`,
             unverified ? "Remove Anyway" : "Remove This Day",
             "Keep It",
           )
@@ -1117,6 +1163,8 @@ function Card({
           key={i}
           className={`inv-note ${n.tone}`}
           role={n.tone === "bad" ? "alert" : note === n ? "status" : undefined}
+          ref={note === n ? noteRef : undefined}
+          tabIndex={note === n ? -1 : undefined}
         >
           <Icon name={n.icon} />
           <span>{n.text}</span>
@@ -1134,11 +1182,15 @@ function Card({
         </div>
       )}
       {acts && <div className="inv-acts">{acts}</div>}
-      {!off && !outdated && inv.youAnswerAs && (inv.actions.answer || shownAnswer) && (
-        <p className="inv-as">
-          You Answer As <bdi>{clean(inv.youAnswerAs)}</bdi>
-        </p>
-      )}
+      {!off &&
+        !outdated &&
+        inv.youAnswerAs &&
+        (inv.actions.answer || shownAnswer) &&
+        (!notForYou || answerAs || shownAnswer) && (
+          <p className="inv-as">
+            You Answer As <bdi>{clean(inv.youAnswerAs)}</bdi>
+          </p>
+        )}
     </section>
   );
 }

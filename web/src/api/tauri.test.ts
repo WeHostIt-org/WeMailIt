@@ -264,6 +264,13 @@ describe("TauriMailClient", () => {
       sent: true,
       eventId: "12",
     });
+    // Answer As in the calendar (review M1): carried only when chosen.
+    await mail.answerEvent("12", {
+      answer: "accepted",
+      revision: '"e"',
+      sendReply: true,
+      answerAsSelf: true,
+    });
     await mail.deleteEvent("12", { series: true, revision: '"e"', tell: false });
     expect(await mail.messageInvitation("20")).toMatchObject({
       kind: "new",
@@ -305,6 +312,13 @@ describe("TauriMailClient", () => {
       {
         command: "mail_calendar_event_answer",
         args: { eventId: 12, request: { answer: "tentative", revision: '"e"', sendReply: false } },
+      },
+      {
+        command: "mail_calendar_event_answer",
+        args: {
+          eventId: 12,
+          request: { answer: "accepted", revision: '"e"', sendReply: true, answerAsSelf: true },
+        },
       },
       {
         command: "mail_calendar_event_delete",
@@ -357,7 +371,7 @@ describe("TauriMailClient", () => {
     ]);
     // A message id that is not one is a 404 without a call.
     await expect(mail.messageInvitation("not-a-number")).rejects.toMatchObject({ status: 404 });
-    expect(calls).toHaveLength(9);
+    expect(calls).toHaveLength(10);
   });
   it("asks for busy times with an integer calendar id, keeping only when and how busy", async () => {
     const { invoke, calls } = fakeInvoke({

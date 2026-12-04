@@ -801,6 +801,8 @@ export class TauriMailExchange implements MailExchange {
         answer: request.answer,
         revision: request.revision,
         sendReply: request.sendReply,
+        // Answer As (Meetings D3, review M1): only when the person chose it.
+        ...(request.answerAsSelf === true ? { answerAsSelf: true } : {}),
       },
     }));
   }

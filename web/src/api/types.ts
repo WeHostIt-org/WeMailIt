@@ -2865,6 +2865,11 @@ export interface EventAnswerRequestWire {
   revision: string;
   /** False: the answer is saved and nobody is told. */
   sendReply: boolean;
+  /**
+   * Meetings D3: Answer As your own address, for an event that does not name your address
+   * (`myAnswer` null). Sent only after Answer As… was chosen; else `422` on `answerAsSelf`.
+   */
+  answerAsSelf?: boolean;
 }
 
 /**
@@ -3124,6 +3129,11 @@ export interface InvitationWire {
    * `answerAsSelf`. WeMailIt knows no aliases (Meetings D3, D4).
    */
   youAnswerAs?: string | null;
+  /**
+   * Not addressed to you: the list it most likely came through (an address of the mail's To
+   * or Cc among the people invited, else a group among them). Shown only; never answered as.
+   */
+  via?: string | null;
   addressedToYou: boolean;
   yourAnswer?: MyAnswer | null;
   event?: {

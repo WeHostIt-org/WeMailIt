@@ -212,6 +212,10 @@ interface FakeInvitation {
   ownCopy?: boolean;
   /** One day of a series: that day was updated, or left out (Meetings D2). */
   dayDone?: boolean;
+  /** One day "and every day after it" (RECURRENCE-ID with RANGE): nothing is offered. */
+  range?: boolean;
+  /** Not addressed to you: the list address it came through, when the mail names one. */
+  via?: string;
 }
 
 /** Round three: what the fake mailbox shows for one invitation message. */
@@ -970,6 +974,12 @@ export class FakeCalendar {
     return e ? { ...e } : undefined;
   }
 
+  /** Tests: the person's address is left out of the people of `id` (sent to a list). */
+  leaveYouOut(owner: string, id: string): void {
+    const e = this.of(owner).events.find((x) => x.id === id);
+    if (e) e.attendees = (e.attendees ?? []).filter((a) => !a.you);
+  }
+
   /** Tests: Settings → Calendar of the person (a copy). */
   settingsOf(owner: string): CalendarSettingsWire {
     return { ...this.of(owner).settings };
@@ -1125,7 +1135,9 @@ export class FakeCalendar {
     if (this.roleOf(of, e) !== "attendee") return null;
     const x = e.seriesOf ? (of.events.find((s) => s.id === e.seriesOf) ?? e) : e;
     const me = (e.attendees ?? x.attendees ?? []).find((a) => a.you);
-    const s = me?.status;
+    // As the engine: not named among the people, there is no answer of yours (Meetings D3).
+    if (!me) return null;
+    const s = me.status;
     return s === "accepted" || s === "tentative" || s === "declined" ? s : "needs_action";
   }
 
@@ -2275,13 +2287,14 @@ export class FakeCalendar {
       // Round three: answering an invitation in the calendar. The event first.
       if (!e) return notFound;
       const req = record;
-      const known = ["answer", "revision", "sendReply"];
+      const known = ["answer", "revision", "sendReply", "answerAsSelf"];
       if (
         !req ||
         Object.keys(req).some((k) => !known.includes(k)) ||
         typeof req.answer !== "string" ||
         typeof req.revision !== "string" ||
-        (req.sendReply !== undefined && typeof req.sendReply !== "boolean")
+        (req.sendReply !== undefined && typeof req.sendReply !== "boolean") ||
+        (req.answerAsSelf !== undefined && typeof req.answerAsSelf !== "boolean")
       )
         return badBody;
       // Another answer than the three: 422 on `answer`, before anything else (as the server).
@@ -2303,6 +2316,13 @@ export class FakeCalendar {
       if (cal?.readOnly) return this.refusal("read_only_calendar");
       if (req.revision === "" || req.revision.length > 1024)
         return fields("revision", "revision", "Open the event again, then answer.");
+      // Meetings D3: not named among the people, answering as your address is a choice.
+      if (this.yourAnswer(of, e) === null && req.answerAsSelf !== true)
+        return fields(
+          "answerAsSelf",
+          "invalid",
+          "Your address is not among the people invited. Choose Answer As to answer as your own address.",
+        );
       if (this.changedElsewhere.delete(e.id)) e.rev = (e.rev ?? 1) + 1;
       if (req.revision !== `"${String(e.rev ?? 1)}"`)
         return ok({
@@ -2352,6 +2372,18 @@ export class FakeCalendar {
     }
   }
 
+  /** Tests: makes the one-day mail `messageId` about that day and every day after it. */
+  setRange(owner: string, messageId: string): void {
+    const inv = this.of(owner).invitations.get(messageId);
+    if (inv) inv.range = true;
+  }
+
+  /** Tests: the list address a mail not addressed to you came through. */
+  setVia(owner: string, messageId: string, via: string): void {
+    const inv = this.of(owner).invitations.get(messageId);
+    if (inv) inv.via = via;
+  }
+
   /** Round three: the person's messages carry the fictional invitations. */
   seedInvitations(owner: string): void {
     const of = this.of(owner);
@@ -2393,14 +2425,16 @@ export class FakeCalendar {
         "This message is in Junk. Answering would tell the sender that your address is read, so WeMailIt does not answer it here. Press Not Junk first if you trust it.";
     else if (!senderMatches)
       reason = `This invitation was sent by ${inv.sender}, not by the organizer (${inv.organizer.address}), so WeMailIt does not answer it or change your calendar.`;
+    else if (inv.occurrence && inv.range)
+      reason =
+        "This is about this day and every day after it. WeMailIt changes one day only, so nothing is offered here; answer it in SOGo";
     else if (inv.ownCopy)
       reason =
         "This event is in your calendar as your own copy, added without answering. Nothing is sent for it";
     else if (inv.occurrence && kind !== "new") {
       // Meetings D2: one day of a series in your calendar.
       if (inv.dayDone && kind === "cancel")
-        reason =
-          "This is about a day that is not in the series in your calendar, so there is nothing to change";
+        reason = "This day is no longer in your calendar, so there is nothing to remove";
       else if (readOnly) reason = "This calendar is read-only for this account.";
       else if (kind === "current")
         reason =
@@ -2494,6 +2528,7 @@ export class FakeCalendar {
       // As the engine: not once your copy names you (answered) or is your own copy.
       youAnswerAs: inv.ownCopy || (ev?.attendees ?? []).some((a) => a.you) ? null : inv.youAnswerAs,
       addressedToYou: inv.youAnswerAs === null,
+      via: inv.youAnswerAs !== null && inv.method !== "reply" ? (inv.via ?? null) : null,
       yourAnswer,
       event: ev
         ? {
@@ -2756,8 +2791,9 @@ export class FakeCalendar {
         endMin: inv.endMin,
         rev: 1,
       };
+      // As the engine: the copy has its own UID (it names where it came from), so the mail
+      // still reads as new; the copy is found as yours and nothing more is offered.
       of.events.push(e);
-      inv.eventId = e.id;
       inv.ownCopy = true;
       this.recount(of);
       return ok({
@@ -2818,13 +2854,41 @@ export class FakeCalendar {
     if (this.failWrites !== null) return this.writeFailure();
     if (inv.occurrence) {
       // Remove This Day From My Calendar (Meetings D2): that day is left out; nobody is told.
+      // As the engine: the day is kept first, as your own copy without people, for 30 days
+      // under Recently Deleted (no copy, no change); putting it back sends nothing.
+      if (this.noDeletedCopy)
+        return ok({
+          outcome: "copy_not_kept",
+          ...quiet,
+          eventId: null,
+          deletedId: null,
+          invitation: fresh(),
+        });
+      const id = `d${String(this.nextDeleted++)}`;
+      const day: FakeEvent = {
+        id: `e${String(this.nextEvent++)}`,
+        calendarId: ev.calendarId,
+        summary: inv.summary,
+        location: inv.location,
+        description: ev.description,
+        status: "confirmed",
+        free: ev.free,
+        day: inv.day,
+        startMin: inv.startMin,
+        endMin: inv.endMin,
+        reminder: ev.reminder ?? null,
+        rev: 1,
+      };
+      of.deleted.push({ id, event: day, deletedAt: this.clock() });
       inv.dayDone = true;
+      if (ev.weekdays || ev.rule) ev.exceptions = [...(ev.exceptions ?? []), inv.day];
       ev.rev = (ev.rev ?? 1) + 1;
+      this.recount(of);
       return ok({
         outcome: "saved",
         ...quiet,
         eventId: ev.id,
-        deletedId: null,
+        deletedId: id,
         invitation: fresh(),
       });
     }

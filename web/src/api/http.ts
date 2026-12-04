@@ -5288,6 +5288,7 @@ export function invitationOf(body: unknown): InvitationWire {
     timesKnown: body.timesKnown !== false,
     attendeeCount: count(body.attendeeCount),
     youAnswerAs: strOrNull(body.youAnswerAs),
+    via: strOrNull(body.via),
     addressedToYou: body.addressedToYou !== false,
     yourAnswer: answer(body.yourAnswer),
     event:

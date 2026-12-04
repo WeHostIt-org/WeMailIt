@@ -219,6 +219,8 @@ describe("the fake: what the card and the answers say", () => {
     expect(a.body).toMatchObject({ outcome: "saved", added: true, sent: false, reply: "not_sent" });
     expect(fake.calendar.sent).toEqual([]);
     const after = view("m20");
+    // The copy has its own UID: the mail still reads as new, and nothing more is offered.
+    expect(after.kind).toBe("new");
     expect(after.youAnswerAs).toBeNull();
     expect(after.actions).toMatchObject({ answer: false, addOnly: false });
     // Not twice.
@@ -243,10 +245,43 @@ describe("the fake: what the card and the answers say", () => {
       { revision: card.event?.revision ?? "" },
       OWNER,
     );
-    expect(remove.body).toMatchObject({ outcome: "saved", sent: false, deletedId: null });
+    expect(remove.body).toMatchObject({ outcome: "saved", sent: false });
+    // The day is kept 30 days under Recently Deleted, as your own copy without people.
+    const deletedId = (remove.body as { deletedId: string | null }).deletedId;
+    expect(deletedId).toMatch(/^d/);
     expect(fake.calendar.eventOf(OWNER, "e10")).toBeDefined();
-    expect(view("m23").actions).toMatchObject({ remove: false });
+    expect(view("m23")).toMatchObject({
+      actions: { remove: false },
+      reason: "This day is no longer in your calendar, so there is nothing to remove",
+    });
+    // Putting it back needs no Invite Again and sends nothing.
+    const back = fake.calendar.route(
+      "POST",
+      ["calendars", "deleted", "restore"],
+      "",
+      { ids: [deletedId] },
+      OWNER,
+      "a1",
+    );
+    expect(back?.body).toMatchObject({ results: [{ id: deletedId, outcome: "restored" }] });
     expect(fake.calendar.sent).toEqual([]);
+  });
+
+  it("a day and every day after it offers nothing, with a plain reason (D2)", () => {
+    fake.calendar.setAboutOneDay(OWNER, "m23", "wemailit");
+    fake.calendar.setRange(OWNER, "m23");
+    expect(view("m23")).toMatchObject({
+      actions: { answer: false, update: false, remove: false },
+      reason: expect.stringContaining("every day after it") as unknown,
+    });
+  });
+
+  it("names the list address of a mail not addressed to you", () => {
+    fake.calendar.setVia(OWNER, "m20", "team@example.com");
+    expect(view("m20").via).toBe("team@example.com");
+    // Addressed to you: no list address.
+    fake.calendar.setVia(OWNER, "m21", "team@example.com");
+    expect(view("m21").via).toBeNull();
   });
 
   it("putting back your meeting with people needs Invite Again (D6)", () => {

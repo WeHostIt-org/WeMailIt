@@ -239,7 +239,11 @@ describe("the invitation card", () => {
     expect(within(inv).queryByRole("menu")).toBeNull();
     expect(within(inv).queryByRole("button", { name: "Accept" })).toBeNull();
     fireEvent.click(add);
-    expect(await within(inv).findByText(/as your own event\. Nothing was sent/)).toBeTruthy();
+    const added = await within(inv).findByText(/as your own event\. Nothing was sent/);
+    // The focus moves to the note, not lost with the removed button (review L9).
+    await waitFor(() => {
+      expect(document.activeElement).toBe(added.closest(".inv-note"));
+    });
     expect(writes().map((w) => w.path)).toEqual(["/mail/messages/m20/invitation/add"]);
     expect(writes()[0]?.request).toEqual({ calendarId: "k1" });
     expect(fake.calendar.sent).toEqual([]);
@@ -263,7 +267,7 @@ describe("the invitation card", () => {
     expect(within(inv).queryByRole("button", { name: "Accept" })).toBeNull();
   });
 
-  it("One Day Cancelled: Remove This Day asks first, promises no copy and tells nobody", async () => {
+  it("One Day Cancelled: Remove This Day asks first, keeps the day 30 days, tells nobody", async () => {
     const { fake, writes } = await setUp("m23", false, (f) => {
       f.calendar.setAboutOneDay(ME, "m23", "wemailit");
     });
@@ -272,13 +276,83 @@ describe("the invitation card", () => {
     fireEvent.click(within(inv).getByRole("button", { name: "Remove This Day From My Calendar…" }));
     const ask = within(inv).getByRole("group", { name: /^Remove This Day Of Design Review/ });
     expect(ask).toHaveTextContent(/the other days stay/);
-    expect(ask).toHaveTextContent(/It is not kept under Recently Deleted/);
+    expect(ask).toHaveTextContent(/keeps that day for 30 days under Recently Deleted/);
     expect(writes()).toEqual([]);
     fireEvent.click(within(ask).getByRole("button", { name: "Remove This Day" }));
-    expect(await within(inv).findByText(/This day was left out of the series/)).toBeTruthy();
+    const done = await within(inv).findByText(/This day was left out of the series/);
+    // Review M1: the day is kept, and the note says so.
+    expect(done).toHaveTextContent(/keeps that day for 30 days under Recently Deleted\./);
+    // The note takes the focus after the action (review L9).
+    await waitFor(() => {
+      expect(document.activeElement).toBe(done.closest(".inv-note"));
+    });
     // The event stays: only that day is left out.
     expect(fake.calendar.eventOf(ME, "e10")).toBeDefined();
     expect(fake.calendar.sent).toEqual([]);
+  });
+
+  it("One Day Changed at a new time: the answer to the series still stands (review M2)", async () => {
+    const { fake } = await setUp("m22", false, (f) => {
+      f.calendar.setAboutOneDay(ME, "m22", "wemailit");
+    });
+    const inv = await card("Product Demo");
+    fireEvent.click(within(inv).getByRole("button", { name: "Update This Day In My Calendar" }));
+    const done = await within(inv).findByText(/This day now has the organizer's version/);
+    expect(done).not.toHaveTextContent(/answer again/);
+    expect(fake.calendar.sent).toEqual([]);
+  });
+
+  it("a day and every day after it offers nothing, with the reason", async () => {
+    await setUp("m23", false, (f) => {
+      f.calendar.setAboutOneDay(ME, "m23", "wemailit");
+      f.calendar.setRange(ME, "m23");
+    });
+    const inv = await card("Design Review");
+    expect(within(inv).getByText(/this day and every day after it/)).toBeTruthy();
+    expect(within(inv).queryByRole("button", { name: /Remove/ })).toBeNull();
+  });
+
+  it("Not Your Address: names the list address it came through", async () => {
+    await setUp("m20", false, (f) => {
+      f.calendar.setVia(ME, "m20", "suppliers@example.org");
+    });
+    const inv = await card("Supplier Quarterly Review");
+    const invited = within(inv).getByText(
+      (_, el) => el?.tagName === "DD" && /, not you/.test(el.textContent),
+    );
+    expect(invited).toHaveTextContent("suppliers@example.org");
+  });
+
+  it("You Answer As shows only after the choice; the first answer takes the focus", async () => {
+    await setUp("m20");
+    const inv = await card("Supplier Quarterly Review");
+    expect(inv.querySelector(".inv-as")).toBeNull();
+    chooseAnswerAs(inv);
+    expect(inv.querySelector(".inv-as")).toHaveTextContent(`You Answer As ${ME}`);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(within(inv).getByRole("button", { name: "Accept" }));
+    });
+  });
+
+  it("the Answer As menu closes on a click outside it", async () => {
+    await setUp("m20");
+    const inv = await card("Supplier Quarterly Review");
+    fireEvent.click(within(inv).getByRole("button", { name: "Answer As…" }));
+    expect(within(inv).getByRole("menu")).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(within(inv).queryByRole("menu")).toBeNull();
+    expect(within(inv).queryByRole("button", { name: "Accept" })).toBeNull();
+  });
+
+  it("Add To My Calendar Only from a sender not confirmed: the warning shows", async () => {
+    await setUp("m20", false, (f) => {
+      f.calendar.setSenderVerified(ME, "m20", false);
+    });
+    const inv = await card("Supplier Quarterly Review");
+    expect(within(inv).getByRole("button", { name: "Add To My Calendar Only" })).toBeTruthy();
+    expect(
+      within(inv).getByText(/WeMailIt cannot confirm that this mail really comes/),
+    ).toBeTruthy();
   });
 
   it("a day of a series the calendar server schedules offers nothing", async () => {
