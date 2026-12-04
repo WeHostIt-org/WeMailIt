@@ -376,6 +376,21 @@ struct FakeBrowser {
     waited: Mutex<Vec<String>>,
     /// The system answers that no browser took the address.
     fail: AtomicBool,
+    /// The system does not answer (a dialog of its own stays open) until
+    /// [`FakeBrowser::release`]; the app then waits only `limit`.
+    hold: AtomicBool,
+    released: Mutex<bool>,
+    answer_now: std::sync::Condvar,
+    /// How long the app waits for an answer (the app's own limit if `None`).
+    limit: Mutex<Option<Duration>>,
+}
+
+impl FakeBrowser {
+    /// The system answers every held call (its blocking thread ends).
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.answer_now.notify_all();
+    }
 }
 
 impl Browser for FakeBrowser {
@@ -386,7 +401,31 @@ impl Browser for FakeBrowser {
 
     fn open_and_wait(&self, url: &Url) -> bool {
         self.waited.lock().unwrap().push(url.to_string());
+        if self.hold.load(Ordering::SeqCst) {
+            let mut released = self.released.lock().unwrap();
+            while !*released {
+                released = self.answer_now.wait(released).unwrap();
+            }
+            // Answered too late: "opened", which the app no longer hears.
+            return true;
+        }
         !self.fail.load(Ordering::SeqCst)
+    }
+
+    fn answer_within(&self) -> Duration {
+        self.limit
+            .lock()
+            .unwrap()
+            .unwrap_or(super::account_pages::OPEN_WAIT)
+    }
+}
+
+/// Releases a held browser call when dropped, also when a test fails.
+struct ReleaseBrowserOnDrop(Arc<FakeBrowser>);
+
+impl Drop for ReleaseBrowserOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
@@ -2281,6 +2320,60 @@ async fn open_in_your_browser_needs_a_link_that_is_not_locked() {
         .unwrap_err();
     assert_eq!(err.status, 409);
     assert_eq!(app.browser.waited.lock().unwrap().len(), opened);
+}
+
+#[tokio::test]
+async fn open_in_your_browser_stops_waiting_for_a_system_that_does_not_answer() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages-held");
+    app.link(&fake).await;
+    // The system shows a dialog of its own and does not return.
+    app.browser.hold.store(true, Ordering::SeqCst);
+    *app.browser.limit.lock().unwrap() = Some(Duration::from_millis(200));
+    let _release = ReleaseBrowserOnDrop(app.browser.clone());
+    let view = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap();
+    // Not confirmed in time: shown as not opened, with the address to open
+    // by hand (Your Browser Could Not Be Opened).
+    assert_eq!(view["opened"], false);
+    assert_eq!(
+        view["address"],
+        format!("{}/settings/mail-accounts", fake.url)
+    );
+    assert_eq!(app.browser.waited.lock().unwrap().len(), 1);
+    // The app still answers other commands while that call is held.
+    assert_eq!(app.state().await["state"], "linked");
+    app.browser.release();
+}
+
+#[tokio::test]
+async fn open_in_your_browser_is_refused_after_an_unlink_or_a_block() {
+    let fake = Fake::start().await;
+    let app = App::new("account-pages-unlinked");
+    app.link(&fake).await;
+    fake.set_verdict("locked:person_blocked");
+    app.host.check_in().await;
+    assert_eq!(app.state().await["state"], "locked");
+    let err = app
+        .call("link_open_account_page", json!({ "page": "signInMethods" }))
+        .await
+        .unwrap_err();
+    assert_eq!((err.status, err.message.as_str()), (409, "This app is locked."));
+
+    fake.set_verdict("unlinked");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    assert_eq!(app.state().await["state"], "standalone");
+    let err = app
+        .call("link_open_account_page", json!({ "page": "mailAccounts" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status, err.message.as_str()),
+        (409, "This app is not linked to a WeMailIt server.")
+    );
+    assert!(app.browser.waited.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

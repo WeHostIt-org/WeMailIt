@@ -159,9 +159,16 @@ pub trait Browser: Send + Sync + std::fmt::Debug + 'static {
 
     /// Opens `url` and waits for the system's answer: whether it was really
     /// handed to a browser (Open In Your Browser, [`AccountPage`]). Blocks;
-    /// called on a blocking thread.
-    fn open_and_wait(&self, url: &Url) -> bool {
-        self.open(url)
+    /// called on a blocking thread. Required (no default): an answer that is
+    /// not the system's own would make "opened" mean nothing.
+    fn open_and_wait(&self, url: &Url) -> bool;
+
+    /// How long Open In Your Browser waits for [`Browser::open_and_wait`]
+    /// before it shows the address to open by hand (the system may be
+    /// showing a dialog of its own, for example "How do you want to open
+    /// this?").
+    fn answer_within(&self) -> Duration {
+        account_pages::OPEN_WAIT
     }
 }
 

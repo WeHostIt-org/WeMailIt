@@ -132,9 +132,15 @@ address: no sign-in, no token, no code.
   browser. It cannot tell whether the page loaded.
 - **Your Browser Could Not Be Opened** shows the full address as plain text. Select it, or
   press **Copy Address**, and paste it into your browser yourself; or press **Try Again**.
-  The address is your server's public address and a fixed page, nothing secret.
+  The address is your server's public address and a fixed page, nothing secret. It is also
+  shown when Windows has not answered within 5 seconds (for example while it asks which
+  program should open web pages); if a page opens after all, you can ignore the box.
+- While the app waits for Windows, the row says **Opening…** and the button does nothing
+  until the answer comes.
 - The app only ever opens these two pages of the server it is linked to. It never takes
-  an address from a mail or a web page for them.
+  an address from a mail or a web page for them. An address the app would not open itself
+  (anything but `https`) is not offered for copying either: the row then only says the
+  app cannot open the server's address.
 - If the app **cannot reach the server**, the card says so and the buttons still work:
   your browser may reach the server when the app cannot.
 - The card is not shown while the app is standalone, and not on the lock screens: a

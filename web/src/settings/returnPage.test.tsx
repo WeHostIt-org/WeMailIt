@@ -12,6 +12,7 @@ import {
   RETURN_PAGE_LIFETIME_MS,
   RETURN_PAGE_PATHS,
   returnPageOfPath,
+  takeReturnPage,
 } from "./returnPage.ts";
 
 afterEach(() => {
@@ -57,7 +58,41 @@ const HOSTILE_PATHS = [
   "toString",
 ];
 
+/**
+ * The hostile forms as a browser would deliver them to the app: each is resolved against the
+ * app's own origin as a link would be. One that leaves the origin (`//evil.example`, `/\evil…`,
+ * `javascript:`) never reaches the app's page as its own address, so it is not a case here (its
+ * string is refused above). A browser removes the query and fragment from the path, resolves dot
+ * segments, turns `\` into `/` and drops a leading space: those addresses really are the page.
+ */
+type Opens = "Mail Accounts" | "the mail window";
+const BROWSER_ADDRESSES: [string, string, Opens][] = HOSTILE_PATHS.flatMap(
+  (raw): [string, string, Opens][] => {
+    const url = new URL(raw, window.location.origin);
+    if (url.origin !== window.location.origin) return [];
+    const opens: Opens =
+      url.pathname === "/settings/mail-accounts" ? "Mail Accounts" : "the mail window";
+    return [[url.pathname + url.search + url.hash, url.pathname, opens]];
+  },
+);
+
 describe("the return page: a page name from a fixed list, never an address", () => {
+  it("resolves the hostile forms as a browser does", () => {
+    // The cases above that a browser turns into the page itself (only these), and the ones
+    // that leave the origin (never the app's own address).
+    const toPage = BROWSER_ADDRESSES.filter(([, , opens]) => opens === "Mail Accounts");
+    expect(toPage.map(([address]) => address)).toEqual([
+      "/settings/mail-accounts",
+      "/settings/mail-accounts",
+      "/settings/mail-accounts",
+      "/settings/mail-accounts?next=//evil.example",
+      "/settings/mail-accounts#x",
+      "/settings/mail-accounts",
+      "/settings/mail-accounts",
+    ]);
+    expect(HOSTILE_PATHS.length - BROWSER_ADDRESSES.length).toBeGreaterThan(0);
+  });
+
   it("knows exactly the two pages, by their exact paths", () => {
     expect(returnPageOfPath("/settings/mail-accounts")).toBe("mail-accounts");
     expect(returnPageOfPath("/settings/sign-in-methods")).toBe("sign-in-methods");
@@ -167,6 +202,67 @@ describe("opening your own settings pages from their addresses", () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe("/");
     });
+    // Taken once: the kept name is gone.
+    expect(window.sessionStorage.getItem(RETURN_PAGE_KEY)).toBeNull();
+  });
+
+  it("belongs to the sign-in it was asked for: after a sign-out, the next sign-in opens Mail", async () => {
+    window.history.replaceState(null, "", "/settings/mail-accounts");
+    render(
+      <App
+        clients={new FakeServer({ start: "signedIn" })}
+        runtime="web"
+        loadEngineInfo={engineOk}
+        initialSidebarOpen
+      />,
+    );
+    await pageHeading("Mail Accounts");
+    fireEvent.click(screen.getByRole("button", { name: "Back To Mail" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Account:/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign Out" }));
+    await signInWithPassword();
+    expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1, name: "Mail Accounts" })).toBeNull();
+  });
+
+  it("forgets the page when a sign-in is left half-way and started again", async () => {
+    // Asked for, then the second step's Sign Out starts the sign-in again: whoever signs in
+    // next gets Mail.
+    const fake = signedOut({
+      twoStep: { policy: "administrators_only", enabledFor: [FAKE_ADMIN.email] },
+    });
+    renderApp(fake, "/settings/mail-accounts");
+    await signInWithPassword();
+    await pageHeading("Enter Your Code");
+    fireEvent.click(screen.getByRole("button", { name: "Sign Out" }));
+    await signInWithPassword();
+    await pageHeading("Enter Your Code");
+    fireEvent.change(screen.getByLabelText("6-Digit Code"), {
+      target: { value: fake.codeFor(FAKE_ADMIN.email) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+    expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(RETURN_PAGE_KEY)).toBeNull();
+  });
+
+  it("lets the page expire in memory too: a sign-in after 30 minutes opens Mail", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    renderApp(signedOut(), "/settings/mail-accounts");
+    await screen.findByRole("heading", { level: 1, name: "Sign In" });
+    clock.mockReturnValue(start + RETURN_PAGE_LIFETIME_MS + 1);
+    await signInWithPassword();
+    expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
+    expect(window.sessionStorage.getItem(RETURN_PAGE_KEY)).toBeNull();
+  });
+
+  it("uses the copy in memory when this tab has no storage, while it is fresh", () => {
+    const now = 1_800_000_000_000;
+    const memory = { page: "mail-accounts" as const, at: now };
+    expect(takeReturnPage(memory, now + 1000, null)).toBe("mail-accounts");
+    expect(takeReturnPage(memory, now + RETURN_PAGE_LIFETIME_MS + 1, null)).toBeNull();
+    expect(takeReturnPage(memory, now - 1, null)).toBeNull();
+    expect(takeReturnPage(null, now, null)).toBeNull();
   });
 
   it("keeps the page across single sign-on's round trip to the provider", async () => {
@@ -183,13 +279,24 @@ describe("opening your own settings pages from their addresses", () => {
     expect(window.sessionStorage.getItem(RETURN_PAGE_KEY)).toBeNull();
   });
 
-  it.each(HOSTILE_PATHS.filter((p) => p.startsWith("/")))(
-    "opens the mail window for %j",
-    async (path) => {
-      renderApp(signedOut(), path);
+  it.each(BROWSER_ADDRESSES)(
+    "for the address %j (path %j as a browser gives it) opens %s",
+    async (address, _path, opens) => {
+      // Set as a real address, so the path is what a browser hands the app.
+      window.history.replaceState(null, "", address);
+      render(
+        <App clients={signedOut()} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />,
+      );
       await signInWithPassword();
-      expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
-      expect(screen.queryByRole("heading", { level: 1, name: "Mail Accounts" })).toBeNull();
+      if (opens === "Mail Accounts") {
+        // A query, a fragment or a dot segment is not part of the path: ignored, and the
+        // address becomes `/`, so nothing in it is read or kept.
+        expect(await pageHeading("Mail Accounts")).toBeInTheDocument();
+        expect(window.location.href).toBe(`${window.location.origin}/`);
+      } else {
+        expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
+        expect(screen.queryByRole("heading", { level: 1, name: "Mail Accounts" })).toBeNull();
+      }
       expect(window.sessionStorage.getItem(RETURN_PAGE_KEY)).toBeNull();
     },
   );

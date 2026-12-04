@@ -16,12 +16,24 @@ import type { AccountPage, DesktopLinkClient } from "../api/tauriLink.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { serverName } from "./linkText.ts";
 
+/** Your Browser Could Not Be Opened: stays shown while Try Again waits, and after an error. */
+interface Failure {
+  address: string;
+  copied: boolean | "refused";
+  /** The last Try Again ended in an error (for example too many attempts): said in the box. */
+  message: string | null;
+}
+
 type RowState =
   | { kind: "idle" }
-  | { kind: "busy" }
+  /** Waiting for the app's answer; `failure` keeps the box (and its focus) in place. */
+  | { kind: "busy"; failure: Failure | null }
   | { kind: "opened" }
-  | { kind: "failed"; address: string; copied: boolean | "refused" }
+  | { kind: "failed"; failure: Failure }
   | { kind: "error"; message: string };
+
+const failureOf = (row: RowState): Failure | null =>
+  row.kind === "failed" || row.kind === "busy" ? row.failure : null;
 
 const ROWS: readonly { page: AccountPage; title: string; icon: "mail" | "key"; does: string }[] = [
   {
@@ -103,34 +115,56 @@ function AccountPageRow({
   const id = useId();
   const [row, setRow] = useState<RowState>({ kind: "idle" });
   const buttonRef = useRef<HTMLButtonElement>(null);
+  /** One press at a time: a press while waiting does nothing (the button says it is busy). */
+  const waiting = useRef(false);
+  const busy = row.kind === "busy";
+  const failure = failureOf(row);
 
-  /** `again`: Try Again, whose box goes away when it opens; the focus goes back to the row. */
+  /**
+   * `again`: Try Again. The box stays while it waits; if the page opens the box goes, and the
+   * focus goes to the row's button. Any other outcome keeps the box, and the focus where it was.
+   */
   const open = async (again = false) => {
-    if (row.kind === "busy") return;
-    setRow({ kind: "busy" });
+    if (waiting.current) return;
+    waiting.current = true;
+    const kept = failure;
+    setRow({ kind: "busy", failure: kept });
     try {
       const result = await client.openAccountPage(page);
-      setRow(
-        result.opened
-          ? { kind: "opened" }
-          : { kind: "failed", address: result.address, copied: false },
-      );
-      if (again && result.opened) buttonRef.current?.focus();
+      if (result.opened) {
+        setRow({ kind: "opened" });
+        if (again) buttonRef.current?.focus();
+      } else {
+        setRow({
+          kind: "failed",
+          failure: { address: result.address, copied: false, message: null },
+        });
+      }
     } catch (err) {
-      setRow({
-        kind: "error",
-        message: err instanceof Error ? err.message : "The desktop app did not answer.",
-      });
+      const message = err instanceof Error ? err.message : "The desktop app did not answer.";
+      // With the address known, the box stays: the person can still copy it.
+      setRow(kept ? { kind: "failed", failure: { ...kept, message } } : { kind: "error", message });
+    } finally {
+      waiting.current = false;
     }
   };
 
   const copy = async (address: string) => {
+    let copied: Failure["copied"];
     try {
       await navigator.clipboard.writeText(address);
-      setRow({ kind: "failed", address, copied: true });
+      copied = true;
     } catch {
-      setRow({ kind: "failed", address, copied: "refused" });
+      copied = "refused";
     }
+    setRow((now) => {
+      const shown = failureOf(now);
+      if (!shown || shown.address !== address) return now;
+      const next = { ...shown, copied };
+      return now.kind === "busy"
+        ? { kind: "busy", failure: next }
+        : { kind: "failed", failure: next };
+    });
   };
 
   let status = null;
@@ -143,7 +177,8 @@ function AccountPageRow({
         </span>
       </>
     );
-  else if (row.kind === "failed" && row.copied === true)
+  else if (busy) status = <span>Opening…</span>;
+  else if (failure?.copied === true)
     status = (
       <>
         <Icon name="checkCircle" size="sm" />
@@ -152,9 +187,8 @@ function AccountPageRow({
         </span>
       </>
     );
-  else if (row.kind === "failed" && row.copied === "refused")
+  else if (failure?.copied === "refused")
     status = <span>The address could not be copied. Select it and copy it yourself.</span>;
-  else if (row.kind === "busy") status = <span>Opening…</span>;
 
   return (
     <div className="link-account__row" role="group" aria-labelledby={`${id}-t`}>
@@ -181,16 +215,19 @@ function AccountPageRow({
           id={`${id}-b`}
           aria-labelledby={`${id}-b ${id}-t`}
           aria-describedby={`${id}-d`}
-          aria-busy={row.kind === "busy" || undefined}
+          // Not `disabled`: the focus stays on it while it waits (a press then does nothing).
+          aria-disabled={busy || undefined}
+          aria-busy={busy || undefined}
           onClick={() => {
             void open();
           }}
         >
           <Icon name="external" size="sm" />
-          Open In Your Browser
+          {/* The comma, read only: "Open In Your Browser, Mail Accounts" (with the title). */}
+          Open In Your Browser<span className="visually-hidden">,</span>
         </button>
       </span>
-      {row.kind === "failed" && (
+      {failure && (
         <div className="callout bad link-account__problem" role="alert">
           <Icon name="alert" />
           <div>
@@ -200,16 +237,17 @@ function AccountPageRow({
             <p>Nothing was opened. You can open this address in your browser yourself:</p>
             <p>
               <span className="link-account__address mono" id={`${id}-a`}>
-                {row.address}
+                {failure.address}
               </span>
             </p>
+            {failure.message && <p>{failure.message}</p>}
             <div className="link-account__acts">
               <button
                 type="button"
                 className="btn btn-secondary"
                 aria-describedby={`${id}-a`}
                 onClick={() => {
-                  void copy(row.address);
+                  void copy(failure.address);
                 }}
               >
                 <Icon name="copy" size="sm" />
@@ -218,12 +256,17 @@ function AccountPageRow({
               <button
                 type="button"
                 className="btn btn-secondary"
+                id={`${id}-r`}
+                aria-labelledby={`${id}-r ${id}-t`}
+                aria-describedby={`${id}-a`}
+                aria-disabled={busy || undefined}
+                aria-busy={busy || undefined}
                 onClick={() => {
                   void open(true);
                 }}
               >
                 <Icon name="refresh" size="sm" />
-                Try Again
+                Try Again<span className="visually-hidden">,</span>
               </button>
             </div>
           </div>

@@ -233,7 +233,12 @@ export function ServerLinkFlow({
         />
         {/* Settings only, while linked and not locked; absent otherwise (D2). */}
         {!inSetup && state.state === "linked" && state.server && (
-          <AccountPagesCard client={client} server={state.server} unreachable={state.unreachable} />
+          <AccountPagesCard
+            key={state.server}
+            client={client}
+            server={state.server}
+            unreachable={state.unreachable}
+          />
         )}
       </>
     );

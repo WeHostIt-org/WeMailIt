@@ -602,7 +602,8 @@ describe("Settings → WeMailIt Server", () => {
     page(fakeLink(LINKED));
     expect(await screen.findByRole("heading", { name: "Linked" })).toBeInTheDocument();
     const buttons = screen.getAllByRole("button").map((b) => b.textContent);
-    expect(buttons).toEqual(["Check Now", "Open In Your Browser", "Open In Your Browser"]);
+    // The comma after each Open In Your Browser is read only (part of its name with the row).
+    expect(buttons).toEqual(["Check Now", "Open In Your Browser,", "Open In Your Browser,"]);
   });
 });
 

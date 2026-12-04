@@ -2785,7 +2785,7 @@ server unlinks (no unlink command exists).
 | `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `SealState` (epoch, the `Guard`: server, verdict, offline count, limit, lost link; or the server that unlinked) is kept in the secret store with the key; the guard anchors the link and the stricter of file and guard wins. |
 | `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
 | `server_link/tests.rs` | The tests below, against a fake server in the test. |
-| `server_link/account_pages.rs` | Open In Your Browser: `AccountPage` (`mailAccounts`, `signInMethods`; the whole allow-list, each with its fixed path), `page_address` (the saved origin joined with that path, refused unless the result is exactly that origin and path), and `LinkHost::open_account_page` (linked and not locked only, paced with the other link commands, then `Browser::open_and_wait` on a blocking thread). |
+| `server_link/account_pages.rs` | Open In Your Browser: `AccountPage` (`mailAccounts`, `signInMethods`; the whole allow-list, each with its fixed path), `page_address` (the saved origin joined with that path, refused unless the result is exactly that origin and path), `openable_address` (also `links::server_page_allowed`; a refusal is `409` with no address), and `LinkHost::open_account_page` (linked and not locked only, paced with the other link commands, then `Browser::open_and_wait` on a blocking thread for at most `OPEN_WAIT`, 5 s). |
 | `commands/link.rs` | The nine `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
 | `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, and the seal `WeMailIt/<store id>/device-link-seal`, blob `{"v":1,"key","guard"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
 
@@ -2886,19 +2886,30 @@ server unlinks (no unlink command exists).
   `ShellExecuteExW` through `open`'s `shellexecute-on-windows`) and waits for it, through
   `open_server_page_with` so tests pass a fake opener (`Browser::open_and_wait`; no test
   opens a real browser). `opened: false` shows the address as selectable text with Copy
-  Address and Try Again. Not verified on a real machine: what Windows does with no program
-  for `https` (the `open` crate does not set `SEE_MASK_FLAG_NO_UI`, so Windows may show its
-  "How do you want to open this?" chooser instead of failing; the result then depends on
-  that window). Tests: `open_in_your_browser_*` in `server_link/tests.rs`,
+  Address and Try Again; the box stays while Try Again waits, and an error then is shown in
+  it. The address must also pass `links::server_page_allowed` before anything is opened
+  (`account_pages::openable_address`): if it does not, the command answers `409` with no
+  address, so a refused address is never offered for copying. The wait is limited to
+  `account_pages::OPEN_WAIT` (5 s, `tokio::time::timeout`; `Browser::answer_within`, so
+  a test fake can block): a system dialog that holds `ShellExecuteExW` shows as
+  `opened: false` with the address, and the held call ends on its own thread. Not verified
+  on a real machine: what Windows does with no program for `https` (the `open` crate does
+  not set `SEE_MASK_FLAG_NO_UI`, so Windows may show its "How do you want to open this?"
+  chooser instead of failing; the result then depends on that window). Tests:
+  `open_in_your_browser_*` in `server_link/tests.rs`,
   `account_pages.rs`'s own, `a_server_page_reports_what_the_opener_answered` in `links.rs`,
   and `web/src/link/AccountPagesCard.test.tsx`.
 - **The pages' own addresses (web).** `/settings/mail-accounts` and
   `/settings/sign-in-methods` open that page once signed in, by password, two-step or
   single sign-on (`web/src/settings/returnPage.ts`). The target is a page name from an exact
-  match of the path against a fixed `Map` (no `//host`, backslashes, encoded, relative or
-  absolute forms; anything else opens the mail window as before). For single sign-on's round
-  trip the name is kept in `sessionStorage` (`wemailit.returnPage`, `{page, at}`, 30
-  minutes), checked against the same list when read, and removed once the page opened. The
+  match of `location.pathname` against a fixed `Map` (no `//host`, encoded, relative or
+  absolute forms; anything else opens the mail window as before; a query or fragment is not
+  part of the path, so it is ignored and the page opens). For single sign-on's round trip
+  the name is kept in `sessionStorage` (`wemailit.returnPage`, `{page, at}`, 30 minutes),
+  checked against the same list when read, and removed once the page opened. It is taken
+  with `takeReturnPage` at the moment of the sign-in (read again, so its age counts; the
+  copy in memory expires too) and forgotten by a sign-out, being signed out, or `recheck`
+  (a new start of the sign-in), so it belongs to the sign-in it was asked for. The
   server is unchanged: its single sign-on callback still returns to `/` (or the self-link's
   `/settings/sign-in-methods?sso=…`), and the client never navigates anywhere from a return.
   Tests: `web/src/settings/returnPage.test.tsx` (every hostile path and kept value).

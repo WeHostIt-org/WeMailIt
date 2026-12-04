@@ -9,11 +9,25 @@
 //! linked, and one of exactly two paths written here ([`AccountPage`]). The
 //! window chooses only which of the two; it never passes an address.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use tauri::Url;
 
 use super::{lock, view, LinkHost};
 use crate::commands::error::CommandError;
+
+/// How long the app waits for the system to hand the address to a browser.
+/// The call returns at once when a browser takes it; a system dialog (no
+/// default browser, a refused handler) can hold it for as long as the dialog
+/// is open. After this the card shows Your Browser Could Not Be Opened with
+/// the address, as when the system answered no.
+pub const OPEN_WAIT: Duration = Duration::from_secs(5);
+
+/// The message when the saved server's address is not one the app opens
+/// (`links::server_page_allowed`): no address is given back, so it is never
+/// offered for copying either.
+const NOT_OPENABLE: &str = "This app cannot open your WeMailIt server's address.";
 
 /// The pages Open In Your Browser may open: the whole allow-list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -26,8 +40,9 @@ pub enum AccountPage {
 }
 
 impl AccountPage {
-    /// The page's path on the server (the web client opens it from there;
-    /// `web/src/settings/ownPages.ts`).
+    /// The page's path on the server (the web client opens the page from
+    /// there once signed in: `web/src/settings/returnPage.ts` with
+    /// `web/src/App.tsx`).
     pub const fn path(self) -> &'static str {
         match self {
             Self::MailAccounts => "/settings/mail-accounts",
@@ -72,15 +87,44 @@ pub fn page_address(server: &str, page: AccountPage) -> Option<Url> {
     .then_some(url)
 }
 
+/// The address Open In Your Browser may open for `page`, or the error to show
+/// instead (with no address in it). Besides [`page_address`], the address must
+/// pass the app's own rule for server pages (`https`, a plain host;
+/// `plain_loopback`: also `http` to this computer, debug builds only).
+///
+/// # Errors
+///
+/// `409 conflict` when the app's rule refuses the address; `500` when the
+/// saved server is not a bare origin (never with what the app saves).
+pub fn openable_address(
+    server: &str,
+    page: AccountPage,
+    plain_loopback: bool,
+) -> Result<Url, CommandError> {
+    let url = page_address(server, page).ok_or_else(CommandError::internal)?;
+    if !crate::links::server_page_allowed(&url, plain_loopback) {
+        tracing::warn!(
+            code = "account_page_refused",
+            "the saved server's address is not one the app opens"
+        );
+        return Err(CommandError::conflict(NOT_OPENABLE));
+    }
+    Ok(url)
+}
+
 impl LinkHost {
     /// Opens `page` of the linked server in the browser and waits for the
-    /// system's answer.
+    /// system's answer, at most [`Browser::answer_within`] (then `opened` is
+    /// `false`, and the card shows the address to open by hand).
     ///
     /// # Errors
     ///
     /// `409 conflict` when the app is not linked or is locked (the page then
-    /// shows no such button); `429` when asked faster than a person clicks
-    /// (paced with the other link commands).
+    /// shows no such button), or when its address is not one the app opens
+    /// ([`openable_address`]: no address then); `429` when asked faster than
+    /// a person clicks (paced with the other link commands).
+    ///
+    /// [`Browser::answer_within`]: super::Browser::answer_within
     pub async fn open_account_page(
         &self,
         page: AccountPage,
@@ -95,13 +139,31 @@ impl LinkHost {
             }
         }
         .ok_or_else(|| CommandError::conflict("This app is not linked to a WeMailIt server."))?;
-        let url = page_address(&server, page).ok_or_else(CommandError::internal)?;
+        let url = openable_address(&server, page, cfg!(debug_assertions))?;
         self.paced()?;
         let browser = self.inner.browser.clone();
+        let limit = browser.answer_within();
         let target = url.clone();
-        let opened = tokio::task::spawn_blocking(move || browser.open_and_wait(&target))
-            .await
-            .unwrap_or(false);
+        let task = tokio::task::spawn_blocking(move || browser.open_and_wait(&target));
+        // The blocking call cannot be stopped; on a time-out it ends on its
+        // own thread when the system answers, and its answer is dropped.
+        let opened = match tokio::time::timeout(limit, task).await {
+            Ok(Ok(opened)) => opened,
+            Ok(Err(_)) => {
+                tracing::warn!(
+                    code = "account_page_open_task_failed",
+                    "opening the browser ended without an answer"
+                );
+                false
+            }
+            Err(_) => {
+                tracing::info!(
+                    code = "account_page_open_timed_out",
+                    "the system did not answer in time"
+                );
+                false
+            }
+        };
         Ok(AccountPageView {
             page,
             address: url.to_string(),
@@ -141,6 +203,40 @@ mod tests {
         ] {
             assert_eq!(at(bad, AccountPage::MailAccounts), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_address_the_app_will_not_open_is_an_error_with_no_address() {
+        let page = AccountPage::MailAccounts;
+        assert_eq!(
+            openable_address("https://webmail.example.com", page, false)
+                .unwrap()
+                .as_str(),
+            "https://webmail.example.com/settings/mail-accounts"
+        );
+        // Plain http to another computer: never opened, and never offered for
+        // copying (the error carries no address).
+        for (server, plain_loopback) in [
+            ("http://webmail.example.com", false),
+            ("http://webmail.example.com", true),
+            ("http://127.0.0.1:8080", false),
+        ] {
+            let err = openable_address(server, page, plain_loopback).unwrap_err();
+            assert_eq!(err.status, 409, "{server}");
+            let shown = serde_json::to_string(&err).unwrap();
+            assert!(!shown.contains("webmail.example.com"), "{shown}");
+            assert!(!shown.contains("127.0.0.1"), "{shown}");
+            assert!(!shown.contains("/settings/"), "{shown}");
+        }
+        // This computer over http: in debug builds only.
+        assert!(openable_address("http://127.0.0.1:8080", page, true).is_ok());
+        // Not a bare origin: 500.
+        assert_eq!(
+            openable_address("https://webmail.example.com/x", page, true)
+                .unwrap_err()
+                .status,
+            500
+        );
     }
 
     #[test]
