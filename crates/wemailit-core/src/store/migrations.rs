@@ -1006,6 +1006,16 @@ CREATE TABLE calendar_subscriptions (
 CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
 CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
 ",
+    // 29: a failing subscription backs off (`engine::calendar_subscribe`):
+    //    `failures` counts the failed refreshes in a row (0 after a clean
+    //    one), so the wait grows with each; `not_before` is when the site
+    //    said to ask again (`Retry-After` of a `429` or `503`), honoured by
+    //    Refresh Now too. Both start empty: an old failing subscription
+    //    starts its back-off from the first wait.
+    r"
+ALTER TABLE calendar_subscriptions ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE calendar_subscriptions ADD COLUMN not_before INTEGER;
+",
 ];
 
 /// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):
