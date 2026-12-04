@@ -604,6 +604,40 @@ impl FakeContacts {
         self.dav.with(|s| s.refuse_move = status);
     }
 
+    /// The calendar service answers busy times for `address` (RFC 6638
+    /// free/busy): `lines` are the content lines of its `VFREEBUSY` (for
+    /// example `FREEBUSY;FBTYPE=BUSY:20261203T090000Z/20261203T100000Z\r\n`),
+    /// and anything else a test wants the answer to carry. People not set
+    /// are answered as unknown to the server.
+    pub fn set_free_busy(&self, address: &str, lines: &str) {
+        let (address, lines) = (address.to_lowercase(), lines.to_owned());
+        self.dav.with(|s| {
+            s.free_busy.insert(address, lines);
+        });
+    }
+
+    /// From now on, busy-time questions are answered `status` (`None`: as
+    /// usual again).
+    pub fn refuse_free_busy(&self, status: Option<u16>) {
+        self.dav.with(|s| s.refuse_free_busy = status);
+    }
+
+    /// From now on, the calendar service names no schedule outbox (it does
+    /// not answer busy-time questions); `true` names it again.
+    pub fn offer_free_busy(&self, offered: bool) {
+        self.dav.with(|s| s.schedule_outbox = offered);
+    }
+
+    /// The busy-time questions received so far (the bodies of the `POST`s).
+    pub fn free_busy_questions(&self) -> Vec<String> {
+        self.dav
+            .log()
+            .into_iter()
+            .filter(|l| l.method == "POST")
+            .map(|l| l.body)
+            .collect()
+    }
+
     /// From now on, no contacts service is found: the well-known address
     /// and the `SOGo` root answer `404`.
     pub fn hide_service(&self) {

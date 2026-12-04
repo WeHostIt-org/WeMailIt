@@ -3219,3 +3219,6 @@ mod calendar_write;
 
 #[path = "calendar_search_tests.rs"]
 mod calendar_search;
+
+#[path = "calendar_freebusy_tests.rs"]
+mod calendar_freebusy;

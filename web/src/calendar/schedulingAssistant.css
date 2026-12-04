@@ -1,0 +1,314 @@
+/*
+ * The Scheduling Assistant (design/mockups/calendar-next.html, view 4), inside the event
+ * editor. Values come from styles/tokens.css only.
+ */
+
+.sa {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.sa-date {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  font-weight: var(--font-weight-semibold);
+}
+
+.sa-zone {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+.sa-sub {
+  margin: var(--space-0) var(--space-0) var(--space-3);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* ---------- The grid ---------- */
+.sa-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sa-head,
+.sa-row {
+  display: grid;
+  grid-template-columns: var(--sched-name-w) minmax(0, 1fr);
+  align-items: center;
+}
+
+.sa-hours {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-muted);
+}
+
+.sa-hour {
+  padding-left: var(--space-1);
+  border-left: var(--border-width) solid var(--color-border);
+}
+
+.sa-body {
+  position: relative;
+}
+
+.sa-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sa-name {
+  display: flex;
+  flex-direction: column;
+  min-width: var(--space-0);
+  padding-right: var(--space-4);
+  font-size: var(--font-size-sm);
+}
+
+.sa-addr {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa-role {
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-muted);
+}
+
+.sa-track {
+  position: relative;
+  height: var(--sched-row-h);
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-xs);
+}
+
+.sa-loading {
+  opacity: var(--sched-loading-opacity);
+}
+
+.sa-unknown {
+  position: absolute;
+  inset: var(--space-0);
+  display: flex;
+  align-items: center;
+  padding: var(--space-0) var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.sa-bar {
+  position: absolute;
+  top: var(--space-1);
+  bottom: var(--space-1);
+  border-radius: var(--radius-xs);
+}
+
+/*
+ * Busy, tentative and away, in the mockup's colours (never a calendar's colour), and each
+ * with its own pattern so they differ by more than colour: busy solid, tentative striped
+ * diagonally, away barred upright. The legend uses the same.
+ */
+.sa-busy {
+  background: var(--color-border-strong);
+}
+
+.sa-tentative {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-border-strong) var(--space-0) var(--space-1),
+    transparent var(--space-1) var(--space-3)
+  );
+  border: var(--border-width) solid var(--color-border-strong);
+}
+
+.sa-away {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--color-brand) var(--space-0) var(--space-3),
+    var(--color-surface-raised) var(--space-3) var(--space-4)
+  );
+  border: var(--border-width) solid var(--color-brand);
+}
+
+.sa-meeting {
+  background: var(--color-accent-soft);
+  border: var(--border-width-strong) solid var(--color-accent);
+}
+
+/* The meeting's band, over every row's track (not over the names). */
+.sa-overlay {
+  position: absolute;
+  top: var(--space-0);
+  bottom: var(--space-0);
+  left: var(--sched-name-w);
+  right: var(--space-0);
+  pointer-events: none;
+}
+
+.sa-band {
+  position: absolute;
+  top: calc(var(--space-1) * -1);
+  bottom: calc(var(--space-1) * -1);
+  border: var(--border-width-strong) solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-accent-soft) var(--sched-band-mix), transparent);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.sa-band.dragging {
+  cursor: grabbing;
+}
+
+.sa-band.locked {
+  cursor: default;
+  border-style: dashed;
+}
+
+.sa-date:focus-visible {
+  outline: var(--border-width-strong) solid var(--color-accent);
+  outline-offset: var(--space-1);
+}
+
+.sa-band:focus-visible {
+  outline: var(--border-width-strong) solid var(--color-accent);
+  outline-offset: var(--space-1);
+}
+
+.sa-hint {
+  margin: var(--space-0);
+}
+
+/* ---------- The key, clashes and suggestions ---------- */
+.sa-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-7);
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+  font-size: var(--font-size-sm);
+}
+
+.sa-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.sa-swatch {
+  display: inline-block;
+  width: var(--space-8);
+  height: var(--space-6);
+  border-radius: var(--radius-xs);
+}
+
+.sa-clash {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  color: var(--color-warning-text);
+  font-size: var(--font-size-sm);
+}
+
+.sa-times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.sa-times .btn[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+/* ---------- On a phone: who is free at the chosen time ---------- */
+.sa-list {
+  display: flex;
+  flex-direction: column;
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.sa-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  padding: var(--space-5) var(--space-6);
+  font-size: var(--font-size-touch-sm);
+}
+
+.sa-item + .sa-item {
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.sa-who {
+  display: flex;
+  flex-direction: column;
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.sa-state {
+  flex: none;
+  font-weight: var(--font-weight-semibold);
+}
+
+.sa-state.sa-busy,
+.sa-state.sa-tentative,
+.sa-state.sa-away {
+  padding: var(--space-1) var(--space-4);
+  border: var(--space-0);
+  border-radius: var(--radius-pill);
+}
+
+/* Each state in words; the outlines follow the grid's colours (never a calendar's). */
+.sa-state.sa-busy {
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+  border: var(--border-width) solid var(--color-border-strong);
+}
+
+.sa-state.sa-tentative {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  border: var(--border-width) dashed var(--color-border-strong);
+}
+
+.sa-state.sa-away {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  border: var(--border-width-strong) solid var(--color-brand);
+}
+
+.sa-state.sa-free {
+  color: var(--tag-green-fg);
+}
+
+.sa-state.sa-not_known,
+.sa-state.sa-outside {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+/* The editor's Details / Scheduling Assistant switch. */
+.ev-views {
+  align-self: flex-start;
+}

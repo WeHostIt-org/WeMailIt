@@ -33,6 +33,9 @@ pub(crate) const PASSWORD: &str = "correct horse";
 pub(crate) const PRINCIPAL: &str = "/SOGo/dav/ada@example.org/";
 pub(crate) const CALENDAR_HOME: &str = "/SOGo/dav/ada@example.org/Calendar/";
 pub(crate) const CONTACTS_HOME: &str = "/SOGo/dav/ada@example.org/Contacts/";
+/// The `schedule-outbox-URL` the principal names (RFC 6638), as `SOGo`'s
+/// shape is assumed to be (untested on a real one).
+pub(crate) const OUTBOX: &str = "/SOGo/dav/ada@example.org/Calendar/personal/outbox/";
 
 /// What the well-known address does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +200,14 @@ pub(crate) struct DavState {
     /// (method, path) whose next request is applied as usual, but answered
     /// `503` instead (an answer lost after the server made the change).
     pub lose_answer: Vec<(String, String)>,
+    /// The principal names [`OUTBOX`] (else no `schedule-outbox-URL`).
+    pub schedule_outbox: bool,
+    /// Busy times the outbox answers: address (lower case) → the lines of
+    /// its `VFREEBUSY` (`FREEBUSY` lines and anything else a test puts
+    /// there). An address not here is answered `3.7` (unknown).
+    pub free_busy: BTreeMap<String, String>,
+    /// A `POST` to the outbox is answered with this status (no body).
+    pub refuse_free_busy: Option<u16>,
 }
 
 impl Default for DavState {
@@ -222,6 +233,9 @@ impl Default for DavState {
             after_put: None,
             refuse_type: None,
             lose_answer: Vec::new(),
+            schedule_outbox: true,
+            free_busy: BTreeMap::new(),
+            refuse_free_busy: None,
         }
     }
 }
@@ -527,7 +541,8 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
             }
         }
         ("PROPFIND", "/SOGo/dav/") if s.sogo => root(),
-        ("PROPFIND", PRINCIPAL) => principal(),
+        ("PROPFIND", PRINCIPAL) => principal(s.schedule_outbox),
+        ("POST", OUTBOX) => free_busy(&s, &body),
         ("PROPFIND", CALENDAR_HOME) => home(&s, DavKind::Calendar),
         ("PROPFIND", CONTACTS_HOME) => home(&s, DavKind::Contacts),
         ("PROPFIND", _) => match s.collections.iter().find(|c| c.path == path) {
@@ -752,16 +767,59 @@ fn root() -> Canned {
     )
 }
 
-fn principal() -> Canned {
+fn principal(outbox: bool) -> Canned {
+    let outbox = if outbox {
+        format!("<C:schedule-outbox-URL><D:href>{OUTBOX}</D:href></C:schedule-outbox-URL>")
+    } else {
+        String::new()
+    };
     multistatus(
         &ok(
             PRINCIPAL,
             &format!(
                 "<C:calendar-home-set><D:href>{CALENDAR_HOME}</D:href></C:calendar-home-set>\
-                 <CR:addressbook-home-set><D:href>{CONTACTS_HOME}</D:href></CR:addressbook-home-set>"
+                 <CR:addressbook-home-set><D:href>{CONTACTS_HOME}</D:href></CR:addressbook-home-set>\
+                 {outbox}"
             ),
         ),
         "",
+    )
+}
+
+/// A free/busy question to the outbox (RFC 6638 5): a schedule response
+/// with one answer per `ATTENDEE` asked, from [`DavState::free_busy`].
+fn free_busy(s: &DavState, body: &str) -> Canned {
+    if let Some(status) = s.refuse_free_busy {
+        return Canned::status(status);
+    }
+    let unfolded = body.replace("\r\n ", "");
+    let mut out = String::new();
+    for line in unfolded.split("\r\n") {
+        let Some(address) = line.strip_prefix("ATTENDEE:mailto:") else {
+            continue;
+        };
+        let answer = match s.free_busy.get(&address.to_lowercase()) {
+            Some(lines) => format!(
+                "<C:request-status>2.0;Success</C:request-status><C:calendar-data>{}</C:calendar-data>",
+                escape(&format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//fake//EN\r\nMETHOD:REPLY\r\n\
+                     BEGIN:VFREEBUSY\r\nUID:fb\r\nORGANIZER:mailto:{USER}\r\n\
+                     ATTENDEE:mailto:{address}\r\n{lines}END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+                ))
+            ),
+            None => "<C:request-status>3.7;Invalid calendar user</C:request-status>".to_owned(),
+        };
+        out.push_str(&format!(
+            "<C:response><C:recipient><D:href>mailto:{}</D:href></C:recipient>{answer}</C:response>",
+            escape(address)
+        ));
+    }
+    Canned::xml(
+        200,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<C:schedule-response xmlns:D=\"DAV:\" \
+             xmlns:C=\"urn:ietf:params:xml:ns:caldav\">{out}</C:schedule-response>"
+        ),
     )
 }
 

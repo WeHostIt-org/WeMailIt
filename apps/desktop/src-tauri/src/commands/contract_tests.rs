@@ -374,6 +374,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     (
+        "mail_calendar_free_busy",
+        "post",
+        "/mail/calendars/{calendarId}/free-busy",
+        200,
+    ),
+    (
         "mail_message_invitation",
         "get",
         "/mail/messages/{messageId}/invitation",
@@ -2700,6 +2706,71 @@ fn meeting_results() -> Vec<(&'static str, u16, Value, bool)> {
             ("mail_message_invitation_remove", 200, action, full),
         ]);
     }
+    all.extend(free_busy_results());
+    all
+}
+
+/// The Scheduling Assistant's answers: the engine's `FreeBusy` as the
+/// desktop sends it, every outcome, state and kind.
+fn free_busy_results() -> Vec<(&'static str, u16, Value, bool)> {
+    use wemailit_core::calendar::freebusy::{
+        BusyKind, BusyPeriod, FreeBusy, FreeBusyOutcome, PersonBusy, PersonState,
+    };
+    let row = |address: &str, you: bool, state: PersonState, busy: Vec<BusyPeriod>| PersonBusy {
+        address: address.into(),
+        you,
+        state,
+        busy,
+        truncated: you,
+    };
+    let mut all = Vec::new();
+    for (i, outcome) in [
+        FreeBusyOutcome::Answered,
+        FreeBusyOutcome::NotOffered,
+        FreeBusyOutcome::SignInRefused,
+        FreeBusyOutcome::Unavailable,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let full = i == 0;
+        let busy = if full {
+            vec![
+                BusyPeriod {
+                    start: 1_700_003_600,
+                    end: 1_700_005_400,
+                    kind: BusyKind::Busy,
+                },
+                BusyPeriod {
+                    start: 1_700_007_200,
+                    end: 1_700_010_800,
+                    kind: BusyKind::Tentative,
+                },
+                BusyPeriod {
+                    start: 1_700_014_400,
+                    end: 1_700_018_000,
+                    kind: BusyKind::Away,
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let found = FreeBusy {
+            outcome,
+            from: 1_700_000_000,
+            to: 1_700_086_400,
+            people: if full {
+                vec![
+                    row("ada@example.com", true, PersonState::Known, busy),
+                    row("lee@example.com", false, PersonState::NotKnown, Vec::new()),
+                    row("out@example.net", false, PersonState::Outside, Vec::new()),
+                ]
+            } else {
+                Vec::new()
+            },
+        };
+        all.push(("mail_calendar_free_busy", 200, to_value(found), full));
+    }
     all
 }
 
@@ -2713,6 +2784,17 @@ fn meeting_arguments() -> Vec<(&'static str, Value)> {
                     answer: "tentative".into(),
                     revision: "\"1\"".into(),
                     send_reply: false,
+                },
+            }),
+        ),
+        (
+            "mail_calendar_free_busy",
+            to_value(super::calendar_freebusy::FreeBusyArgs {
+                calendar_id: 7,
+                request: super::calendar_freebusy::FreeBusyRequest {
+                    people: Some(vec!["lee@example.com".into()]),
+                    from: Some(1_700_000_000),
+                    to: Some(1_700_086_400),
                 },
             }),
         ),
@@ -3905,6 +3987,9 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
             serde_json::from_value::<cl::UpdateListRequest>(args["request"].clone()).map(drop)
         }
         "mail_calendar_search" => serde_json::from_value::<cal::SearchArgs>(args.clone()).map(drop),
+        "mail_calendar_free_busy" => {
+            serde_json::from_value::<super::calendar_freebusy::FreeBusyArgs>(args.clone()).map(drop)
+        }
         "mail_calendar_event_delete" => {
             serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
         }
@@ -4005,6 +4090,10 @@ fn the_smallest_arguments_match_too() {
         ),
         ("mail_list_update", json!({ "listId": 30, "request": {} })),
         ("mail_calendar_search", json!({ "request": {} })),
+        (
+            "mail_calendar_free_busy",
+            json!({ "calendarId": 7, "request": {} }),
+        ),
         (
             "mail_calendar_event_delete",
             json!({ "eventId": 12, "request": { "revision": "e" } }),
