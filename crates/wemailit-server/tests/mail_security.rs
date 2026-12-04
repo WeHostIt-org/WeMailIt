@@ -1617,3 +1617,135 @@ async fn a_mailbox_session_that_opens_no_account_cannot_change_the_sync_choice()
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(count(&s, "SELECT COUNT(*) FROM mail_sync_choices").await, 1);
 }
+
+/// Undo moves mail back by the ids a move answered with: another person's
+/// moved copy cannot be moved, nor its earlier read state learned, through
+/// any folder; the owner's Undo still works afterwards.
+#[tokio::test]
+async fn undo_cannot_reach_another_persons_moved_mail() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let a_inbox = &a_ids["folderId"];
+    let a_folders = a
+        .get(&format!(
+            "/api/v1/mail/accounts/{}/folders",
+            a_ids["accountId"]
+        ))
+        .await
+        .json();
+    let a_trash = a_folders
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["role"] == "trash")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{a_inbox}/move"),
+            &json!({ "messageIds": [a_ids["messageId"]], "target": "trash" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let moved = r.json()["results"][0]["movedToMessageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let in_trash = fake.uids("Trash").len();
+
+    let tries = [
+        (
+            format!("/api/v1/mail/folders/{a_trash}/move"),
+            json!({ "messageIds": [moved], "targetFolderId": b_ids["folderId"] }),
+        ),
+        (
+            format!("/api/v1/mail/folders/{a_trash}/move"),
+            json!({ "messageIds": [moved], "targetFolderId": a_inbox }),
+        ),
+        (
+            format!("/api/v1/mail/folders/{}/move", b_ids["folderId"]),
+            json!({ "messageIds": [moved], "target": "inbox" }),
+        ),
+        (
+            format!("/api/v1/mail/folders/{a_trash}/flags"),
+            json!({ "messageIds": [moved], "seen": true }),
+        ),
+    ];
+    for (path, body) in &tries {
+        let r = b.post(path, body).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{path} {body}: {}", r.body);
+        assert!(!r.body.contains("wasSeen"), "{}", r.body);
+    }
+    assert_eq!(fake.uids("Trash").len(), in_trash);
+
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{a_trash}/move"),
+            &json!({ "messageIds": [moved], "targetFolderId": a_inbox }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// The earlier read and flag state a flag change reports (`wasSeen`,
+/// `wasFlagged`) is only ever about the caller's own messages: another person
+/// who sends someone's message id (moved or not) to the flags route of her own
+/// folder gets "not found", learns nothing, and changes nothing.
+#[tokio::test]
+async fn flag_changes_never_report_another_persons_earlier_state() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let a_inbox = &a_ids["folderId"];
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{a_inbox}/move"),
+            &json!({ "messageIds": [a_ids["messageId"]], "target": "trash" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let moved = r.json()["results"][0]["movedToMessageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let snapshot = || -> Vec<(&'static str, u32, Option<Vec<String>>)> {
+        let mut out = Vec::new();
+        for m in ["INBOX", "Trash"] {
+            for u in fake.uids(m) {
+                out.push((m, u, fake.flags(m, u)));
+            }
+        }
+        out
+    };
+    let before = snapshot();
+
+    let b_flags = format!("/api/v1/mail/folders/{}/flags", b_ids["folderId"]);
+    for id in [moved.as_str(), a_ids["messageId"].as_str()] {
+        let r = b
+            .post(&b_flags, &json!({ "messageIds": [id], "flagged": true }))
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{id}: {}", r.body);
+        assert!(
+            !r.body.contains("wasSeen") && !r.body.contains("wasFlagged"),
+            "{}",
+            r.body
+        );
+    }
+    // Together with her own message: still refused as a whole.
+    let r = b
+        .post(
+            &b_flags,
+            &json!({ "messageIds": [b_ids["messageId"], moved], "seen": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert!(!r.body.contains("wasSeen"), "{}", r.body);
+    assert_eq!(snapshot(), before, "nothing changed");
+}

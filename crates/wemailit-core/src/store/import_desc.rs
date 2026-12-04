@@ -599,6 +599,9 @@ pub const TABLES: &[Table] = &[
             c("etag", Text),
             c("last_modified", Text),
             c("left_out", Int),
+            // Migration 29 (PostgreSQL 8): the back-off of a failing one.
+            c("failures", Int),
+            c("not_before", Int),
         ],
         key: &["collection_id"],
         identity: &[],

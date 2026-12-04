@@ -1006,7 +1006,17 @@ CREATE TABLE calendar_subscriptions (
 CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
 CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
 ",
-    // 29: Recently Deleted of events, meetings (`store/calendar_write.rs`).
+    // 29: a failing subscription backs off (`engine::calendar_subscribe`):
+    //    `failures` counts the failed refreshes in a row (0 after a clean
+    //    one), so the wait grows with each; `not_before` is when the site
+    //    said to ask again (`Retry-After` of a `429` or `503`), honoured by
+    //    Refresh Now too. Both start empty: an old failing subscription
+    //    starts its back-off from the first wait.
+    r"
+ALTER TABLE calendar_subscriptions ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE calendar_subscriptions ADD COLUMN not_before INTEGER;
+",
+    // 30: Recently Deleted of events, meetings (`store/calendar_write.rs`).
     //    `meeting` holds what the copy is as a meeting (who Put Back invites
     //    again, the account's answer), worked out once when it is kept, so
     //    the list never reads every copy; NULL for copies kept before (read

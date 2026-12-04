@@ -19,6 +19,9 @@
 //! when the first was not there** ([`SourceProblem::asks_next`]): no answer,
 //! not found, an error status, too large, or an answer that is not a
 //! settings file at all (what a catch-all web host serves for every name).
+//! A first source that is `busy` (over WeMailIt's budget for that host, or
+//! holding WeMailIt off) stops the lookup: it may answer in a moment, and
+//! the weaker source never gets its turn that way.
 //! When the first source answered with a settings file WeMailIt cannot use
 //! (only unencrypted servers, say), redirected outside the domain, or named
 //! a server WeMailIt refuses, the provider has spoken: the web site is not
@@ -128,7 +131,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::calendar::subscribe::FeedProblem;
-use crate::calendar_feed::{Ask, Document, FeedFetcher};
+use crate::calendar_feed::{Ask, Document, FeedFetcher, FetchError};
 use crate::config::{ServerEndpoint, TransportSecurity};
 use crate::dav::xml::{Element, Ns};
 
@@ -197,6 +200,10 @@ pub enum SourceProblem {
     /// Server only: a suggested host has an address that is not public, so
     /// the suggestion was dropped.
     ServerNotPublic,
+    /// Not asked: the site had its share of WeMailIt's requests for now, or
+    /// asked WeMailIt to wait ([`crate::calendar_feed::SiteBudget`]). Try
+    /// again later; the lookup stops here.
+    Busy,
 }
 
 impl SourceProblem {
@@ -212,6 +219,7 @@ impl SourceProblem {
             Self::NoSecureSettings => "no_secure_settings",
             Self::RedirectedElsewhere => "redirected_elsewhere",
             Self::ServerNotPublic => "server_not_public",
+            Self::Busy => "busy",
         }
     }
 
@@ -226,11 +234,23 @@ impl SourceProblem {
             | Self::Refused
             | Self::TooLarge
             | Self::NotSettings => true,
-            Self::NoSecureSettings | Self::RedirectedElsewhere | Self::ServerNotPublic => false,
+            // Busy stops too (security recheck N3): the provider's own
+            // source may answer in a moment, and making it busy must never
+            // hand the lookup to the weaker web-site source.
+            Self::NoSecureSettings
+            | Self::RedirectedElsewhere
+            | Self::ServerNotPublic
+            | Self::Busy => false,
         }
     }
 
-    fn of_fetch(problem: FeedProblem) -> Self {
+    fn of_fetch(error: FetchError) -> Self {
+        let problem = match error {
+            // The site's budget or its own hold: busy, never "unreachable"
+            // (it may answer in a moment).
+            FetchError::SiteBusy | FetchError::Throttled(_) => return Self::Busy,
+            FetchError::Problem(p) => p,
+        };
         match problem {
             FeedProblem::NotFound => Self::NotPublished,
             FeedProblem::TimedOut => Self::TimedOut,
@@ -243,8 +263,8 @@ impl SourceProblem {
             | FeedProblem::NotAllowed
             | FeedProblem::Unreachable
             | FeedProblem::TooManyRedirects
-            | FeedProblem::Busy
             | FeedProblem::AddressLost => Self::Unreachable,
+            FeedProblem::Busy => Self::Busy,
             FeedProblem::NotCalendar
             | FeedProblem::TooManyEvents
             | FeedProblem::Emptied
@@ -650,8 +670,21 @@ async fn check_hosts(
 /// with settings WeMailIt will not use. `server`: the engine is the
 /// WeMailIt server (a suggestion with a host that is not public is dropped,
 /// not flagged).
+#[cfg(test)]
 pub(crate) async fn lookup(
     fetcher: &FeedFetcher,
+    address: &LookupAddress,
+    server: bool,
+) -> MailSettingsLookup {
+    lookup_as(fetcher, "test", address, server).await
+}
+
+/// [`lookup`] for `who` (the person's id): each request is counted in the
+/// fetcher's budget per site for them, and honours its holds
+/// ([`crate::calendar_feed::SiteBudget`]).
+pub(crate) async fn lookup_as(
+    fetcher: &FeedFetcher,
+    who: &str,
     address: &LookupAddress,
     server: bool,
 ) -> MailSettingsLookup {
@@ -671,7 +704,7 @@ pub(crate) async fn lookup(
         let problem = match source_url(source, address, port).map(|u| fetcher.normalize(u.as_str()))
         {
             None | Some(Err(_)) => SourceProblem::Unreachable,
-            Some(Ok(url)) => match fetcher.fetch_document(&url, ask, &within).await {
+            Some(Ok(url)) => match fetcher.fetch_document(who, &url, ask, &within).await {
                 Err(p) => SourceProblem::of_fetch(p),
                 Ok(Document::RedirectRefused) => SourceProblem::RedirectedElsewhere,
                 Ok(Document::Body(bytes, answered)) => match read_config(&bytes, address) {

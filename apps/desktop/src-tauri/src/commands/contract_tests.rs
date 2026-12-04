@@ -951,6 +951,10 @@ fn action_report(full: bool) -> ActionReportView {
             message_id: "11".into(),
             outcome: ActionOutcomeView::Done,
             moved_to_message_id: full.then(|| "21".into()),
+            // A real answer has these after a flag change only; every field is
+            // filled here so its shape is checked against the contract.
+            was_seen: full.then_some(false),
+            was_flagged: full.then_some(true),
         }],
     }
 }

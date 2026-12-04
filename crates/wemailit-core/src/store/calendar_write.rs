@@ -84,9 +84,9 @@ pub(crate) struct DeletedEventRow {
     pub start_date: Option<String>,
     pub deleted_at: i64,
     /// Who Put Back would invite (Meetings D6), worked out when the copy
-    /// was kept (migration 29).
+    /// was kept (migration 30).
     pub meeting: Option<DeletedMeeting>,
-    /// The copy itself, only for a copy kept before migration 29 (its
+    /// The copy itself, only for a copy kept before migration 30 (its
     /// meeting facts are then read from it).
     pub raw: Option<Vec<u8>>,
 }
@@ -430,7 +430,7 @@ impl Store {
     }
 
     /// What copy `id` of account `account` is as a meeting, as worked out
-    /// when it was kept (`None`: kept before migration 29, or unreadable).
+    /// when it was kept (`None`: kept before migration 30, or unreadable).
     pub(crate) fn deleted_event_meeting(
         &self,
         account: AccountId,

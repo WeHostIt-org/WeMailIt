@@ -621,9 +621,27 @@ impl<'a> Doc<'a> {
     /// Line `i` with its value replaced by `value` (already escaped), its
     /// name and parameters kept as written.
     pub(super) fn with_value(&self, i: usize, value: &str) -> Option<String> {
+        let unfolded = self.unfolded(i)?;
+        let colon = head_end(&unfolded)?;
+        Some(format!("{}:{value}", unfolded.get(..colon)?))
+    }
+
+    /// Line `i` with the parameter `param` (`NAME=value`, already safe)
+    /// added after its others, its value kept as written.
+    pub(super) fn with_param(&self, i: usize, param: &str) -> Option<String> {
+        let unfolded = self.unfolded(i)?;
+        let colon = head_end(&unfolded)?;
+        Some(format!(
+            "{};{param}{}",
+            unfolded.get(..colon)?,
+            unfolded.get(colon..)?
+        ))
+    }
+
+    /// The text of line `i` without its folds.
+    fn unfolded(&self, i: usize) -> Option<String> {
         let l = self.lines.get(i)?;
         let text = std::str::from_utf8(self.raw.get(l.start..l.end)?).ok()?;
-        // The unfolded text: drop the folds.
         let unfolded: String = text
             .split('\n')
             .map(|p| p.strip_suffix('\r').unwrap_or(p))
@@ -636,9 +654,7 @@ impl<'a> Doc<'a> {
                 }
             })
             .collect();
-        let unfolded = unfolded.trim_start_matches('\u{FEFF}');
-        let colon = head_end(unfolded)?;
-        Some(format!("{}:{value}", unfolded.get(..colon)?))
+        Some(unfolded.trim_start_matches('\u{FEFF}').to_owned())
     }
 
     /// Where a new property of component `c` goes: before its first child
@@ -2380,11 +2396,18 @@ fn new_form(all_day: bool, zone: Option<&str>, stored: Option<(&Form, Option<&st
 ///   observance).
 #[allow(clippy::too_many_lines)] // the observances, written out in order
 pub(crate) fn vtimezone(name: &str, year: i32) -> Option<Vec<String>> {
-    use jiff::civil::date;
     let tz = TimeZone::get(name).ok()?;
     let y = i16::try_from(year).ok()?;
+    // Never `jiff::civil::date`, which panics past 9999 (security review
+    // F2): a year near the end of the range gives `None`.
     let jan1 = |y: i16| -> Option<jiff::Timestamp> {
-        Some(date(y, 1, 1).to_zoned(TimeZone::UTC).ok()?.timestamp())
+        Some(
+            jiff::civil::Date::new(y, 1, 1)
+                .ok()?
+                .to_zoned(TimeZone::UTC)
+                .ok()?
+                .timestamp(),
+        )
     };
     let from = jan1(y)?;
     let to = jan1(y.checked_add(1)?)?;
@@ -2545,6 +2568,113 @@ fn add_zones(doc: &mut Doc<'_>, forms: &[&Form], year: i32) {
             }
         }
     }
+}
+
+/// The time properties of an event that take a zone.
+const ZONED_TIMES: [&str; 5] = ["DTSTART", "DTEND", "RECURRENCE-ID", "EXDATE", "RDATE"];
+
+/// Whether `value` is a date with a time and no zone (`YYYYMMDDTHHMMSS`).
+fn floating_value(value: &str) -> bool {
+    matches!(super::time::parse_date_time(value.trim()), Some((_, false)))
+}
+
+/// The years a floating time of a subscribed calendar is placed in the
+/// calendar's zone: an item with a floating time outside them is kept as
+/// written (security review F2).
+const CALENDAR_ZONE_YEARS: std::ops::RangeInclusive<i32> = 1900..=2200;
+
+/// The years of property `i` of `doc` when it is a floating date and time
+/// (or a list of them): no `TZID`, no other `VALUE`, every value without
+/// `Z`; `None` otherwise.
+fn floating_years(doc: &Doc<'_>, i: usize) -> Option<Vec<i32>> {
+    let p = doc.prop(i)?;
+    let plain_value = p
+        .param("VALUE")
+        .is_none_or(|v| v.eq_ignore_ascii_case("DATE-TIME"));
+    let values: Vec<&str> = ical::split_list(&p.value).collect();
+    if p.param("TZID").is_some()
+        || !plain_value
+        || values.is_empty()
+        || !values.iter().all(|v| floating_value(v))
+    {
+        return None;
+    }
+    values
+        .iter()
+        .map(|v| v.trim().get(..4).and_then(|y| y.parse().ok()))
+        .collect()
+}
+
+/// Item `raw` of a subscribed calendar with its floating times placed in
+/// `zone`, the calendar's own (`X-WR-TIMEZONE`, an IANA zone WeMailIt
+/// knows), and the item gets that zone's `VTIMEZONE` (as a new event does).
+/// A time is floating when written as a date and time without a `TZID` (nor
+/// `Z`, nor another `VALUE`). In each event directly in the `VCALENDAR`:
+///
+/// - a floating `DTSTART` gets `TZID=zone`, and so do the event's floating
+///   `DTEND`, `EXDATE` and `RDATE`, but only then: next to a zoned start
+///   they are read in the start's zone, and stay so (code review F2);
+/// - a floating `RECURRENCE-ID` gets it only when the series' start (the
+///   event without `RECURRENCE-ID`; the override's own when the item has
+///   none) was floating, so a changed occurrence keeps its link.
+///
+/// Dates (all-day), UTC and zoned times are kept as written, and so is
+/// every other line (a floating `UNTIL` of a rule too: WeMailIt reads it in
+/// the start's zone). `None` when nothing is floating, the zone is not
+/// known, a floating time is outside [`CALENDAR_ZONE_YEARS`], or the item
+/// cannot be read: it is then kept as it is (floating).
+pub fn with_calendar_zone(raw: &[u8], zone: &str) -> Option<Vec<u8>> {
+    if !known_zone(zone) {
+        return None;
+    }
+    let mut doc = Doc::parse(raw).ok()?;
+    let param = format!("TZID={}", tzid_param(zone));
+    let events = doc.events();
+    let floating_start =
+        |doc: &Doc<'_>, c: usize| doc.first(c, "DTSTART").and_then(|i| floating_years(doc, i));
+    let master = events
+        .iter()
+        .copied()
+        .find(|c| doc.first(*c, "RECURRENCE-ID").is_none());
+    let series_floating = master.map(|m| floating_start(&doc, m).is_some());
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut years: Vec<i32> = Vec::new();
+    for &c in &events {
+        let own_floating = floating_start(&doc, c).is_some();
+        for name in ZONED_TIMES {
+            let follows = if name == "RECURRENCE-ID" {
+                series_floating.unwrap_or(own_floating)
+            } else {
+                own_floating
+            };
+            if !follows {
+                continue;
+            }
+            for i in doc.props(c, name) {
+                if let Some(ys) = floating_years(&doc, i) {
+                    years.extend(ys);
+                    chosen.push(i);
+                }
+            }
+        }
+    }
+    if chosen.is_empty() || !years.iter().all(|y| CALENDAR_ZONE_YEARS.contains(y)) {
+        return None;
+    }
+    let mut changed = false;
+    for i in chosen {
+        if let Some(text) = doc.with_param(i, &param) {
+            doc.set(i, Edit::Replace(text));
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let form = Form::Zoned(zone.to_owned());
+    let year = years.first().copied()?;
+    add_zones(&mut doc, &[&form], year);
+    Some(doc.render())
 }
 
 /// Moves every `EXDATE` of the series `master` and every changed

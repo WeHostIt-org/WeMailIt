@@ -4346,13 +4346,23 @@ describe("contract with api/openapi.json", () => {
     await mail.syncAccount("a1");
     const read = await mail.setFlags("f1", { conversationIds: ["c1"], seen: true });
     expect(read).toMatchObject({ folderId: "f1", done: 2, failed: 0 });
-    expect(await mail.setFlags("f1", { messageIds: ["m3"], flagged: false })).toMatchObject({
+    // Each message's state before the change, for Undo (wasSeen, wasFlagged).
+    const unflagged = await mail.setFlags("f1", { messageIds: ["m3"], flagged: false });
+    expect(unflagged).toMatchObject({
       done: 1,
-      results: [{ messageId: "m3", outcome: "done" }],
+      results: [{ messageId: "m3", outcome: "done", wasSeen: expect.any(Boolean) as boolean }],
     });
+    const wasFlagged = unflagged.results[0]?.wasFlagged;
+    expect(typeof wasFlagged).toBe("boolean");
+    // Undo of that change: back as it was.
+    expect(
+      (await mail.setFlags("f1", { messageIds: ["m3"], flagged: wasFlagged ?? false })).results[0],
+    ).toMatchObject({ wasFlagged: false });
     const trashed = await mail.moveMessages("f1", { conversationIds: ["c2"], target: "trash" });
     expect(trashed).toMatchObject({ folderId: "f1", targetFolderId: "f4", done: 1 });
     expect(trashed.results[0]?.movedToMessageId).toBe("m3-f4");
+    // A move reports no earlier flags.
+    expect(trashed.results[0]).not.toHaveProperty("wasSeen");
     expect((await mail.conversations("f4", { offset: 0, limit: 10 })).total).toBe(1);
     expect((await mail.folders("a1")).find((f) => f.id === "f1")).toMatchObject({
       totalCount: 2,
@@ -4388,6 +4398,15 @@ describe("contract with api/openapi.json", () => {
     expect(cut.results.map((r) => r.outcome)).toContain("unknown");
     expectContract(fake);
     expect(fake.exchanges.slice(-6).map((e) => e.status)).toEqual([422, 404, 422, 429, 200, 200]);
+    // Undo of Delete: the reported id moved back out of Trash, through the same route.
+    const back = await mail.moveMessages("f4", { messageIds: ["m3-f4"], targetFolderId: "f1" });
+    expect(back).toMatchObject({ folderId: "f4", targetFolderId: "f1", done: 1 });
+    expect(back.results[0]?.movedToMessageId).toEqual(expect.any(String));
+    // The old id in Trash is gone now: a second Undo finds nothing.
+    expect(
+      await refused(mail.moveMessages("f4", { messageIds: ["m3-f4"], targetFolderId: "f1" })),
+    ).toMatch(/no longer here/);
+    expectContract(fake);
   });
 
   it("a server with Local Accounts off answers method_disabled", async () => {

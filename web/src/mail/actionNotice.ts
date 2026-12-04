@@ -14,6 +14,11 @@ export interface ActionNotice {
   items?: string[];
   /** After the list. */
   tail?: string;
+  /**
+   * A partly done change that can be undone (D15): the button's text ("Undo The 5 That
+   * Moved") and its spoken name.
+   */
+  undo?: { text: string; label: string };
 }
 
 const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
@@ -33,6 +38,7 @@ export function addOutcomes(a: ActionOutcome, b: ActionOutcome): ActionOutcome {
     copiedNotRemoved: a.copiedNotRemoved + b.copiedNotRemoved,
     copiedMarkedDeleted: a.copiedMarkedDeleted + b.copiedMarkedDeleted,
     unknown: a.unknown + b.unknown,
+    ...(a.results || b.results ? { results: [...(a.results ?? []), ...(b.results ?? [])] } : {}),
   };
 }
 
