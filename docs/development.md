@@ -2457,7 +2457,7 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_subscription_remove` | `{calendarId}` | `null` | `DELETE /mail/calendars/{id}/subscription` (204) |
 | `mail_calendar_subscription_restore` | `{calendarId}` | `CalendarView` | `POST /mail/calendars/{id}/subscription/restore` |
 | `mail_calendar_subscriptions_removed` | `{}` | `RemovedSubscriptionsView` | `GET /mail/calendars/subscriptions/removed` |
-| `mail_calendar_import_read` | `{calendarId, fileName?, text}` (the file as text; at most 5 MB + 8 KiB of arguments) | `ImportPreviewView` | `POST /mail/calendars/{id}/import` (`text/calendar`) |
+| `mail_calendar_import_read` | `{calendarId, fileName?, text}` (the file as text; at most 5 MB + 8 KiB of arguments) | `ImportPreviewView` | `POST /mail/calendars/{id}/import` (`text/calendar`, the name in `X-File-Name`) |
 | `mail_calendar_import_preview` | `{token, request: {calendarId}}` | `ImportPreviewView` | `POST /mail/calendars/imports/{token}/preview` |
 | `mail_calendar_import_events` | `{token, request: {calendarId, uids}}` | `ImportAddedView` | `POST /mail/calendars/imports/{token}/events` |
 | `mail_calendar_import_forget` | `{token}` | `null` | `DELETE /mail/calendars/imports/{token}` (204) |
@@ -7559,27 +7559,58 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   address it checked and verifies the peer is that address (no second lookup). At most
   5 MB, counted as the body streams in, and 20 seconds for the whole read; at most 2,000
   events; `ETag` and `Last-Modified` are sent back for a conditional read; no cookie,
-  `Referer` or `Authorization`. Failures are logged with the host only. One read per
-  person at a time and 8 engine-wide (`busy`). Tests: `calendar_feed_tests.rs` (each refusal, also
-  after a redirect and after resolution, with a fake https site on loopback allowed by the
-  test hook `allow_feed_loopback_port`).
+  `Referer` or `Authorization`. Failures are logged with the host only. An address
+  written as numbers that is not public is `private_address`; a name that resolves to
+  one is `unreachable`, the answer of a site that is not there (no oracle for names
+  inside the server's network). One read per person at a time and 8 fetches
+  engine-wide (`busy`); a fetch slot is given back before the body is parsed, and
+  parsing (subscriptions and imports) takes one of `READS_AT_ONCE` (2) engine-wide turns,
+  waiting at most `READ_WAIT` (10 s), else `busy`. Reads a person starts (subscribe,
+  refused attempts included, and Refresh Now) count against `PERSON_FETCHES` (10) per
+  `PERSON_FETCH_WINDOW` (10 minutes), and Refresh Now of one subscription waits
+  `MANUAL_REFRESH_GAP_SECS` (60) from its last attempt; both are checked before anything
+  is fetched and answer `busy` (`engine/calendar_subscribe.rs`, `FeedLimits`; tests set
+  them with `TestHooks::with_feed_budget`). The background pass does not count. Tests:
+  `calendar_feed_tests.rs` (each refusal, also after a redirect and after resolution,
+  with a fake https site on loopback allowed by the test hook
+  `allow_feed_loopback_port`).
 - **Reading** (`calendar/file.rs`, `calendar/subscribe.rs`): fetched and imported data
   is untrusted. `split` cuts a file into one item per `UID` (its `VEVENT`s and the
   `VTIMEZONE`s they name), each read exactly like an item synced from a calendar server
   (the same index, the same caps), with the limits checked before the work (5 MB, 2,000
   events, 400,000 lines, nesting); `VTODO`, `VJOURNAL`, `VFREEBUSY` and unknown
   components are left out. An event without a `UID` (or with one over 255 bytes) gets one
-  made from a digest of its own text, so reading the same file again gives the same
-  identity. The web client shows every text as plain text.
+  made from a digest of its own lines without `DTSTAMP`, `LAST-MODIFIED`, `SEQUENCE` and
+  `CREATED`, so reading the same file again, or a feed that restamps its events, gives
+  the same identity. Memory is bounded before the work grows: at most
+  `MAX_FILE_ZONES` (100) `VTIMEZONE`s of at most `MAX_ZONE_BYTES` (64 KiB) are kept per
+  file (looked up in a set, never scanned per name), at most `MAX_ITEM_ZONES` (50) per
+  event, an item stops at `MAX_ITEM_BYTES`, and all items of one file together at
+  `MAX_TOTAL_ITEM_BYTES` (4 × 5 MB, else `too_large`); the whole read stops at
+  `READ_TIME_LIMIT` (10 s, `too_complex`, checked every 1,024 lines and per item). A lone
+  `\r` is a line break for every reader, and other control characters (and U+2028/2029)
+  in a value become a space. A calendar with no events is a calendar (a subscription may
+  start empty); an import refuses it (`no_events`). The web client shows every text as
+  plain text.
 - **Store**: a subscription is a `dav_collections` row with `subscribed` 1 (0: the mail
   server's calendars; 2: removed, kept 30 days) and the href
   `wemailit-subscription:<uid>`, and its address and read state in
   `calendar_subscriptions` (SQLite migration 28; PostgreSQL migration 7, both appended
-  after the one-open-transfer index). The DAV sync, writes and moves skip subscribed rows; read-only always. A
-  refresh replaces the events (the site's removals included); an empty answer after
-  events were read is refused (`emptied`) and keeps them. `forget_old_subscriptions`
-  forgets removed subscriptions after 30 days. At most 20 subscriptions per account,
-  removed ones included. Moving an account to another host keeps its subscriptions.
+  after the one-open-transfer index; `subscribed` is checked `IN (0, 1, 2)` on both). The
+  address can hold a private key, so it is stored sealed (`v1.` + base64 of nonce and
+  AES-256-GCM ciphertext, the account id in the associated data) under a per-account key
+  in the `SecretStore` (`SecretKind::CalendarFeedKey`, beside the mail passwords: the
+  sealed `mail_secrets` table on the server, Windows Credential Manager on the desktop);
+  `feed_host` keeps the host shown. A lost key (the server wipes an account's secrets
+  when its person is blocked or its mail server changes; a failed password check wipes
+  the passwords only) gives `address_lost`. The DAV sync, writes and moves skip
+  subscribed rows; read-only always. A refresh replaces the events (the site's removals
+  included); an empty answer after events were read is refused (`emptied`) and keeps
+  them. Removed subscriptions are forgotten after `REMOVED_KEEP_SECS` (30 days) only by
+  the background pass, per owner (`Store::forget_expired_removed_subscriptions`, called
+  from `refresh_due_subscriptions`), never by a read; lists and the 20-per-account count
+  leave out expired ones. Every change takes the owner, also inside the store. Moving
+  an account to another host keeps its subscriptions.
 - **Refresh**: daily by default, every 6 hours at most often, or weekly; a failed one is
   tried again after 6 hours. The server refreshes due subscriptions after an account's
   background mail, contacts and calendar pass (`background.rs`, the same slot), so only
@@ -7587,11 +7618,17 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
 - **Import** (`engine/calendar_import.rs`): reading a file stores nothing on the mail
   server and returns a token (128 random bits) kept in memory for 30 minutes, at most 2
   per person and 32 engine-wide. The preview says per event `new`, `already_there` (the
-  same `UID` in the chosen calendar) or `unreadable`. Events are added at most 50 per
-  request with `copy_as_own` (no `ORGANIZER`, `ATTENDEE` or `METHOD`, so nobody is sent
-  anything) and `If-None-Match: *`, so an event already there is never overwritten. A
-  token of another person, unknown, expired or forgotten is `404`, the same as a missing
-  one. Imported events delete as any event, to Recently Deleted.
+  same `UID` in the chosen calendar) or `unreadable`. Pending files also stop at
+  `MAX_PENDING_BYTES` (64 MiB) engine-wide. Events are added at most 50 per request with
+  `copy_as_own` (no `ORGANIZER`, `ATTENDEE` or `METHOD`, so nobody is sent anything),
+  then checked by `file::safe_to_send` (strict CRLF, no other control character, one
+  reading, nobody in it; else `unreadable`), and written to
+  `wemailit-import-<SHA-256 of the UID>.ics` with `If-None-Match: *`: a `412` means it is
+  already there (`already_there`), so a retry after a lost answer never adds it twice.
+  The batch stops at the first transport or server error (`failed`, with `problem`); the
+  rest are `not_tried`. A token of another person, unknown, expired or forgotten is
+  `404`, the same as a missing one. Imported events delete as any event, to Recently
+  Deleted.
 - **Server routes** (`api/calendar_subscribe.rs`; calendar write window, 60 a minute,
   except the list of removed subscriptions, a calendar read, passive when asked):
 
@@ -7603,7 +7640,7 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   | `DELETE /mail/calendars/{id}/subscription` | `204` (kept 30 days) |
   | `POST /mail/calendars/{id}/subscription/restore` | `CalendarView` |
   | `GET /mail/calendars/subscriptions/removed` | `RemovedSubscriptionsView` |
-  | `POST /mail/calendars/{id}/import?fileName=` | the file as `text/calendar` (at most 5 MB, else `413`; another type `415`) → `ImportPreviewView` |
+  | `POST /mail/calendars/{id}/import` | the file as `text/calendar` (at most 5 MB, else `413`; another type `415`), its name in `X-File-Name` (percent-encoded UTF-8; never in the address, which access logs keep) → `ImportPreviewView` |
   | `POST /mail/calendars/imports/{token}/preview` | `{calendarId}` → `ImportPreviewView` |
   | `POST /mail/calendars/imports/{token}/events` | `{calendarId, uids}` (1 to 50) → `ImportAddedView` |
   | `DELETE /mail/calendars/imports/{token}` | `204` (`404` when not kept) |
@@ -7613,10 +7650,16 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   `mail.calendar_subscribed`, `mail.calendar_subscription_changed`,
   `mail.calendar_subscription_removed`, `mail.calendar_subscription_restored` and
   `mail.calendar_events_imported` (with the count) with the person, account and calendar,
-  never the address, the name, the file name or event content. Tests:
-  `tests/calendar_subscribe.rs` (every address refusal, files refused by type, size and
-  content, tokens kept per person, import without people and never twice), and every
-  route is in `tests/routes.rs`, `tests/mail.rs` and `tests/mail_security.rs`.
+  and `mail.calendar_subscription_refused` (with the `problem` only), never the address,
+  the name, the file name or event content. Tests: `tests/calendar_subscribe.rs` (every
+  address refusal and its audit, a subscription read from a local https site
+  (`common/feed_site.rs`) refreshed, renamed, removed and put back, another person's 404
+  on all four subscription routes, files refused by type, size and content, tokens kept
+  per person, import without people and never twice), and every route is in
+  `tests/routes.rs`, `tests/mail.rs` (the subscription routes name the other person's
+  real subscription) and `tests/mail_security.rs`. The engine's
+  `dav/calendar_subscribe_tests.rs` and `owner_tests.rs` try another owner against a
+  real subscription too.
 - **Desktop commands** (`commands/calendar_subscribe.rs`, table above): the server's
   shapes and order; the file is sent as text in the arguments; `contract_tests.rs`
   checks them against `api/openapi.json` (a `text` argument is the `text/calendar` body).
@@ -7628,10 +7671,17 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   (Add To, New and Already In tags, a box per event, batches of 50), a dropped `.ics` file,
   and full-screen sheets on a phone. The fake (`fakeCalendar.ts`, `fakeCalendarFiles.ts`)
   never fetches: an address passing the checks "answers" with three fictional holidays,
-  a host with "unreachable" in it does not answer, and `feedFails` makes refreshes fail.
+  a host with "unreachable" in it does not answer, `feedFails` makes refreshes fail and
+  `importFailsAfter` stops an import batch. Subscribe stays off after a refusal only
+  for the address's own problems (`not_https`, `private_address`, `not_allowed`,
+  `not_found`); the refusal is an alert and the focus goes back to the address. A
+  stopped import keeps the dialog open with what was added and why, and Import tries
+  the rest; an older preview answer is dropped and Import waits for the newest.
   Tests: `CalendarFeeds.test.tsx` and the contract test.
 - **Not tried against a real SOGo server**: subscriptions never reach SOGo; imported
-  events were written only to the SOGo-shaped fake.
+  events were written only to the SOGo-shaped fake. Check on a real SOGo that an
+  imported event (from a file with lone carriage returns, or a person hidden behind one)
+  is taken as the person's own and sends nobody an invitation.
 
 ## API Contract
 

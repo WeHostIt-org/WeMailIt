@@ -117,7 +117,8 @@ fn person_select(filter: &str) -> String {
                 u.origin,
                 COALESCE((SELECT string_agg(i.provider_id, ' ' ORDER BY i.provider_id)
                             FROM sso_identities i WHERE i.user_id = u.id), ''),
-                EXISTS (SELECT 1 FROM mail_secrets m WHERE m.user_id = u.id),
+                EXISTS (SELECT 1 FROM mail_secrets m WHERE m.user_id = u.id
+                          AND m.kind IN ('imap-password', 'smtp-password')),
                 (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id AND d.unlinked_at IS NULL),
                 COALESCE(s.last_active_at,
                          (SELECT MAX(x.last_seen_at) FROM sessions x WHERE x.user_id = u.id)),
@@ -265,7 +266,8 @@ pub fn block_sign_in(conn: &Conn, user_id: i64, by: &str, now: i64) -> Result<Bl
         });
     }
     let mail_passwords_deleted: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM mail_secrets WHERE user_id = ?1",
+        "SELECT COUNT(*) FROM mail_secrets WHERE user_id = ?1 \
+           AND kind IN ('imap-password', 'smtp-password')",
         params![user_id],
         |r| r.get(0),
     )?;

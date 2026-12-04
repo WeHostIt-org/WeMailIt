@@ -233,6 +233,8 @@ import type {
 export const API_BASE = "/api/v1";
 
 const CSRF_HEADER = "X-CSRF-Token";
+/** An imported calendar file's name (percent-encoded UTF-8). */
+export const FILE_NAME_HEADER = "X-File-Name";
 
 /**
  * Sent (as `1`) on the mail reads the window makes by itself (`ReadOptions.byItself`): the
@@ -555,8 +557,14 @@ class Transport {
    * A POST whose body is text of `contentType` (a calendar file), not JSON; the answer is
    * JSON like elsewhere. Always with the session's CSRF token.
    */
-  async sendText(path: string, contentType: string, text: string): Promise<Reply> {
+  async sendText(
+    path: string,
+    contentType: string,
+    text: string,
+    extra: Record<string, string> = {},
+  ): Promise<Reply> {
     const headers: Record<string, string> = {
+      ...extra,
       Accept: "application/json",
       "Content-Type": contentType,
     };
@@ -3104,11 +3112,12 @@ class HttpMailExchange implements MailExchange {
   }
 
   readCalendarFile(calendarId: string, fileName: string, text: string): Promise<Reply> {
-    const query = new URLSearchParams({ fileName }).toString();
+    // The name goes in a header, never the address (which access logs keep).
     return this.http.sendText(
-      `/mail/calendars/${encodeURIComponent(calendarId)}/import?${query}`,
+      `/mail/calendars/${encodeURIComponent(calendarId)}/import`,
       "text/calendar; charset=utf-8",
       text,
+      { [FILE_NAME_HEADER]: encodeURIComponent(fileName) },
     );
   }
 
@@ -4940,7 +4949,9 @@ export class ReplyMailClient implements MailClient {
       !results?.every(
         (r) =>
           typeof r.uid === "string" &&
-          ["added", "already_there", "unreadable", "failed"].includes(r.result as string),
+          ["added", "already_there", "unreadable", "failed", "not_tried"].includes(
+            r.result as string,
+          ),
       ) ||
       !isOptionalString(body.problem)
     )
@@ -5506,6 +5517,7 @@ function importPreviewOf(body: unknown): ImportPreviewWire {
         typeof e.summary === "string" &&
         typeof e.location === "string" &&
         typeof e.start === "number" &&
+        typeof e.end === "number" &&
         typeof e.allDay === "boolean" &&
         isOptionalString(e.startDate) &&
         typeof e.repeats === "boolean" &&

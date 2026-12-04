@@ -21,7 +21,14 @@ import type { CalendarFeeds } from "./calendarClient.ts";
 import { clean } from "./calendarModel.ts";
 import type { WritableCalendar } from "./CalendarWrite.tsx";
 import { dateWords, knownZone } from "./eventEdit.ts";
-import { count, IMPORT_BATCH, REFRESH_WORDS, shortDate, type CalendarFile } from "./feedWords.ts";
+import {
+  ADDRESS_PROBLEMS,
+  count,
+  IMPORT_BATCH,
+  REFRESH_WORDS,
+  shortDate,
+  type CalendarFile,
+} from "./feedWords.ts";
 import { writeErrorText } from "./writeHelpers.ts";
 
 const NAME_MAX = 80;
@@ -94,17 +101,30 @@ export function SubscribeDialog({
   const [refresh, setRefresh] = useState<SubscriptionRefresh>("daily");
   const [accountId, setAccountId] = useState(accounts[0]?.accountId ?? "");
   const [busy, setBusy] = useState(false);
-  /** The address refused, and why (a fixed sentence). */
-  const [refused, setRefused] = useState<{ address: string; text: string } | null>(null);
+  /**
+   * The address refused, and why (a fixed sentence); `locks`: the address itself is the
+   * problem, so Subscribe stays off until it changes.
+   */
+  const [refused, setRefused] = useState<{
+    address: string;
+    text: string;
+    locks: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const alive = useRef(true);
+  const addressInput = useRef<HTMLInputElement>(null);
   useEffect(
     () => () => {
       alive.current = false;
     },
     [],
   );
-  const bad = refused !== null && refused.address === address;
+  // A refusal puts the focus back on the address, whose error then says why.
+  useEffect(() => {
+    if (refused !== null && !busy) addressInput.current?.focus();
+  }, [refused, busy]);
+  const shown = refused !== null && refused.address === address;
+  const bad = shown && refused.locks;
   const subscribe = async () => {
     setBusy(true);
     setError(null);
@@ -121,6 +141,7 @@ export function SubscribeDialog({
         setRefused({
           address,
           text: clean(got.message) || "This address cannot be used.",
+          locks: got.problem != null && ADDRESS_PROBLEMS.includes(got.problem),
         });
     } catch (e) {
       if (alive.current) setError(writeErrorText(e));
@@ -153,18 +174,19 @@ export function SubscribeDialog({
             autoComplete="off"
             spellCheck={false}
             data-autofocus
+            ref={addressInput}
             value={address}
             maxLength={2048}
             placeholder="https://"
-            disabled={busy}
+            readOnly={busy}
             aria-invalid={bad || undefined}
-            aria-describedby={bad ? `${id}-e ${id}-h` : `${id}-h`}
+            aria-describedby={shown ? `${id}-e ${id}-h` : `${id}-h`}
             onChange={(e) => {
               setAddress(e.target.value);
             }}
           />
-          {bad && (
-            <p className="error" id={`${id}-e`}>
+          {shown && (
+            <p className="error" id={`${id}-e`} role="alert">
               <Icon name="alert" size="sm" />
               {refused.text}
             </p>
@@ -175,9 +197,7 @@ export function SubscribeDialog({
         </div>
         <div className="feed-grid">
           <div className="field">
-            <label htmlFor={`${id}-n`}>
-              Name <span className="opt">(Optional)</span>
-            </label>
+            <label htmlFor={`${id}-n`}>Name</label>
             <input
               id={`${id}-n`}
               className="input"
@@ -244,7 +264,8 @@ export function SubscribeDialog({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={!can}
+            disabled={!can && !busy}
+            aria-disabled={busy || undefined}
             title={!online ? "Needs A Connection" : undefined}
           >
             {busy ? "Subscribing…" : "Subscribe"}
@@ -340,7 +361,8 @@ export function ChangeSubscriptionDialog({
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={!can}
+            disabled={!can && !busy}
+            aria-disabled={busy || undefined}
             title={!online ? "Needs A Connection" : undefined}
           >
             {busy ? "Saving…" : "Save"}
@@ -485,19 +507,32 @@ export function ImportDialog({
   const calName = (cid: string) =>
     clean(calendars.find((c) => c.id === cid)?.name) || "the calendar";
 
-  const changeTarget = async (cid: string) => {
-    setTarget(cid);
+  /** The latest preview asked for: an older answer arriving later is dropped. */
+  const asked = useRef(0);
+  const [loading, setLoading] = useState(false);
+
+  /** The preview of the file for `cid`, with every new event chosen. */
+  const previewFor = async (cid: string) => {
     const t = token.current;
     if (!t) return;
-    setError(null);
+    const n = ++asked.current;
+    setLoading(true);
     try {
       const preview = await feeds.previewImport(t, cid);
-      if (!alive.current) return;
+      if (!alive.current || n !== asked.current) return;
       setStage({ kind: "ready", preview });
       setChosen(new Set(preview.events.filter((e) => e.state === "new").map((e) => e.uid)));
     } catch (e) {
-      if (alive.current) setError(writeErrorText(e));
+      if (alive.current && n === asked.current) setError(writeErrorText(e));
+    } finally {
+      if (alive.current && n === asked.current) setLoading(false);
     }
+  };
+
+  const changeTarget = (cid: string) => {
+    setTarget(cid);
+    setError(null);
+    void previewFor(cid);
   };
 
   const doImport = async () => {
@@ -506,22 +541,25 @@ export function ImportDialog({
     const uids = [...chosen];
     let added = 0;
     let missed = 0;
+    /** Why the import stopped (the rest were not tried); null: it ran to the end. */
+    let stopped: string | null = null;
     setError(null);
     setBusy({ done: 0, of: uids.length });
     for (let i = 0; i < uids.length; i += IMPORT_BATCH) {
       const batch = uids.slice(i, i + IMPORT_BATCH);
       try {
         const got = await feeds.importEvents(t, target, batch);
-        for (const r of got.results) if (r.result === "added") added++;
-        missed += batch.length - got.results.filter((r) => r.result === "added").length;
-        if (got.problem) {
+        const done = got.results.filter((r) => r.result === "added").length;
+        added += done;
+        missed += batch.length - done;
+        if (got.problem || got.results.some((r) => r.result === "failed")) {
           missed += uids.length - i - batch.length;
-          if (alive.current) setError(clean(got.problem));
+          stopped = clean(got.problem) || "The mail server did not take the event.";
           break;
         }
       } catch (e) {
         missed += uids.length - i;
-        if (alive.current) setError(writeErrorText(e));
+        stopped = writeErrorText(e);
         break;
       }
       if (!alive.current) return;
@@ -529,9 +567,22 @@ export function ImportDialog({
     }
     if (!alive.current) return;
     setBusy(null);
-    if (added > 0) onImported(added, missed, calName(target));
-    else if (missed > 0)
-      setError((e) => e ?? "None of the events could be added. Nothing was changed.");
+    if (stopped === null && added > 0) {
+      onImported(added, missed, calName(target));
+      return;
+    }
+    if (stopped === null) {
+      setError("None of the events could be added. Nothing was changed.");
+      return;
+    }
+    // Stopped part way: say what was added and why the rest was not, and keep the dialog
+    // open with what is still new chosen, so Import tries the rest again.
+    setError(
+      added > 0
+        ? `${count(added, "event was", "events were")} added to ${calName(target)}. The import stopped there: ${stopped} ${count(missed, "event was", "events were")} not added; Import tries ${missed === 1 ? "it" : "them"} again.`
+        : `The import stopped: ${stopped} Nothing was added.`,
+    );
+    void previewFor(target);
   };
 
   const preview = stage.kind === "ready" ? stage.preview : null;
@@ -545,7 +596,23 @@ export function ImportDialog({
   const when = (e: ImportEventWire) => {
     if (e.allDay && e.startDate) return dateWords(e.startDate);
     const at = new Date(e.start * 1000);
-    return `${at.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone })}, ${at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12, timeZone })}`;
+    const time = (d: Date) =>
+      d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12, timeZone });
+    const day = (d: Date) =>
+      d.toLocaleDateString(undefined, {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        timeZone,
+      });
+    // Start and end, as the mockup: "Tue 9 Mar 2027, 09:00 – 10:30" (the end's day too when
+    // it is another one).
+    if (e.end <= e.start) return `${day(at)}, ${time(at)}`;
+    const end = new Date(e.end * 1000);
+    return day(end) === day(at)
+      ? `${day(at)}, ${time(at)} – ${time(end)}`
+      : `${day(at)}, ${time(at)} – ${day(end)}, ${time(end)}`;
   };
   const meta = (e: ImportEventWire) => {
     const parts = [when(e)];
@@ -589,7 +656,7 @@ export function ImportDialog({
               value={target}
               disabled={busy !== null}
               onChange={(e) => {
-                void changeTarget(e.target.value);
+                changeTarget(e.target.value);
               }}
             >
               {calendars.map((c) => (
@@ -600,7 +667,7 @@ export function ImportDialog({
             </select>
           </div>
           <div className="feed-sum">
-            <span className="tag tag-green">{fresh} New</span>
+            <span className="tag tag-accent">{fresh} New</span>
             {there > 0 && (
               <span className="tag tag-neutral">
                 {there} Already In <bdi>{calName(target)}</bdi>, Skipped
@@ -643,7 +710,8 @@ export function ImportDialog({
           )}
           {preview.leftOut > 0 && (
             <p className="help">
-              {count(preview.leftOut, "event", "events")} of the file could not be read and{" "}
+              {count(preview.leftOut, "event", "events")} of the file{" "}
+              {preview.leftOut === 1 ? "is" : "are"} too large to import and{" "}
               {preview.leftOut === 1 ? "is" : "are"} left out.
             </p>
           )}
@@ -671,10 +739,13 @@ export function ImportDialog({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!preview || chosen.size === 0 || busy !== null || !online || target === ""}
+          disabled={
+            (!preview || chosen.size === 0 || loading || !online || target === "") && busy === null
+          }
+          aria-disabled={busy !== null || undefined}
           title={!online ? "Needs A Connection" : undefined}
           onClick={() => {
-            void doImport();
+            if (busy === null) void doImport();
           }}
         >
           {busy

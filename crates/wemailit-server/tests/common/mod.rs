@@ -3,6 +3,7 @@
 
 #![allow(dead_code, clippy::missing_panics_doc)]
 
+pub mod feed_site;
 pub mod mailcow_fake;
 pub mod mailcowfake;
 pub mod mailfake;

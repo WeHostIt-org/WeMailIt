@@ -37,6 +37,7 @@ import { editProblems, instantOf, knownZone, sameFields, wallText } from "../cal
 import {
   FEED_REASONS,
   FILE_LIMITS,
+  FILE_REASONS,
   feedAddress,
   readFile,
   shownFileName,
@@ -1521,6 +1522,12 @@ export class FakeCalendar {
 
   /** Tests: the next subscription refreshes fail with this (null: they work). */
   feedFails: FeedProblem | null = null;
+
+  /**
+   * Tests: an import batch adds this many events, then the mail server fails for the next
+   * one and the batch stops there (the rest are `not_tried`); null: it does not fail.
+   */
+  importFailsAfter: number | null = null;
   /** Calendar files read for an import, by token. */
   private readonly imports = new Map<string, FakeImport>();
   private nextSub = 1;
@@ -1601,6 +1608,7 @@ export class FakeCalendar {
       summary: e.summary,
       location: e.location,
       start: e.start,
+      end: e.end ?? e.start,
       allDay: e.allDay,
       startDate: e.startDate,
       repeats: e.repeats,
@@ -1619,7 +1627,6 @@ export class FakeCalendar {
     of: CalendarOf,
     method: string,
     parts: string[],
-    query: string,
     body: unknown,
     accountId: string | null,
   ): Answer | null {
@@ -1663,7 +1670,9 @@ export class FakeCalendar {
       const host = checked.url.hostname;
       if (host.includes("unreachable")) return refused("unreachable");
       const mine = of.calendars.filter((c) => c.subscription).length;
-      if (mine + of.removedSubs.length >= 20)
+      // Removed ones count until they are forgotten (30 days).
+      const kept = of.removedSubs.filter((r) => r.removedAt > now - 30 * 86_400).length;
+      if (mine + kept >= 20)
         return err(
           422,
           "mail_action_refused",
@@ -1790,21 +1799,14 @@ export class FakeCalendar {
       if (new TextEncoder().encode(text).length > FILE_LIMITS.bytes)
         return err(413, "payload_too_large", "The file is larger than 5 MB.");
       const read = readFile(text);
-      if ("problem" in read)
-        return err(
-          422,
-          "mail_action_refused",
-          read.problem === "too_many_events"
-            ? "The calendar has more than 2,000 events."
-            : "The address does not give a calendar WeMailIt can read.",
-        );
+      if ("problem" in read) return err(422, "mail_action_refused", FILE_REASONS[read.problem]);
       // At most two files per person (the oldest is dropped).
       const mine = [...this.imports.values()].filter((i) => i.owner === of.owner);
       if (mine.length >= 2 && mine[0]) this.imports.delete(mine[0].token);
       const imp: FakeImport = {
         owner: of.owner,
         token: `import${String(this.nextImport++).padStart(26, "0")}`,
-        fileName: shownFileName(new URLSearchParams(query).get("fileName") ?? ""),
+        fileName: shownFileName(typeof record?.fileName === "string" ? record.fileName : ""),
         events: read.events,
         readAt: now,
       };
@@ -1837,16 +1839,25 @@ export class FakeCalendar {
           );
         if (!imp) return notFound;
         if (this.failWrites !== null) return this.writeFailure();
+        // As the engine: the batch stops at the first failure; the rest are not tried.
+        let problem: string | null = null;
+        let added = 0;
         const results = uids.map((uid) => {
+          if (problem !== null) return { uid, result: "not_tried" };
           const f = imp.events.find((e) => e.uid === uid);
           if (!f) return { uid, result: "unreadable" };
           if (of.events.some((e) => e.calendarId === cal.id && e.uid === uid))
             return { uid, result: "already_there" };
+          if (this.importFailsAfter !== null && added >= this.importFailsAfter) {
+            problem = "The mail server did not answer. Try again in a moment.";
+            return { uid, result: "failed" };
+          }
           of.events.push(this.placed(of, cal.id, f));
+          added += 1;
           return { uid, result: "added" };
         });
         this.recount(of);
-        return ok({ results, problem: null });
+        return ok({ results, problem });
       }
       if (parts[3] === "preview") {
         if (cal.readOnly)
@@ -3269,7 +3280,7 @@ export class FakeCalendar {
     const notFound = err(404, "not_found", "Not found.");
     const path = `${method} ${parts.join("/")}`;
     if (path === "POST calendars/search") return this.search(of, body);
-    const subscribed = this.subscribeRoute(of, method, parts, query, body, accountId);
+    const subscribed = this.subscribeRoute(of, method, parts, body, accountId);
     if (subscribed) return subscribed;
     const written = this.writeRoute(of, method, parts, query, body);
     if (written) return written;

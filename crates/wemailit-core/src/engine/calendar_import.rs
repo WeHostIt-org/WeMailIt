@@ -9,11 +9,22 @@
 //!   request stays short.
 //! - **Only into a writable calendar** of an account the scope sees.
 //! - **Never twice**: an event whose identity (`UID`) is already in the
-//!   calendar chosen is skipped, checked again right before each is added.
+//!   calendar chosen is skipped, checked again right before each is added;
+//!   and each is written at an address made from a digest of its identity
+//!   with `If-None-Match: *`, so a retry after a lost answer, or two imports
+//!   of one file at once, find it there (`412`: already there) instead of
+//!   adding it twice.
+//! - **Stops at the first failure**: when the calendar server fails one
+//!   event (no answer, an error), the rest of the request are not tried
+//!   (`not_tried`), so a server that is down is not asked 50 times.
 //! - **Nobody is told**: each event is added as the person's own, without
 //!   organizer and attendees, e-mail reminders or `METHOD`
-//!   ([`transfer::copy_as_own`]), and never over something already at its
-//!   address (`If-None-Match: *`).
+//!   ([`transfer::copy_as_own`]), checked once more with the strictest
+//!   reading there is ([`file::safe_to_send`]), and never over something
+//!   already at its address (`If-None-Match: *`).
+//! - **Bounded in memory**: at most [`MAX_PENDING_PER_OWNER`] files per
+//!   person and [`MAX_PENDING_ENGINE_WIDE`] and [`MAX_PENDING_BYTES`] in
+//!   the engine (the oldest go first).
 //! - An imported event is an ordinary event of its calendar: deleting it
 //!   puts it under Recently Deleted, as any other.
 
@@ -38,6 +49,11 @@ use crate::store::WritableCalendar;
 pub const MAX_PENDING_PER_OWNER: usize = 2;
 /// Files kept for an import in the whole engine (the oldest is dropped).
 pub const MAX_PENDING_ENGINE_WIDE: usize = 32;
+/// Bytes of the items of the files kept for an import in the whole engine
+/// (the oldest are dropped).
+pub const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+/// The prefix of the name an imported event is written under.
+const IMPORT_HREF_PREFIX: &str = "wemailit-import-";
 
 /// The calendar chosen cannot take events.
 const TARGET_READ_ONLY: &str = "The calendar you chose is read-only for this account, so nothing \
@@ -61,6 +77,20 @@ impl PendingImport {
     fn fresh(&self) -> bool {
         self.made.elapsed() < Duration::from_secs(IMPORT_KEEP_SECS.unsigned_abs())
     }
+
+    /// Bytes it keeps (its items).
+    fn bytes(&self) -> usize {
+        self.items.iter().map(|i| i.raw.len() + i.uid.len()).sum()
+    }
+}
+
+/// The name (before `.ics`) an imported event of identity `uid` is written
+/// under in a calendar: the same for every import of it.
+fn import_name(uid: &str) -> String {
+    format!(
+        "{IMPORT_HREF_PREFIX}{}",
+        super::calendar_subscribe::uid_digest(uid)
+    )
 }
 
 /// The file read is no longer kept (30 minutes), was forgotten, or is
@@ -90,6 +120,7 @@ fn preview(
             summary: f.summary.clone(),
             location: f.location.clone(),
             start: f.start,
+            end: f.end,
             all_day: f.all_day,
             start_date: f.start_date.clone(),
             repeats: f.repeats,
@@ -154,14 +185,10 @@ impl Scope {
         if raw.len() > file::MAX_FILE_BYTES {
             return Err(Error::Refused(FeedProblem::TooLarge.reason().into()));
         }
-        let read = blocking(move || {
-            file::split(&raw).map(|f| {
-                let facts: Vec<ItemFacts> = f.items.iter().map(|i| file::facts(&i.raw)).collect();
-                (f, facts)
-            })
-        })
-        .await?;
-        let (read, facts) = read.map_err(|p| Error::Refused(p.reason().into()))?;
+        let (read, facts) = self
+            .read_import_file(raw)
+            .await?
+            .map_err(|p| Error::Refused(p.reason().into()))?;
         let keys = self.keys_of(cal.id).await?;
         let token = crate::contacts::edit::new_uid()?;
         let file_name = shown_name(&file_name);
@@ -199,7 +226,8 @@ impl Scope {
         // Engine-wide: the oldest files of anyone go first.
         loop {
             let total: usize = all.values().map(Vec::len).sum();
-            if total <= MAX_PENDING_ENGINE_WIDE {
+            let bytes: usize = all.values().flatten().map(PendingImport::bytes).sum();
+            if total <= MAX_PENDING_ENGINE_WIDE && (bytes <= MAX_PENDING_BYTES || total <= 1) {
                 break;
             }
             let oldest = all
@@ -288,6 +316,11 @@ impl Scope {
         let mut problem: Option<String> = None;
         let mut done: HashSet<String> = HashSet::new();
         for (uid, found) in asked {
+            if problem.is_some() {
+                // Stopped at the first failure: the rest wait for Try Again.
+                results.push((uid, ImportResult::NotTried));
+                continue;
+            }
             let Some((raw, facts)) = found else {
                 results.push((uid, ImportResult::Unreadable));
                 continue;
@@ -315,7 +348,7 @@ impl Scope {
                     results.push((uid, result));
                 }
                 Err(err) => {
-                    problem.get_or_insert_with(|| self.client_error(&err).message);
+                    problem = Some(self.client_error(&err).message);
                     results.push((uid, ImportResult::Failed));
                 }
             }
@@ -339,11 +372,16 @@ impl Scope {
     async fn add_one(&self, cal: &WritableCalendar, raw: &[u8], uid: &str) -> Result<ImportResult> {
         let now = unix_now();
         let (raw, item_uid) = (raw.to_vec(), uid.to_owned());
-        let Ok(body) = blocking(move || transfer::copy_as_own(&raw, &item_uid, now, None)).await?
+        let Some(body) = blocking(move || {
+            transfer::copy_as_own(&raw, &item_uid, now, None)
+                .ok()
+                .filter(|body| file::safe_to_send(body))
+        })
+        .await?
         else {
             return Ok(ImportResult::Unreadable);
         };
-        let href = member_href(&cal.href, &crate::contacts::edit::new_uid()?);
+        let href = member_href(&cal.href, &import_name(uid));
         let key = crate::calendar::event::event_key(Some(uid), None);
         match self
             .put_item(cal, &href, body.clone(), Condition::IfNoneMatchAny)
@@ -356,8 +394,10 @@ impl Scope {
                     .await;
                 Ok(ImportResult::Added)
             }
-            // Something at a new random address: never written over.
-            Put::Changed(_) => Ok(ImportResult::Failed),
+            // Something is at this event's own address already (an earlier
+            // import of it whose answer was lost, or one running at the
+            // same time): never written over, and it is there.
+            Put::Changed(_) => Ok(ImportResult::AlreadyThere),
             Put::Gone => Err(Error::NotFound {
                 what: "calendar",
                 id: cal.id.0,
@@ -409,6 +449,7 @@ mod tests {
             summary: String::new(),
             location: String::new(),
             start: 0,
+            end: 0,
             all_day: false,
             start_date: None,
             repeats: false,
@@ -422,5 +463,13 @@ mod tests {
         );
         assert_eq!(state_of(&f(&["k3"]), &stored), ImportState::New);
         assert_eq!(state_of(&f(&[]), &stored), ImportState::Unreadable);
+    }
+
+    #[test]
+    fn an_event_is_always_written_under_the_same_name() {
+        assert_eq!(import_name("a@b"), import_name("a@b"));
+        assert_ne!(import_name("a@b"), import_name("a@c"));
+        assert!(import_name("a/../b").starts_with(IMPORT_HREF_PREFIX));
+        assert_eq!(import_name("x").len(), IMPORT_HREF_PREFIX.len() + 32);
     }
 }

@@ -227,6 +227,7 @@
   --invite-tile-w: 56px; /* date tile on an invitation card */
   --suggest-w: 380px;
   --suggest-max-h: 320px; /* address suggestions scroll beyond this */
+  --ics-preview-h: 220px; /* an imported file's event list scrolls beyond this */
   --editor-min-h: 200px;
   --editor-inline-min-h: 110px;
   --original-max-h: 320px; /* Open Original's text scrolls beyond this */

@@ -246,7 +246,7 @@ impl Store {
                  c.last_synced_at, \
                  (SELECT COUNT(DISTINCT e.item_id) FROM calendar_events e \
                    WHERE e.collection_id = c.id), \
-                 s.address, s.refresh_secs, s.fetched_at, s.failing_since, s.problem, \
+                 s.feed_host, s.refresh_secs, s.fetched_at, s.failing_since, s.problem, \
                  s.left_out \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
              LEFT JOIN calendar_subscriptions s ON s.collection_id = c.id \

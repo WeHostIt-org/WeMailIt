@@ -12752,12 +12752,15 @@
             }
           },
           {
-            "name": "fileName",
-            "in": "query",
-            "description": "The file's name, shown with the preview",
+            "name": "X-File-Name",
+            "in": "header",
+            "description": "The file's name, shown with the preview, percent-encoded as UTF-8 (`encodeURIComponent`); never in the address, so it stays out of access logs",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -26003,7 +26006,7 @@
               "string",
               "null"
             ],
-            "description": "The first error of a `failed` one, worded for the person."
+            "description": "The error of the `failed` one, worded for the person (the batch\nstops there)."
           },
           "results": {
             "type": "array",
@@ -26022,6 +26025,7 @@
           "summary",
           "location",
           "start",
+          "end",
           "allDay",
           "repeats",
           "people",
@@ -26031,6 +26035,11 @@
           "allDay": {
             "type": "boolean",
             "description": "All day."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End (Unix seconds; `start` when it has no length)."
           },
           "location": {
             "type": "string",
@@ -26156,7 +26165,7 @@
         "properties": {
           "result": {
             "type": "string",
-            "description": "`added`, `already_there`, `unreadable` or `failed` (can be tried\nagain)."
+            "description": "`added`, `already_there` (also when the mail server already has it\nat its address: an earlier import whose answer was lost),\n`unreadable`, `failed` (can be tried again) or `not_tried` (the batch\nstopped at a `failed` one; can be tried again)."
           },
           "uid": {
             "type": "string",
@@ -31037,7 +31046,7 @@
               "string",
               "null"
             ],
-            "description": "Why it failed (the events read before are still there); null:\nrefreshed."
+            "description": "Why it failed (the events read before are still there); null:\nrefreshed. `busy` also when it was read less than a minute ago, or\nmore than 10 fetches were asked for in 10 minutes (nothing was\nfetched); `emptied` when the site answered an empty calendar;\n`address_lost` when its address can no longer be read (subscribe\nagain)."
           }
         }
       },
@@ -33648,7 +33657,7 @@
               "string",
               "null"
             ],
-            "description": "`refused`: `not_https`, `private_address`, `not_allowed`,\n`unreachable`, `timed_out`, `too_large`, `not_found`, `refused`,\n`too_many_redirects`, `not_calendar`, `too_many_events` or `busy`."
+            "description": "`refused`: `not_https`, `private_address` (an address written as\nnumbers only; a name that leads to a private network is\n`unreachable`), `not_allowed`, `unreachable`, `timed_out`,\n`too_large`, `not_found`, `refused`, `too_many_redirects`,\n`not_calendar`, `too_many_events` or `busy` (too many calendars read\nat once, or more than 10 fetches asked for in 10 minutes: try again\nlater)."
           }
         }
       },

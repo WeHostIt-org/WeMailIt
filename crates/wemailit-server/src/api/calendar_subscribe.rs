@@ -36,7 +36,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 use axum::{
-    extract::{Path, RawQuery, Request},
+    extract::{Path, Request},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -61,8 +61,24 @@ use super::mail::{mail_error, parse_id, MailAccess};
 pub const MAX_IMPORT_FILE_BYTES: usize = wemailit_core::calendar::file::MAX_FILE_BYTES;
 /// Largest body of an import batch (50 identities of at most 255 bytes).
 const MAX_IMPORT_BODY_BYTES: usize = 64 * 1024;
-/// Longest file name taken from the query (longer ones are cut).
-const MAX_FILE_NAME_BYTES: usize = 1024;
+/// Longest file name taken from its header (longer ones are cut), in
+/// characters.
+const MAX_FILE_NAME_CHARS: usize = 1024;
+/// The header an imported file's name comes in (percent-encoded UTF-8),
+/// never the address: addresses end up in access logs (security review L7).
+pub const FILE_NAME_HEADER: &str = "x-file-name";
+
+/// The name in an [`FILE_NAME_HEADER`] value: percent-decoded (bytes that
+/// are not UTF-8 become U+FFFD), at most [`MAX_FILE_NAME_CHARS`].
+fn file_name_of(value: &str) -> String {
+    // `+` stays a plus: only `%XX` is decoded.
+    let encoded = value.replace('+', "%2B");
+    url::form_urlencoded::parse(format!("n={encoded}").as_bytes())
+        .next()
+        .map_or_else(String::new, |(_, v)| {
+            v.chars().take(MAX_FILE_NAME_CHARS).collect()
+        })
+}
 
 // ---------------------------------------------------------------------------
 // Views
@@ -111,9 +127,13 @@ pub struct SubscribeView {
     pub outcome: String,
     /// `subscribed`: the new calendar.
     pub calendar: Option<CalendarView>,
-    /// `refused`: `not_https`, `private_address`, `not_allowed`,
-    /// `unreachable`, `timed_out`, `too_large`, `not_found`, `refused`,
-    /// `too_many_redirects`, `not_calendar`, `too_many_events` or `busy`.
+    /// `refused`: `not_https`, `private_address` (an address written as
+    /// numbers only; a name that leads to a private network is
+    /// `unreachable`), `not_allowed`, `unreachable`, `timed_out`,
+    /// `too_large`, `not_found`, `refused`, `too_many_redirects`,
+    /// `not_calendar`, `too_many_events` or `busy` (too many calendars read
+    /// at once, or more than 10 fetches asked for in 10 minutes: try again
+    /// later).
     pub problem: Option<String>,
     /// `refused`: a fixed sentence to show.
     pub message: Option<String>,
@@ -126,7 +146,11 @@ pub struct RefreshView {
     /// The calendar as it is now.
     pub calendar: CalendarView,
     /// Why it failed (the events read before are still there); null:
-    /// refreshed.
+    /// refreshed. `busy` also when it was read less than a minute ago, or
+    /// more than 10 fetches were asked for in 10 minutes (nothing was
+    /// fetched); `emptied` when the site answered an empty calendar;
+    /// `address_lost` when its address can no longer be read (subscribe
+    /// again).
     pub problem: Option<String>,
     /// A fixed sentence for `problem`.
     pub message: Option<String>,
@@ -170,6 +194,8 @@ pub struct ImportEventView {
     pub location: String,
     /// Start (Unix seconds; all-day: UTC midnight).
     pub start: i64,
+    /// End (Unix seconds; `start` when it has no length).
+    pub end: i64,
     /// All day.
     pub all_day: bool,
     /// All day: the first day (`YYYY-MM-DD`).
@@ -205,8 +231,10 @@ pub struct ImportPreviewView {
 pub struct ImportResultView {
     /// The identity asked for.
     pub uid: String,
-    /// `added`, `already_there`, `unreadable` or `failed` (can be tried
-    /// again).
+    /// `added`, `already_there` (also when the mail server already has it
+    /// at its address: an earlier import whose answer was lost),
+    /// `unreadable`, `failed` (can be tried again) or `not_tried` (the batch
+    /// stopped at a `failed` one; can be tried again).
     pub result: String,
 }
 
@@ -216,7 +244,8 @@ pub struct ImportResultView {
 pub struct ImportAddedView {
     /// In the order asked.
     pub results: Vec<ImportResultView>,
-    /// The first error of a `failed` one, worded for the person.
+    /// The error of the `failed` one, worded for the person (the batch
+    /// stops there).
     pub problem: Option<String>,
 }
 
@@ -226,6 +255,7 @@ fn import_event_view(e: ImportEvent) -> ImportEventView {
         summary: e.summary,
         location: e.location,
         start: e.start,
+        end: e.end,
         all_day: e.all_day,
         start_date: e.start_date,
         repeats: e.repeats,
@@ -256,6 +286,7 @@ fn added_view(a: ImportAdded) -> ImportAddedView {
                     ImportResult::AlreadyThere => "already_there",
                     ImportResult::Unreadable => "unreadable",
                     ImportResult::Failed => "failed",
+                    ImportResult::NotTried => "not_tried",
                 }
                 .to_owned(),
             })
@@ -484,7 +515,23 @@ pub async fn subscribe(
                 message: None,
             }
         }
-        SubscribeOutcome::Refused(p) => refused_view(p),
+        SubscribeOutcome::Refused(p) => {
+            // Security review L5: a refused attempt is recorded too, with
+            // why only (never the address or the name).
+            let details = serde_json::json!({ "problem": p.as_str() });
+            if let Err(err) = mail
+                .audit_contacts("mail.calendar_subscription_refused", account, None, details)
+                .await
+            {
+                tracing::error!(
+                    code = "calendar_audit_failed",
+                    account = %account.0,
+                    error = ?err,
+                    "a refused calendar subscription could not be recorded"
+                );
+            }
+            refused_view(p)
+        }
     })
     .into_response())
 }
@@ -690,7 +737,7 @@ pub async fn restore(
     security(("session" = [], "csrf" = [])),
     params(
         ("calendarId" = String, Path, description = "Calendar id"),
-        ("fileName" = Option<String>, Query, description = "The file's name, shown with the preview"),
+        ("X-File-Name" = Option<String>, Header, description = "The file's name, shown with the preview, percent-encoded as UTF-8 (`encodeURIComponent`); never in the address, so it stays out of access logs"),
     ),
     request_body(content = String, content_type = "text/calendar", description = "The file, at most 5 MB"),
     responses(
@@ -707,7 +754,6 @@ pub async fn restore(
 pub async fn read_file(
     mail: MailAccess,
     Path(calendar): Path<String>,
-    RawQuery(query): RawQuery,
     req: Request,
 ) -> ApiResult<Response> {
     mail.count_calendar_write()?;
@@ -716,13 +762,12 @@ pub async fn read_file(
         .check_calendar(calendar)
         .await
         .map_err(|e| write_error(&e))?;
-    let mut file_name = String::new();
-    for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-        if k == "fileName" {
-            file_name = v.chars().take(MAX_FILE_NAME_BYTES).collect();
-        }
-    }
     let (parts, body) = req.into_parts();
+    let file_name = parts
+        .headers
+        .get(FILE_NAME_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map_or_else(String::new, file_name_of);
     let calendar_type = parts
         .headers
         .get(header::CONTENT_TYPE)

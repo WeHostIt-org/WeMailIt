@@ -1,7 +1,7 @@
 // The words and limits of subscribed calendars and calendar files (calendar-next.html,
 // view 5), kept apart from the dialogs in CalendarFeeds.tsx.
 
-import type { CalendarWire, SubscriptionRefresh } from "../api/types.ts";
+import type { CalendarWire, FeedProblem, SubscriptionRefresh } from "../api/types.ts";
 import { clean } from "./calendarModel.ts";
 
 /** The limits of a calendar file (the server's and the app's). */
@@ -9,6 +9,18 @@ export const IMPORT_LIMITS = { bytes: 5 * 1024 * 1024, events: 2000 } as const;
 
 /** Events added per request (the server takes at most 50). */
 export const IMPORT_BATCH = 50;
+
+/**
+ * Refusals the address itself causes (the engine's `FeedProblem::of_address`): trying the same
+ * address again cannot help, so Subscribe stays off until it is changed. Any other refusal
+ * (busy, no answer, too slow …) may pass when tried again.
+ */
+export const ADDRESS_PROBLEMS: readonly FeedProblem[] = [
+  "not_https",
+  "private_address",
+  "not_allowed",
+  "not_found",
+];
 
 export const REFRESH_WORDS: Record<SubscriptionRefresh, string> = {
   daily: "Every Day",

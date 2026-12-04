@@ -955,6 +955,11 @@ pub struct TestHooks {
     /// address and port stays refused.
     #[cfg(feature = "test-support")]
     feed_loopback_port: Option<u16>,
+    /// Other limits on the calendar fetches a person asks for (how many in
+    /// ten minutes, and the seconds between two Refresh Now of one
+    /// subscription): a test asks for more, faster, than a person would.
+    #[cfg(feature = "test-support")]
+    feed_budget: Option<(usize, i64)>,
     /// The filter service (ManageSieve) is asked on this port of the
     /// account's mail host instead of 4190 (a test's local listener).
     #[cfg(feature = "test-support")]
@@ -1037,6 +1042,7 @@ impl TestHooks {
             tls: Some(crate::tls::config_with_roots(roots)?),
             picture_loopback_port: None,
             feed_loopback_port: None,
+            feed_budget: None,
             sieve_port: None,
             dav_port: None,
             filters_time: None,
@@ -1099,6 +1105,15 @@ impl TestHooks {
     #[must_use]
     pub fn allow_feed_loopback_port(mut self, port: u16) -> Self {
         self.feed_loopback_port = Some(port);
+        self
+    }
+
+    /// Lets a person ask for `fetches` calendar fetches in ten minutes, and
+    /// refresh one subscription by hand again after `gap_secs` (instead of
+    /// 10 and 60 seconds).
+    #[must_use]
+    pub fn with_feed_budget(mut self, fetches: usize, gap_secs: i64) -> Self {
+        self.feed_budget = Some((fetches, gap_secs));
         self
     }
 
@@ -2021,6 +2036,9 @@ struct Inner {
     /// Owners with a subscription being fetched: one fetch per person at
     /// a time ([`calendar_subscribe`]).
     feed_turns: Mutex<HashSet<OwnerId>>,
+    /// Limits on the fetches a person asks for and on reading calendar
+    /// files ([`calendar_subscribe::FeedLimits`]).
+    feed_limits: calendar_subscribe::FeedLimits,
     /// Calendar files read for an import, per owner, until imported or
     /// [`crate::calendar::subscribe::IMPORT_KEEP_SECS`] old
     /// ([`calendar_import`]).
@@ -2572,6 +2590,7 @@ impl Engine {
     ///
     /// [`Error::InvalidConfig`] for invalid limits, [`Error::Store`] if the
     /// database cannot be opened or migrated.
+    #[allow(clippy::too_many_lines)] // one field per part of the engine, each test hook beside it
     pub fn open(options: EngineOptions) -> Result<Self> {
         options.limits.validate()?;
         let db = Db::new(options.store);
@@ -2598,6 +2617,8 @@ impl Engine {
             crate::net::Resolver::default(),
             options.test_hooks.feed_loopback_port,
         );
+        #[cfg(feature = "test-support")]
+        let feed_budget = options.test_hooks.feed_budget;
         #[cfg(feature = "test-support")]
         let dav_hooks = (options.test_hooks.tls.clone(), options.test_hooks.dav_port);
         #[cfg(feature = "test-support")]
@@ -2672,6 +2693,10 @@ impl Engine {
             }
             inner.test_mailcow_accounts = mailcow_accounts;
         }
+        #[cfg(feature = "test-support")]
+        if let Some((fetches, gap)) = feed_budget {
+            engine.inner.feed_limits.set_budget(fetches, gap);
+        }
         Ok(engine)
     }
 
@@ -2741,6 +2766,7 @@ impl Engine {
                 calendar_runs: Mutex::new(HashMap::new()),
                 feeds: std::sync::RwLock::default(),
                 feed_turns: Mutex::new(HashSet::new()),
+                feed_limits: calendar_subscribe::FeedLimits::default(),
                 imports: Mutex::new(HashMap::new()),
                 range_turns: Mutex::new(HashMap::new()),
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),

@@ -3639,8 +3639,10 @@ pub fn set_mail_sync_choice(
     Ok(())
 }
 
-/// Deletes every mail secret of one account of `owner`, but only if its IMAP
-/// password still has `version`. Returns how many were deleted.
+/// Deletes both mail passwords of one account of `owner`, but only if its
+/// IMAP password still has `version`. Returns how many were deleted. The
+/// account's other secrets (its calendar feed key) stay: a password that
+/// stopped working says nothing of them.
 ///
 /// # Errors
 ///
@@ -3653,6 +3655,7 @@ pub fn delete_mail_account_secrets_if_version(
 ) -> Result<usize> {
     Ok(conn.execute(
         "DELETE FROM mail_secrets WHERE owner = ?1 AND account = ?2
+           AND kind IN ('imap-password', 'smtp-password')
            AND EXISTS (SELECT 1 FROM mail_secrets WHERE owner = ?1 AND account = ?2
                          AND kind = 'imap-password' AND version = ?3)",
         params![owner, account, version],

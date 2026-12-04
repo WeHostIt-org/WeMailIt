@@ -18,7 +18,9 @@
 //! mail server, never the webview): the engine's `calendar_feed`, `https`
 //! on port 443 to public addresses only (also after every redirect and once
 //! the name is looked up), at most 5 MB, 20 seconds and 3 redirects. The
-//! address is never logged and never sent back (its host only).
+//! address is never logged and never sent back (its host only); it is kept
+//! sealed with the account's calendar feed key, which Windows Credential
+//! Manager keeps beside the mail password.
 //!
 //! A calendar file comes as text (`text`, at most 5 MB): the webview reads
 //! the file the person chose or dropped; this app opens no path.
@@ -166,6 +168,8 @@ pub struct ImportEventView {
     pub location: String,
     /// Start (Unix seconds).
     pub start: i64,
+    /// End (Unix seconds; `start` when it has no length).
+    pub end: i64,
     /// All day.
     pub all_day: bool,
     /// All day: the first day.
@@ -200,7 +204,7 @@ pub struct ImportPreviewView {
 pub struct ImportResultView {
     /// The identity asked for.
     pub uid: String,
-    /// `added`, `already_there`, `unreadable` or `failed`.
+    /// `added`, `already_there`, `unreadable`, `failed` or `not_tried`.
     pub result: String,
 }
 
@@ -210,7 +214,7 @@ pub struct ImportResultView {
 pub struct ImportAddedView {
     /// In the order asked.
     pub results: Vec<ImportResultView>,
-    /// The first error of a `failed` one.
+    /// The error of the `failed` one (the batch stops there).
     pub problem: Option<String>,
 }
 
@@ -220,6 +224,7 @@ fn import_event_view(e: ImportEvent) -> ImportEventView {
         summary: e.summary,
         location: e.location,
         start: e.start,
+        end: e.end,
         all_day: e.all_day,
         start_date: e.start_date,
         repeats: e.repeats,
@@ -250,6 +255,7 @@ fn added_view(a: ImportAdded) -> ImportAddedView {
                     ImportResult::AlreadyThere => "already_there",
                     ImportResult::Unreadable => "unreadable",
                     ImportResult::Failed => "failed",
+                    ImportResult::NotTried => "not_tried",
                 }
                 .to_owned(),
             })

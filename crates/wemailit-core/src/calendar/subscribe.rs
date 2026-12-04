@@ -139,6 +139,11 @@ pub enum FeedProblem {
     Busy,
     /// A storage limit was reached: what fits is stored.
     TooLargeToKeep,
+    /// The address is kept sealed with a key of the account kept beside its
+    /// mail password, and that key is gone (the passwords were removed, for
+    /// example when the person was blocked): the address cannot be read
+    /// again. The events stay; subscribing again brings them back.
+    AddressLost,
 }
 
 impl FeedProblem {
@@ -159,6 +164,7 @@ impl FeedProblem {
             Self::Emptied => "emptied",
             Self::Busy => "busy",
             Self::TooLargeToKeep => "too_large_to_keep",
+            Self::AddressLost => "address_lost",
         }
     }
 
@@ -179,6 +185,7 @@ impl FeedProblem {
             Self::Emptied,
             Self::Busy,
             Self::TooLargeToKeep,
+            Self::AddressLost,
         ]
         .into_iter()
         .find(|p| p.as_str() == text)
@@ -208,17 +215,33 @@ impl FeedProblem {
             }
             Self::Busy => "Many calendars are being read at once; try again in a moment.",
             Self::TooLargeToKeep => "There is no room to keep all of this calendar's events.",
+            Self::AddressLost => {
+                "WeMailIt can no longer read this calendar's address. Remove the subscription and \
+                 subscribe again."
+            }
         }
     }
 
-    /// The problem of a file that could not be read.
+    /// Whether the address itself is the problem, so trying it again as it
+    /// is cannot help (the window keeps Subscribe off until it changes).
+    pub fn of_address(self) -> bool {
+        matches!(
+            self,
+            Self::NotHttps | Self::PrivateAddress | Self::NotAllowed | Self::NotFound
+        )
+    }
+
+    /// The problem of a file that could not be read. (A subscribed
+    /// calendar may be empty: [`FileProblem::NoEvents`] never comes from
+    /// [`super::file::split`].)
     pub fn of_file(problem: FileProblem) -> Self {
         match problem {
             FileProblem::TooLarge => Self::TooLarge,
             FileProblem::TooManyEvents => Self::TooManyEvents,
-            FileProblem::NotCalendar | FileProblem::Broken | FileProblem::NoEvents => {
-                Self::NotCalendar
-            }
+            FileProblem::NotCalendar
+            | FileProblem::Broken
+            | FileProblem::NoEvents
+            | FileProblem::TooComplex => Self::NotCalendar,
         }
     }
 }
@@ -297,6 +320,8 @@ pub struct ImportEvent {
     pub location: String,
     /// When it starts (Unix seconds; all-day: UTC midnight).
     pub start: i64,
+    /// When it ends (Unix seconds; `start` when it has no length).
+    pub end: i64,
     /// An all-day event.
     pub all_day: bool,
     /// Its first day (`YYYY-MM-DD`), all-day events only.
@@ -355,13 +380,18 @@ pub struct ImportPreview {
 pub enum ImportResult {
     /// Added to the calendar.
     Added,
-    /// Already in the calendar (found there now): skipped.
+    /// Already in the calendar (found there now, or already at the address
+    /// this event is written to on the calendar server): skipped.
     AlreadyThere,
     /// Cannot be written as an event: skipped.
     Unreadable,
     /// The calendar server did not take it (the reason is the request's
     /// problem); it can be tried again.
     Failed,
+    /// Not tried: the request stopped at the first event the calendar
+    /// server failed (the reason is the request's problem); it can be
+    /// tried again.
+    NotTried,
 }
 
 /// What one import request did.
@@ -369,8 +399,8 @@ pub enum ImportResult {
 pub struct ImportAdded {
     /// Each event asked for, with what happened, in the order asked.
     pub results: Vec<(String, ImportResult)>,
-    /// The first error the calendar server gave, worded for the person,
-    /// when one failed.
+    /// The error the calendar server gave, worded for the person, when one
+    /// failed (the request stops there: the rest are not tried).
     pub problem: Option<String>,
 }
 

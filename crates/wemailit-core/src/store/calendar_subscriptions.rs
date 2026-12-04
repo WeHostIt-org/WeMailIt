@@ -4,17 +4,20 @@
 //! listed with the mail server's collections and never asked of it.
 //!
 //! As everywhere in the calendar store, a query takes the owner, and the
-//! accounts the caller's scope sees with their current host ([`Visible`]).
-//! The address itself never leaves the store but for the fetcher: lists
-//! carry its host only.
+//! accounts the caller's scope sees with their current host ([`Visible`]);
+//! a change to one subscription takes the owner too, so a bare id never
+//! reaches another person's row. The address is stored sealed (the engine
+//! seals and opens it with the account's calendar feed key, kept beside its
+//! mail password) and never leaves the store but for the fetcher: lists
+//! carry its host only (`feed_host`).
 
 use wemailit_sql::{params, params_from_iter, OptionalExt, Value};
 
 use super::contacts::visible_clause;
 use super::{now, SqlResult, Store, Visible};
 use crate::calendar::subscribe::{
-    address_host, FeedProblem, Refresh, RemovedSubscription, SubscriptionInfo,
-    MAX_SUBSCRIPTIONS_PER_ACCOUNT, REMOVED_KEEP_SECS,
+    FeedProblem, Refresh, RemovedSubscription, SubscriptionInfo, MAX_SUBSCRIPTIONS_PER_ACCOUNT,
+    REMOVED_KEEP_SECS,
 };
 use crate::contacts::book_name;
 use crate::error::Result;
@@ -30,21 +33,31 @@ const REMOVED: i64 = 2;
 pub(crate) const RETRY_SECS: i64 = 6 * 3_600;
 /// The prefix of a subscription's made-up `href` (never a server path).
 const HREF_PREFIX: &str = "wemailit-subscription:";
+/// The rows of `c` (a `dav_collections` alias joined to `s`, its
+/// `calendar_subscriptions`) that still count: not removed longer ago than
+/// [`REMOVED_KEEP_SECS`] before the cut given as the next parameter.
+const NOT_EXPIRED: &str = "(c.subscribed = 1 OR s.removed_at >= ?)";
+/// Only rows of accounts of the owner given as the next parameter.
+const OF_OWNER: &str = "account_id IN (SELECT id FROM accounts WHERE owner = ?)";
+
+/// The cut of [`REMOVED_KEEP_SECS`] at `at`: a subscription removed before
+/// it has had its time under Recently Deleted.
+fn expiry_cut(at: i64) -> i64 {
+    at - REMOVED_KEEP_SECS
+}
 
 /// What a calendar list says of a subscription, from its stored row (the
 /// columns are `NULL` for a mail-server calendar).
 pub(super) fn subscription_info(
-    address: Option<String>,
+    feed_host: Option<String>,
     refresh_secs: Option<i64>,
     fetched_at: Option<i64>,
     failing_since: Option<i64>,
     problem: Option<&str>,
     left_out: Option<i64>,
 ) -> Option<SubscriptionInfo> {
-    let address = address?;
-    let host = url::Url::parse(&address).map_or_else(|_| String::new(), |u| address_host(&u));
     Some(SubscriptionInfo {
-        host,
+        host: feed_host?,
         refresh: Refresh::from_seconds(refresh_secs.unwrap_or(0)),
         fetched_at,
         failing_since,
@@ -60,9 +73,12 @@ pub(crate) struct SubscriptionRow {
     pub account: AccountId,
     /// The host the collection is filed under (the account's mail host).
     pub host: String,
-    pub address: String,
+    /// The address, sealed ([`NewSubscription::address`]).
+    pub sealed_address: String,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    /// When it was last fetched (or tried), Unix seconds.
+    pub last_attempt_at: Option<i64>,
     /// Items stored now.
     pub items: i64,
     /// Removed (under Recently Deleted).
@@ -90,7 +106,10 @@ pub(crate) struct NewSubscription<'a> {
     pub account: AccountId,
     pub host: &'a str,
     pub name: &'a str,
+    /// The address, sealed by the engine (never stored in the clear).
     pub address: &'a str,
+    /// The address's host, as shown.
+    pub feed_host: &'a str,
     pub refresh: Refresh,
     /// A random token naming it (its made-up `href`).
     pub token: &'a str,
@@ -106,12 +125,22 @@ pub(crate) enum CreateRefused {
 }
 
 impl Store {
-    /// Subscriptions of account `account` of `owner` (removed ones too).
-    pub(crate) fn subscription_count(&self, owner: &OwnerId, account: AccountId) -> Result<usize> {
+    /// Subscriptions of account `account` of `owner` that count toward
+    /// [`MAX_SUBSCRIPTIONS_PER_ACCOUNT`] at `at`: shown ones, and removed
+    /// ones still under Recently Deleted.
+    pub(crate) fn subscription_count(
+        &self,
+        owner: &OwnerId,
+        account: AccountId,
+        at: i64,
+    ) -> Result<usize> {
         let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
-             WHERE c.account_id = ?1 AND a.owner = ?2 AND c.subscribed <> 0",
-            params![account.0, owner.as_str()],
+            &format!(
+                "SELECT COUNT(*) FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+                 JOIN calendar_subscriptions s ON s.collection_id = c.id \
+                 WHERE c.account_id = ? AND a.owner = ? AND c.subscribed <> 0 AND {NOT_EXPIRED}"
+            ),
+            params![account.0, owner.as_str(), expiry_cut(at)],
             |r| r.get(0),
         )?;
         Ok(usize::try_from(n).unwrap_or(usize::MAX))
@@ -119,7 +148,7 @@ impl Store {
 
     /// Makes a subscription (its calendar shown, read only, empty; due now)
     /// for account `new.account` of `owner`, still on `new.host`, if it has
-    /// fewer than [`MAX_SUBSCRIPTIONS_PER_ACCOUNT`].
+    /// fewer than [`MAX_SUBSCRIPTIONS_PER_ACCOUNT`] that count.
     pub(crate) fn create_subscription(
         &mut self,
         owner: &OwnerId,
@@ -129,15 +158,19 @@ impl Store {
         if super::dav::account_host(&tx, owner, new.account)?.as_deref() != Some(new.host) {
             return Ok(Err(CreateRefused::AccountGone));
         }
+        let at = now();
         let n: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM dav_collections WHERE account_id = ?1 AND subscribed <> 0",
-            [new.account.0],
+            &format!(
+                "SELECT COUNT(*) FROM dav_collections c \
+                 JOIN calendar_subscriptions s ON s.collection_id = c.id \
+                 WHERE c.account_id = ? AND c.subscribed <> 0 AND {NOT_EXPIRED}"
+            ),
+            params![new.account.0, expiry_cut(at)],
             |r| r.get(0),
         )?;
         if usize::try_from(n).unwrap_or(usize::MAX) >= MAX_SUBSCRIPTIONS_PER_ACCOUNT {
             return Ok(Err(CreateRefused::TooMany));
         }
-        let at = now();
         let href = format!("{HREF_PREFIX}{}", new.token);
         let id: i64 = tx.query_row(
             "INSERT INTO dav_collections (account_id, kind, host, href, href_key, home, \
@@ -149,10 +182,17 @@ impl Store {
             |r| r.get(0),
         )?;
         tx.execute(
-            "INSERT INTO calendar_subscriptions (collection_id, account_id, address, \
+            "INSERT INTO calendar_subscriptions (collection_id, account_id, address, feed_host, \
                  refresh_secs, created_at, next_due_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![id, new.account.0, new.address, new.refresh.seconds(), at],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![
+                id,
+                new.account.0,
+                new.address,
+                new.feed_host,
+                new.refresh.seconds(),
+                at
+            ],
         )?;
         tx.commit()?;
         Ok(Ok(DavCollectionId(id)))
@@ -172,7 +212,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT c.id, c.account_id, c.host, s.address, s.etag, s.last_modified, \
-                     c.item_count, c.subscribed \
+                     c.item_count, c.subscribed, s.last_attempt_at \
                  FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
                  JOIN calendar_subscriptions s ON s.collection_id = c.id \
                  WHERE c.id = ? AND a.owner = ? AND c.subscribed <> 0 AND {clause}"
@@ -182,11 +222,12 @@ impl Store {
                     id: DavCollectionId(r.get(0)?),
                     account: AccountId(r.get(1)?),
                     host: r.get(2)?,
-                    address: r.get(3)?,
+                    sealed_address: r.get(3)?,
                     etag: r.get(4)?,
                     last_modified: r.get(5)?,
                     items: r.get(6)?,
                     removed: r.get::<i64>(7)? == REMOVED,
+                    last_attempt_at: r.get(8)?,
                 })
             })
             .optional()?)
@@ -215,62 +256,81 @@ impl Store {
         Ok(rows.collect::<SqlResult<_>>()?)
     }
 
-    /// Records how a fetch of subscription `id` ended and when it is due
-    /// next: after its refresh when it worked, after [`RETRY_SECS`] when not
-    /// (the events stored stay as they are either way).
+    /// Records how a fetch of subscription `id` of `owner` ended and when
+    /// it is due next: after its refresh when it worked, after
+    /// [`RETRY_SECS`] when not (the events stored stay as they are either
+    /// way).
     pub(crate) fn record_subscription_fetch(
         &mut self,
+        owner: &OwnerId,
         id: DavCollectionId,
         record: &FetchRecord<'_>,
     ) -> Result<()> {
         let at = now();
-        match record {
+        let tx = super::sql::write_tx(&self.conn)?;
+        let changed = match record {
             FetchRecord::Fetched {
                 etag,
                 last_modified,
                 left_out,
-            } => {
-                self.conn.execute(
-                    "UPDATE calendar_subscriptions SET last_attempt_at = ?2, fetched_at = ?2, \
-                         failing_since = NULL, problem = NULL, etag = ?3, last_modified = ?4, \
-                         left_out = ?5, next_due_at = ?2 + refresh_secs \
-                     WHERE collection_id = ?1",
-                    params![id.0, at, etag, last_modified, i64::from(*left_out)],
-                )?;
-                self.conn.execute(
-                    "UPDATE dav_collections SET last_synced_at = ?2 WHERE id = ?1",
-                    params![id.0, at],
-                )?;
-            }
-            FetchRecord::Unchanged => {
-                self.conn.execute(
-                    "UPDATE calendar_subscriptions SET last_attempt_at = ?2, fetched_at = ?2, \
-                         failing_since = NULL, problem = NULL, next_due_at = ?2 + refresh_secs \
-                     WHERE collection_id = ?1",
-                    params![id.0, at],
-                )?;
-                self.conn.execute(
-                    "UPDATE dav_collections SET last_synced_at = ?2 WHERE id = ?1",
-                    params![id.0, at],
-                )?;
-            }
-            FetchRecord::Failed(problem) => {
-                self.conn.execute(
-                    "UPDATE calendar_subscriptions SET last_attempt_at = ?2, \
-                         failing_since = COALESCE(failing_since, ?2), problem = ?3, \
-                         next_due_at = ?2 + ?4 \
-                     WHERE collection_id = ?1",
-                    params![id.0, at, problem.as_str(), RETRY_SECS],
-                )?;
-            }
+            } => tx.execute(
+                &format!(
+                    "UPDATE calendar_subscriptions SET last_attempt_at = ?, fetched_at = ?, \
+                         failing_since = NULL, problem = NULL, etag = ?, last_modified = ?, \
+                         left_out = ?, next_due_at = ? + refresh_secs \
+                     WHERE collection_id = ? AND {OF_OWNER}"
+                ),
+                params![
+                    at,
+                    at,
+                    etag,
+                    last_modified,
+                    i64::from(*left_out),
+                    at,
+                    id.0,
+                    owner.as_str()
+                ],
+            )?,
+            FetchRecord::Unchanged => tx.execute(
+                &format!(
+                    "UPDATE calendar_subscriptions SET last_attempt_at = ?, fetched_at = ?, \
+                         failing_since = NULL, problem = NULL, next_due_at = ? + refresh_secs \
+                     WHERE collection_id = ? AND {OF_OWNER}"
+                ),
+                params![at, at, at, id.0, owner.as_str()],
+            )?,
+            FetchRecord::Failed(problem) => tx.execute(
+                &format!(
+                    "UPDATE calendar_subscriptions SET last_attempt_at = ?, \
+                         failing_since = COALESCE(failing_since, ?), problem = ?, \
+                         next_due_at = ? \
+                     WHERE collection_id = ? AND {OF_OWNER}"
+                ),
+                params![
+                    at,
+                    at,
+                    problem.as_str(),
+                    at + RETRY_SECS,
+                    id.0,
+                    owner.as_str()
+                ],
+            )?,
+        };
+        if changed > 0 && !matches!(record, FetchRecord::Failed(_)) {
+            tx.execute(
+                "UPDATE dav_collections SET last_synced_at = ?2 WHERE id = ?1",
+                params![id.0, at],
+            )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
-    /// Renames subscription `id` and changes how often it is refreshed
-    /// (due again counted from its last clean fetch).
+    /// Renames subscription `id` of `owner` and changes how often it is
+    /// refreshed (due again counted from its last clean fetch).
     pub(crate) fn update_subscription(
         &mut self,
+        owner: &OwnerId,
         id: DavCollectionId,
         name: Option<&str>,
         refresh: Option<Refresh>,
@@ -278,91 +338,114 @@ impl Store {
         let tx = super::sql::write_tx(&self.conn)?;
         if let Some(name) = name {
             tx.execute(
-                "UPDATE dav_collections SET display_name = ?2 WHERE id = ?1 AND subscribed <> 0",
-                params![id.0, name],
+                &format!(
+                    "UPDATE dav_collections SET display_name = ? \
+                     WHERE id = ? AND subscribed <> 0 AND {OF_OWNER}"
+                ),
+                params![name, id.0, owner.as_str()],
             )?;
         }
         if let Some(refresh) = refresh {
             tx.execute(
-                "UPDATE calendar_subscriptions SET refresh_secs = ?2, \
-                     next_due_at = CASE WHEN failing_since IS NULL \
-                         THEN COALESCE(fetched_at, created_at) + ?2 ELSE next_due_at END \
-                 WHERE collection_id = ?1",
-                params![id.0, refresh.seconds()],
+                &format!(
+                    "UPDATE calendar_subscriptions SET refresh_secs = ?, \
+                         next_due_at = CASE WHEN failing_since IS NULL \
+                             THEN COALESCE(fetched_at, created_at) + ? ELSE next_due_at END \
+                     WHERE collection_id = ? AND {OF_OWNER}"
+                ),
+                params![refresh.seconds(), refresh.seconds(), id.0, owner.as_str()],
             )?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Removes subscription `id`: it leaves the calendar list, with its
-    /// events, and is kept under Recently Deleted for
+    /// Removes subscription `id` of `owner`: it leaves the calendar list,
+    /// with its events, and is kept under Recently Deleted for
     /// [`REMOVED_KEEP_SECS`]. Nothing is deleted.
-    pub(crate) fn remove_subscription(&mut self, id: DavCollectionId) -> Result<bool> {
-        let tx = super::sql::write_tx(&self.conn)?;
-        let n = tx.execute(
-            "UPDATE dav_collections SET subscribed = ?2 WHERE id = ?1 AND subscribed = ?3",
-            params![id.0, REMOVED, ACTIVE],
-        )?;
-        tx.execute(
-            "UPDATE calendar_subscriptions SET removed_at = ?2 WHERE collection_id = ?1",
-            params![id.0, now()],
-        )?;
-        tx.commit()?;
-        Ok(n > 0)
-    }
-
-    /// Puts removed subscription `id` back as it was (due for a refresh
-    /// now).
-    pub(crate) fn restore_subscription(&mut self, id: DavCollectionId) -> Result<bool> {
-        let tx = super::sql::write_tx(&self.conn)?;
-        let n = tx.execute(
-            "UPDATE dav_collections SET subscribed = ?2 WHERE id = ?1 AND subscribed = ?3",
-            params![id.0, ACTIVE, REMOVED],
-        )?;
-        tx.execute(
-            "UPDATE calendar_subscriptions SET removed_at = NULL, next_due_at = ?2 \
-             WHERE collection_id = ?1",
-            params![id.0, now()],
-        )?;
-        tx.commit()?;
-        Ok(n > 0)
-    }
-
-    /// The removed subscriptions of `owner` on the `visible` accounts, the
-    /// latest first; those removed more than [`REMOVED_KEEP_SECS`] before
-    /// `at` are forgotten first, with their events (as everything under
-    /// Recently Deleted).
-    pub(crate) fn removed_subscriptions(
+    pub(crate) fn remove_subscription(
         &mut self,
+        owner: &OwnerId,
+        id: DavCollectionId,
+    ) -> Result<bool> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        let n = tx.execute(
+            &format!(
+                "UPDATE dav_collections SET subscribed = ? \
+                 WHERE id = ? AND subscribed = ? AND {OF_OWNER}"
+            ),
+            params![REMOVED, id.0, ACTIVE, owner.as_str()],
+        )?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE calendar_subscriptions SET removed_at = ?2 WHERE collection_id = ?1",
+                params![id.0, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Puts removed subscription `id` of `owner` back as it was (due for a
+    /// refresh now).
+    pub(crate) fn restore_subscription(
+        &mut self,
+        owner: &OwnerId,
+        id: DavCollectionId,
+    ) -> Result<bool> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        let n = tx.execute(
+            &format!(
+                "UPDATE dav_collections SET subscribed = ? \
+                 WHERE id = ? AND subscribed = ? AND {OF_OWNER}"
+            ),
+            params![ACTIVE, id.0, REMOVED, owner.as_str()],
+        )?;
+        if n > 0 {
+            tx.execute(
+                "UPDATE calendar_subscriptions SET removed_at = NULL, next_due_at = ?2 \
+                 WHERE collection_id = ?1",
+                params![id.0, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// The removed subscriptions of `owner` on the `visible` accounts still
+    /// under Recently Deleted at `at`, the latest first. Reading changes
+    /// nothing: forgetting is the background pass's
+    /// ([`Store::forget_expired_removed_subscriptions`]).
+    pub(crate) fn removed_subscriptions(
+        &self,
         owner: &OwnerId,
         visible: &[Visible],
         at: i64,
     ) -> Result<Vec<RemovedSubscription>> {
-        self.forget_old_subscriptions(at)?;
-        let mut values = vec![Value::Text(owner.as_str().to_owned())];
+        let mut values = vec![
+            Value::Text(owner.as_str().to_owned()),
+            Value::Integer(expiry_cut(at)),
+        ];
         let clause = visible_clause("c", visible, &mut values);
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT c.id, c.account_id, c.display_name, c.href, s.address, \
+            "SELECT c.id, c.account_id, c.display_name, c.href, s.feed_host, \
                  (SELECT COUNT(DISTINCT e.item_id) FROM calendar_events e \
                    WHERE e.collection_id = c.id), \
                  s.removed_at \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
              JOIN calendar_subscriptions s ON s.collection_id = c.id \
-             WHERE a.owner = ? AND c.subscribed = 2 AND {clause} \
+             WHERE a.owner = ? AND c.subscribed = 2 AND s.removed_at >= ? AND {clause} \
              ORDER BY s.removed_at DESC, c.id DESC"
         ))?;
         let rows = stmt.query_map(params_from_iter(values), |r| {
             let name: Option<String> = r.get(2)?;
             let href: String = r.get(3)?;
-            let address: String = r.get(4)?;
             let events: i64 = r.get(5)?;
             Ok(RemovedSubscription {
                 id: DavCollectionId(r.get(0)?),
                 account: AccountId(r.get(1)?),
                 name: book_name(name.as_deref(), &href),
-                host: url::Url::parse(&address)
-                    .map_or_else(|_| String::new(), |u| address_host(&u)),
+                host: r.get(4)?,
                 events: u32::try_from(events).unwrap_or(u32::MAX),
                 removed_at: r.get::<Option<i64>>(6)?.unwrap_or(0),
             })
@@ -370,18 +453,27 @@ impl Store {
         Ok(rows.collect::<SqlResult<_>>()?)
     }
 
-    /// Forgets the subscriptions removed more than [`REMOVED_KEEP_SECS`]
-    /// before `at`, with their events: the end of their time under Recently
-    /// Deleted (the person removed them; the site still has them).
-    pub(crate) fn forget_old_subscriptions(&mut self, at: i64) -> Result<u32> {
+    /// **The one place a subscription is forgotten** (security review L6;
+    /// whether this copy may be forgotten at all is still the owner's
+    /// decision, so it stays behind this one function and
+    /// [`REMOVED_KEEP_SECS`]): the subscriptions of `owner` removed more
+    /// than [`REMOVED_KEEP_SECS`] before `at` are forgotten, with their
+    /// events, at the end of their time under Recently Deleted (the person
+    /// removed them; the site still has them). Run by the background pass
+    /// of that owner only, never by a read.
+    pub(crate) fn forget_expired_removed_subscriptions(
+        &mut self,
+        owner: &OwnerId,
+        at: i64,
+    ) -> Result<u32> {
         let tx = super::sql::write_tx(&self.conn)?;
         let old: Vec<i64> = {
             let mut stmt = tx.prepare(
-                "SELECT c.id FROM dav_collections c \
+                "SELECT c.id FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
                  JOIN calendar_subscriptions s ON s.collection_id = c.id \
-                 WHERE c.subscribed = 2 AND s.removed_at < ?1",
+                 WHERE a.owner = ?1 AND c.subscribed = 2 AND s.removed_at < ?2",
             )?;
-            let rows = stmt.query_map([at - REMOVED_KEEP_SECS], |r| r.get(0))?;
+            let rows = stmt.query_map(params![owner.as_str(), expiry_cut(at)], |r| r.get(0))?;
             rows.collect::<SqlResult<_>>()?
         };
         for id in &old {
@@ -400,6 +492,42 @@ impl Store {
         }
         tx.commit()?;
         Ok(u32::try_from(old.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Makes subscription `id` removed `days` days before now (tests: its
+    /// time under Recently Deleted runs out without waiting).
+    #[cfg(test)]
+    pub(crate) fn age_removed_subscription(
+        &mut self,
+        id: DavCollectionId,
+        days: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE calendar_subscriptions SET removed_at = ?2 WHERE collection_id = ?1",
+            params![id.0, now() - days * 86_400],
+        )?;
+        Ok(())
+    }
+
+    /// Makes subscription `id` due now (tests: no waiting for its refresh).
+    #[cfg(test)]
+    pub(crate) fn make_subscription_due(&mut self, id: DavCollectionId) -> Result<()> {
+        self.conn.execute(
+            "UPDATE calendar_subscriptions SET next_due_at = ?2 WHERE collection_id = ?1",
+            params![id.0, now() - 1],
+        )?;
+        Ok(())
+    }
+
+    /// The stored (sealed) address of subscription `id` (tests: it is never
+    /// stored in the clear).
+    #[cfg(test)]
+    pub(crate) fn stored_subscription_address(&self, id: DavCollectionId) -> Result<String> {
+        Ok(self.conn.query_row(
+            "SELECT address FROM calendar_subscriptions WHERE collection_id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?)
     }
 
     /// The event keys (`UID` and `RECURRENCE-ID`, [`crate::calendar::event`])

@@ -546,7 +546,9 @@ CREATE UNIQUE INDEX calendar_transfers_one_open
 /// Migration 7: calendars subscribed by address (SQLite migration 28). A
 /// subscription is a read-only, shared `dav_collections` row that lives in
 /// WeMailIt only (`subscribed` 1 shown, 2 removed, 0 a mail-server calendar);
-/// `calendar_subscriptions` holds its address, refresh and last outcome.
+/// `calendar_subscriptions` holds its address (sealed with the account's
+/// calendar feed key, kept beside its mail password), the address's host as
+/// shown, its refresh and last outcome.
 pub(super) const CALENDAR_SUBSCRIPTIONS: &str = r#"
 ALTER TABLE dav_collections
     ADD COLUMN subscribed BIGINT NOT NULL DEFAULT 0 CHECK (subscribed IN (0, 1, 2));
@@ -555,6 +557,7 @@ CREATE TABLE calendar_subscriptions (
     collection_id   BIGINT PRIMARY KEY REFERENCES dav_collections (id) ON DELETE CASCADE,
     account_id      BIGINT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     address         TEXT COLLATE "C" NOT NULL,
+    feed_host       TEXT COLLATE "C" NOT NULL,
     refresh_secs    BIGINT NOT NULL,
     created_at      BIGINT NOT NULL,
     last_attempt_at BIGINT,

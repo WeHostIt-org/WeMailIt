@@ -3,15 +3,17 @@
 //! `/mail/calendars/{calendarId}/subscription...`,
 //! `/mail/calendars/{calendarId}/import`, `/mail/calendars/imports/...`),
 //! against the engine's fake IMAP and SMTP servers and its fake DAV server
-//! (SOGo-shaped), all on 127.0.0.1. A subscription actually read from a site
-//! is covered by the engine's own tests (`dav/calendar_subscribe_tests.rs`,
-//! against a fake https site): here nothing is ever fetched, every address
-//! is refused before anything is asked.
+//! (SOGo-shaped), all on 127.0.0.1. A subscribed calendar is read from a
+//! local https site on 127.0.0.1, which the engine may fetch from only
+//! through `TestHooks::allow_feed_loopback_port` (test support only); every
+//! refusal, redirect, size and time rule of a fetch is tested in the engine
+//! (`calendar_feed_tests.rs`, `dav/calendar_subscribe_tests.rs`).
 
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
+use common::feed_site::{start, FeedSite};
+use common::mailfake::{ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer};
 use serde_json::{json, Value};
 use wemailit_core::testing::FakeContacts;
@@ -62,12 +64,15 @@ async fn synced(c: &mut Client<'_>, account: &str) -> Value {
     for round in 0..2 {
         let r = c.send(Method::POST, &path, None, &[]).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        for _ in 0..200 {
+        let mut finished = false;
+        for _ in 0..400 {
             if c.get(&path).await.json()["state"] == "finished" {
+                finished = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        assert!(finished, "the calendar sync never finished");
         if round == 0 {
             let list = c.get(CALENDARS).await.json();
             for cal in list["accounts"][0]["calendars"].as_array().unwrap() {
@@ -98,9 +103,9 @@ fn calendar_id(list: &Value, name: &str) -> String {
 async fn read_file(c: &mut Client<'_>, calendar: &str, file: &[u8]) -> common::Res {
     c.send_bytes(
         Method::POST,
-        &format!("{CALENDARS}/{calendar}/import?fileName=C%3A%5Cfakepath%5Cplans.ics"),
+        &format!("{CALENDARS}/{calendar}/import"),
         Some(("text/calendar; charset=utf-8", file.to_vec())),
-        &[],
+        &[("x-file-name", "C%3A%5Cfakepath%5Cplans%20%2B%201.ics")],
     )
     .await
 }
@@ -129,7 +134,7 @@ async fn audit(s: &TestServer) -> Vec<(String, Value)> {
 #[allow(clippy::too_many_lines)] // one scenario, read top to bottom
 async fn a_file_is_previewed_then_imported_without_people_and_never_twice() {
     let (f, work_path) = service(ADA, ADA_PASSWORD).await;
-    let (_fakes, s) = mailfake::start_with_contacts(&f).await;
+    let (_fakes, s) = start(&f, None).await;
     let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let list = synced(&mut c, &account).await;
     let work = calendar_id(&list, "Work");
@@ -139,7 +144,7 @@ async fn a_file_is_previewed_then_imported_without_people_and_never_twice() {
     let r = read_file(&mut c, &work, FILE).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let preview = r.json();
-    assert_eq!(preview["fileName"], "plans.ics", "{preview}");
+    assert_eq!(preview["fileName"], "plans + 1.ics", "{preview}");
     assert_eq!(preview["calendarId"], work.as_str());
     let token = preview["token"].as_str().unwrap().to_owned();
     let states: Vec<(&str, &str)> = preview["events"]
@@ -310,7 +315,7 @@ async fn a_file_is_previewed_then_imported_without_people_and_never_twice() {
 #[tokio::test]
 async fn files_are_refused_by_type_size_and_content_and_tokens_stay_with_their_person() {
     let (dav, _) = service(ADA, ADA_PASSWORD).await;
-    let (_fakes, s) = mailfake::start_with_contacts(&dav).await;
+    let (_fakes, s) = start(&dav, None).await;
     let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let list = synced(&mut c, &account).await;
     let work = calendar_id(&list, "Work");
@@ -381,7 +386,7 @@ async fn files_are_refused_by_type_size_and_content_and_tokens_stay_with_their_p
 #[tokio::test]
 async fn addresses_off_the_public_internet_are_refused_and_nothing_is_kept() {
     let (f, _) = service(ADA, ADA_PASSWORD).await;
-    let (_fakes, s) = mailfake::start_with_contacts(&f).await;
+    let (_fakes, s) = start(&f, None).await;
     let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let before = synced(&mut c, &account).await;
     let path = format!("/api/v1/mail/accounts/{account}/calendars/subscriptions");
@@ -467,5 +472,205 @@ async fn addresses_off_the_public_internet_are_refused_and_nothing_is_kept() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
-    assert_eq!(audit(&s).await, Vec::new());
+    // Every refused attempt is recorded, with why only: never the address.
+    let entries = audit(&s).await;
+    assert_eq!(entries.len(), 11, "{entries:?}");
+    for (action, details) in &entries {
+        assert_eq!(action, "mail.calendar_subscription_refused");
+        assert!(details["problem"].is_string(), "{details}");
+    }
+    let all = format!("{entries:?}");
+    for secret in ["example.net", "holidays", "10.0.0.1", "169.254", "secret"] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+}
+
+const TEAM_DAYS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Team//EN\r\n\
+X-WR-CALNAME:Team Days\r\n\
+BEGIN:VEVENT\r\nUID:fair-1\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20261110T090000Z\r\n\
+DTEND:20261110T120000Z\r\nSUMMARY:Holiday Fair\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:picnic-2\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20261121T110000Z\r\n\
+DTEND:20261121T150000Z\r\nSUMMARY:Picnic\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// [`TEAM_DAYS`] a week later: the picnic moved, a quiz added.
+const TEAM_DAYS_LATER: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Team//EN\r\n\
+X-WR-CALNAME:Team Days\r\n\
+BEGIN:VEVENT\r\nUID:fair-1\r\nDTSTAMP:20260108T000000Z\r\nDTSTART:20261110T090000Z\r\n\
+DTEND:20261110T120000Z\r\nSUMMARY:Holiday Fair\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:picnic-2\r\nDTSTAMP:20260108T000000Z\r\nDTSTART:20261122T110000Z\r\n\
+DTEND:20261122T150000Z\r\nSUMMARY:Picnic (moved)\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:quiz-3\r\nDTSTAMP:20260108T000000Z\r\nDTSTART:20261126T180000Z\r\n\
+DTEND:20261126T200000Z\r\nSUMMARY:Quiz Night\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// The calendar named `name` in the list, if there.
+fn listed(list: &Value, name: &str) -> Option<Value> {
+    list["accounts"][0]["calendars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .cloned()
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn a_calendar_is_subscribed_refreshed_renamed_removed_and_put_back_by_its_person_only() {
+    let (dav, _) = service(ADA, ADA_PASSWORD).await;
+    let site = FeedSite::start(TEAM_DAYS).await;
+    let (_fakes, s) = start(&dav, Some(&site)).await;
+    let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    synced(&mut c, &account).await;
+    let path = format!("/api/v1/mail/accounts/{account}/calendars/subscriptions");
+
+    // Subscribed: read now, its own name, only the host shown.
+    let r = c
+        .post(
+            &path,
+            &json!({ "address": site.address(), "refresh": "weekly" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let out = r.json();
+    assert_eq!(out["outcome"], "subscribed", "{out}");
+    let cal = &out["calendar"];
+    assert_eq!(cal["name"], "Team Days", "{out}");
+    assert_eq!(cal["events"], 2, "{out}");
+    assert_eq!(cal["subscription"]["host"], "127.0.0.1", "{out}");
+    assert_eq!(cal["subscription"]["refresh"], "weekly", "{out}");
+    assert!(cal["subscription"]["problem"].is_null(), "{out}");
+    let id = cal["id"].as_str().unwrap().to_owned();
+    assert_eq!(site.asked(), 1);
+    assert!(!out.to_string().contains("team-days.ics"), "{out}");
+    let list = c.get(CALENDARS).await.json();
+    let listed_cal = listed(&list, "Team Days").unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(listed_cal["id"], id.as_str());
+    assert!(!list.to_string().contains("team-days.ics"), "{list}");
+
+    // Another person reaches none of it: the same 404 as for no calendar.
+    let (mut b, _) = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let not_yours = |id: &str| {
+        [
+            (
+                Method::POST,
+                format!("{CALENDARS}/{id}/subscription/refresh"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("{CALENDARS}/{id}/subscription"),
+                Some(json!({ "name": "Taken" })),
+            ),
+            (
+                Method::DELETE,
+                format!("{CALENDARS}/{id}/subscription"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{CALENDARS}/{id}/subscription/restore"),
+                None,
+            ),
+        ]
+    };
+    for (method, p, body) in not_yours(&id) {
+        let r = b.send(method.clone(), &p, body.as_ref(), &[]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {p}: {}", r.body);
+    }
+    assert_eq!(site.asked(), 1, "another person's refresh fetched");
+
+    // Refresh Now: the moved picnic replaced, the quiz added.
+    site.serve(TEAM_DAYS_LATER);
+    let r = c
+        .send(
+            Method::POST,
+            &format!("{CALENDARS}/{id}/subscription/refresh"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let out = r.json();
+    assert!(out["problem"].is_null(), "{out}");
+    assert_eq!(out["calendar"]["events"], 3, "{out}");
+    assert_eq!(site.asked(), 2);
+
+    // Renamed and read every six hours.
+    let r = c
+        .put(
+            &format!("{CALENDARS}/{id}/subscription"),
+            &json!({ "name": "Company Days", "refresh": "six_hours" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["name"], "Company Days");
+    assert_eq!(r.json()["subscription"]["refresh"], "six_hours");
+
+    // Removed: kept under Recently Deleted with its events, for Ada only.
+    let r = c
+        .send(
+            Method::DELETE,
+            &format!("{CALENDARS}/{id}/subscription"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert!(listed(&c.get(CALENDARS).await.json(), "Company Days").is_none());
+    let removed = c
+        .get(&format!("{CALENDARS}/subscriptions/removed"))
+        .await
+        .json();
+    assert_eq!(removed["subscriptions"][0]["id"], id.as_str(), "{removed}");
+    assert_eq!(removed["subscriptions"][0]["host"], "127.0.0.1");
+    assert_eq!(removed["subscriptions"][0]["events"], 3);
+    let theirs = b
+        .get(&format!("{CALENDARS}/subscriptions/removed"))
+        .await
+        .json();
+    assert_eq!(theirs["subscriptions"], json!([]), "{theirs}");
+    for (method, p, body) in not_yours(&id) {
+        let r = b.send(method.clone(), &p, body.as_ref(), &[]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{method} {p}: {}", r.body);
+    }
+
+    // Put Back: as it was.
+    let r = c
+        .send(
+            Method::POST,
+            &format!("{CALENDARS}/{id}/subscription/restore"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["events"], 3);
+    let back = listed(&c.get(CALENDARS).await.json(), "Company Days").unwrap();
+    assert_eq!(back["subscription"]["refresh"], "six_hours");
+
+    // The audit: what happened and counts, never the address or a name.
+    let entries = audit(&s).await;
+    let actions: Vec<&str> = entries.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "mail.calendar_subscribed",
+            "mail.calendar_subscription_changed",
+            "mail.calendar_subscription_removed",
+            "mail.calendar_subscription_restored",
+        ],
+        "{entries:?}"
+    );
+    assert_eq!(entries[0].1["events"], 2);
+    assert_eq!(entries[0].1["refresh"], "weekly");
+    let all = format!("{entries:?}");
+    for secret in [
+        "team-days",
+        "Team Days",
+        "Company",
+        "Holiday",
+        "Picnic",
+        "Quiz",
+    ] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
 }

@@ -1581,8 +1581,17 @@ export class FakeServer implements ApiClients {
       /^\/mail\/calendars\/[^/]+\/import(\?|$)/.test(path) &&
       (headers.get("Content-Type") ?? "").split(";")[0]?.trim() === "text/calendar";
     if (typeof init.body === "string") {
-      if (calendarFile) request = { calendarFile: init.body };
-      else
+      if (calendarFile) {
+        // Its name comes in a header, percent-encoded (never in the address).
+        const named = headers.get("X-File-Name") ?? "";
+        let fileName: string;
+        try {
+          fileName = decodeURIComponent(named);
+        } catch {
+          fileName = named;
+        }
+        request = { calendarFile: init.body, fileName };
+      } else
         try {
           request = JSON.parse(init.body);
         } catch {

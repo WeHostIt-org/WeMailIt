@@ -1688,7 +1688,7 @@ button.tg-dh:hover {
 }
 
 .ics-list {
-  max-height: var(--suggest-max-h);
+  max-height: var(--ics-preview-h);
   margin-top: var(--space-5);
   overflow-y: auto;
   border: var(--border-width) solid var(--color-border);

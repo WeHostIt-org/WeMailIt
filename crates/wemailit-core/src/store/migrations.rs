@@ -974,19 +974,23 @@ CREATE UNIQUE INDEX calendar_transfers_one_open
     //    never sent to the mail server): `subscribed` 1 while it is shown,
     //    2 once removed (kept under Recently Deleted, then forgotten after
     //    30 days with its events), 0 for every calendar of the mail server.
-    //    `calendar_subscriptions` holds the address (never sent to a client,
-    //    only its host), how often it is read (`refresh_secs`), when it was
-    //    last read cleanly (`fetched_at`), when reading it first failed since
-    //    (`failing_since`, with `problem`), when it is next due, the
-    //    validators of the last answer (`etag`, `last_modified`) and how many
-    //    events were left out (too large to keep).
+    //    `calendar_subscriptions` holds the address, sealed with the
+    //    account's calendar feed key kept beside its mail password (never
+    //    sent to a client), the address's host as shown (`feed_host`), how
+    //    often it is read (`refresh_secs`), when it was last tried and read
+    //    cleanly (`last_attempt_at`, `fetched_at`), when reading it first
+    //    failed since (`failing_since`, with `problem`), when it is next due,
+    //    the validators of the last answer (`etag`, `last_modified`) and how
+    //    many events were left out (too large to keep).
     r"
-ALTER TABLE dav_collections ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE dav_collections
+    ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 0 CHECK (subscribed IN (0, 1, 2));
 
 CREATE TABLE calendar_subscriptions (
     collection_id   INTEGER PRIMARY KEY REFERENCES dav_collections(id) ON DELETE CASCADE,
     account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     address         TEXT    NOT NULL,
+    feed_host       TEXT    NOT NULL,
     refresh_secs    INTEGER NOT NULL,
     created_at      INTEGER NOT NULL,
     last_attempt_at INTEGER,

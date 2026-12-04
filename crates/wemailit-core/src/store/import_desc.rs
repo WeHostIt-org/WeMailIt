@@ -585,6 +585,7 @@ pub const TABLES: &[Table] = &[
             c("collection_id", Int),
             c("account_id", Int),
             c("address", Text),
+            c("feed_host", Text),
             c("refresh_secs", Int),
             c("created_at", Int),
             c("last_attempt_at", Int),

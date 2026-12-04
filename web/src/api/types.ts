@@ -2533,7 +2533,8 @@ export type FeedProblem =
   | "too_many_events"
   | "emptied"
   | "busy"
-  | "too_large_to_keep";
+  | "too_large_to_keep"
+  | "address_lost";
 
 /** Wire: `SubscriptionView`. The address is never sent back: its host only. */
 export interface SubscriptionWire {
@@ -2593,6 +2594,8 @@ export interface ImportEventWire {
   summary: string;
   location: string;
   start: number;
+  /** Unix seconds; `start` when it has no length. */
+  end: number;
   allDay: boolean;
   startDate?: string | null;
   repeats: boolean;
@@ -2611,11 +2614,12 @@ export interface ImportPreviewWire {
 }
 
 /** What one import batch did with one event. */
-export type ImportResult = "added" | "already_there" | "unreadable" | "failed";
+export type ImportResult = "added" | "already_there" | "unreadable" | "failed" | "not_tried";
 
 /** Wire: `ImportAddedView`. */
 export interface ImportAddedWire {
   results: { uid: string; result: ImportResult }[];
+  /** Why the `failed` one failed; the batch stops there (the rest are `not_tried`). */
   problem?: string | null;
 }
 

@@ -149,7 +149,12 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
         return Some(json!({ "choice": "keep_both" }));
     }
     // Subscriptions and imports: valid ones (a subscription to an address
-    // never fetched: the account is checked first).
+    // never fetched: the account is checked first). These sweeps prove a
+    // session kind or an account is refused before any id is looked up;
+    // another person's real subscription on the four subscription routes is
+    // tried in tests/mail.rs (other_peoples_ids_are_not_found_on_every_mail_route),
+    // tests/calendar_subscribe.rs and the engine's
+    // dav/calendar_subscribe_tests.rs and owner_tests.rs.
     if path == "/mail/accounts/{accountId}/calendars/subscriptions" {
         return Some(json!({ "address": "https://calendar.example.net/holidays.ics" }));
     }

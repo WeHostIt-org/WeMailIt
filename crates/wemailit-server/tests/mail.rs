@@ -6,6 +6,7 @@ mod common;
 use std::collections::HashMap;
 
 use axum::http::{Method, StatusCode};
+use common::feed_site::{self, FeedSite};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
 use serde_json::json;
@@ -376,7 +377,12 @@ END:VCARD
         "weekly.ics",
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly\r\nDTSTART:20250113T090000Z\r\nDTEND:20250113T093000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     );
-    let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
+    // ... and a calendar on a site of her own she subscribes to.
+    let site = FeedSite::start(
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Club\r\nBEGIN:VEVENT\r\nUID:club-1\r\nDTSTART:20261110T180000Z\r\nDTEND:20261110T190000Z\r\nSUMMARY:Club Night\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .await;
+    let (_fakes, s) = feed_site::start(&contacts, Some(&site)).await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let a_ids = ids_of(&mut a).await;
@@ -407,12 +413,12 @@ END:VCARD
     let read = b
         .send_bytes(
             Method::POST,
-            &fill("/mail/calendars/{calendarId}/import?fileName=a.ics", &b_ids),
+            &fill("/mail/calendars/{calendarId}/import", &b_ids),
             Some((
                 "text/calendar",
                 b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:lunch-1\r\nDTSTART:20250108T120000Z\r\nSUMMARY:Lunch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".to_vec(),
             )),
-            &[],
+            &[("x-file-name", "a.ics")],
         )
         .await;
     assert_eq!(read.status, StatusCode::OK, "{}", read.body);
@@ -452,6 +458,27 @@ END:VCARD
         .1
         .parse()
         .unwrap();
+    // B's subscription (read from B's site): the subscription routes name it.
+    let subscribed = b
+        .post(
+            &fill("/mail/accounts/{accountId}/calendars/subscriptions", &b_ids),
+            &json!({ "address": site.address() }),
+        )
+        .await;
+    assert_eq!(
+        subscribed.json()["outcome"],
+        "subscribed",
+        "{}",
+        subscribed.body
+    );
+    let mut b_subscription_ids = b_ids.clone();
+    b_subscription_ids.insert(
+        "calendarId",
+        subscribed.json()["calendar"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
     // A change of B's list, for its Undo (good for two minutes: made last).
     let r = b
         .put(
@@ -587,6 +614,8 @@ END:VCARD
     let ids_for = |path: &str| {
         if path.starts_with("/mail/messages/{messageId}/draft") {
             &b_draft_ids
+        } else if path.starts_with("/mail/calendars/{calendarId}/subscription") {
+            &b_subscription_ids
         } else {
             &b_ids
         }
@@ -684,17 +713,21 @@ END:VCARD
             checked += 1;
             continue;
         }
-        // Subscriptions and imports (tests/calendar_subscribe.rs covers the
-        // ones that are done): B's calendar is on the mail server, not
-        // subscribed, so B's own subscription changes are not found either;
+        // Subscriptions and imports (tests/calendar_subscribe.rs covers them
+        // in full): the subscription routes name B's real subscription, so
+        // A's 404 above is about whose it is. B's own refresh, rename and
+        // removal are done (in the route list's order), then B's Put Back;
         // B's own file read without a body is refused for its type; the rest
         // of B's own get past the id checks.
         let subscription_status = match r.path {
+            "/mail/calendars/{calendarId}/subscription" if r.method == Method::DELETE => {
+                Some(StatusCode::NO_CONTENT)
+            }
+            "/mail/calendars/{calendarId}/import" => Some(StatusCode::UNSUPPORTED_MEDIA_TYPE),
             "/mail/calendars/{calendarId}/subscription"
             | "/mail/calendars/{calendarId}/subscription/refresh"
-            | "/mail/calendars/{calendarId}/subscription/restore" => Some(StatusCode::NOT_FOUND),
-            "/mail/calendars/{calendarId}/import" => Some(StatusCode::UNSUPPORTED_MEDIA_TYPE),
-            "/mail/accounts/{accountId}/calendars/subscriptions"
+            | "/mail/calendars/{calendarId}/subscription/restore"
+            | "/mail/accounts/{accountId}/calendars/subscriptions"
             | "/mail/calendars/imports/{token}/preview"
             | "/mail/calendars/imports/{token}/events" => Some(StatusCode::OK),
             "/mail/calendars/imports/{token}" => Some(StatusCode::NO_CONTENT),

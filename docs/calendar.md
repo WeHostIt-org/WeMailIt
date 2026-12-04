@@ -585,6 +585,12 @@ other way round). Until this is tested on a real server:
   and accepting it may add it a second time; let the calendar sync first (or open the
   calendar) when you can.
 
+Calendar files and subscribed calendars need the same real test. WeMailIt sends an
+imported event to the mail server only when every line ends in a full line break and no
+`ORGANIZER`, `ATTENDEE` or `METHOD` line is left; a real SOGo should still be checked to
+take such an event as an event of yours, and to send nobody an invitation for it, also for
+a file whose lines end in a lone carriage return or that hides a person in one.
+
 ## Reminders
 
 A reminder shows as a notice in the corner of the WeMailIt window, never as a dialog
@@ -631,18 +637,30 @@ once; while it is read the dialog says so (up to 5 MB and 20 seconds).
   port (443) and without a user name or password in them, can be used. Addresses on a
   private network, this computer or the server itself (loopback), link-local addresses and
   cloud metadata addresses are refused, also when the site sends WeMailIt on to such an
-  address or its name leads to one; a refused address keeps nothing. At most 3 redirects,
-  5 MB and 20 seconds per read, and at most 2,000 events.
+  address or its name leads to one (a name that leads to a private network is answered
+  "The site did not answer.", as a site that is not there, so the answer tells nothing
+  about the network behind the WeMailIt server); a refused address keeps nothing. At
+  most 3 redirects, 5 MB and 20 seconds per read, and at most 2,000 events.
+- **How often you can ask**: at most 10 reads you start (subscribing, refused attempts
+  included, and **Refresh Now**) in 10 minutes, and one subscription at most once a minute
+  with **Refresh Now**; past that WeMailIt says to try again in a moment and reads nothing.
+  The reads WeMailIt does by itself do not count.
 - **Where it is kept**: by WeMailIt only, never on the mail server, so it does not reach
   SOGo or your phone. At most 20 subscriptions per account, those removed in the last 30
-  days included.
+  days included. The address can hold a private key, so WeMailIt keeps it sealed with a
+  key of the account kept where the account's mail password is (the server's sealed
+  secrets in the web client, Windows Credential Manager in the desktop app). When that key
+  is gone (the person was blocked, or the account's mail server was changed), the
+  subscription says it can no longer read its address: remove it and subscribe again.
+- A calendar with no events can be subscribed to (it may get events later). An empty
+  answer from a site whose calendar had events keeps the events read before.
 - A subscribed calendar is **read only** and shows a link mark. Its events are shown as
   plain text: links and attachments inside them are shown as text, never followed or
   fetched. Hide it with its box as any calendar; its events are kept.
 - It is read again by itself when its time comes (in the web client after the account's
   background sync; in the desktop app after the calendar sync), and at once with
-  **Refresh Now** in its **…** menu. A refresh shows the site's changes, removals included;
-  an empty answer from a site that had events keeps the events read before.
+  **Refresh Now** in its **…** menu. A refresh shows the site's changes, removals included
+  (WeMailIt's copy drops the events the site removed).
 - When it cannot be read, a note says since when and why, and that the events read before
   are still shown, with **Try Now**; its row shows a warning mark. A failed refresh is
   tried again after 6 hours.
@@ -659,16 +677,28 @@ or dropping an `.ics` file on the Calendar window, onto a calendar in the left p
 choose it) reads a calendar file and shows what it holds before anything is written:
 `Import "file.ics"`, the events found, **Add To** (the calendar they go to), how many are
 **New** and how many are **Already In** that calendar and skipped (the same event, by its
-identity), and a box for each event to choose which to add. **Import N Events** adds them.
+identity), and a box for each event to choose which to add, with when it starts and
+ends. **Import N Events** adds them.
 
-- Up to 5 MB and 2,000 events per file.
+- Up to 5 MB and 2,000 events per file; a file with no events is refused ("The calendar
+  has no events."). A file too complex to read in 10 seconds, or that would grow past
+  20 MB once split into events, is refused too; an event too large to import is left out
+  and counted.
 - Meetings are imported as your own events **without people**, so nobody is sent
-  anything; the list says how many people an event had.
+  anything; the list says how many people an event had. An event that would still reach
+  the mail server with people in it (for example hidden behind a lone carriage return) is
+  not added: it is marked as not readable.
+- Each event goes to the mail server under a name made from its identity, and only if
+  nothing is there yet: an event already there (also one added by an earlier import whose
+  answer was lost) is skipped, never added twice.
+- When the mail server fails while importing, the import stops there: the dialog stays
+  open, says how many were added and why it stopped, and **Import** tries the rest again.
 - Imported events are ordinary events of that calendar on the mail server: change or
   delete them as usual (a deleted one goes to Recently Deleted). WeMailIt never removes an
   imported event for good. The events of a subscribed calendar are WeMailIt's copy of the
   site's: they follow the site, and a removed subscription's copy is forgotten after its
-  30 days under Recently Deleted (the site still has them).
+  30 days under Recently Deleted (the site still has them), by WeMailIt's own background
+  refresh.
 - A file read is kept by WeMailIt for 30 minutes (at most two per person), then forgotten;
   closing the dialog forgets it at once.
 - **Export (.ics)** is not offered yet.
@@ -708,8 +738,9 @@ The address of a subscribed calendar is kept by WeMailIt for you alone and is ne
 back in full: only its site (host) is shown. WeMailIt's records of subscribing, changing,
 removing or putting back a subscription, and of importing a file, say which calendar and
 how many events, never the address, the name, the file's name or anything in its events.
-The name of an imported file travels in the request's address (`?fileName=`), so a proxy in
-front of the WeMailIt server may log it; WeMailIt itself logs only the path.
+A refused subscription is recorded too, with why it was refused only. The name of an
+imported file travels in a request header (`X-File-Name`), never in the request's address,
+so it stays out of access logs.
 
 ## Not Supported Yet
 

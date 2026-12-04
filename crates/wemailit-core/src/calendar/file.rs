@@ -17,12 +17,30 @@
 //! components are left out; so is everything after the first `VCALENDAR`.
 //!
 //! An event without a `UID` (or with one longer than [`MAX_UID_BYTES`])
-//! gets one made from a digest of its own text, so the same file read again
-//! gives the same identity (an import skips it as already there, a
-//! subscription keeps it as the same event).
+//! gets one made from a digest of its own text (without the lines a program
+//! rewrites each time it writes the file: `DTSTAMP`, `LAST-MODIFIED`,
+//! `SEQUENCE`, `CREATED`), so the same file read again gives the same
+//! identity (an import skips it as already there, a subscription keeps it
+//! as the same event).
+//!
+//! **Memory and work are bounded** whatever the file holds (security review
+//! H1 and M1): at most [`MAX_FILE_ZONES`] time-zone definitions are kept,
+//! each at most [`MAX_ZONE_BYTES`]; an event carries at most
+//! [`MAX_ITEM_ZONES`] zones (looked up in sets, never by scanning lists);
+//! an item stops growing at [`MAX_ITEM_BYTES`] and is left out; all items
+//! together stay under [`MAX_TOTAL_ITEM_BYTES`], else the file is refused
+//! as too large; and reading stops at a deadline ([`READ_TIME_LIMIT`]).
+//!
+//! **One meaning for every reader** (security review M2): a lone carriage
+//! return is a line break here, so it is written as `CRLF` (a calendar
+//! server that breaks lines at it reads what WeMailIt read); every other
+//! control character, and the Unicode line and paragraph separators, become
+//! a space. [`safe_to_send`] checks an item once more right before it is
+//! written to the mail server.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use super::edit::PRODID;
 use super::ical::{self, content_line, unescape_text};
@@ -34,7 +52,20 @@ pub const MAX_FILE_EVENTS: usize = 2_000;
 /// Most physical lines of one file.
 pub const MAX_FILE_LINES: usize = 400_000;
 /// Most time-zone definitions kept from one file.
-pub const MAX_FILE_ZONES: usize = 500;
+pub const MAX_FILE_ZONES: usize = 100;
+/// Largest time-zone definition kept (a larger one is left out).
+pub const MAX_ZONE_BYTES: usize = 64 * 1024;
+/// Most zones one event names, and one item carries (others are left out).
+pub const MAX_ITEM_ZONES: usize = 50;
+/// Most bytes of all the items of one file together: past this the file is
+/// refused as too large, so a 5 MB file never becomes much more in memory.
+pub const MAX_TOTAL_ITEM_BYTES: usize = 4 * MAX_FILE_BYTES;
+/// Longest one file is read for (split into items, and for an import the
+/// facts of each); past it the file is refused as too complex.
+pub const READ_TIME_LIMIT: Duration = Duration::from_secs(10);
+/// Lines a program rewrites each time it writes a file: left out of the
+/// digest a made identity comes from.
+const RESTAMPED: [&str; 4] = ["DTSTAMP", "LAST-MODIFIED", "SEQUENCE", "CREATED"];
 /// Longest `UID` kept as it is; a longer one is replaced by a digest.
 pub const MAX_UID_BYTES: usize = 255;
 /// Longest calendar name read from a file (`X-WR-CALNAME`), in characters.
@@ -53,8 +84,11 @@ pub enum FileProblem {
     NotCalendar,
     /// `BEGIN` and `END` do not match.
     Broken,
-    /// A calendar without any event.
+    /// A calendar without any event (refused for an import only: a
+    /// subscribed calendar may be empty).
     NoEvents,
+    /// Reading it took longer than [`READ_TIME_LIMIT`].
+    TooComplex,
 }
 
 impl FileProblem {
@@ -66,6 +100,7 @@ impl FileProblem {
             Self::NotCalendar => "not_calendar",
             Self::Broken => "broken",
             Self::NoEvents => "no_events",
+            Self::TooComplex => "too_complex",
         }
     }
 
@@ -77,6 +112,7 @@ impl FileProblem {
             Self::NotCalendar => "This is not a calendar file (.ics).",
             Self::Broken => "The calendar file is damaged and cannot be read.",
             Self::NoEvents => "The calendar has no events.",
+            Self::TooComplex => "The calendar is too complex for WeMailIt to read.",
         }
     }
 }
@@ -123,8 +159,91 @@ struct Block {
     uid: Option<String>,
     /// `TZID` of a `VTIMEZONE`.
     tzid: Option<String>,
-    /// Zones the event names (`TZID=` parameters).
+    /// Zones the event names (`TZID=` parameters), in order, at most
+    /// [`MAX_ITEM_ZONES`].
     zones: Vec<String>,
+    /// The same zones, to look them up.
+    zone_set: HashSet<String>,
+}
+
+/// `text` with one meaning for every reader: a lone `\r` becomes `\r\n`;
+/// every other control character but tab and line feed, and U+2028 and
+/// U+2029, becomes a space.
+fn plain_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                out.push_str("\r\n");
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            '\n' | '\t' => out.push(c),
+            '\u{2028}' | '\u{2029}' => out.push(' '),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `body`, an item about to be written to the calendar server, can
+/// only be read one way and names nobody: every line ends with `CRLF` (no
+/// lone `\r` or `\n`), no other control character but tab, no U+0085,
+/// U+2028 or U+2029, no `ORGANIZER`, `ATTENDEE` or `METHOD` line, and no
+/// event inside an event (security review M2). Lines are read here by
+/// breaking at both `\r` and `\n`, the strictest reading there is.
+pub(crate) fn safe_to_send(body: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        let ok = match b {
+            b'\r' => bytes.get(i + 1) == Some(&b'\n'),
+            b'\n' => i > 0 && bytes.get(i - 1) == Some(&b'\r'),
+            b'\t' => true,
+            b if b < 0x20 || b == 0x7f => false,
+            _ => true,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    if text.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
+        return false;
+    }
+    let mut in_event = false;
+    for line in text.split(['\r', '\n']) {
+        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let name = line
+            .split([':', ';'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let value = line
+            .split_once(':')
+            .map_or("", |(_, v)| v)
+            .trim()
+            .to_ascii_uppercase();
+        match name.as_str() {
+            "ORGANIZER" | "ATTENDEE" | "METHOD" => return false,
+            "BEGIN" if value == "VEVENT" => {
+                if in_event {
+                    return false;
+                }
+                in_event = true;
+            }
+            "END" if value == "VEVENT" => in_event = false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The logical lines of `text`, within the limits.
@@ -171,9 +290,19 @@ fn logical_lines(text: &str) -> Result<Vec<Logical>, FileProblem> {
     Ok(out)
 }
 
-/// A `UID` made from the digest of an event's own text.
-fn made_uid(text: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+/// A `UID` made from the digest of an event's own logical lines, leaving
+/// out those a program rewrites each time ([`RESTAMPED`]).
+fn made_uid(lines: &[Logical]) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    for line in lines {
+        let restamped =
+            content_line(&line.text).is_some_and(|p| RESTAMPED.contains(&p.name.as_str()));
+        if !restamped {
+            ctx.update(line.text.as_bytes());
+            ctx.update(b"\n");
+        }
+    }
+    let digest = ctx.finish();
     let mut out = String::from("wemailit-import-");
     for b in digest.as_ref().iter().take(16) {
         let _ = write!(out, "{b:02x}");
@@ -196,20 +325,33 @@ fn clean_name(value: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// Reads `raw` into one item per event identity (see the module docs).
+/// Reads `raw` into one item per event identity (see the module docs),
+/// within [`READ_TIME_LIMIT`]. A calendar without events is read as one
+/// without items (`events` 0): an import refuses it, a subscription may be
+/// empty.
+///
+/// # Errors
+///
+/// [`FileProblem`] when the file cannot be read within the limits.
+pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
+    split_before(raw, Instant::now() + READ_TIME_LIMIT)
+}
+
+/// [`split`], stopping at `deadline` ([`FileProblem::TooComplex`]).
 ///
 /// # Errors
 ///
 /// [`FileProblem`] when the file cannot be read within the limits.
 #[allow(clippy::too_many_lines)] // one pass over the lines, kept together
-pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
+pub fn split_before(raw: &[u8], deadline: Instant) -> Result<CalendarFile, FileProblem> {
     if raw.len() > MAX_FILE_BYTES {
         return Err(FileProblem::TooLarge);
     }
     let text = String::from_utf8_lossy(raw);
     let text = crate::nul_text::clean(text.into_owned());
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_owned();
+    let text = plain_breaks(text.strip_prefix('\u{FEFF}').unwrap_or(&text));
     let lines = logical_lines(&text)?;
+    let late = || Instant::now() > deadline;
 
     let mut stack: Vec<String> = Vec::new();
     let mut seen_calendar = false;
@@ -219,6 +361,9 @@ pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
     let mut events = 0usize;
     let mut zones_kept = 0usize;
     for (n, line) in lines.iter().enumerate() {
+        if n % 1_024 == 0 && late() {
+            return Err(FileProblem::TooComplex);
+        }
         let Some(prop) = content_line(&line.text) else {
             continue;
         };
@@ -266,8 +411,15 @@ pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
                         let keep = match block.name.as_str() {
                             "VEVENT" => true,
                             "VTIMEZONE" => {
-                                zones_kept += 1;
-                                block.tzid.is_some() && zones_kept <= MAX_FILE_ZONES
+                                let bytes = match (lines.get(block.first), lines.get(n)) {
+                                    (Some(a), Some(b)) => b.end.saturating_sub(a.start),
+                                    _ => usize::MAX,
+                                };
+                                let keep = block.tzid.is_some()
+                                    && bytes <= MAX_ZONE_BYTES
+                                    && zones_kept < MAX_FILE_ZONES;
+                                zones_kept += usize::from(keep);
+                                keep
                             }
                             _ => false,
                         };
@@ -292,9 +444,12 @@ pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
                         block.uid = Some(prop.value.clone());
                     }
                     if let Some(zone) = prop.param("TZID") {
-                        let zone = zone.trim().to_owned();
-                        if !zone.is_empty() && !block.zones.contains(&zone) {
-                            block.zones.push(zone);
+                        let zone = zone.trim();
+                        if !zone.is_empty()
+                            && block.zones.len() < MAX_ITEM_ZONES
+                            && block.zone_set.insert(zone.to_owned())
+                        {
+                            block.zones.push(zone.to_owned());
                         }
                     }
                 }
@@ -317,7 +472,10 @@ pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
         return Err(FileProblem::Broken);
     }
     if events == 0 {
-        return Err(FileProblem::NoEvents);
+        return Ok(CalendarFile {
+            name,
+            ..CalendarFile::default()
+        });
     }
 
     // The text of a block: its physical lines, each ended with CRLF.
@@ -347,14 +505,13 @@ pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
     // Events grouped by identity, in the order each first appears.
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<&Block>> = HashMap::new();
-    let mut made: HashMap<String, String> = HashMap::new();
+    let mut made: HashSet<String> = HashSet::new();
     for b in blocks.iter().filter(|b| b.name == "VEVENT") {
         let uid = if let Some(uid) = b.uid.as_deref().and_then(usable_uid) {
             uid
         } else {
-            let own = block_text(b);
-            let uid = made_uid(&own);
-            made.insert(uid.clone(), own);
+            let uid = made_uid(lines.get(b.first..=b.last).unwrap_or_default());
+            made.insert(uid.clone());
             uid
         };
         if !groups.contains_key(&uid) {
@@ -367,39 +524,21 @@ pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
         events: u32::try_from(events).unwrap_or(u32::MAX),
         ..CalendarFile::default()
     };
+    let mut total = 0usize;
     for uid in order {
+        if late() {
+            return Err(FileProblem::TooComplex);
+        }
         let Some(group) = groups.get(&uid) else {
             continue;
         };
-        let mut item = String::new();
-        item.push_str("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
-        let _ = write!(item, "PRODID:{PRODID}\r\n");
-        let mut named: Vec<&str> = Vec::new();
-        for b in group {
-            for z in &b.zones {
-                if !named.contains(&z.as_str()) {
-                    named.push(z);
-                }
-            }
-        }
-        for z in named {
-            if let Some(def) = zones.get(z) {
-                item.push_str(def);
-            }
-        }
-        let generated = made.contains_key(&uid);
-        for b in group {
-            let mut own = block_text(b);
-            if generated {
-                // The event gets the identity made for it.
-                own = with_uid(&own, &uid);
-            }
-            item.push_str(&own);
-        }
-        item.push_str("END:VCALENDAR\r\n");
-        if item.len() > MAX_ITEM_BYTES {
+        let Some(item) = build_item(&uid, group, &zones, made.contains(&uid), &block_text) else {
             out.left_out += 1;
             continue;
+        };
+        total = total.saturating_add(item.len());
+        if total > MAX_TOTAL_ITEM_BYTES {
+            return Err(FileProblem::TooLarge);
         }
         out.items.push(FileItem {
             uid,
@@ -408,6 +547,52 @@ pub fn split(raw: &[u8]) -> Result<CalendarFile, FileProblem> {
         });
     }
     Ok(out)
+}
+
+/// The item of identity `uid`: a `VCALENDAR` with the zones its events
+/// name (each once, at most [`MAX_ITEM_ZONES`]) and its events, `generated`
+/// when the identity was made for it. `None` as soon as it would pass
+/// [`MAX_ITEM_BYTES`] (it never grows past that).
+fn build_item(
+    uid: &str,
+    group: &[&Block],
+    zones: &HashMap<String, String>,
+    generated: bool,
+    block_text: &dyn Fn(&Block) -> String,
+) -> Option<String> {
+    fn add(item: &mut String, part: &str) -> Option<()> {
+        if item.len().saturating_add(part.len()) > MAX_ITEM_BYTES {
+            return None;
+        }
+        item.push_str(part);
+        Some(())
+    }
+    let mut item = String::new();
+    add(&mut item, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")?;
+    add(&mut item, &format!("PRODID:{PRODID}\r\n"))?;
+    let mut named: HashSet<&str> = HashSet::new();
+    for b in group {
+        for z in &b.zones {
+            if named.len() >= MAX_ITEM_ZONES {
+                break;
+            }
+            if named.insert(z.as_str()) {
+                if let Some(def) = zones.get(z) {
+                    add(&mut item, def)?;
+                }
+            }
+        }
+    }
+    for b in group {
+        let mut own = block_text(b);
+        if generated {
+            // The event gets the identity made for it.
+            own = with_uid(&own, uid);
+        }
+        add(&mut item, &own)?;
+    }
+    add(&mut item, "END:VCALENDAR\r\n")?;
+    Some(item)
 }
 
 /// `event` (one `VEVENT`'s text, CRLF lines) with its `UID` lines left out
@@ -454,6 +639,9 @@ pub(crate) struct ItemFacts {
     pub summary: String,
     pub location: String,
     pub start: i64,
+    /// When its main event ends (Unix seconds; `start` when it has no
+    /// length).
+    pub end: i64,
     pub all_day: bool,
     pub start_date: Option<String>,
     pub repeats: bool,
@@ -464,14 +652,49 @@ pub(crate) struct ItemFacts {
     pub keys: Vec<String>,
 }
 
-/// The facts of an item for an import preview (read inside a panic guard,
-/// as every stored item: a panic makes it unreadable, nothing more).
-pub(crate) fn facts(raw: &[u8]) -> ItemFacts {
+/// A file read for an import: its items and the facts of each, all within
+/// one [`READ_TIME_LIMIT`]. A calendar without events is refused here.
+///
+/// # Errors
+///
+/// [`FileProblem`] when the file cannot be read within the limits, or has
+/// no events.
+pub(crate) fn read_for_import(raw: &[u8]) -> Result<(CalendarFile, Vec<ItemFacts>), FileProblem> {
+    let deadline = Instant::now() + READ_TIME_LIMIT;
+    let file = split_before(raw, deadline)?;
+    if file.events == 0 {
+        return Err(FileProblem::NoEvents);
+    }
+    let mut facts_of = Vec::with_capacity(file.items.len());
+    for item in &file.items {
+        if Instant::now() > deadline {
+            return Err(FileProblem::TooComplex);
+        }
+        facts_of.push(facts(&item.raw, &item.uid));
+    }
+    Ok((file, facts_of))
+}
+
+/// The facts of item `raw` of identity `uid` for an import preview (read
+/// inside a panic guard, as every stored item: a panic makes it
+/// unreadable, nothing more).
+pub(crate) fn facts(raw: &[u8], uid: &str) -> ItemFacts {
     let (summary, start, all_day, start_date) = super::edit::summary_of(raw);
-    let keys = super::event::index_rows_guarded(raw).map_or_else(
-        |_| Vec::new(),
-        |rows| rows.into_iter().map(|r| r.key).collect(),
-    );
+    let rows = super::event::index_rows_guarded(raw).unwrap_or_default();
+    let main = super::event::event_key(Some(uid), None);
+    let length = rows
+        .iter()
+        .find(|r| r.key == main)
+        .or_else(|| rows.first())
+        .and_then(|r| serde_json::from_str::<super::event::Indexed>(&r.data).ok())
+        .map_or(0, |ev| {
+            ev.dur_days
+                .saturating_mul(86_400)
+                .saturating_add(ev.dur_secs)
+                .max(0)
+        });
+    let end = start.saturating_add(length);
+    let keys: Vec<String> = rows.into_iter().map(|r| r.key).collect();
     let mut location = String::new();
     let mut repeats = false;
     let mut people = 0u32;
@@ -500,6 +723,7 @@ pub(crate) fn facts(raw: &[u8]) -> ItemFacts {
         summary,
         location,
         start,
+        end,
         all_day,
         start_date,
         repeats,

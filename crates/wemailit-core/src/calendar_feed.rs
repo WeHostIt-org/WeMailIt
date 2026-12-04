@@ -290,10 +290,13 @@ impl FeedFetcher {
         if addrs.is_empty() {
             return Err(FeedProblem::Unreachable);
         }
-        // All or nothing: one refused address refuses the host.
+        // All or nothing: one refused address refuses the host. Answered
+        // as a site that does not answer, never "private" (security review
+        // L1): what an internal name resolves to is not told to anyone
+        // trying names; the true reason is in the debug log only.
         if addrs.iter().any(|a| !self.address_allowed(a.ip(), port)) {
-            tracing::debug!(host = %host, "calendar: address refused");
-            return Err(FeedProblem::PrivateAddress);
+            tracing::debug!(host = %host, "calendar: address refused (not public)");
+            return Err(FeedProblem::Unreachable);
         }
         Ok(addrs)
     }

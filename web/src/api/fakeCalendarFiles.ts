@@ -23,7 +23,16 @@ export const FEED_REASONS: Record<FeedProblem, string> = {
   emptied: "The site answered with an empty calendar, so the events read before are kept.",
   busy: "Many calendars are being read at once; try again in a moment.",
   too_large_to_keep: "There is no room to keep all of this calendar's events.",
+  address_lost:
+    "WeMailIt can no longer read this calendar's address. Remove the subscription and subscribe again.",
 };
+
+/** The engine's fixed sentences for a calendar file (`FileProblem::reason`). */
+export const FILE_REASONS = {
+  not_calendar: "This is not a calendar file (.ics).",
+  no_events: "The calendar has no events.",
+  too_many_events: "The calendar has more than 2,000 events.",
+} as const;
 
 /** Is `host` (an address literal or a name) off the public internet? */
 function privateHost(host: string): boolean {
@@ -135,7 +144,7 @@ function plain(value: string): string {
  */
 export function readFile(
   text: string,
-): { events: FileEvent[] } | { problem: "not_calendar" | "too_many_events" } {
+): { events: FileEvent[] } | { problem: keyof typeof FILE_REASONS } {
   const lines = text.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
   if (!lines.some((l) => l.trim().toUpperCase() === "BEGIN:VCALENDAR"))
     return { problem: "not_calendar" };
@@ -179,8 +188,9 @@ export function readFile(
     if (name === "ORGANIZER" || name === "ATTENDEE") people.add(value.trim().toLowerCase());
     else current[name] ??= value;
   }
-  if (events.length === 0) return { problem: "not_calendar" };
   if (events.length > FILE_LIMITS.events) return { problem: "too_many_events" };
+  // An empty calendar is a calendar; there is just nothing to import.
+  if (events.length === 0) return { problem: "no_events" };
   return { events };
 }
 

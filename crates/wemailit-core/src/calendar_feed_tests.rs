@@ -303,7 +303,9 @@ async fn a_name_that_resolves_to_a_private_or_metadata_address_is_refused() {
         assert_eq!(
             f.fetch(&site.url(host, "/a.ics"), &Validators::default())
                 .await,
-            Err(FeedProblem::PrivateAddress),
+            // Security review L1: a name is never said to be private (no
+            // oracle on internal names); the same answer as no answer.
+            Err(FeedProblem::Unreachable),
             "{host}"
         );
     }
@@ -311,7 +313,7 @@ async fn a_name_that_resolves_to_a_private_or_metadata_address_is_refused() {
     let loopback = url::Url::parse("https://feed.test/a.ics").unwrap();
     assert_eq!(
         f.fetch(&loopback, &Validators::default()).await,
-        Err(FeedProblem::PrivateAddress)
+        Err(FeedProblem::Unreachable)
     );
     assert!(site.heads().is_empty(), "no site was asked");
 }
@@ -324,7 +326,7 @@ async fn the_operators_deny_list_refuses_too() {
     assert_eq!(
         f.fetch(&site.url("feed.test", "/a.ics"), &Validators::default())
             .await,
-        Err(FeedProblem::PrivateAddress)
+        Err(FeedProblem::Unreachable)
     );
     assert_eq!(site.heads(), Vec::<String>::new());
 }
@@ -397,15 +399,15 @@ async fn every_redirect_is_checked_again() {
     );
     assert_eq!(
         f.fetch(&at("/to-private"), &none).await,
-        Err(FeedProblem::PrivateAddress)
+        Err(FeedProblem::Unreachable)
     );
     assert_eq!(
         f.fetch(&at("/to-metadata"), &none).await,
-        Err(FeedProblem::PrivateAddress)
+        Err(FeedProblem::Unreachable)
     );
     assert_eq!(
         f.fetch(&at("/to-literal"), &none).await,
-        Err(FeedProblem::PrivateAddress)
+        Err(FeedProblem::Unreachable)
     );
     assert_eq!(
         f.fetch(&at("/to-port"), &none).await,

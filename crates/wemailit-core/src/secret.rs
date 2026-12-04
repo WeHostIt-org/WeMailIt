@@ -92,6 +92,11 @@ pub enum SecretKind {
     /// A separate SMTP password. Usually absent: Mailcow uses one password for IMAP
     /// and SMTP, and the IMAP password is used then.
     SmtpPassword,
+    /// The key the addresses of the account's subscribed calendars are
+    /// sealed with in the mail store (an address may hold a private key of
+    /// its own): kept beside the passwords, with the same protection, and
+    /// removed with the account.
+    CalendarFeedKey,
 }
 
 impl SecretKind {
@@ -100,6 +105,7 @@ impl SecretKind {
         match self {
             Self::ImapPassword => "imap-password",
             Self::SmtpPassword => "smtp-password",
+            Self::CalendarFeedKey => "calendar-feed-key",
         }
     }
 }

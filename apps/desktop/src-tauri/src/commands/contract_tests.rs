@@ -691,7 +691,7 @@ impl Checker {
             if name == "request" || (text_body && name == "text") {
                 continue;
             }
-            let Some(param) = params.iter().find(|p| p["name"] == name.as_str()) else {
+            let Some(param) = params.iter().find(|p| argument_name(p) == *name) else {
                 problems.push(format!("{command}.{name}: not a parameter of {path}"));
                 continue;
             };
@@ -707,14 +707,37 @@ impl Checker {
             ));
         }
         for param in params {
-            let name = param["name"].as_str().unwrap_or_default();
-            let given = object.get(name).is_some_and(|v| !v.is_null());
+            let name = argument_name(param);
+            let given = object.get(&name).is_some_and(|v| !v.is_null());
             if !given && (param["required"] == true || complete) {
                 problems.push(format!("{command}.{name}: parameter of {path} not given"));
             }
         }
         problems
     }
+}
+
+/// The argument a parameter comes as: its own name, except that a header
+/// such as `X-File-Name` comes as `fileName`.
+fn argument_name(param: &Value) -> String {
+    let name = param["name"].as_str().unwrap_or_default();
+    if param["in"] != "header" {
+        return name.to_owned();
+    }
+    let bare = name.strip_prefix("X-").unwrap_or(name);
+    let mut out = String::new();
+    for (i, word) in bare.split('-').enumerate() {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            if i == 0 {
+                out.extend(first.to_lowercase());
+            } else {
+                out.extend(first.to_uppercase());
+            }
+            out.extend(chars.flat_map(char::to_lowercase));
+        }
+    }
+    out
 }
 
 fn op_of(command: &str) -> (&'static str, &'static str, &'static str, u16) {
@@ -1993,6 +2016,7 @@ fn subscribe_results() -> Vec<(&'static str, u16, Value, bool)> {
                 summary: "Team Offsite".into(),
                 location: "Harbour House".into(),
                 start: 1_700_000_000,
+                end: 1_700_005_400,
                 all_day: full,
                 start_date: full.then(|| "2026-11-18".into()),
                 repeats: full,

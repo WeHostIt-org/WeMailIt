@@ -140,10 +140,171 @@ fn what_is_not_a_calendar_says_so() {
         split(b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\n"),
         Err(FileProblem::Broken)
     );
+    // A calendar without events is a calendar (a new feed, or one emptied
+    // at the end of a season); an import refuses it.
+    let empty =
+        split(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:On Call\r\nEND:VCALENDAR\r\n")
+            .unwrap();
+    assert_eq!(empty.events, 0);
+    assert_eq!(empty.items, Vec::new());
+    assert_eq!(empty.name.as_deref(), Some("On Call"));
     assert_eq!(
-        split(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"),
+        read_for_import(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"),
         Err(FileProblem::NoEvents)
     );
+}
+
+/// A zone definition of about `bytes`, named `id`.
+fn zone(id: &str, bytes: usize) -> String {
+    format!(
+        "BEGIN:VTIMEZONE\r\nTZID:{id}\r\nX-PAD:{}\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n\
+         TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n",
+        "p".repeat(bytes)
+    )
+}
+
+#[test]
+fn a_hostile_file_cannot_grow_into_gigabytes() {
+    // 100 zones of 10 KB, and 1,500 events each naming 60 of them: copied
+    // into every item that would be 1,500 × 500 KB (750 MB). The total cap
+    // refuses it as soon as the items pass 20 MB together.
+    let mut text = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+    for z in 0..100 {
+        text.push_str(&zone(&format!("z{z:03}"), 10_000));
+    }
+    for e in 0..1_500 {
+        let _ = write!(
+            text,
+            "BEGIN:VEVENT\r\nUID:e{e}\r\nDTSTART:20270101T090000Z\r\n"
+        );
+        for z in 0..60 {
+            let _ = write!(text, "X-A;TZID=z{z:03}:1\r\n");
+        }
+        text.push_str("END:VEVENT\r\n");
+    }
+    text.push_str("END:VCALENDAR\r\n");
+    assert!(text.len() < MAX_FILE_BYTES);
+    let started = Instant::now();
+    assert_eq!(split(text.as_bytes()), Err(FileProblem::TooLarge));
+    assert!(started.elapsed() < READ_TIME_LIMIT);
+
+    // Zones too large for one item: every item is left out as soon as it
+    // passes 1 MB (it never grows past it), and nothing is kept.
+    let mut text = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+    for z in 0..30 {
+        text.push_str(&zone(&format!("w{z:02}"), 60_000));
+    }
+    for e in 0..300 {
+        let _ = write!(
+            text,
+            "BEGIN:VEVENT\r\nUID:w{e}\r\nDTSTART:20270101T090000Z\r\n"
+        );
+        for z in 0..30 {
+            let _ = write!(text, "X-A;TZID=w{z:02}:1\r\n");
+        }
+        text.push_str("END:VEVENT\r\n");
+    }
+    text.push_str("END:VCALENDAR\r\n");
+    let file = split(text.as_bytes()).unwrap();
+    assert_eq!(file.items, Vec::new());
+    assert_eq!(file.left_out, 300);
+
+    // A zone definition over 64 KB, and zones past 100, are not kept; an
+    // event carries at most 50 zones.
+    let mut text = String::from("BEGIN:VCALENDAR\r\n");
+    text.push_str(&zone("huge", MAX_ZONE_BYTES + 1));
+    for z in 0..(MAX_FILE_ZONES + 5) {
+        text.push_str(&zone(&format!("n{z:03}"), 10));
+    }
+    text.push_str("BEGIN:VEVENT\r\nUID:one\r\nDTSTART;TZID=huge:20270101T090000\r\n");
+    for z in 0..(MAX_FILE_ZONES + 5) {
+        let _ = write!(text, "X-A;TZID=n{z:03}:1\r\n");
+    }
+    text.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
+    let file = split(text.as_bytes()).unwrap();
+    let raw = String::from_utf8(file.items[0].raw.clone()).unwrap();
+    assert!(!raw.contains("TZID:huge"));
+    // `huge` is one of the 50 the event names, but not kept.
+    assert_eq!(raw.matches("BEGIN:VTIMEZONE").count(), MAX_ITEM_ZONES - 1);
+}
+
+#[test]
+fn reading_stops_at_its_deadline() {
+    let past = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        split_before(FILE.as_bytes(), past),
+        Err(FileProblem::TooComplex)
+    );
+}
+
+#[test]
+fn a_lone_carriage_return_is_a_line_break_for_every_reader() {
+    // A DESCRIPTION hiding an ATTENDEE behind a lone CR: a calendar server
+    // that breaks lines at CR would read an attendee WeMailIt did not see.
+    let smuggled = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s@x\r\nDTSTART:20270101T090000Z\r\n\
+                    SUMMARY:Lunch\rATTENDEE;RSVP=TRUE:mailto:victim@example.org\r\n\
+                    DESCRIPTION:a\u{2028}b\u{85}c\u{1b}d\rORGANIZER:mailto:x@example.org\n\
+                    END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let file = split(smuggled.as_bytes()).unwrap();
+    let raw = text(&file.items[0]);
+    assert!(raw.contains("SUMMARY:Lunch\r\nATTENDEE;RSVP=TRUE:mailto:victim@example.org\r\n"));
+    assert!(raw.contains("DESCRIPTION:a b c d\r\nORGANIZER:"));
+    assert!(!raw.replace("\r\n", "").contains(['\r', '\n']));
+    // WeMailIt sees the attendee now, so the copy leaves it out.
+    let facts = facts(&file.items[0].raw, "s@x");
+    assert_eq!(facts.people, 2);
+    let copy = crate::calendar::transfer::copy_as_own(&file.items[0].raw, "s@x", 0, None).unwrap();
+    assert!(safe_to_send(&copy), "{}", String::from_utf8_lossy(&copy));
+}
+
+#[test]
+fn only_an_item_with_one_reading_and_nobody_in_it_is_sent() {
+    let ok = b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:x\r\n y\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    assert!(safe_to_send(ok));
+    let refused: [&[u8]; 9] = [
+        b"BEGIN:VEVENT\r\nSUMMARY:x\rATTENDEE:mailto:a@b\r\nEND:VEVENT\r\n",
+        b"BEGIN:VEVENT\r\nSUMMARY:x\nEND:VEVENT\r\n",
+        b"BEGIN:VEVENT\r\nATTENDEE:mailto:a@b\r\nEND:VEVENT\r\n",
+        b"BEGIN:VEVENT\r\norganizer;CN=x:mailto:a@b\r\nEND:VEVENT\r\n",
+        b"METHOD:REQUEST\r\nBEGIN:VEVENT\r\nEND:VEVENT\r\n",
+        b"BEGIN:VEVENT\r\nBEGIN:VEVENT\r\nEND:VEVENT\r\nEND:VEVENT\r\n",
+        b"BEGIN:VEVENT\r\nSUMMARY:a\x0bb\r\nEND:VEVENT\r\n",
+        "BEGIN:VEVENT\r\nSUMMARY:a\u{2028}b\r\nEND:VEVENT\r\n".as_bytes(),
+        b"BEGIN:VEVENT\r\nSUMMARY:\xff\r\nEND:VEVENT\r\n",
+    ];
+    for body in refused {
+        assert!(!safe_to_send(body), "{}", String::from_utf8_lossy(body));
+    }
+}
+
+#[test]
+fn a_made_identity_does_not_change_with_the_time_a_file_was_written() {
+    let at = |stamp: &str, seq: u32| {
+        format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTAMP:{stamp}\r\nSEQUENCE:{seq}\r\n\
+             LAST-MODIFIED:{stamp}\r\nCREATED:{stamp}\r\nDTSTART:20270101T090000Z\r\n\
+             SUMMARY:Match\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    let a = split(at("20270101T000000Z", 0).as_bytes()).unwrap();
+    let b = split(at("20270202T120000Z", 3).as_bytes()).unwrap();
+    assert_eq!(a.items[0].uid, b.items[0].uid);
+    let other = split(
+        at("20270101T000000Z", 0)
+            .replace("Match", "Final")
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_ne!(a.items[0].uid, other.items[0].uid);
+}
+
+#[test]
+fn the_preview_knows_when_an_event_ends() {
+    let file = split(FILE.as_bytes()).unwrap();
+    let keynote = facts(&file.items[0].raw, &file.items[0].uid);
+    assert_eq!(keynote.end - keynote.start, 90 * 60);
+    let dinner = facts(&file.items[1].raw, &file.items[1].uid);
+    assert_eq!(dinner.end, dinner.start);
 }
 
 #[test]

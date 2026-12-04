@@ -152,9 +152,22 @@ describe("Subscribe To A Calendar", () => {
       "Only https addresses on the internet can be used. This one is on a private network.",
     );
     expect(address.getAttribute("aria-invalid")).toBe("true");
+    // Said at once, and the focus is back on the address it is about.
+    expect(within(dialog).getByRole("alert").textContent).toMatch(/private network/);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(address);
+    });
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", { name: "Subscribe" }).disabled,
     ).toBe(true);
+    // A site that does not answer may answer later: Subscribe stays on to try again.
+    fireEvent.change(address, { target: { value: "https://unreachable.example.org/cal.ics" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Subscribe" }));
+    await within(dialog).findByText("The site did not answer.");
+    expect(address.getAttribute("aria-invalid")).toBeNull();
+    expect(
+      within(dialog).getByRole<HTMLButtonElement>("button", { name: "Subscribe" }).disabled,
+    ).toBe(false);
     // Nothing was kept.
     expect((await client.calendars()).accounts[0]?.calendars.some((c) => c.subscription)).toBe(
       false,
@@ -236,6 +249,9 @@ describe("Import A Calendar File", () => {
     await within(dialog).findByText("2 events found. Choose which to add, and to which calendar.");
     expect(within(dialog).getByText("2 New")).toBeTruthy();
     expect(within(dialog).getByText(/3 people \(imported without people\)/)).toBeTruthy();
+    // Start and end of the keynote (90 minutes); the dinner has no end.
+    expect(within(dialog).getByText(/Hall A/).textContent).toMatch(/\d{2}:\d{2} – \d{2}:\d{2}/);
+    expect(within(dialog).getByText(/3 people/).textContent).not.toMatch(/ – /);
     expect(
       within(dialog).getByText(/Meetings are imported as your own events without people/),
     ).toBeTruthy();
@@ -282,6 +298,28 @@ describe("Import A Calendar File", () => {
     await toast("Imported 1 event into “Personal Calendar”.");
   });
 
+  it("stops where the mail server failed, says so, and tries the rest again", async () => {
+    const { fake, client, now } = await signedIn();
+    show(client, now);
+    await loaded();
+    fireEvent.click(screen.getByRole("button", { name: "More For Personal Calendar" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Import From File…" }));
+    choose(new File([FILE], "conference-2027.ics", { type: "text/calendar" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import “conference-2027.ics”" });
+    await within(dialog).findByText("2 New");
+    fake.calendar.importFailsAfter = 1;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Import 2 Events" }));
+    const said = await within(dialog).findByRole("alert");
+    expect(said.textContent).toBe(
+      "1 event was added to Personal Calendar. The import stopped there: The mail server did not answer. Try again in a moment. 1 event was not added; Import tries it again.",
+    );
+    // Still open, with what is left chosen.
+    await within(dialog).findByText("1 New");
+    fake.calendar.importFailsAfter = null;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Import 1 Event" }));
+    await toast("Imported 1 event into “Personal Calendar”.");
+  });
+
   it("says why a file is not imported", async () => {
     const { client, now } = await signedIn();
     show(client, now);
@@ -295,7 +333,7 @@ describe("Import A Calendar File", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Import From File…" }));
     choose(new File(["BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"], "empty.ics"));
     const dialog = await screen.findByRole("dialog", { name: "Import “empty.ics”" });
-    await within(dialog).findByText("The address does not give a calendar WeMailIt can read.");
+    await within(dialog).findByText("The calendar has no events.");
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", { name: "Import 0 Events" }).disabled,
     ).toBe(true);

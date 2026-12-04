@@ -45,6 +45,59 @@ async fn site() -> Site {
     Site::start(vec![("/uk.ics", plain(FEED))]).await
 }
 
+/// The engine fetches from `site`, and a test may ask for more fetches,
+/// faster, than a person may.
+fn feeds(env: &Env, site: &Site) {
+    env.scope.set_feeds(fetcher(&dns(), site));
+    env.scope.set_feed_budget_for_tests(1_000, 0);
+}
+
+/// A second person on the same engine, with an account of their own on the
+/// same mail host.
+async fn other_person(env: &Env) -> OwnerHandle {
+    let bea = env.scope.for_owner(OwnerId::new("bea").unwrap());
+    let mut config = AccountConfig::mailcow("Bea", USER, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", env.imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("127.0.0.1", 2525, TransportSecurity::None);
+    bea.add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    bea
+}
+
+/// The name an imported event of `uid` is written under.
+fn import_file_name(uid: &str) -> String {
+    use std::fmt::Write as _;
+    let digest = ring::digest::digest(&ring::digest::SHA256, uid.as_bytes());
+    let mut out = String::from("wemailit-import-");
+    for b in digest.as_ref().iter().take(16) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out.push_str(".ics");
+    out
+}
+
+/// The path of `name` in the calendar at `path`.
+fn in_calendar(path: &str, name: &str) -> String {
+    if path.ends_with('/') {
+        format!("{path}{name}")
+    } else {
+        format!("{path}/{name}")
+    }
+}
+
+/// A `200` with the body and an `ETag`.
+fn versioned(body: &[u8], etag: &str) -> Reply {
+    Reply::Raw(
+        "200 OK",
+        vec![
+            ("Content-Length", body.len().to_string()),
+            ("ETag", etag.to_owned()),
+        ],
+        body.to_vec(),
+    )
+}
+
 fn address(site: &Site, host: &str) -> String {
     format!("https://{host}:{}/uk.ics", site.port)
 }
@@ -82,7 +135,7 @@ async fn a_subscription_is_read_by_wemailit_and_kept_read_only_off_the_mail_serv
     let env = env(DavState::default()).await;
     let _ = cals(&env, &[]).await;
     let site = site().await;
-    env.scope.set_feeds(fetcher(&dns(), &site));
+    feeds(&env, &site);
     env.dav.clear_log();
     let cal = subscribed(&env, &site).await;
     assert!(cal.read_only);
@@ -147,7 +200,7 @@ async fn a_refresh_follows_the_site_and_a_failed_one_keeps_what_was_read() {
     let env = env(DavState::default()).await;
     let _ = cals(&env, &[]).await;
     let site = site().await;
-    env.scope.set_feeds(fetcher(&dns(), &site));
+    feeds(&env, &site);
     let cal = subscribed(&env, &site).await;
 
     // The site dropped a holiday: so does the calendar.
@@ -171,9 +224,11 @@ async fn a_refresh_follows_the_site_and_a_failed_one_keeps_what_was_read() {
             plain(b"<html>not a calendar</html>"),
             FeedProblem::NotCalendar,
         ),
+        // An empty calendar is a calendar, but never taken as the site
+        // removing every event: what was read is kept (`emptied`).
         (
             plain(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"),
-            FeedProblem::NotCalendar,
+            FeedProblem::Emptied,
         ),
     ] {
         site.set("/uk.ics", reply);
@@ -230,7 +285,7 @@ async fn addresses_off_the_public_internet_are_refused_and_nothing_is_kept() {
             Vec::new(),
         ),
     );
-    env.scope.set_feeds(fetcher(&dns(), &site));
+    feeds(&env, &site);
     let before = env.handle.calendars().await.unwrap();
     let port = site.port;
     for (text, problem) in [
@@ -250,13 +305,14 @@ async fn addresses_off_the_public_internet_are_refused_and_nothing_is_kept() {
             "https://127.0.0.1/uk.ics".to_owned(),
             FeedProblem::PrivateAddress,
         ),
+        // A name is never said to be private (security review L1).
         (
             format!("https://private.test:{port}/uk.ics"),
-            FeedProblem::PrivateAddress,
+            FeedProblem::Unreachable,
         ),
         (
             format!("https://feed.test:{port}/to-private"),
-            FeedProblem::PrivateAddress,
+            FeedProblem::Unreachable,
         ),
         (
             "https://feed.test:8443/uk.ics".to_owned(),
@@ -302,7 +358,7 @@ async fn a_removed_subscription_waits_under_recently_deleted_with_its_events() {
     let env = env(DavState::default()).await;
     let _ = cals(&env, &[]).await;
     let site = site().await;
-    env.scope.set_feeds(fetcher(&dns(), &site));
+    feeds(&env, &site);
     let cal = subscribed(&env, &site).await;
     env.handle
         .remove_calendar_subscription(cal.id)
@@ -334,6 +390,436 @@ async fn a_removed_subscription_waits_under_recently_deleted_with_its_events() {
         .await
         .unwrap()
         .is_empty());
+}
+
+async fn subscribe_to(env: &Env, address: String) -> crate::calendar::Calendar {
+    match env
+        .handle
+        .subscribe_calendar(env.account.id, address, None, Refresh::Daily)
+        .await
+        .unwrap()
+    {
+        SubscribeOutcome::Subscribed(cal) => cal,
+        SubscribeOutcome::Refused(p) => panic!("refused: {p:?}"),
+    }
+}
+
+#[tokio::test]
+async fn another_person_cannot_reach_a_subscription_by_its_id() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let shown = subscribed(&env, &site).await;
+    let removed = subscribed(&env, &site).await;
+    env.handle
+        .remove_calendar_subscription(removed.id)
+        .await
+        .unwrap();
+    let bea = other_person(&env).await;
+    let asked = site.heads().len();
+    for id in [shown.id, removed.id] {
+        let refresh = bea.refresh_calendar_subscription(id).await.map(drop);
+        let update = bea
+            .update_calendar_subscription(id, Some("Mine".into()), Some(Refresh::Weekly))
+            .await
+            .map(drop);
+        let remove = bea.remove_calendar_subscription(id).await;
+        let restore = bea.restore_calendar_subscription(id).await.map(drop);
+        for (what, result) in [
+            ("refresh", refresh),
+            ("update", update),
+            ("remove", remove),
+            ("restore", restore),
+        ] {
+            assert_eq!(
+                result.unwrap_err().code,
+                ErrorCode::NotFound,
+                "{what} {id:?}"
+            );
+        }
+    }
+    assert_eq!(
+        bea.removed_calendar_subscriptions().await.unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        bea.refresh_due_subscriptions().await.unwrap(),
+        crate::calendar::subscribe::SubscriptionsRefreshed::default()
+    );
+    assert_eq!(site.heads().len(), asked, "nothing was fetched for Bea");
+    // Ada's are as they were.
+    let mine = listed(&env, shown.id).await.unwrap();
+    assert_eq!(mine.name, "Holidays Of The Realm");
+    assert_eq!(mine.subscription.unwrap().refresh, Refresh::Daily);
+    let gone = env.handle.removed_calendar_subscriptions().await.unwrap();
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].id, removed.id);
+}
+
+#[tokio::test]
+async fn an_empty_calendar_can_be_subscribed_and_never_empties_one_that_had_events() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let empty: &[u8] =
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:On Call\r\nEND:VCALENDAR\r\n";
+    let site = Site::start(vec![("/uk.ics", plain(empty))]).await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    assert_eq!(cal.name, "On Call");
+    assert_eq!(cal.events, 0);
+    assert_eq!(cal.subscription.unwrap().problem, None);
+    // Events come: they are read.
+    site.set("/uk.ics", plain(FEED));
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!((out.problem, out.calendar.events), (None, 2));
+    // The site empties it: what was read stays.
+    site.set("/uk.ics", plain(empty));
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Emptied));
+    assert_eq!(out.calendar.events, 2);
+}
+
+#[tokio::test]
+async fn an_unchanged_calendar_is_not_sent_again() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = Site::start(vec![("/uk.ics", versioned(FEED, "\"v1\""))]).await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    site.set(
+        "/uk.ics",
+        Reply::Raw(
+            "304 Not Modified",
+            vec![("Content-Length", "0".into())],
+            Vec::new(),
+        ),
+    );
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, None);
+    assert_eq!(out.calendar.events, 2);
+    assert_eq!(out.calendar.subscription.unwrap().failing_since, None);
+    let last = site.heads().last().unwrap().to_ascii_lowercase();
+    assert!(last.contains("if-none-match: \"v1\""), "{last}");
+}
+
+/// The holidays after the site moved St Andrew's Day (same `UID`).
+const FEED_MOVED: &[u8] = b"BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:andrew-2026@holidays.test\r\n\
+DTSTART;VALUE=DATE:20261129\r\n\
+SUMMARY:St Andrew's Day Observed\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:thanks-2026@holidays.test\r\n\
+DTSTART;VALUE=DATE:20261126\r\n\
+SUMMARY:Harvest Day\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+#[tokio::test]
+async fn a_changed_event_is_replaced_in_place_and_a_removed_one_can_come_back() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    let (andrew, _) = find(&env, "St Andrew's Day").await[0];
+    site.set("/uk.ics", plain(FEED_MOVED));
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!((out.problem, out.calendar.events), (None, 2));
+    let moved = find(&env, "St Andrew's Day Observed").await;
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].0, andrew, "the same event, changed in place");
+    // Removed by the site, then back.
+    site.set("/uk.ics", plain(FEED_ONE));
+    env.handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert!(find(&env, "Harvest Day").await.is_empty());
+    site.set("/uk.ics", plain(FEED));
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.calendar.events, 2);
+    assert_eq!(find(&env, "Harvest Day").await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_event_too_large_to_keep_is_left_out_and_counted() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let mut feed = String::from(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:big\r\n\
+         DTSTART;VALUE=DATE:20261201\r\nSUMMARY:Big\r\n",
+    );
+    for n in 0..6 {
+        feed.push_str("X-PAD-");
+        feed.push_str(&n.to_string());
+        feed.push(':');
+        feed.push_str(&"x".repeat(200_000));
+        feed.push_str("\r\n");
+    }
+    feed.push_str(
+        "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:small\r\nDTSTART;VALUE=DATE:20261202\r\n\
+         SUMMARY:Small\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let site = Site::start(vec![("/uk.ics", plain(feed.as_bytes()))]).await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    assert_eq!(cal.events, 1);
+    let info = cal.subscription.unwrap();
+    assert_eq!(info.left_out, 1);
+    assert_eq!(info.problem, None);
+}
+
+#[tokio::test]
+async fn fetches_a_person_asks_for_are_limited_before_anything_is_fetched() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    env.scope.set_feeds(fetcher(&dns(), &site));
+    env.scope.set_feed_budget_for_tests(3, 60);
+    let cal = subscribed(&env, &site).await;
+    // Refresh Now right after a fetch: too soon, and the site is not asked
+    // (nor is it recorded as a failure).
+    let asked = site.heads().len();
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Busy));
+    assert_eq!(out.calendar.events, 2);
+    assert_eq!(out.calendar.subscription.unwrap().problem, None);
+    assert_eq!(site.heads().len(), asked);
+    // A refused attempt counts too.
+    let refused = env
+        .handle
+        .subscribe_calendar(
+            env.account.id,
+            format!("http://feed.test:{}/uk.ics", site.port),
+            None,
+            Refresh::Daily,
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused, SubscribeOutcome::Refused(FeedProblem::NotHttps));
+    let _ = subscribed(&env, &site).await;
+    // The fourth in ten minutes: busy, and nothing is fetched.
+    let asked = site.heads().len();
+    let out = env
+        .handle
+        .subscribe_calendar(
+            env.account.id,
+            address(&site, "feed.test"),
+            None,
+            Refresh::Daily,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out, SubscribeOutcome::Refused(FeedProblem::Busy));
+    assert_eq!(site.heads().len(), asked);
+}
+
+#[tokio::test]
+async fn one_fetch_per_person_at_a_time() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = Site::start(vec![("/uk.ics", plain(FEED)), ("/slow.ics", Reply::Silent)]).await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    let handle = env.handle.clone();
+    let (account, slow) = (
+        env.account.id,
+        address(&site, "feed.test").replace("uk", "slow"),
+    );
+    let waiting = tokio::spawn(async move {
+        handle
+            .subscribe_calendar(account, slow, None, Refresh::Daily)
+            .await
+    });
+    let mut seen = false;
+    for _ in 0..200 {
+        if site.heads().iter().any(|h| h.contains("/slow.ics")) {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(seen, "the slow site was asked");
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Busy));
+    waiting.abort();
+}
+
+#[tokio::test]
+async fn the_background_pass_refreshes_what_is_due_and_waits_after_a_failure() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    let none = crate::calendar::subscribe::SubscriptionsRefreshed::default();
+    // Read just now, daily: not due.
+    let asked = site.heads().len();
+    assert_eq!(env.handle.refresh_due_subscriptions().await.unwrap(), none);
+    assert_eq!(site.heads().len(), asked);
+    // Due, and failing: tried once, then not again for six hours.
+    env.scope
+        .make_subscription_due_for_tests(cal.id)
+        .await
+        .unwrap();
+    site.set(
+        "/uk.ics",
+        Reply::Raw("500 Oops", vec![("Content-Length", "0".into())], Vec::new()),
+    );
+    let pass = env.handle.refresh_due_subscriptions().await.unwrap();
+    assert_eq!((pass.refreshed, pass.failed), (0, 1));
+    assert_eq!(env.handle.refresh_due_subscriptions().await.unwrap(), none);
+    assert_eq!(site.heads().len(), asked + 1);
+    // Due again and working: refreshed.
+    env.scope
+        .make_subscription_due_for_tests(cal.id)
+        .await
+        .unwrap();
+    site.set("/uk.ics", plain(FEED_ONE));
+    let pass = env.handle.refresh_due_subscriptions().await.unwrap();
+    assert_eq!((pass.refreshed, pass.failed), (1, 0));
+    assert_eq!(listed(&env, cal.id).await.unwrap().events, 1);
+    // Read weekly from now on: due a week after its last read.
+    env.handle
+        .update_calendar_subscription(cal.id, None, Some(Refresh::Weekly))
+        .await
+        .unwrap();
+    assert_eq!(env.handle.refresh_due_subscriptions().await.unwrap(), none);
+}
+
+#[tokio::test]
+async fn a_removed_subscription_is_forgotten_by_its_owners_pass_after_thirty_days() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    env.handle
+        .remove_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    env.scope
+        .age_removed_subscription_for_tests(cal.id, 29)
+        .await
+        .unwrap();
+    env.handle.refresh_due_subscriptions().await.unwrap();
+    assert_eq!(
+        env.handle
+            .removed_calendar_subscriptions()
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    env.scope
+        .age_removed_subscription_for_tests(cal.id, 31)
+        .await
+        .unwrap();
+    // Reading the list changes nothing (it no longer shows it).
+    assert_eq!(
+        env.handle.removed_calendar_subscriptions().await.unwrap(),
+        Vec::new()
+    );
+    assert!(env
+        .scope
+        .stored_subscription_address_for_tests(cal.id)
+        .await
+        .is_ok());
+    // Another person's pass leaves it alone; its owner's forgets it.
+    other_person(&env)
+        .await
+        .refresh_due_subscriptions()
+        .await
+        .unwrap();
+    assert!(env
+        .scope
+        .stored_subscription_address_for_tests(cal.id)
+        .await
+        .is_ok());
+    env.handle.refresh_due_subscriptions().await.unwrap();
+    assert!(env
+        .scope
+        .stored_subscription_address_for_tests(cal.id)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn the_address_is_stored_sealed_and_a_lost_key_says_so() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = Site::start(vec![("/private/abc123secret/uk.ics", plain(FEED))]).await;
+    feeds(&env, &site);
+    let cal = subscribe_to(
+        &env,
+        format!(
+            "https://feed.test:{}/private/abc123secret/uk.ics",
+            site.port
+        ),
+    )
+    .await;
+    let stored = env
+        .scope
+        .stored_subscription_address_for_tests(cal.id)
+        .await
+        .unwrap();
+    assert!(!stored.contains("abc123secret"), "{stored}");
+    assert!(!stored.contains("feed.test"), "{stored}");
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, None);
+    // The key goes (as when a blocked person's passwords are removed): the
+    // address cannot be read again, and the events stay.
+    env.scope
+        .secrets_for_tests()
+        .delete(&crate::secret::SecretKey::new(
+            OwnerId::local(),
+            env.account.id,
+            crate::secret::SecretKind::CalendarFeedKey,
+        ))
+        .unwrap();
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::AddressLost));
+    assert_eq!(out.calendar.events, 2);
 }
 
 /// A file with the dentist (already in Work), a meeting with people, and a
@@ -537,4 +1023,127 @@ async fn files_that_are_not_calendars_or_too_large_are_refused() {
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Refused);
     }
+}
+
+/// The events of `uid` stored on the mail server in the calendar at `path`.
+fn on_server(env: &Env, path: &str, uid: &str) -> usize {
+    let line = format!("UID:{uid}\r\n");
+    env.dav.with(|s| {
+        s.collections
+            .iter()
+            .find(|x| x.path == path)
+            .unwrap()
+            .items
+            .values()
+            .filter(|(_, b)| String::from_utf8_lossy(b).contains(&line))
+            .count()
+    })
+}
+
+#[tokio::test]
+async fn an_import_stops_at_a_failure_and_a_retry_finds_what_was_added() {
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[]).await;
+    let preview = env
+        .handle
+        .read_calendar_file("team.ics".into(), FILE.to_vec(), c.work)
+        .await
+        .unwrap();
+    // The mail server adds Yoga but its answer is lost.
+    let yoga = in_calendar(&c.work_path, &import_file_name("yoga-3"));
+    env.dav
+        .with(|s| s.lose_answer.push(("PUT".into(), yoga.clone())));
+    let first = env
+        .handle
+        .import_calendar_events(
+            preview.token.clone(),
+            c.work,
+            vec!["yoga-3".into(), "offsite-9".into()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.results,
+        [
+            ("yoga-3".to_owned(), ImportResult::Failed),
+            ("offsite-9".to_owned(), ImportResult::NotTried),
+        ]
+    );
+    assert!(first.problem.is_some());
+    assert_eq!(on_server(&env, &c.work_path, "offsite-9"), 0, "not tried");
+    // Try Again: Yoga is found at its own address, never added twice.
+    let again = env
+        .handle
+        .import_calendar_events(
+            preview.token.clone(),
+            c.work,
+            vec!["yoga-3".into(), "offsite-9".into()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        again.results,
+        [
+            ("yoga-3".to_owned(), ImportResult::AlreadyThere),
+            ("offsite-9".to_owned(), ImportResult::Added),
+        ]
+    );
+    assert_eq!(again.problem, None);
+    assert_eq!(on_server(&env, &c.work_path, "yoga-3"), 1);
+    // A second file with the same events, read before anything was synced
+    // back: the same addresses, so nothing is added twice either.
+    let other = env
+        .handle
+        .read_calendar_file("again.ics".into(), FILE.to_vec(), c.work)
+        .await
+        .unwrap();
+    let third = env
+        .handle
+        .import_calendar_events(other.token, c.work, vec!["yoga-3".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        third.results,
+        [("yoga-3".to_owned(), ImportResult::AlreadyThere)]
+    );
+    assert_eq!(on_server(&env, &c.work_path, "yoga-3"), 1);
+}
+
+#[tokio::test]
+async fn people_hidden_behind_a_lone_carriage_return_are_never_sent_anything() {
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[]).await;
+    let file = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:lunch-1\r\n\
+                 DTSTART:20261119T120000Z\r\n\
+                 SUMMARY:Lunch\rATTENDEE;RSVP=TRUE:mailto:victim@example.org\r\n\
+                 DESCRIPTION:Bring\rORGANIZER:mailto:boss@example.org\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let preview = env
+        .handle
+        .read_calendar_file("lunch.ics".into(), file.to_vec(), c.work)
+        .await
+        .unwrap();
+    // WeMailIt reads the people a calendar server would read.
+    assert_eq!(preview.events[0].people, 2);
+    let added = env
+        .handle
+        .import_calendar_events(preview.token, c.work, vec!["lunch-1".into()])
+        .await
+        .unwrap();
+    assert_eq!(added.results, [("lunch-1".to_owned(), ImportResult::Added)]);
+    let stored: Vec<String> = env.dav.with(|s| {
+        s.collections
+            .iter()
+            .find(|x| x.path == c.work_path)
+            .unwrap()
+            .items
+            .values()
+            .map(|(_, b)| String::from_utf8(b.clone()).unwrap())
+            .collect()
+    });
+    let lunch = stored.iter().find(|b| b.contains("UID:lunch-1")).unwrap();
+    for gone in ["ATTENDEE", "ORGANIZER", "victim@", "boss@"] {
+        assert!(!lunch.contains(gone), "{lunch}");
+    }
+    assert!(!lunch.replace("\r\n", "").contains(['\r', '\n']));
 }
