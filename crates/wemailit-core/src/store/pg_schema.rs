@@ -532,6 +532,34 @@ ALTER TABLE contact_index ADD COLUMN dup_phones TEXT COLLATE "C";
 ALTER TABLE contact_index ADD COLUMN dup_changed TEXT COLLATE "C";
 "#;
 
+/// Migration 6: calendars subscribed by address (SQLite migration 27). A
+/// subscription is a read-only, shared `dav_collections` row that lives in
+/// WeMailIt only (`subscribed` 1 shown, 2 removed, 0 a mail-server calendar);
+/// `calendar_subscriptions` holds its address, refresh and last outcome.
+pub(super) const CALENDAR_SUBSCRIPTIONS: &str = r#"
+ALTER TABLE dav_collections
+    ADD COLUMN subscribed BIGINT NOT NULL DEFAULT 0 CHECK (subscribed IN (0, 1, 2));
+
+CREATE TABLE calendar_subscriptions (
+    collection_id   BIGINT PRIMARY KEY REFERENCES dav_collections (id) ON DELETE CASCADE,
+    account_id      BIGINT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    address         TEXT COLLATE "C" NOT NULL,
+    refresh_secs    BIGINT NOT NULL,
+    created_at      BIGINT NOT NULL,
+    last_attempt_at BIGINT,
+    fetched_at      BIGINT,
+    failing_since   BIGINT,
+    problem         TEXT COLLATE "C",
+    next_due_at     BIGINT NOT NULL,
+    removed_at      BIGINT,
+    etag            TEXT COLLATE "C",
+    last_modified   TEXT COLLATE "C",
+    left_out        BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
+CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
+"#;
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -541,4 +569,5 @@ pub(super) const PG_MIGRATIONS: &[&[&str]] = &[
     &[CONTACT_LISTS],
     &[CALENDAR_TRANSFERS],
     &[CONTACT_MERGE],
+    &[CALENDAR_SUBSCRIPTIONS],
 ];

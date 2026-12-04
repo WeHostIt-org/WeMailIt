@@ -614,6 +614,67 @@ days. Reminders are saved with the event, so
 other calendar programs (such as SOGo or your phone) remind you too. Calendars shared
 with you read-only do not remind you.
 
+## Subscribed Calendars And Calendar Files
+
+### Subscribe To A Calendar
+
+The **+** beside **Calendars** in the left pane offers **Subscribe To A Calendar…**: a
+calendar published on the internet, such as public holidays or a team's fixtures, by its
+address. Give the **Calendar Address** (`https://…`; addresses starting with `webcal://`
+are accepted and read over https), a **Name** (else the calendar's own name, else the
+site), how often to **Refresh** (**Every Day**, the default; **Every 6 Hours**, the most
+often; or **Every Week**) and the **Account** it is shown under. The calendar is read at
+once; while it is read the dialog says so (up to 5 MB and 20 seconds).
+
+- **Who reads it**: in the web client the WeMailIt server, in the desktop app this
+  computer; never the mail server. Only `https` addresses on the internet, on the usual
+  port (443) and without a user name or password in them, can be used. Addresses on a
+  private network, this computer or the server itself (loopback), link-local addresses and
+  cloud metadata addresses are refused, also when the site sends WeMailIt on to such an
+  address or its name leads to one; a refused address keeps nothing. At most 3 redirects,
+  5 MB and 20 seconds per read, and at most 2,000 events.
+- **Where it is kept**: by WeMailIt only, never on the mail server, so it does not reach
+  SOGo or your phone. At most 20 subscriptions per account, those removed in the last 30
+  days included.
+- A subscribed calendar is **read only** and shows a link mark. Its events are shown as
+  plain text: links and attachments inside them are shown as text, never followed or
+  fetched. Hide it with its box as any calendar; its events are kept.
+- It is read again by itself when its time comes (in the web client after the account's
+  background sync; in the desktop app after the calendar sync), and at once with
+  **Refresh Now** in its **…** menu. A refresh shows the site's changes, removals included;
+  an empty answer from a site that had events keeps the events read before.
+- When it cannot be read, a note says since when and why, and that the events read before
+  are still shown, with **Try Now**; its row shows a warning mark. A failed refresh is
+  tried again after 6 hours.
+- **…** → **Change Subscription…** renames it or changes how often it is read; to read
+  another address, remove it and subscribe again. **Remove Subscription…** takes it and its
+  events out of WeMailIt; nothing on the mail server changes. It is kept for 30 days under
+  **Recently Deleted Events** → **Removed Subscriptions**, where **Put Back** brings it back
+  with its events.
+
+### Import A Calendar File
+
+**…** on one of your calendars → **Import From File…** (or **+** → **Import From File…**,
+or dropping an `.ics` file on the Calendar window, onto a calendar in the left pane to
+choose it) reads a calendar file and shows what it holds before anything is written:
+`Import "file.ics"`, the events found, **Add To** (the calendar they go to), how many are
+**New** and how many are **Already In** that calendar and skipped (the same event, by its
+identity), and a box for each event to choose which to add. **Import N Events** adds them.
+
+- Up to 5 MB and 2,000 events per file.
+- Meetings are imported as your own events **without people**, so nobody is sent
+  anything; the list says how many people an event had.
+- Imported events are ordinary events of that calendar on the mail server: change or
+  delete them as usual (a deleted one goes to Recently Deleted). WeMailIt never removes an
+  imported event for good. The events of a subscribed calendar are WeMailIt's copy of the
+  site's: they follow the site, and a removed subscription's copy is forgotten after its
+  30 days under Recently Deleted (the site still has them).
+- A file read is kept by WeMailIt for 30 minutes (at most two per person), then forgotten;
+  closing the dialog forgets it at once.
+- **Export (.ics)** is not offered yet.
+
+On a phone, Subscribe, Change Subscription and Import are full-screen forms.
+
 ## Settings → Calendar
 
 - **Reminders**: the reminder new events get (timed events: none, at the start, or 5
@@ -643,6 +704,13 @@ added, changed, deleted or answered say which calendar and which answer, never t
 title, the people, a comment or anything else of the event or the mail. The words of a
 search are sent in the request itself, never in an address, and are not recorded.
 
+The address of a subscribed calendar is kept by WeMailIt for you alone and is never shown
+back in full: only its site (host) is shown. WeMailIt's records of subscribing, changing,
+removing or putting back a subscription, and of importing a file, say which calendar and
+how many events, never the address, the name, the file's name or anything in its events.
+The name of an imported file travels in the request's address (`?fileName=`), so a proxy in
+front of the WeMailIt server may log it; WeMailIt itself logs only the path.
+
 ## Not Supported Yet
 
 - Making a new event by dragging across empty time.
@@ -653,7 +721,9 @@ search are sent in the request itself, never in an address, and are not recorded
 - Counter proposals (an answer suggesting another time), delegating, and room or
   resource booking.
 - Seeing whether invited people are free (free/busy).
-- **Subscribe To A Calendar** (web calendar addresses).
+- Exporting a calendar as an `.ics` file.
+- Subscribing with a user name and password, or to an address on another port or on a
+  private network.
 - Searching events further than two years back or ahead, or searching hidden calendars
   without showing them.
 - Calendars with sample data and for single sign-on sessions.

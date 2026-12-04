@@ -592,6 +592,18 @@ impl Client<'_> {
         body: Option<&Value>,
         extra: &[(&str, &str)],
     ) -> Res {
+        let body = body.map(|v| ("application/json", serde_json::to_vec(v).unwrap()));
+        self.send_bytes(method, uri, body, extra).await
+    }
+
+    /// [`Client::send`] with a body of any type (a calendar file).
+    pub async fn send_bytes(
+        &mut self,
+        method: Method,
+        uri: &str,
+        body: Option<(&str, Vec<u8>)>,
+        extra: &[(&str, &str)],
+    ) -> Res {
         let mut req = Request::builder().method(method.clone()).uri(uri);
         if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
             req = req.header(header::HOST, "webmail.example.com");
@@ -616,9 +628,9 @@ impl Client<'_> {
             req = req.header(*k, *v);
         }
         let body = match body {
-            Some(v) => {
-                req = req.header(header::CONTENT_TYPE, "application/json");
-                Body::from(serde_json::to_vec(v).unwrap())
+            Some((content_type, bytes)) => {
+                req = req.header(header::CONTENT_TYPE, content_type);
+                Body::from(bytes)
             }
             None => Body::empty(),
         };

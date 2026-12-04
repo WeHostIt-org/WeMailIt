@@ -145,9 +145,17 @@ function problemsWith(exchange: Exchange): string[] {
   const where = `${exchange.method} ${exchange.path}`;
   const problems: string[] = [];
   const requestSchema = op.requestBody?.content["application/json"]?.schema;
+  // A calendar file travels as itself (`text/calendar`); the fake records it as
+  // `{ calendarFile }`.
+  const calendarFile = op.requestBody?.content["text/calendar"] !== undefined;
   if (requestSchema)
     problems.push(...check(exchange.request, requestSchema, `${where} request`, true));
-  else if (exchange.request !== undefined) problems.push(`${where}: sends a body it does not take`);
+  else if (calendarFile) {
+    const sent = exchange.request as { calendarFile?: unknown } | undefined;
+    if (typeof sent?.calendarFile !== "string")
+      problems.push(`${where}: does not send the file as text/calendar`);
+  } else if (exchange.request !== undefined)
+    problems.push(`${where}: sends a body it does not take`);
   const response = op.responses[String(exchange.status)];
   if (!response) return [...problems, `${where}: status ${String(exchange.status)} not listed`];
   const responseSchema = response.content?.["application/json"]?.schema;
@@ -270,6 +278,15 @@ describe("contract with api/openapi.json", () => {
       "/mail/calendars/reminders",
       "/mail/calendars/reminders/state",
       "/mail/calendar-settings",
+      "/mail/accounts/{accountId}/calendars/subscriptions",
+      "/mail/calendars/{calendarId}/subscription",
+      "/mail/calendars/{calendarId}/subscription/refresh",
+      "/mail/calendars/{calendarId}/subscription/restore",
+      "/mail/calendars/subscriptions/removed",
+      "/mail/calendars/{calendarId}/import",
+      "/mail/calendars/imports/{token}",
+      "/mail/calendars/imports/{token}/preview",
+      "/mail/calendars/imports/{token}/events",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -378,8 +395,16 @@ describe("contract with api/openapi.json", () => {
     // of every contact (and changed list) before it writes, finish and undo first read
     // what is really on the server when an answer was lost (a copy is removed only once
     // the same contact is verified on the server), and the preview reads only.
+    // Subscribed calendars (view 5) are kept by WeMailIt only, never on the mail server:
+    // subscribing, refreshing, changing and removing one (kept 30 days, to put back) change
+    // only WeMailIt's own copy. Importing a file reads it first (nothing written), then adds
+    // the events chosen as the person's own, without people, so nobody is sent anything;
+    // forgetting a file read only drops WeMailIt's copy of it.
     expect(mail.sort()).toEqual([
+      "DELETE /mail/calendars/imports/{token}",
+      "DELETE /mail/calendars/{calendarId}/subscription",
       "DELETE /mail/trusted-senders/{senderId}",
+      "POST /mail/accounts/{accountId}/calendars/subscriptions",
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
       "POST /mail/accounts/{accountId}/drafts",
@@ -394,11 +419,16 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/events/{eventId}/delete",
       "POST /mail/calendars/events/{eventId}/split",
       "POST /mail/calendars/events/{eventId}/transfer",
+      "POST /mail/calendars/imports/{token}/events",
+      "POST /mail/calendars/imports/{token}/preview",
       "POST /mail/calendars/reminders/state",
       "POST /mail/calendars/search",
       "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
+      "POST /mail/calendars/{calendarId}/import",
       "POST /mail/calendars/{calendarId}/shown",
+      "POST /mail/calendars/{calendarId}/subscription/refresh",
+      "POST /mail/calendars/{calendarId}/subscription/restore",
       "POST /mail/contact-duplicates/hidden",
       "POST /mail/contact-merges",
       "POST /mail/contact-merges/preview",
@@ -430,6 +460,7 @@ describe("contract with api/openapi.json", () => {
       "PUT /mail/accounts/{accountId}/vacation",
       "PUT /mail/calendar-settings",
       "PUT /mail/calendars/events/{eventId}",
+      "PUT /mail/calendars/{calendarId}/subscription",
       "PUT /mail/contacts/{contactId}",
       "PUT /mail/lists/{listId}",
       "PUT /mail/sync-settings",
@@ -3423,6 +3454,114 @@ describe("contract with api/openapi.json", () => {
       mail.transferEvent?.("e7", { calendarId: "k5", mode: "move", revision: "x" }),
     ).rejects.toMatchObject(notFound);
     expect(await mail.deletedEvents?.()).toEqual([]);
+  });
+
+  it("subscribed calendars and calendar files: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    // Refused addresses keep nothing.
+    for (const address of [
+      "http://holidays.example.org/uk.ics",
+      "https://10.0.0.1/cal.ics",
+      "webcal://169.254.169.254/latest",
+      "https://[::1]/cal.ics",
+      "https://holidays.example.org:8443/uk.ics",
+      "https://user:pass@holidays.example.org/uk.ics",
+    ]) {
+      const refused = await mail.subscribeCalendar?.("a1", { address });
+      expect(refused?.outcome, address).toBe("refused");
+      expect(refused?.calendar ?? null).toBeNull();
+    }
+    await expect(mail.subscribeCalendar?.("a1", { address: "" })).rejects.toBeInstanceOf(
+      FieldsError,
+    );
+    const got = await mail.subscribeCalendar?.("a1", {
+      address: "webcal://holidays.example.org/uk.ics",
+      name: "UK Holidays",
+      refresh: "weekly",
+    });
+    const cal = got?.calendar;
+    if (!cal) throw new Error("subscribed");
+    expect(cal.readOnly).toBe(true);
+    expect(cal.subscription?.host).toBe("holidays.example.org");
+    expect(JSON.stringify(cal)).not.toContain("uk.ics");
+    fake.calendar.feedFails = "timed_out";
+    const failed = await mail.refreshSubscription?.(cal.id);
+    expect(failed?.problem).toBe("timed_out");
+    expect(failed?.calendar.subscription?.failingSince).not.toBeNull();
+    fake.calendar.feedFails = null;
+    expect((await mail.refreshSubscription?.(cal.id))?.problem ?? null).toBeNull();
+    expect(
+      (await mail.updateSubscription?.(cal.id, { name: "Holidays", refresh: "six_hours" }))
+        ?.subscription?.refresh,
+    ).toBe("six_hours");
+    await mail.calendars?.();
+    await mail.removeSubscription?.(cal.id);
+    const removed = await mail.removedSubscriptions?.();
+    expect(removed?.map((r) => r.id)).toEqual([cal.id]);
+    expect((await mail.restoreSubscription?.(cal.id))?.id).toBe(cal.id);
+    expect(await mail.removedSubscriptions?.()).toEqual([]);
+
+    // A calendar file: read, previewed for another calendar, imported, forgotten.
+    const file = [
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:offsite-9",
+      "DTSTART:20270309T090000Z",
+      "SUMMARY:Offsite",
+      "ATTENDEE:mailto:one@example.org",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:yoga-1",
+      "DTSTART;VALUE=DATE:20270310",
+      "SUMMARY:Yoga",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const preview = await mail.readCalendarFile?.("k1", "C:\\files\\offsite.ics", file);
+    if (!preview) throw new Error("read");
+    expect(preview.fileName).toBe("offsite.ics");
+    expect(preview.events.map((e) => [e.uid, e.state, e.people])).toEqual([
+      ["offsite-9", "new", 1],
+      ["yoga-1", "new", 0],
+    ]);
+    expect((await mail.previewImport?.(preview.token, "k5"))?.calendarId).toBe("k5");
+    const added = await mail.importEvents?.(preview.token, "k1", ["offsite-9", "yoga-1"]);
+    expect(added?.results.map((r) => r.result)).toEqual(["added", "added"]);
+    expect(
+      (await mail.importEvents?.(preview.token, "k1", ["offsite-9"]))?.results[0]?.result,
+    ).toBe("already_there");
+    await expect(mail.readCalendarFile?.("k3", "a.ics", file)).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(mail.readCalendarFile?.("k1", "a.ics", "not a calendar")).rejects.toMatchObject({
+      status: 422,
+    });
+    await mail.forgetImport?.(preview.token);
+    await expect(mail.previewImport?.(preview.token, "k1")).rejects.toMatchObject({
+      status: 404,
+    });
+    // Forgetting again is quiet (the window may close twice).
+    await mail.forgetImport?.(preview.token);
+    expectContract(fake);
+
+    // Another person: the same ids are not found.
+    await auth.logout();
+    await auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    const notFound = { status: 404 };
+    await expect(mail.refreshSubscription?.(cal.id)).rejects.toMatchObject(notFound);
+    await expect(mail.updateSubscription?.(cal.id, { name: "Spy" })).rejects.toMatchObject(
+      notFound,
+    );
+    await expect(mail.removeSubscription?.(cal.id)).rejects.toMatchObject(notFound);
+    await expect(mail.restoreSubscription?.(cal.id)).rejects.toMatchObject(notFound);
+    await expect(mail.readCalendarFile?.("k1", "a.ics", file)).rejects.toMatchObject(notFound);
+    await expect(
+      mail.subscribeCalendar?.("a1", { address: "https://x.example.org/a.ics" }),
+    ).rejects.toMatchObject(notFound);
+    expect(await mail.removedSubscriptions?.()).toEqual([]);
   });
 
   it("calendar round three: attendees, answers, delete with tell and invitations match", async () => {

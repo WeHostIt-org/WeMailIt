@@ -22,9 +22,8 @@ use crate::error::Result;
 use crate::model::{AccountId, CalendarEventId, DavCollectionId, DavItemId};
 use crate::owner::OwnerId;
 
-/// The SQL condition of an event calendar (as [`super::calendar`]'s).
-const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
-     OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
+/// The SQL condition of an event calendar ([`super::calendar`]'s).
+use super::calendar::EVENT_CALENDAR;
 
 /// The SQL condition of a Recently Deleted copy `d` that is not the safety
 /// copy of a move still running (review H1: never listed, never put back

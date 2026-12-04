@@ -244,6 +244,9 @@ pub const TABLES: &[Table] = &[
             c("sync_gen", Int),
             c("full_pending", Flag),
             c("shared", Flag),
+            // Migration 27 (PostgreSQL 6): 0, or a subscription (1 shown,
+            // 2 removed).
+            c("subscribed", Int),
         ],
         key: &["id"],
         identity: &["id"],
@@ -573,6 +576,30 @@ pub const TABLES: &[Table] = &[
         key: &["id"],
         identity: &["id"],
         autoincrement: true,
+    },
+    // Migration 27 (PostgreSQL 6): calendars subscribed by address. Carried
+    // as they are; the events are read again at the next refresh.
+    Table {
+        name: "calendar_subscriptions",
+        columns: &[
+            c("collection_id", Int),
+            c("account_id", Int),
+            c("address", Text),
+            c("refresh_secs", Int),
+            c("created_at", Int),
+            c("last_attempt_at", Int),
+            c("fetched_at", Int),
+            c("failing_since", Int),
+            c("problem", Text),
+            c("next_due_at", Int),
+            c("removed_at", Int),
+            c("etag", Text),
+            c("last_modified", Text),
+            c("left_out", Int),
+        ],
+        key: &["collection_id"],
+        identity: &[],
+        autoincrement: false,
     },
 ];
 

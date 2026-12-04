@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 
 use super::calendar as cal;
 use super::calendar_meeting as mtg;
+use super::calendar_subscribe as csb;
 use super::calendar_write as cwr;
 use super::contacts as ct;
 use super::contacts_lists as cl;
@@ -368,6 +369,66 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         204,
     ),
     (
+        "mail_calendar_subscribe",
+        "post",
+        "/mail/accounts/{accountId}/calendars/subscriptions",
+        200,
+    ),
+    (
+        "mail_calendar_subscription_refresh",
+        "post",
+        "/mail/calendars/{calendarId}/subscription/refresh",
+        200,
+    ),
+    (
+        "mail_calendar_subscription_update",
+        "put",
+        "/mail/calendars/{calendarId}/subscription",
+        200,
+    ),
+    (
+        "mail_calendar_subscription_remove",
+        "delete",
+        "/mail/calendars/{calendarId}/subscription",
+        204,
+    ),
+    (
+        "mail_calendar_subscription_restore",
+        "post",
+        "/mail/calendars/{calendarId}/subscription/restore",
+        200,
+    ),
+    (
+        "mail_calendar_subscriptions_removed",
+        "get",
+        "/mail/calendars/subscriptions/removed",
+        200,
+    ),
+    (
+        "mail_calendar_import_read",
+        "post",
+        "/mail/calendars/{calendarId}/import",
+        200,
+    ),
+    (
+        "mail_calendar_import_preview",
+        "post",
+        "/mail/calendars/imports/{token}/preview",
+        200,
+    ),
+    (
+        "mail_calendar_import_events",
+        "post",
+        "/mail/calendars/imports/{token}/events",
+        200,
+    ),
+    (
+        "mail_calendar_import_forget",
+        "delete",
+        "/mail/calendars/imports/{token}",
+        204,
+    ),
+    (
         "mail_calendar_event_answer",
         "post",
         "/mail/calendars/events/{eventId}/answer",
@@ -610,6 +671,11 @@ impl Checker {
             .and_then(Value::as_array)
             .map_or_else(Vec::new, |list| list.iter().collect());
         let body_schema = &op["requestBody"]["content"]["application/json"]["schema"];
+        // A file sent as a `text/calendar` body comes as the argument `text`.
+        let text_body = !op["requestBody"]["content"]["text/calendar"].is_null();
+        if text_body && !object.get("text").is_some_and(Value::is_string) {
+            problems.push(format!("{command}: lacks the text {path} takes"));
+        }
         match (object.get("request"), body_schema.is_null()) {
             (Some(request), false) => problems.extend(self.check(
                 request,
@@ -622,7 +688,7 @@ impl Checker {
             (None, false) => problems.push(format!("{command}: lacks the body {path} takes")),
         }
         for (name, value) in object {
-            if name == "request" {
+            if name == "request" || (text_body && name == "text") {
                 continue;
             }
             let Some(param) = params.iter().find(|p| p["name"] == name.as_str()) else {
@@ -1896,7 +1962,188 @@ fn calendar_view(full: bool) -> cal::CalendarView {
         shown: true,
         events: 4,
         last_synced_at: full.then_some(1_700_000_000),
+        subscription: full.then(|| subscription_view(true)),
     }
+}
+
+fn subscription_view(full: bool) -> csb::SubscriptionView {
+    csb::SubscriptionView {
+        host: "calendar.example.net".into(),
+        refresh: "daily".into(),
+        fetched_at: full.then_some(1_700_000_000),
+        failing_since: full.then_some(1_700_086_400),
+        problem: full.then(|| "unreachable".into()),
+        problem_message: full.then(|| "The site did not answer.".into()),
+        left_out: u32::from(full),
+    }
+}
+
+/// The results of the subscription and import commands.
+fn subscribe_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let mut subscribed = calendar_view(full);
+        subscribed.subscription = Some(subscription_view(full));
+        let preview = csb::ImportPreviewView {
+            token: "0123456789abcdef0123456789abcdef".into(),
+            file_name: "plans.ics".into(),
+            calendar_id: "7".into(),
+            events: vec![csb::ImportEventView {
+                uid: "offsite-9".into(),
+                summary: "Team Offsite".into(),
+                location: "Harbour House".into(),
+                start: 1_700_000_000,
+                all_day: full,
+                start_date: full.then(|| "2026-11-18".into()),
+                repeats: full,
+                people: 3,
+                state: "new".into(),
+            }],
+            left_out: 0,
+        };
+        all.extend([
+            (
+                "mail_calendar_subscribe",
+                200,
+                to_value(csb::SubscribeView {
+                    outcome: if full { "subscribed" } else { "refused" }.into(),
+                    calendar: full.then(|| subscribed.clone()),
+                    problem: full.then(|| "private_address".into()),
+                    message: full
+                        .then(|| "Only https addresses on the internet can be used.".into()),
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_subscription_refresh",
+                200,
+                to_value(csb::RefreshView {
+                    calendar: subscribed.clone(),
+                    problem: full.then(|| "timed_out".into()),
+                    message: full.then(|| "The site did not answer within 20 seconds.".into()),
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_subscription_update",
+                200,
+                to_value(&subscribed),
+                full,
+            ),
+            (
+                "mail_calendar_subscription_restore",
+                200,
+                to_value(&subscribed),
+                full,
+            ),
+            (
+                "mail_calendar_subscriptions_removed",
+                200,
+                to_value(csb::RemovedSubscriptionsView {
+                    subscriptions: vec![csb::RemovedSubscriptionView {
+                        id: "7".into(),
+                        account_id: "1".into(),
+                        name: "UK Holidays".into(),
+                        host: "calendar.example.net".into(),
+                        events: 12,
+                        removed_at: 1_700_000_000,
+                    }],
+                }),
+                full,
+            ),
+            ("mail_calendar_import_read", 200, to_value(&preview), full),
+            (
+                "mail_calendar_import_preview",
+                200,
+                to_value(&preview),
+                full,
+            ),
+            (
+                "mail_calendar_import_events",
+                200,
+                to_value(csb::ImportAddedView {
+                    results: vec![csb::ImportResultView {
+                        uid: "offsite-9".into(),
+                        result: "added".into(),
+                    }],
+                    problem: full.then(|| "The calendar server did not answer.".into()),
+                }),
+                full,
+            ),
+        ]);
+    }
+    all
+}
+
+/// The arguments of the subscription and import commands.
+fn subscribe_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_calendar_subscribe",
+            to_value(csb::AccountRequestArgs {
+                account_id: 1,
+                request: csb::SubscribeRequest {
+                    address: "webcal://calendar.example.net/holidays.ics".into(),
+                    name: Some("UK Holidays".into()),
+                    refresh: Some("weekly".into()),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_subscription_refresh",
+            to_value(csb::CalendarArgs { calendar_id: 7 }),
+        ),
+        (
+            "mail_calendar_subscription_update",
+            to_value(csb::CalendarBodyArgs {
+                calendar_id: 7,
+                request: csb::UpdateSubscriptionRequest {
+                    name: Some("Holidays".into()),
+                    refresh: Some("six_hours".into()),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_subscription_remove",
+            to_value(csb::CalendarArgs { calendar_id: 7 }),
+        ),
+        (
+            "mail_calendar_subscription_restore",
+            to_value(csb::CalendarArgs { calendar_id: 7 }),
+        ),
+        ("mail_calendar_subscriptions_removed", to_value(NoArgs {})),
+        (
+            "mail_calendar_import_read",
+            to_value(csb::ImportReadArgs {
+                calendar_id: 7,
+                file_name: Some("plans.ics".into()),
+                text: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".into(),
+            }),
+        ),
+        (
+            "mail_calendar_import_preview",
+            to_value(csb::TokenRequestArgs {
+                token: "0123456789abcdef0123456789abcdef".into(),
+                request: csb::ImportPreviewRequest { calendar_id: 7 },
+            }),
+        ),
+        (
+            "mail_calendar_import_events",
+            to_value(csb::TokenRequestArgs {
+                token: "0123456789abcdef0123456789abcdef".into(),
+                request: csb::ImportEventsRequest {
+                    calendar_id: 7,
+                    uids: vec!["offsite-9".into()],
+                },
+            }),
+        ),
+        (
+            "mail_calendar_import_forget",
+            to_value(csb::TokenArgs {
+                token: "0123456789abcdef0123456789abcdef".into(),
+            }),
+        ),
+    ]
 }
 
 fn person(full: bool) -> cal::PersonView {
@@ -3004,6 +3251,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(contacts_write_results());
     all.extend(calendar_results());
     all.extend(calendar_write_results());
+    all.extend(subscribe_results());
     all.extend(meeting_results());
     all.extend(drafts_results());
     all.extend(pictures_results());
@@ -3256,6 +3504,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
     all.extend(contacts_write_arguments());
     all.extend(calendar_arguments());
     all.extend(calendar_write_arguments());
+    all.extend(subscribe_arguments());
     all.extend(meeting_arguments());
     all.extend(drafts_arguments());
     all.extend([
@@ -3791,6 +4040,10 @@ fn every_result_matches_the_contract_and_has_every_field() {
     covered.insert("mail_contacts_export");
     // A reminder dismissed or snoozed answers `null` (the server's 204).
     covered.insert("mail_calendar_reminder_state");
+    // A subscription removed and a file forgotten answer `null` (the
+    // server's 204).
+    covered.insert("mail_calendar_subscription_remove");
+    covered.insert("mail_calendar_import_forget");
     // A sender removed answers `null` (the server's 204).
     covered.insert("mail_remove_trusted_sender");
     assert_eq!(

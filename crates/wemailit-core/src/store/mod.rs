@@ -17,6 +17,7 @@
 
 mod actions;
 mod calendar;
+mod calendar_subscriptions;
 mod calendar_transfer;
 mod calendar_write;
 mod contacts;
@@ -38,6 +39,9 @@ pub use pg::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TI
 
 pub(crate) use actions::{ActionTarget, Moved};
 pub(crate) use calendar::{EventSearchPage, RangeRow, RangeRows, SearchRow};
+pub(crate) use calendar_subscriptions::{
+    CreateRefused, FetchRecord, NewSubscription, SubscriptionRow,
+};
 pub(crate) use calendar_transfer::{NewTransfer, TransferRow};
 pub(crate) use calendar_write::{
     DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
@@ -800,7 +804,7 @@ impl Store {
             "DELETE FROM draft_sent_copies WHERE account_id = ?1",
             [id.0],
         )?;
-        dav::delete_account_dav(&tx, id)?;
+        dav::delete_account_dav(&tx, id, None)?;
         let n = tx.execute(
             "DELETE FROM accounts WHERE id = ?1 AND owner = ?2",
             params![id.0, owner.as_str()],
@@ -894,8 +898,11 @@ impl Store {
         let old_host = from_json::<AccountConfig>(&old)
             .ok()
             .map(|c| crate::dav::host_key(&c.imap.host));
-        if old_host.as_deref() != Some(crate::dav::host_key(&config.imap.host).as_str()) {
-            dav::delete_account_dav(&tx, id)?;
+        let new_host = crate::dav::host_key(&config.imap.host);
+        if old_host.as_deref() != Some(new_host.as_str()) {
+            // Calendars subscribed by address are WeMailIt's own: they move
+            // to the new host with their events.
+            dav::delete_account_dav(&tx, id, Some(&new_host))?;
         }
         if let Some(folders) = fresh_folders {
             tx.execute("DELETE FROM message_bodies WHERE account_id = ?1", [id.0])?;

@@ -109,6 +109,9 @@ pub struct CalendarView {
     pub events: u32,
     /// When it was last brought up to date completely (Unix seconds).
     pub last_synced_at: Option<i64>,
+    /// A calendar subscribed by address: WeMailIt's own, read only, never
+    /// on the mail server (null for the mail server's calendars).
+    pub subscription: Option<super::calendar_subscribe::SubscriptionView>,
 }
 
 /// Where a calendar sync stands.
@@ -304,6 +307,9 @@ impl CalendarView {
             shown: c.shown,
             events: c.events,
             last_synced_at: c.last_synced_at,
+            subscription: c
+                .subscription
+                .map(super::calendar_subscribe::SubscriptionView::of),
         }
     }
 }

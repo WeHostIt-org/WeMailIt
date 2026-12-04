@@ -637,12 +637,32 @@ impl ServerHost {
                 result = async {
                     let contacts = mail.mail().sync_contacts_in_background(account).await;
                     let calendars = mail.mail().sync_calendars_in_background(account).await;
-                    (contacts, calendars)
+                    // Then the person's subscribed calendars that are due
+                    // (read by this server from their sites, never the mail
+                    // server; a few a pass, the rest at the next one).
+                    let subscriptions = mail.mail().refresh_due_subscriptions().await;
+                    (contacts, calendars, subscriptions)
                 } => Some(result),
                 () = self.until_not_allowed(started) => None,
             }
         };
-        if let Some((contacts, calendars)) = slot.until_give_way(work).await.flatten() {
+        if let Some((contacts, calendars, subscriptions)) =
+            slot.until_give_way(work).await.flatten()
+        {
+            match subscriptions {
+                Ok(done) if done.refreshed + done.failed > 0 => tracing::debug!(
+                    account = account.0,
+                    refreshed = done.refreshed,
+                    failed = done.failed,
+                    "background calendar subscriptions refreshed"
+                ),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    account = account.0,
+                    code = e.code.as_str(),
+                    "background calendar subscriptions failed"
+                ),
+            }
             match contacts {
                 Ok(ContactsBackground::Ran(_)) => {
                     tracing::debug!(account = account.0, "background contacts sync ran");

@@ -160,6 +160,9 @@ async fn attempt(
         | Operation::DeletedContacts
         | Operation::DeletedCalendarEvents
         | Operation::OpenCalendarTransfers
+        | Operation::RemovedCalendarSubscriptions
+        | Operation::RefreshDueSubscriptions
+        | Operation::ForgetCalendarImport
         | Operation::CalendarSettings
         | Operation::SetCalendarSettings
         | Operation::CalendarReminders
@@ -709,6 +712,50 @@ async fn attempt(
             .await
             .map(drop)],
         // Another owner's move id (any id not the owner's): not found.
+        Operation::SubscribeCalendar => vec![handle
+            .subscribe_calendar(
+                ids.account,
+                "https://calendar.example.org/a.ics".to_owned(),
+                None,
+                crate::calendar::subscribe::Refresh::Daily,
+            )
+            .await
+            .map(drop)],
+        Operation::RefreshCalendarSubscription => vec![handle
+            .refresh_calendar_subscription(ids.dav_collection)
+            .await
+            .map(drop)],
+        Operation::UpdateCalendarSubscription => vec![handle
+            .update_calendar_subscription(ids.dav_collection, Some("Mine".to_owned()), None)
+            .await
+            .map(drop)],
+        Operation::RemoveCalendarSubscription => vec![
+            handle
+                .remove_calendar_subscription(ids.dav_collection)
+                .await,
+        ],
+        Operation::RestoreCalendarSubscription => vec![handle
+            .restore_calendar_subscription(ids.dav_collection)
+            .await
+            .map(drop)],
+        Operation::ReadCalendarFile => vec![handle
+            .read_calendar_file(
+                "a.ics".to_owned(),
+                b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260101T100000Z\r\n\
+                  END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    .to_vec(),
+                ids.dav_collection,
+            )
+            .await
+            .map(drop)],
+        Operation::PreviewCalendarImport => vec![handle
+            .preview_calendar_import("token".to_owned(), ids.dav_collection)
+            .await
+            .map(drop)],
+        Operation::ImportCalendarEvents => vec![handle
+            .import_calendar_events("token".to_owned(), ids.dav_collection, vec!["x".to_owned()])
+            .await
+            .map(drop)],
         Operation::ResolveCalendarTransfer => vec![handle
             .resolve_calendar_transfer(
                 ids.deleted_event,

@@ -171,7 +171,7 @@ impl Scope {
     /// Stores the item written at `href` of `cal` (as fetched, else as
     /// sent) and answers the id here of its event `key` (`None` when it
     /// could not be stored: the next sync shows it).
-    async fn store_written(
+    pub(super) async fn store_written(
         &self,
         cal: &WritableCalendar,
         href: &str,

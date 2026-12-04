@@ -175,7 +175,7 @@ const ACCEPT: &str = "image/png,image/jpeg,image/gif,image/webp";
 /// Most resolved addresses tried for one host.
 const MAX_ADDRESSES: usize = 4;
 /// Largest response head (status line and headers) read.
-const MAX_RESPONSE_HEAD: usize = 16 * 1024;
+pub(crate) const MAX_RESPONSE_HEAD: usize = 16 * 1024;
 /// Loads kept, engine-wide, and per owner.
 const KEPT_LOADS: usize = 64;
 const KEPT_LOADS_PER_OWNER: usize = 4;
@@ -484,7 +484,7 @@ enum Answer {
 }
 
 /// Aborts the connection task when dropped.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -834,7 +834,7 @@ fn redirect_allowed(from: &url::Url, to: &url::Url) -> bool {
 
 /// Whether a body that has brought `bytes` in `elapsed` is slower than
 /// `rules.min_rate` on average, once `rules.rate_grace` has passed.
-fn too_slow(bytes: usize, elapsed: Duration, rules: &Rules) -> bool {
+pub(crate) fn too_slow(bytes: usize, elapsed: Duration, rules: &Rules) -> bool {
     let Some(counted) = elapsed.checked_sub(rules.rate_grace) else {
         return false;
     };
@@ -898,7 +898,7 @@ async fn read_picture(
 
 /// The host (lower-case name or address, without brackets) and port of an
 /// `http`/`https` URL without credentials and with a plain host.
-fn target(url: &url::Url) -> Option<(String, u16)> {
+pub(crate) fn target(url: &url::Url) -> Option<(String, u16)> {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -919,7 +919,10 @@ fn target(url: &url::Url) -> Option<(String, u16)> {
 
 /// Connects to the first checked address that answers, and checks that the
 /// peer is exactly that address.
-async fn connect(addrs: &[SocketAddr], limit: Duration) -> Result<TcpStream, PictureFailure> {
+pub(crate) async fn connect(
+    addrs: &[SocketAddr],
+    limit: Duration,
+) -> Result<TcpStream, PictureFailure> {
     for addr in addrs.iter().take(MAX_ADDRESSES) {
         match tokio::time::timeout(limit, TcpStream::connect(addr)).await {
             Ok(Ok(tcp)) => {

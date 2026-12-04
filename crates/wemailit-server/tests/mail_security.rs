@@ -91,6 +91,8 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("changeId", "1".to_owned()),
         ("transferId", "1".to_owned()),
         ("mergeId", "1".to_owned()),
+        // A calendar file read for an import: a token no one has.
+        ("token", "0123456789abcdef0123456789abcdef".to_owned()),
     ])
 }
 
@@ -145,6 +147,20 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     }
     if path == "/mail/calendars/transfers/{transferId}" {
         return Some(json!({ "choice": "keep_both" }));
+    }
+    // Subscriptions and imports: valid ones (a subscription to an address
+    // never fetched: the account is checked first).
+    if path == "/mail/accounts/{accountId}/calendars/subscriptions" {
+        return Some(json!({ "address": "https://calendar.example.net/holidays.ics" }));
+    }
+    if path == "/mail/calendars/{calendarId}/subscription" && *method == Method::PUT {
+        return Some(json!({ "name": "Spy", "refresh": "weekly" }));
+    }
+    if path == "/mail/calendars/imports/{token}/preview" {
+        return Some(json!({ "calendarId": ids["calendarId"] }));
+    }
+    if path == "/mail/calendars/imports/{token}/events" {
+        return Some(json!({ "calendarId": ids["calendarId"], "uids": ["x"] }));
     }
     // The meeting answers and invitation actions: valid ones.
     if path == "/mail/calendars/events/{eventId}/answer" {
@@ -437,6 +453,7 @@ async fn search_finds_none(c: &mut Client<'_>, ids: &HashMap<&'static str, Strin
 
 /// Every mail route (reading, sending, limits, Sent-copy outcomes) answers `403
 /// forbidden` for this session, whatever the ids.
+#[allow(clippy::too_many_lines)] // one body per route that reads its body first
 async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
     let (_, table) = routes(&s.state);
     let ids: HashMap<&'static str, String> = [
@@ -455,6 +472,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "changeId",
         "transferId",
         "mergeId",
+        "token",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
@@ -530,6 +548,15 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/messages/{messageId}/draft",
         "/mail/messages/{messageId}/draft/choose",
         "/mail/messages/{messageId}/draft/save-to-sent",
+        "/mail/accounts/{accountId}/calendars/subscriptions",
+        "/mail/calendars/{calendarId}/subscription",
+        "/mail/calendars/{calendarId}/subscription/refresh",
+        "/mail/calendars/{calendarId}/subscription/restore",
+        "/mail/calendars/subscriptions/removed",
+        "/mail/calendars/{calendarId}/import",
+        "/mail/calendars/imports/{token}/preview",
+        "/mail/calendars/imports/{token}/events",
+        "/mail/calendars/imports/{token}",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

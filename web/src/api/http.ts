@@ -27,6 +27,13 @@
 import { HttpMailcowClient } from "./mailcow.ts";
 import {
   ApiError,
+  type ImportAddedWire,
+  type ImportPreviewWire,
+  type RemovedSubscriptionWire,
+  type SubscribeRequestWire,
+  type SubscribeWire,
+  type SubscriptionRefresh,
+  type SubscriptionRefreshWire,
   type AccountClient,
   type AccountSecurity,
   type AccountSetupConfirmResult,
@@ -531,6 +538,40 @@ class Transport {
       });
     } catch {
       if (isAborted(options?.signal)) throw new ApiError("Aborted", 0, "aborted");
+      throw new ApiError("Cannot reach the server", 0);
+    }
+    let parsed: unknown = null;
+    if (res.headers.get("Content-Type")?.includes("json")) {
+      try {
+        parsed = await res.json();
+      } catch {
+        parsed = null;
+      }
+    }
+    return { status: res.status, headers: res.headers, body: parsed };
+  }
+
+  /**
+   * A POST whose body is text of `contentType` (a calendar file), not JSON; the answer is
+   * JSON like elsewhere. Always with the session's CSRF token.
+   */
+  async sendText(path: string, contentType: string, text: string): Promise<Reply> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": contentType,
+    };
+    const token = this.tokens.session;
+    if (token) headers[CSRF_HEADER] = token;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${API_BASE}${path}`, {
+        method: "POST",
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+        body: text,
+      });
+    } catch {
       throw new ApiError("Cannot reach the server", 0);
     }
     let parsed: unknown = null;
@@ -2366,6 +2407,19 @@ export interface MailExchange {
   setCalendarSettings(request: CalendarSettingsWire): Promise<Reply>;
   reminders(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
   setReminderState(request: ReminderStateRequestWire): Promise<Reply>;
+  subscribeCalendar(accountId: string, request: SubscribeRequestWire): Promise<Reply>;
+  refreshSubscription(calendarId: string): Promise<Reply>;
+  updateSubscription(
+    calendarId: string,
+    request: { name?: string | null; refresh?: SubscriptionRefresh | null },
+  ): Promise<Reply>;
+  removeSubscription(calendarId: string): Promise<Reply>;
+  restoreSubscription(calendarId: string): Promise<Reply>;
+  removedSubscriptions(): Promise<Reply>;
+  readCalendarFile(calendarId: string, fileName: string, text: string): Promise<Reply>;
+  previewImport(token: string, request: { calendarId: string }): Promise<Reply>;
+  importEvents(token: string, request: { calendarId: string; uids: string[] }): Promise<Reply>;
+  forgetImport(token: string): Promise<Reply>;
   answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply>;
   messageInvitation(messageId: string, timeZone?: string): Promise<Reply>;
   answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply>;
@@ -2998,6 +3052,90 @@ class HttpMailExchange implements MailExchange {
 
   setReminderState(request: ReminderStateRequestWire): Promise<Reply> {
     return this.http.request("POST", "/mail/calendars/reminders/state", "session", request);
+  }
+
+  subscribeCalendar(accountId: string, request: SubscribeRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/calendars/subscriptions`,
+      "session",
+      request,
+    );
+  }
+
+  refreshSubscription(calendarId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/subscription/refresh`,
+      "session",
+    );
+  }
+
+  updateSubscription(
+    calendarId: string,
+    request: { name?: string | null; refresh?: SubscriptionRefresh | null },
+  ): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/subscription`,
+      "session",
+      request,
+    );
+  }
+
+  removeSubscription(calendarId: string): Promise<Reply> {
+    return this.http.request(
+      "DELETE",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/subscription`,
+      "session",
+    );
+  }
+
+  restoreSubscription(calendarId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/subscription/restore`,
+      "session",
+    );
+  }
+
+  removedSubscriptions(): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendars/subscriptions/removed", "none");
+  }
+
+  readCalendarFile(calendarId: string, fileName: string, text: string): Promise<Reply> {
+    const query = new URLSearchParams({ fileName }).toString();
+    return this.http.sendText(
+      `/mail/calendars/${encodeURIComponent(calendarId)}/import?${query}`,
+      "text/calendar; charset=utf-8",
+      text,
+    );
+  }
+
+  previewImport(token: string, request: { calendarId: string }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/imports/${encodeURIComponent(token)}/preview`,
+      "session",
+      request,
+    );
+  }
+
+  importEvents(token: string, request: { calendarId: string; uids: string[] }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/imports/${encodeURIComponent(token)}/events`,
+      "session",
+      request,
+    );
+  }
+
+  forgetImport(token: string): Promise<Reply> {
+    return this.http.request(
+      "DELETE",
+      `/mail/calendars/imports/${encodeURIComponent(token)}`,
+      "session",
+    );
   }
 
   answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply> {
@@ -4675,6 +4813,148 @@ export class ReplyMailClient implements MailClient {
       throw eventWriteFailure(reply, "Saving the reminder", this.texts, "event");
   }
 
+  /** POST /mail/accounts/{id}/calendars/subscriptions → 200 `SubscribeView`. */
+  async subscribeCalendar(
+    accountId: string,
+    request: SubscribeRequestWire,
+  ): Promise<SubscribeWire> {
+    const reply = await this.exchange.subscribeCalendar(accountId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Subscribing to the calendar", this.texts, "calendar");
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !["subscribed", "refused"].includes(body.outcome as string) ||
+      (body.outcome === "subscribed" && !(isObject(body.calendar) && isCalendar(body.calendar))) ||
+      !isOptionalString(body.problem) ||
+      !isOptionalString(body.message)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body as unknown as SubscribeWire;
+  }
+
+  /** POST /mail/calendars/{id}/subscription/refresh → 200 `RefreshView`. */
+  async refreshSubscription(calendarId: string): Promise<SubscriptionRefreshWire> {
+    const reply = await this.exchange.refreshSubscription(calendarId);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Refreshing the calendar", this.texts, "calendar");
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !isObject(body.calendar) ||
+      !isCalendar(body.calendar) ||
+      !isOptionalString(body.problem) ||
+      !isOptionalString(body.message)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body as unknown as SubscriptionRefreshWire;
+  }
+
+  /** PUT /mail/calendars/{id}/subscription → 200 `CalendarView`. */
+  async updateSubscription(
+    calendarId: string,
+    request: { name?: string | null; refresh?: SubscriptionRefresh | null },
+  ): Promise<CalendarWire> {
+    const reply = await this.exchange.updateSubscription(calendarId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Saving the calendar", this.texts, "calendar");
+    if (!isObject(reply.body) || !isCalendar(reply.body))
+      throw new ApiError("Unexpected calendar from the server", 200);
+    return reply.body as unknown as CalendarWire;
+  }
+
+  /** DELETE /mail/calendars/{id}/subscription → 204 (kept under Recently Deleted). */
+  async removeSubscription(calendarId: string): Promise<void> {
+    const reply = await this.exchange.removeSubscription(calendarId);
+    if (reply.status !== 204 && reply.status !== 200)
+      throw eventWriteFailure(reply, "Removing the calendar", this.texts, "calendar");
+  }
+
+  /** POST /mail/calendars/{id}/subscription/restore → 200 `CalendarView`. */
+  async restoreSubscription(calendarId: string): Promise<CalendarWire> {
+    const reply = await this.exchange.restoreSubscription(calendarId);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Putting the calendar back", this.texts, "deleted");
+    if (!isObject(reply.body) || !isCalendar(reply.body))
+      throw new ApiError("Unexpected calendar from the server", 200);
+    return reply.body as unknown as CalendarWire;
+  }
+
+  /** GET /mail/calendars/subscriptions/removed → 200 `{ subscriptions }`. */
+  async removedSubscriptions(): Promise<RemovedSubscriptionWire[]> {
+    const reply = await this.exchange.removedSubscriptions();
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading removed calendars", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.subscriptions : null);
+    if (
+      !list?.every(
+        (s) =>
+          typeof s.id === "string" &&
+          typeof s.accountId === "string" &&
+          typeof s.name === "string" &&
+          typeof s.host === "string" &&
+          typeof s.events === "number" &&
+          typeof s.removedAt === "number",
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list as unknown as RemovedSubscriptionWire[];
+  }
+
+  /** POST /mail/calendars/{id}/import (`text/calendar`) → 200 `ImportPreviewView`. */
+  async readCalendarFile(
+    calendarId: string,
+    fileName: string,
+    text: string,
+  ): Promise<ImportPreviewWire> {
+    const reply = await this.exchange.readCalendarFile(calendarId, fileName, text);
+    if (reply.status === 413)
+      throw new ApiError(
+        "This file is larger than 5 MB. Split it into smaller files and import each.",
+        413,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Reading the file", this.texts, "calendar");
+    return importPreviewOf(reply.body);
+  }
+
+  /** POST /mail/calendars/imports/{token}/preview → 200 `ImportPreviewView`. */
+  async previewImport(token: string, calendarId: string): Promise<ImportPreviewWire> {
+    const reply = await this.exchange.previewImport(token, { calendarId });
+    if (reply.status === 404) throw importGone(reply);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Reading the file", this.texts, "calendar");
+    return importPreviewOf(reply.body);
+  }
+
+  /** POST /mail/calendars/imports/{token}/events → 200 `ImportAddedView`. */
+  async importEvents(token: string, calendarId: string, uids: string[]): Promise<ImportAddedWire> {
+    const reply = await this.exchange.importEvents(token, { calendarId, uids });
+    if (reply.status === 404) throw importGone(reply);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Importing the events", this.texts, "calendar");
+    const body = reply.body;
+    const results = objects(isObject(body) ? body.results : null);
+    if (
+      !isObject(body) ||
+      !results?.every(
+        (r) =>
+          typeof r.uid === "string" &&
+          ["added", "already_there", "unreadable", "failed"].includes(r.result as string),
+      ) ||
+      !isOptionalString(body.problem)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body as unknown as ImportAddedWire;
+  }
+
+  /** DELETE /mail/calendars/imports/{token} → 204 (404: already forgotten, which is fine). */
+  async forgetImport(token: string): Promise<void> {
+    const reply = await this.exchange.forgetImport(token);
+    if (reply.status !== 204 && reply.status !== 200 && reply.status !== 404)
+      throw calendarFailure(reply, "Closing the file", this.texts);
+  }
+
   /** POST /mail/calendars/events/{id}/answer `{ answer, revision, sendReply }` → 200. */
   async answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<EventAnswerWire> {
     const reply = await this.exchange.answerEvent(eventId, request);
@@ -5189,7 +5469,60 @@ function isCalendar(c: Json): boolean {
     typeof c.readOnly === "boolean" &&
     typeof c.shown === "boolean" &&
     typeof c.events === "number" &&
-    isTime(c.lastSyncedAt)
+    isTime(c.lastSyncedAt) &&
+    (c.subscription === undefined || c.subscription === null || isSubscription(c.subscription))
+  );
+}
+
+const SUBSCRIPTION_REFRESHES = ["six_hours", "daily", "weekly"];
+
+function isSubscription(s: unknown): boolean {
+  return (
+    isObject(s) &&
+    typeof s.host === "string" &&
+    SUBSCRIPTION_REFRESHES.includes(s.refresh as string) &&
+    isTime(s.fetchedAt) &&
+    isTime(s.failingSince) &&
+    isOptionalString(s.problem) &&
+    isOptionalString(s.problemMessage) &&
+    typeof s.leftOut === "number"
+  );
+}
+
+const IMPORT_STATES = ["new", "already_there", "unreadable"];
+
+/** A checked `ImportPreviewView`. */
+function importPreviewOf(body: unknown): ImportPreviewWire {
+  const events = objects(isObject(body) ? body.events : null);
+  if (
+    !isObject(body) ||
+    typeof body.token !== "string" ||
+    typeof body.fileName !== "string" ||
+    typeof body.calendarId !== "string" ||
+    typeof body.leftOut !== "number" ||
+    !events?.every(
+      (e) =>
+        typeof e.uid === "string" &&
+        typeof e.summary === "string" &&
+        typeof e.location === "string" &&
+        typeof e.start === "number" &&
+        typeof e.allDay === "boolean" &&
+        isOptionalString(e.startDate) &&
+        typeof e.repeats === "boolean" &&
+        typeof e.people === "number" &&
+        IMPORT_STATES.includes(e.state as string),
+    )
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return body as unknown as ImportPreviewWire;
+}
+
+/** A file read for an import that is no longer kept (30 minutes) or was forgotten. */
+function importGone(reply: Reply): ApiError {
+  return new ApiError(
+    "The file is no longer open for an import (it is kept for 30 minutes). Choose it again.",
+    404,
+    errorCode(reply.body),
   );
 }
 

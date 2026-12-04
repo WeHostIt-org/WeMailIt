@@ -958,6 +958,40 @@ ALTER TABLE contact_index ADD COLUMN dup_changed TEXT;
 
 INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
 ",
+    // 27: calendars subscribed by address (`engine::calendar_subscribe`).
+    //    A subscription is a read-only, shared `dav_collections` row that
+    //    lives in WeMailIt only (`href` = `wemailit-subscription:<random>`,
+    //    never sent to the mail server): `subscribed` 1 while it is shown,
+    //    2 once removed (kept under Recently Deleted, then forgotten after
+    //    30 days with its events), 0 for every calendar of the mail server.
+    //    `calendar_subscriptions` holds the address (never sent to a client,
+    //    only its host), how often it is read (`refresh_secs`), when it was
+    //    last read cleanly (`fetched_at`), when reading it first failed since
+    //    (`failing_since`, with `problem`), when it is next due, the
+    //    validators of the last answer (`etag`, `last_modified`) and how many
+    //    events were left out (too large to keep).
+    r"
+ALTER TABLE dav_collections ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE calendar_subscriptions (
+    collection_id   INTEGER PRIMARY KEY REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address         TEXT    NOT NULL,
+    refresh_secs    INTEGER NOT NULL,
+    created_at      INTEGER NOT NULL,
+    last_attempt_at INTEGER,
+    fetched_at      INTEGER,
+    failing_since   INTEGER,
+    problem         TEXT,
+    next_due_at     INTEGER NOT NULL,
+    removed_at      INTEGER,
+    etag            TEXT,
+    last_modified   TEXT,
+    left_out        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
+CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

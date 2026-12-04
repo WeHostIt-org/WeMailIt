@@ -2505,6 +2505,118 @@ export interface CalendarWire {
   /** Events stored. */
   events: number;
   lastSyncedAt?: number | null;
+  /**
+   * A calendar subscribed by address: WeMailIt's own, read only, never on the mail server
+   * (null or missing for the mail server's calendars).
+   */
+  subscription?: SubscriptionWire | null;
+}
+
+/** How often a subscribed calendar is read again (never more often than every 6 hours). */
+export type SubscriptionRefresh = "six_hours" | "daily" | "weekly";
+
+/**
+ * Why a subscribed calendar could not be read (also why an address was refused). The
+ * server's `problemMessage` / `message` says it in words.
+ */
+export type FeedProblem =
+  | "not_https"
+  | "private_address"
+  | "not_allowed"
+  | "unreachable"
+  | "timed_out"
+  | "too_large"
+  | "not_found"
+  | "refused"
+  | "too_many_redirects"
+  | "not_calendar"
+  | "too_many_events"
+  | "emptied"
+  | "busy"
+  | "too_large_to_keep";
+
+/** Wire: `SubscriptionView`. The address is never sent back: its host only. */
+export interface SubscriptionWire {
+  host: string;
+  refresh: SubscriptionRefresh;
+  /** When its events were last read cleanly (Unix seconds); null: not yet. */
+  fetchedAt?: number | null;
+  /** Since when reading it fails; null: the last refresh worked. */
+  failingSince?: number | null;
+  problem?: FeedProblem | null;
+  /** A fixed sentence for `problem` (show as text only). */
+  problemMessage?: string | null;
+  /** Events of its address left out (too large for one event). */
+  leftOut: number;
+}
+
+/** Body of `subscribeCalendar` (`SubscribeRequest`). */
+export interface SubscribeRequestWire {
+  /** `https://…`, or `webcal://…` (read over https). */
+  address: string;
+  /** The name shown (else the calendar's own, else the host); at most 80 characters. */
+  name?: string | null;
+  refresh?: SubscriptionRefresh | null;
+}
+
+/** Wire: `SubscribeView`. A refused address keeps nothing. */
+export interface SubscribeWire {
+  outcome: "subscribed" | "refused";
+  calendar?: CalendarWire | null;
+  problem?: FeedProblem | null;
+  message?: string | null;
+}
+
+/** Wire: `RefreshView`. A failure keeps the events read before. */
+export interface SubscriptionRefreshWire {
+  calendar: CalendarWire;
+  problem?: FeedProblem | null;
+  message?: string | null;
+}
+
+/** Wire: `RemovedSubscriptionView` (kept under Recently Deleted for 30 days). */
+export interface RemovedSubscriptionWire {
+  id: string;
+  accountId: string;
+  name: string;
+  host: string;
+  events: number;
+  removedAt: number;
+}
+
+/** What an import does with one event of a file. */
+export type ImportState = "new" | "already_there" | "unreadable";
+
+/** Wire: `ImportEventView`. */
+export interface ImportEventWire {
+  uid: string;
+  summary: string;
+  location: string;
+  start: number;
+  allDay: boolean;
+  startDate?: string | null;
+  repeats: boolean;
+  /** People named in it, left out when imported (nobody is sent anything). */
+  people: number;
+  state: ImportState;
+}
+
+/** Wire: `ImportPreviewView`: a file read for an import (kept 30 minutes). */
+export interface ImportPreviewWire {
+  token: string;
+  fileName: string;
+  calendarId: string;
+  events: ImportEventWire[];
+  leftOut: number;
+}
+
+/** What one import batch did with one event. */
+export type ImportResult = "added" | "already_there" | "unreadable" | "failed";
+
+/** Wire: `ImportAddedView`. */
+export interface ImportAddedWire {
+  results: { uid: string; result: ImportResult }[];
+  problem?: string | null;
 }
 
 /** Wire: `CalendarSyncView`: the calendar sync of one account. */
@@ -2836,6 +2948,30 @@ export interface CalendarMethods {
   // Round three: meetings.
   /** Answers an invitation in the calendar (Accept, Tentative, Decline). */
   answerEvent?(eventId: string, request: EventAnswerRequestWire): Promise<EventAnswerWire>;
+  // Subscribed calendars and calendar files (calendar-next.html, view 5).
+  /** Subscribes an account to the calendar at an address (read now; refused: nothing kept). */
+  subscribeCalendar?(accountId: string, request: SubscribeRequestWire): Promise<SubscribeWire>;
+  /** Reads a subscribed calendar again now (Try Now). */
+  refreshSubscription?(calendarId: string): Promise<SubscriptionRefreshWire>;
+  /** Renames a subscribed calendar or changes how often it is read. */
+  updateSubscription?(
+    calendarId: string,
+    request: { name?: string | null; refresh?: SubscriptionRefresh | null },
+  ): Promise<CalendarWire>;
+  /** Removes a subscribed calendar (kept under Recently Deleted for 30 days). */
+  removeSubscription?(calendarId: string): Promise<void>;
+  /** Puts a removed subscription back with its events. */
+  restoreSubscription?(calendarId: string): Promise<CalendarWire>;
+  /** The subscriptions removed in the last 30 days. */
+  removedSubscriptions?(): Promise<RemovedSubscriptionWire[]>;
+  /** Reads a calendar file for an import into a calendar and previews it (nothing written). */
+  readCalendarFile?(calendarId: string, fileName: string, text: string): Promise<ImportPreviewWire>;
+  /** The preview of a file read, for another calendar (Add To). */
+  previewImport?(token: string, calendarId: string): Promise<ImportPreviewWire>;
+  /** Adds 1 to 50 events of a file read, as your own events without people. */
+  importEvents?(token: string, calendarId: string, uids: string[]): Promise<ImportAddedWire>;
+  /** Forgets a file read (the window closed). */
+  forgetImport?(token: string): Promise<void>;
 }
 
 /**

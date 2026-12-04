@@ -2451,6 +2451,16 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_set_settings` | `{request: CalendarSettingsView}` | `CalendarSettingsView` | `PUT /mail/calendar-settings` |
 | `mail_calendar_reminders` | `{from, to, timeZone}` | `ReminderView[]` | `GET /mail/calendars/reminders` |
 | `mail_calendar_reminder_state` | `{request: ReminderStateRequest}` | `null` | `POST /mail/calendars/reminders/state` (204) |
+| `mail_calendar_subscribe` | `{accountId, request: SubscribeRequest}` | `SubscribeView` | `POST /mail/accounts/{id}/calendars/subscriptions` |
+| `mail_calendar_subscription_refresh` | `{calendarId}` | `RefreshView` | `POST /mail/calendars/{id}/subscription/refresh` |
+| `mail_calendar_subscription_update` | `{calendarId, request: UpdateSubscriptionRequest}` | `CalendarView` | `PUT /mail/calendars/{id}/subscription` |
+| `mail_calendar_subscription_remove` | `{calendarId}` | `null` | `DELETE /mail/calendars/{id}/subscription` (204) |
+| `mail_calendar_subscription_restore` | `{calendarId}` | `CalendarView` | `POST /mail/calendars/{id}/subscription/restore` |
+| `mail_calendar_subscriptions_removed` | `{}` | `RemovedSubscriptionsView` | `GET /mail/calendars/subscriptions/removed` |
+| `mail_calendar_import_read` | `{calendarId, fileName?, text}` (the file as text; at most 5 MB + 8 KiB of arguments) | `ImportPreviewView` | `POST /mail/calendars/{id}/import` (`text/calendar`) |
+| `mail_calendar_import_preview` | `{token, request: {calendarId}}` | `ImportPreviewView` | `POST /mail/calendars/imports/{token}/preview` |
+| `mail_calendar_import_events` | `{token, request: {calendarId, uids}}` | `ImportAddedView` | `POST /mail/calendars/imports/{token}/events` |
+| `mail_calendar_import_forget` | `{token}` | `null` | `DELETE /mail/calendars/imports/{token}` (204) |
 | `mail_calendar_event_answer` | `{eventId, request: EventAnswerRequest}` | `EventAnswerView` | `POST /mail/calendars/events/{id}/answer` |
 | `mail_message_invitation` | `{messageId}` | `MessageInvitationView` | `GET /mail/messages/{id}/invitation` |
 | `mail_message_invitation_answer` | `{messageId, request: InvitationAnswerRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/answer` |
@@ -7519,6 +7529,98 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
   Cancelled and Declined) and the web contract test.
 - **Not found:** people invited after the first `MAX_ATTENDEES` (100) of a meeting are
   not kept in the index's details, so they are not searched.
+
+### Calendar: Subscribed Calendars And Calendar Files
+
+"Subscribe And Import" (`design/mockups/calendar-next.html`, view 5, decisions 12 to 15):
+a calendar read from an `https` address and kept by WeMailIt only, and an `.ics` file
+imported into one of the person's calendars. Export (`.ics`) is not built.
+
+- **Fetching** (`crates/wemailit-core/src/calendar_feed.rs`, `FeedFetcher` in
+  `Inner.feeds`): the server fetches for the web client, the desktop app for itself; the
+  mail server never does. `https` only (`webcal://` and `webcals://` are read as
+  `https://`), port 443 only, no user name or password in the address. The host is looked
+  up once and refused when any address is not public unicast (`net::classify`: loopback,
+  private, link-local, shared, multicast, documentation and other reserved ranges, cloud
+  metadata addresses, IPv6 forms embedding such an IPv4 address), and on the server also
+  the operator's deny list shared with Load Images (`WEMAILIT_IMAGES_DENY`); every
+  redirect (at most 3, never to `http`) is checked again. The engine connects to the
+  address it checked and verifies the peer is that address (no second lookup). At most
+  5 MB, counted as the body streams in, and 20 seconds for the whole read; at most 2,000
+  events; `ETag` and `Last-Modified` are sent back for a conditional read; no cookie,
+  `Referer` or `Authorization`. Failures are logged with the host only. One read per
+  person at a time and 8 engine-wide (`busy`). Tests: `calendar_feed_tests.rs` (each refusal, also
+  after a redirect and after resolution, with a fake https site on loopback allowed by the
+  test hook `allow_feed_loopback_port`).
+- **Reading** (`calendar/file.rs`, `calendar/subscribe.rs`): fetched and imported data
+  is untrusted. `split` cuts a file into one item per `UID` (its `VEVENT`s and the
+  `VTIMEZONE`s they name), each read exactly like an item synced from a calendar server
+  (the same index, the same caps), with the limits checked before the work (5 MB, 2,000
+  events, 400,000 lines, nesting); `VTODO`, `VJOURNAL`, `VFREEBUSY` and unknown
+  components are left out. An event without a `UID` (or with one over 255 bytes) gets one
+  made from a digest of its own text, so reading the same file again gives the same
+  identity. The web client shows every text as plain text.
+- **Store**: a subscription is a `dav_collections` row with `subscribed` 1 (0: the mail
+  server's calendars; 2: removed, kept 30 days) and the href
+  `wemailit-subscription:<uid>`, and its address and read state in
+  `calendar_subscriptions` (SQLite migration 27; PostgreSQL migration 6; the schema tests
+  updated). The DAV sync, writes and moves skip subscribed rows; read-only always. A
+  refresh replaces the events (the site's removals included); an empty answer after
+  events were read is refused (`emptied`) and keeps them. `forget_old_subscriptions`
+  forgets removed subscriptions after 30 days. At most 20 subscriptions per account,
+  removed ones included. Moving an account to another host keeps its subscriptions.
+- **Refresh**: daily by default, every 6 hours at most often, or weekly; a failed one is
+  tried again after 6 hours. The server refreshes due subscriptions after an account's
+  background mail, contacts and calendar pass (`background.rs`, the same slot), so only
+  when background sync is on; the desktop app after its calendar sync (`commands/mail.rs`).
+- **Import** (`engine/calendar_import.rs`): reading a file stores nothing on the mail
+  server and returns a token (128 random bits) kept in memory for 30 minutes, at most 2
+  per person and 32 engine-wide. The preview says per event `new`, `already_there` (the
+  same `UID` in the chosen calendar) or `unreadable`. Events are added at most 50 per
+  request with `copy_as_own` (no `ORGANIZER`, `ATTENDEE` or `METHOD`, so nobody is sent
+  anything) and `If-None-Match: *`, so an event already there is never overwritten. A
+  token of another person, unknown, expired or forgotten is `404`, the same as a missing
+  one. Imported events delete as any event, to Recently Deleted.
+- **Server routes** (`api/calendar_subscribe.rs`; calendar write window, 60 a minute,
+  except the list of removed subscriptions, a calendar read, passive when asked):
+
+  | Route | Answer |
+  |---|---|
+  | `POST /mail/accounts/{id}/calendars/subscriptions` | `{address, name?, refresh?}` → `SubscribeView` (`subscribed` or `refused` with `problem` and a fixed `message`; nothing kept) |
+  | `POST /mail/calendars/{id}/subscription/refresh` | `RefreshView` (a failure keeps the events read before) |
+  | `PUT /mail/calendars/{id}/subscription` | `{name?, refresh?}` → `CalendarView` |
+  | `DELETE /mail/calendars/{id}/subscription` | `204` (kept 30 days) |
+  | `POST /mail/calendars/{id}/subscription/restore` | `CalendarView` |
+  | `GET /mail/calendars/subscriptions/removed` | `RemovedSubscriptionsView` |
+  | `POST /mail/calendars/{id}/import?fileName=` | the file as `text/calendar` (at most 5 MB, else `413`; another type `415`) → `ImportPreviewView` |
+  | `POST /mail/calendars/imports/{token}/preview` | `{calendarId}` → `ImportPreviewView` |
+  | `POST /mail/calendars/imports/{token}/events` | `{calendarId, uids}` (1 to 50) → `ImportAddedView` |
+  | `DELETE /mail/calendars/imports/{token}` | `204` (`404` when not kept) |
+
+  A calendar view carries `subscription` (`SubscriptionView`: the host only, never the
+  address; how often; when last read; since when failing and why). Audit:
+  `mail.calendar_subscribed`, `mail.calendar_subscription_changed`,
+  `mail.calendar_subscription_removed`, `mail.calendar_subscription_restored` and
+  `mail.calendar_events_imported` (with the count) with the person, account and calendar,
+  never the address, the name, the file name or event content. Tests:
+  `tests/calendar_subscribe.rs` (every address refusal, files refused by type, size and
+  content, tokens kept per person, import without people and never twice), and every
+  route is in `tests/routes.rs`, `tests/mail.rs` and `tests/mail_security.rs`.
+- **Desktop commands** (`commands/calendar_subscribe.rs`, table above): the server's
+  shapes and order; the file is sent as text in the arguments; `contract_tests.rs`
+  checks them against `api/openapi.json` (a `text` argument is the `text/calendar` body).
+- **Web** (`web/src/calendar/CalendarFeeds.tsx`, `feedWords.ts`): Subscribe To A
+  Calendar from the pane's **+** (`MoreMenu` with a plus), the link mark, **…** on a
+  calendar (Refresh Now, Change Subscription…, Remove Subscription… for a subscribed one;
+  Import From File… for one of yours), the failing-refresh toast with Try Now (once per
+  failure in a window), Removed Subscriptions under Recently Deleted, the Import dialog
+  (Add To, New and Already In tags, a box per event, batches of 50), a dropped `.ics` file,
+  and full-screen sheets on a phone. The fake (`fakeCalendar.ts`, `fakeCalendarFiles.ts`)
+  never fetches: an address passing the checks "answers" with three fictional holidays,
+  a host with "unreachable" in it does not answer, and `feedFails` makes refreshes fail.
+  Tests: `CalendarFeeds.test.tsx` and the contract test.
+- **Not tried against a real SOGo server**: subscriptions never reach SOGo; imported
+  events were written only to the SOGo-shaped fake.
 
 ## API Contract
 
