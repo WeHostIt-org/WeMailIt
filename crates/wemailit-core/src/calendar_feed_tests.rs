@@ -515,6 +515,247 @@ async fn refusals_by_the_site_are_told_apart() {
     );
 }
 
+/// Limits far above anything a test reaches, but those given.
+fn roomy() -> SiteLimits {
+    SiteLimits {
+        host_at_once: 100,
+        host_per_window: 100,
+        address_at_once: 100,
+        address_per_window: 100,
+        person_share: 100,
+        ..SiteLimits::default()
+    }
+}
+
+#[tokio::test]
+async fn a_host_over_its_budget_is_not_asked() {
+    let site = Site::start(vec![("/a.ics", plain(CAL))]).await;
+    let f = fetcher(&dns(), &site).with_site_limits(SiteLimits {
+        host_per_window: 2,
+        ..roomy()
+    });
+    let at = site.url("feed.test", "/a.ics");
+    let none = Validators::default();
+    for who in ["ada", "ben"] {
+        assert!(f.fetch_as(who, &at, &none).await.is_ok());
+    }
+    // A third, by anyone: the site is not asked (nor its name looked up).
+    assert_eq!(
+        f.fetch_as("cy", &at, &none).await,
+        Err(FetchError::SiteBusy)
+    );
+    assert_eq!(FetchError::SiteBusy.problem(), FeedProblem::Busy);
+    assert_eq!(site.heads().len(), 2);
+    // Another host has its own budget.
+    assert!(f
+        .fetch_as("cy", &site.url("other.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn an_address_is_counted_across_the_names_that_lead_to_it() {
+    let site = Site::start(vec![("/a.ics", plain(CAL))]).await;
+    let f = fetcher(&dns(), &site).with_site_limits(SiteLimits {
+        address_per_window: 2,
+        ..roomy()
+    });
+    let none = Validators::default();
+    assert!(f
+        .fetch_as("ada", &site.url("feed.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+    assert!(f
+        .fetch_as("ben", &site.url("other.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+    // feed.test and other.test are both 127.0.0.1.
+    assert_eq!(
+        f.fetch_as("cy", &site.url("other.test", "/a.ics"), &none)
+            .await,
+        Err(FetchError::SiteBusy)
+    );
+    assert_eq!(site.heads().len(), 2);
+}
+
+#[tokio::test]
+async fn one_person_takes_only_their_share_of_a_site() {
+    let site = Site::start(vec![("/a.ics", plain(CAL))]).await;
+    let f = fetcher(&dns(), &site).with_site_limits(SiteLimits {
+        person_share: 2,
+        ..roomy()
+    });
+    let at = site.url("feed.test", "/a.ics");
+    let none = Validators::default();
+    assert!(f.fetch_as("ada", &at, &none).await.is_ok());
+    assert!(f.fetch_as("ada", &at, &none).await.is_ok());
+    assert_eq!(
+        f.fetch_as("ada", &at, &none).await,
+        Err(FetchError::SiteBusy)
+    );
+    // Others still have room.
+    assert!(f.fetch_as("ben", &at, &none).await.is_ok());
+    assert_eq!(site.heads().len(), 3);
+}
+
+#[test]
+fn a_site_runs_at_most_its_requests_at_once_and_frees_them_when_done() {
+    let budget = SiteBudget::with_limits(SiteLimits {
+        host_at_once: 2,
+        ..roomy()
+    });
+    let host = || vec![SiteKey::Host("feed.test".into())];
+    let first = budget.take(host(), "ada").unwrap();
+    let second = budget.take(host(), "ben").unwrap();
+    assert!(budget.take(host(), "cy").is_none());
+    drop(first);
+    let third = budget.take(host(), "cy").unwrap();
+    drop((second, third));
+    // All or nothing: a refused address takes nothing of the others.
+    let budget = SiteBudget::with_limits(SiteLimits {
+        address_at_once: 1,
+        ..roomy()
+    });
+    let a = SiteKey::Address(ip("93.184.216.34"));
+    let b = SiteKey::Address(ip("93.184.216.35"));
+    let held = budget.take(vec![b.clone()], "ada").unwrap();
+    assert!(budget.take(vec![a.clone(), b.clone()], "ben").is_none());
+    assert!(budget.take(vec![a.clone()], "ben").is_some());
+    drop(held);
+    // Never more sites tracked than allowed: a new one is busy until an
+    // old one is idle again.
+    let budget = SiteBudget::with_limits(SiteLimits {
+        tracked: 1,
+        window: Duration::from_millis(1),
+        ..roomy()
+    });
+    let pass = budget.take(vec![a.clone()], "ada").unwrap();
+    assert!(budget.take(vec![b.clone()], "ada").is_none());
+    drop(pass);
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(budget.take(vec![b], "ada").is_some());
+}
+
+#[tokio::test]
+async fn a_site_that_asks_to_wait_is_left_alone_by_everyone() {
+    let site = Site::start(vec![
+        (
+            "/busy.ics",
+            Reply::Raw(
+                "429 Too Many Requests",
+                vec![
+                    ("Retry-After", "120".into()),
+                    ("Content-Length", "0".into()),
+                ],
+                Vec::new(),
+            ),
+        ),
+        (
+            "/down.ics",
+            Reply::Raw(
+                "503 Service Unavailable",
+                vec![("Content-Length", "0".into())],
+                Vec::new(),
+            ),
+        ),
+        ("/a.ics", plain(CAL)),
+    ])
+    .await;
+    let f = fetcher(&dns(), &site);
+    let none = Validators::default();
+    let got = f
+        .fetch_as("ada", &site.url("feed.test", "/busy.ics"), &none)
+        .await;
+    assert_eq!(
+        got,
+        Err(FetchError::Throttled(Some(Duration::from_mins(2))))
+    );
+    assert_eq!(
+        FetchError::Throttled(None).problem(),
+        FeedProblem::Refused,
+        "the person is told the site refused"
+    );
+    // Nobody asks that host for a while, whatever the address.
+    assert_eq!(
+        f.fetch_as("ben", &site.url("feed.test", "/a.ics"), &none)
+            .await,
+        Err(FetchError::SiteBusy)
+    );
+    assert_eq!(site.heads().len(), 1);
+    // A 503 without Retry-After holds its host too.
+    assert_eq!(
+        f.fetch_as("ada", &site.url("other.test", "/down.ics"), &none)
+            .await,
+        Err(FetchError::Throttled(None))
+    );
+    assert_eq!(
+        f.fetch_as("ben", &site.url("other.test", "/a.ics"), &none)
+            .await,
+        Err(FetchError::SiteBusy)
+    );
+    assert_eq!(site.heads().len(), 2);
+}
+
+#[test]
+fn retry_after_is_read_as_seconds_or_a_date_within_bounds() {
+    assert_eq!(retry_after("120"), Some(Duration::from_mins(2)));
+    assert_eq!(retry_after(" 0 "), Some(Duration::ZERO));
+    assert_eq!(
+        retry_after("99999999999999999999999"),
+        Some(RETRY_AFTER_MAX)
+    );
+    assert_eq!(retry_after("31536000"), Some(RETRY_AFTER_MAX));
+    // A date in the past: now.
+    assert_eq!(
+        retry_after("Wed, 21 Oct 2015 07:28:00 GMT"),
+        Some(Duration::ZERO)
+    );
+    let soon = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    let text = jiff::fmt::rfc2822::DateTimePrinter::new()
+        .timestamp_to_rfc9110_string(&soon)
+        .unwrap();
+    let wait = retry_after(&text).unwrap();
+    assert!(
+        wait > Duration::from_secs(3_500) && wait <= Duration::from_hours(1),
+        "{text}: {wait:?}"
+    );
+    for bad in ["", "soon", "-5", "1.5", "12 minutes"] {
+        assert_eq!(retry_after(bad), None, "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_last_version_is_sent_to_its_own_site_only() {
+    let site = Site::start(vec![("/b.ics", plain(CAL))]).await;
+    let port = site.port;
+    site.set(
+        "/moved.ics",
+        moved(&format!("https://other.test:{port}/b.ics")),
+    );
+    let f = fetcher(&dns(), &site);
+    let mine = Validators {
+        etag: Some("\"v7\"".into()),
+        last_modified: Some("Mon, 29 Nov 2027 10:00:00 GMT".into()),
+    };
+    let got = f
+        .fetch(&site.url("feed.test", "/moved.ics"), &mine)
+        .await
+        .unwrap();
+    assert!(matches!(got, Fetched::Body(b, _) if b == CAL));
+    let heads: Vec<String> = site
+        .heads()
+        .iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[0].contains("if-none-match: \"v7\""), "{}", heads[0]);
+    assert!(heads[0].contains("if-modified-since:"), "{}", heads[0]);
+    assert!(!heads[1].contains("if-none-match"), "{}", heads[1]);
+    assert!(!heads[1].contains("if-modified-since"), "{}", heads[1]);
+}
+
 #[tokio::test]
 async fn a_certificate_for_another_name_is_refused() {
     let site = Site::start(vec![("/a.ics", ok(CAL))]).await;

@@ -733,6 +733,222 @@ async fn the_background_pass_refreshes_what_is_due_and_waits_after_a_failure() {
     assert_eq!(env.handle.refresh_due_subscriptions().await.unwrap(), none);
 }
 
+/// `(next due, failures in a row, not before)` of `id`, from now.
+async fn schedule(env: &Env, id: DavCollectionId) -> (i64, u32, Option<i64>) {
+    env.scope.subscription_schedule_for_tests(id).await.unwrap()
+}
+
+/// Whether `secs` is `base` lengthened by at most the jitter (a second of
+/// slack for the clock moving on).
+fn about(secs: i64, base: i64) -> bool {
+    use crate::engine::calendar_subscribe::RETRY_JITTER_PERCENT;
+    secs >= base - 2 && secs <= base + base * RETRY_JITTER_PERCENT / 100 + 1
+}
+
+#[tokio::test]
+async fn a_failing_subscription_backs_off_and_a_clean_read_starts_again() {
+    use crate::engine::calendar_subscribe::RETRY_FIRST_SECS;
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    assert_eq!(schedule(&env, cal.id).await.1, 0);
+    site.set(
+        "/uk.ics",
+        Reply::Raw("500 Oops", vec![("Content-Length", "0".into())], Vec::new()),
+    );
+    // 6 hours, then 12, then 24: each failure in a row doubles the wait.
+    for (n, base) in [
+        (1, RETRY_FIRST_SECS),
+        (2, 2 * RETRY_FIRST_SECS),
+        (3, 4 * RETRY_FIRST_SECS),
+    ] {
+        env.scope
+            .make_subscription_due_for_tests(cal.id)
+            .await
+            .unwrap();
+        let pass = env.handle.refresh_due_subscriptions().await.unwrap();
+        assert_eq!((pass.refreshed, pass.failed), (0, 1));
+        let (due, failures, not_before) = schedule(&env, cal.id).await;
+        assert_eq!(failures, n);
+        assert!(about(due, base), "failure {n}: due in {due}s");
+        assert_eq!(not_before, None);
+        // Not due before then: the next pass asks nothing.
+        let asked = site.heads().len();
+        assert_eq!(
+            env.handle.refresh_due_subscriptions().await.unwrap(),
+            crate::calendar::subscribe::SubscriptionsRefreshed::default()
+        );
+        assert_eq!(site.heads().len(), asked);
+    }
+    // Working again: the back-off starts over, and it is due a day on.
+    site.set("/uk.ics", plain(FEED));
+    env.scope
+        .make_subscription_due_for_tests(cal.id)
+        .await
+        .unwrap();
+    let pass = env.handle.refresh_due_subscriptions().await.unwrap();
+    assert_eq!((pass.refreshed, pass.failed), (1, 0));
+    let (due, failures, not_before) = schedule(&env, cal.id).await;
+    assert_eq!((failures, not_before), (0, None));
+    assert!((86_398..=86_400).contains(&due), "{due}");
+    // A failure after that waits the first wait again.
+    site.set(
+        "/uk.ics",
+        Reply::Raw("500 Oops", vec![("Content-Length", "0".into())], Vec::new()),
+    );
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Refused));
+    let (due, failures, _) = schedule(&env, cal.id).await;
+    assert_eq!(failures, 1);
+    assert!(about(due, RETRY_FIRST_SECS), "{due}");
+}
+
+#[tokio::test]
+async fn a_site_that_asks_to_wait_is_not_asked_again_before_then() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    // Two days, longer than the first wait after a failure.
+    site.set(
+        "/uk.ics",
+        Reply::Raw(
+            "429 Too Many Requests",
+            vec![
+                ("Retry-After", "172800".into()),
+                ("Content-Length", "0".into()),
+            ],
+            Vec::new(),
+        ),
+    );
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Refused));
+    assert_eq!(out.calendar.events, 2);
+    let (due, failures, not_before) = schedule(&env, cal.id).await;
+    assert_eq!(failures, 1);
+    assert!(due >= 172_798, "{due}");
+    assert!(
+        not_before.is_some_and(|t| (172_798..=172_800).contains(&t)),
+        "{not_before:?}"
+    );
+    // The site works again, but asked to wait: Refresh Now says what it
+    // said last and asks nothing; nor does the background pass.
+    site.set("/uk.ics", plain(FEED));
+    let asked = site.heads().len();
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Refused));
+    assert_eq!(
+        env.handle.refresh_due_subscriptions().await.unwrap(),
+        crate::calendar::subscribe::SubscriptionsRefreshed::default()
+    );
+    assert_eq!(site.heads().len(), asked);
+    assert_eq!(schedule(&env, cal.id).await.1, 1, "nothing more recorded");
+}
+
+#[tokio::test]
+async fn a_site_over_its_budget_is_not_asked_and_nothing_is_recorded() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    env.scope.set_feeds(fetcher(&dns(), &site).with_site_limits(
+        crate::calendar_feed::SiteLimits {
+            host_per_window: 1,
+            ..crate::calendar_feed::SiteLimits::default()
+        },
+    ));
+    env.scope.set_feed_budget_for_tests(1_000, 0);
+    let cal = subscribed(&env, &site).await;
+    let asked = site.heads().len();
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Busy));
+    assert_eq!(out.calendar.subscription.unwrap().problem, None);
+    assert_eq!(schedule(&env, cal.id).await.1, 0);
+    // The background pass leaves it due and goes on (nothing failed).
+    env.scope
+        .make_subscription_due_for_tests(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.handle.refresh_due_subscriptions().await.unwrap(),
+        crate::calendar::subscribe::SubscriptionsRefreshed::default()
+    );
+    let (due, failures, _) = schedule(&env, cal.id).await;
+    assert!(due <= 0, "still due: {due}");
+    assert_eq!(failures, 0);
+    assert_eq!(site.heads().len(), asked);
+}
+
+#[tokio::test]
+async fn times_without_a_zone_are_in_the_calendars_own_zone() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let feed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Office\r\n\
+                X-WR-TIMEZONE:America/New_York\r\n\
+                BEGIN:VEVENT\r\nUID:standup@office.test\r\n\
+                DTSTART:20261201T090000\r\nDTEND:20261201T093000\r\n\
+                SUMMARY:Standup\r\nEND:VEVENT\r\n\
+                BEGIN:VEVENT\r\nUID:party@office.test\r\n\
+                DTSTART;VALUE=DATE:20261218\r\nSUMMARY:Party\r\nEND:VEVENT\r\n\
+                END:VCALENDAR\r\n";
+    let site = Site::start(vec![("/uk.ics", plain(feed.as_bytes()))]).await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    assert_eq!(cal.events, 2);
+    let day = |d: i8, h: i8| {
+        jiff::civil::date(2026, 12, d)
+            .at(h, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+            .as_second()
+    };
+    let range = env
+        .handle
+        .calendar_events(EventQuery {
+            from: day(1, 0),
+            to: day(20, 0),
+            time_zone: "Europe/Berlin".into(),
+            show_declined: false,
+        })
+        .await
+        .unwrap();
+    let standup = range
+        .occurrences
+        .iter()
+        .find(|o| o.summary == "Standup")
+        .unwrap();
+    // 09:00 in New York in December is 14:00 UTC, wherever it is viewed.
+    assert_eq!(standup.start, day(1, 14));
+    assert_eq!(standup.time_zone.as_deref(), Some("America/New_York"));
+    // An all-day event stays a day.
+    let party = range
+        .occurrences
+        .iter()
+        .find(|o| o.summary == "Party")
+        .unwrap();
+    assert!(party.all_day);
+    assert_eq!(party.start_date.as_deref(), Some("2026-12-18"));
+}
+
 #[tokio::test]
 async fn a_removed_subscription_is_forgotten_by_its_owners_pass_after_thirty_days() {
     let env = env(DavState::default()).await;

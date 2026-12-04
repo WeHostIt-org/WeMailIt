@@ -63,7 +63,7 @@ mod calendar_freebusy;
 mod calendar_import;
 mod calendar_meeting;
 mod calendar_search;
-mod calendar_subscribe;
+pub(crate) mod calendar_subscribe;
 mod calendar_transfer;
 mod calendar_write;
 mod contacts;

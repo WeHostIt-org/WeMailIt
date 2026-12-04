@@ -7684,10 +7684,47 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   an account to another host keeps its subscriptions. Put Back keeps when the
   subscription is next due (the wait after a failure included), so Remove then Put Back
   never makes it read sooner.
-- **Refresh**: daily by default, every 6 hours at most often, or weekly; a failed one is
-  tried again after 6 hours. The server refreshes due subscriptions after an account's
-  background mail, contacts and calendar pass (`background.rs`, the same slot), so only
-  when background sync is on; the desktop app after its calendar sync (`commands/mail.rs`).
+- **Refresh**: daily by default, every 6 hours at most often, or weekly. The server
+  refreshes due subscriptions after an account's background mail, contacts and calendar
+  pass (`background.rs`, the same slot), so only when background sync is on; the desktop
+  app after its calendar sync (`commands/mail.rs`).
+- **Back-off** (`engine/calendar_subscribe.rs`, `retry_wait`): a failed refresh waits
+  `RETRY_FIRST_SECS` (6 h, the shortest refresh, so a failing site is never asked more
+  often than a working one), doubled for each failure in a row (`calendar_subscriptions.
+  failures`) up to `RETRY_MAX_SECS` (a week), plus up to `RETRY_JITTER_PERCENT` (10 %)
+  at random. A clean read or a `304` resets it. A `429` or `503` is `refused` to the
+  person; its `Retry-After` (seconds or an HTTP date, at most `RETRY_AFTER_MAX`, a week)
+  is a floor for the wait and is stored as `not_before`, which Refresh Now honours too
+  (it answers the stored problem and asks nothing). Conditional requests: the stored
+  `ETag` / `Last-Modified` go out as `If-None-Match` / `If-Modified-Since`, to the first
+  host only (never to another host a redirect leads to). A fetch that came back but found
+  no free read is recorded as `Deferred` (due again in `READ_BUSY_WAIT_SECS`, 15
+  minutes; not a failure), so it is not fetched again at every pass. SQLite migration 29
+  and PostgreSQL migration 8 add `failures` and `not_before` (also in `import_desc.rs`).
+- **Budget per site** (`calendar_feed.rs`, `SiteBudget`, one per engine: one per server
+  process, one per desktop app): every request, each redirect hop too, is counted
+  against its host name before the lookup and against every address the name resolved
+  to after it, all or nothing, without waiting. Host: `HOST_FETCHES_AT_ONCE` (2) and
+  `HOST_FETCHES_PER_WINDOW` (120 in `SITE_WINDOW`, 10 minutes: one every 5 s on average,
+  enough for about 4,300 six-hourly or 17,000 daily subscriptions on one host).
+  Address: `ADDRESS_FETCHES_AT_ONCE` (4) and `ADDRESS_FETCHES_PER_WINDOW` (240), looser
+  because one address can carry many sites. Fairness: one person takes at most
+  `PERSON_SITE_SHARE` (12) of a site's window. A `429`/`503` holds the host for everyone
+  for its `Retry-After` within `SITE_HOLD_MIN`..`SITE_HOLD_MAX` (1 to 15 minutes;
+  `SITE_HOLD_DEFAULT`, 5, without one). At most `SITES_TRACKED` (4,096) sites are kept;
+  a new one past that is busy until an old one is idle. Over budget is `busy` to the
+  person, never recorded as a failure; the background pass skips that subscription (it
+  stays due) and goes on with the person's others, while the engine's own limits (the
+  person's turn, the fetch slots, the reads) still end the pass.
+- **`X-WR-TIMEZONE`**: `file::split` keeps the calendar's own zone when `known_zone`
+  accepts it (a plain IANA name the zone database has). `mirror` then rewrites each
+  item with `edit::with_calendar_zone`: in each top-level `VEVENT`, `DTSTART`, `DTEND`,
+  `RECURRENCE-ID`, `EXDATE` and `RDATE` written as floating date-times (no `TZID`, no
+  `Z`, no other `VALUE`) get `TZID=<zone>`, and the item gets that zone's `VTIMEZONE` (as
+  a new event does); dates, UTC and zoned times and every other line are kept (a
+  floating `UNTIL` is read in the start's frame already). An item that would pass
+  `MAX_ITEM_BYTES` is kept as written. Imported files are not changed (their events are
+  written to the mail server as they are).
 - **Import** (`engine/calendar_import.rs`): reading a file stores nothing on the mail
   server and returns a token (128 random bits) kept in memory for 30 minutes, at most 2
   per person and 32 engine-wide. The preview says per event `new`, `already_there` (the
@@ -7765,8 +7802,14 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   is taken as the person's own and sends nobody an invitation, and that SOGo sends no
   invitation for an imported event or for one copied (Copy To) from a subscribed
   calendar.
-- **Known limits**: a refresh that fetched but then found no free read is not
-  recorded, so the next background pass fetches it again; there is no budget per site.
+- **Known limits**: the budget per site is per engine; two WeMailIt servers (or many
+  desktop apps) each have their own. The site budget is kept in memory, so a restart
+  starts it over (the back-off and `not_before` are stored and survive). Tests:
+  `calendar_feed_tests.rs` (host, address and per-person budgets, `429`/`503` holds,
+  `Retry-After` reading, validators to the first host only) and
+  `dav/calendar_subscribe_tests.rs` (back-off and reset, `Retry-After` honoured by the
+  pass and Refresh Now, an over-budget site not recorded, `X-WR-TIMEZONE`), all against
+  fake sites on 127.0.0.1.
 
 ### Calendar: Scheduling Assistant
 

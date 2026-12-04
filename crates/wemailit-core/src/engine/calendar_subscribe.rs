@@ -23,6 +23,22 @@
 //! - **Nothing is lost**: a fetch that fails, an answer that cannot be read,
 //!   or an empty calendar where there were events changes nothing stored;
 //!   removing keeps the calendar with its events under Recently Deleted.
+//! - **A budget per site**, engine-wide and fair between people
+//!   ([`crate::calendar_feed::SiteBudget`]): a site over it is not asked,
+//!   and the background pass goes on with the person's other sites.
+//! - **A failing subscription backs off**: the wait after a failure starts
+//!   at [`RETRY_FIRST_SECS`] (the shortest refresh, so a failing site is
+//!   never asked more often than a working one) and doubles with each
+//!   failure in a row, up to [`RETRY_MAX_SECS`], lengthened at random by up
+//!   to [`RETRY_JITTER_PERCENT`]; a clean read (or `304`) starts it again.
+//!   A site that answers `429` or `503` with `Retry-After` is not asked
+//!   before then (at most [`crate::calendar_feed::RETRY_AFTER_MAX`]), by the
+//!   background pass or Refresh Now. Conditional requests (`ETag`,
+//!   `Last-Modified`) keep an unchanged calendar from being sent again.
+//! - **The calendar's own zone** (`X-WR-TIMEZONE`, an IANA zone): times its
+//!   events write without a zone are placed in it
+//!   ([`crate::calendar::edit::with_calendar_zone`]), as the publisher
+//!   meant, instead of floating in the viewer's zone.
 //! - **Never logged, never stored in the clear**: the address (it may hold
 //!   a private key) is sealed (AES-256-GCM) with a key of the account kept
 //!   beside its mail password ([`SecretKind::CalendarFeedKey`]), so on each
@@ -49,7 +65,7 @@ use crate::calendar::subscribe::{
     SubscribeOutcome, SubscriptionsRefreshed, MAX_NAME_CHARS, MAX_SUBSCRIPTIONS_PER_ACCOUNT,
 };
 use crate::calendar::Calendar;
-use crate::calendar_feed::{Fetched, Validators};
+use crate::calendar_feed::{FetchError, Fetched, Validators};
 use crate::dav::{host_key, DavKind};
 use crate::error::{Error, Result};
 use crate::model::{AccountId, DavCollectionId};
@@ -75,6 +91,36 @@ pub const MANUAL_REFRESH_GAP_SECS: i64 = 60;
 pub const READS_AT_ONCE: usize = 2;
 /// How long a read waits for one of [`READS_AT_ONCE`] before it is busy.
 pub const READ_WAIT: Duration = Duration::from_secs(10);
+/// The wait after a first failed refresh (seconds): the shortest refresh
+/// there is, so a failing site is never asked more often than a working one.
+pub const RETRY_FIRST_SECS: i64 = 6 * 3_600;
+/// The longest wait between two tries of a failing subscription (seconds):
+/// the longest refresh, a week. Reached after six failures in a row (6, 12,
+/// 24, 48, 96 hours, then a week).
+pub const RETRY_MAX_SECS: i64 = 7 * 86_400;
+/// Each wait after a failure is lengthened at random by up to this percent,
+/// so subscriptions that failed together (a site down for a while) are not
+/// all tried again at the same moment.
+pub const RETRY_JITTER_PERCENT: i64 = 10;
+/// How soon a subscription that was fetched but could not be read for lack
+/// of a free read ([`READS_AT_ONCE`]) is tried again (seconds): neither a
+/// failure nor a read, and not fetched again at every pass (recheck N3).
+pub const READ_BUSY_WAIT_SECS: i64 = 15 * 60;
+
+/// The wait (seconds) before the next try of a subscription that has now
+/// failed `failures` times in a row: [`RETRY_FIRST_SECS`] doubled for each
+/// failure before this one, at most [`RETRY_MAX_SECS`], lengthened by
+/// `jitter` (0 to 65,535 for 0 to [`RETRY_JITTER_PERCENT`]); never sooner
+/// than the site's `Retry-After`.
+pub(crate) fn retry_wait(failures: u32, retry_after: Option<Duration>, jitter: u16) -> i64 {
+    let doublings = failures.saturating_sub(1).min(20);
+    let base = RETRY_FIRST_SECS
+        .saturating_mul(1_i64 << doublings)
+        .min(RETRY_MAX_SECS);
+    let base = base + base * RETRY_JITTER_PERCENT * i64::from(jitter) / (100 * 65_536);
+    let asked = retry_after.map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    base.max(asked)
+}
 
 /// The account has as many subscriptions as it may.
 const TOO_MANY: &str = "This account already has 20 subscribed calendars (removed ones under \
@@ -298,6 +344,41 @@ enum Read {
     Unchanged,
 }
 
+/// Why a fetch and read gave nothing to store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fail {
+    /// Held back by WeMailIt's own limits (the person's turn, the engine's
+    /// fetch slots) before the site was asked: nothing is recorded.
+    Busy,
+    /// Held back by the site's budget before it was asked: nothing is
+    /// recorded, and other sites may still have room.
+    SiteBusy,
+    /// Fetched, but no read was free: tried again after
+    /// [`READ_BUSY_WAIT_SECS`].
+    ReadBusy,
+    /// Failed (refused before asking, the site failed or refused, or the
+    /// answer could not be used), with the site's `Retry-After` if it gave
+    /// one: recorded, and the subscription backs off.
+    Problem(FeedProblem, Option<Duration>),
+}
+
+impl Fail {
+    /// What the person is told.
+    fn problem(self) -> FeedProblem {
+        match self {
+            Self::Busy | Self::SiteBusy | Self::ReadBusy => FeedProblem::Busy,
+            Self::Problem(p, _) => p,
+        }
+    }
+}
+
+/// 16 random bits, for the jitter of [`retry_wait`].
+fn jitter() -> Result<u16> {
+    let mut bytes = [0u8; 2];
+    crate::tls::random_bytes(&mut bytes)?;
+    Ok(u16::from_le_bytes(bytes))
+}
+
 impl Scope {
     /// Runs `f` (reading a calendar file) on the blocking pool once one of
     /// the engine's [`READS_AT_ONCE`] is free (waiting at most
@@ -391,29 +472,32 @@ impl Scope {
         &self,
         url: &url::Url,
         validators: &Validators,
-    ) -> Result<std::result::Result<Read, FeedProblem>> {
+    ) -> Result<std::result::Result<Read, Fail>> {
         let Some(_turn) = Turn::take(&self.engine.inner, &self.owner, feed_turns) else {
-            return Ok(Err(FeedProblem::Busy));
+            return Ok(Err(Fail::Busy));
         };
         let feeds = self.feeds();
-        let slot = match feeds.slot().await {
-            Ok(slot) => slot,
-            Err(p) => return Ok(Err(p)),
+        let Ok(slot) = feeds.slot().await else {
+            return Ok(Err(Fail::Busy));
         };
-        let fetched = feeds.fetch(url, validators).await;
+        let fetched = feeds.fetch_as(self.owner.as_str(), url, validators).await;
         // The engine's fetch slot is free again before the reading.
         drop(slot);
         let (bytes, got) = match fetched {
             Ok(Fetched::Body(bytes, got)) => (bytes, got),
             Ok(Fetched::NotModified) => return Ok(Ok(Read::Unchanged)),
-            Err(p) => return Ok(Err(p)),
+            Err(FetchError::SiteBusy) => return Ok(Err(Fail::SiteBusy)),
+            Err(e @ FetchError::Throttled(wait)) => {
+                return Ok(Err(Fail::Problem(e.problem(), wait)))
+            }
+            Err(FetchError::Problem(p)) => return Ok(Err(Fail::Problem(p, None))),
         };
         let Some(read) = self.read_file(move || file::split(&bytes)).await? else {
-            return Ok(Err(FeedProblem::Busy));
+            return Ok(Err(Fail::ReadBusy));
         };
         Ok(match read {
             Ok(file) => Ok(Read::File(file, got)),
-            Err(p) => Err(FeedProblem::of_file(p)),
+            Err(p) => Err(Fail::Problem(FeedProblem::of_file(p), None)),
         })
     }
 
@@ -434,14 +518,23 @@ impl Scope {
         let Some(items) = self
             .read_file(move || {
                 let deadline = Instant::now() + file::READ_TIME_LIMIT;
+                let zone = file.zone;
                 let mut out = Vec::with_capacity(file.items.len());
                 for item in file.items {
                     if Instant::now() > deadline {
                         return None;
                     }
                     let key = item_key(&item.uid);
-                    let index = ItemIndex::of(DavKind::Calendar, &item.raw);
-                    out.push((key, item.raw, index));
+                    // Times written without a zone are in the calendar's
+                    // own, when it names one (an item that would grow too
+                    // large keeps them as written).
+                    let raw = zone
+                        .as_deref()
+                        .and_then(|z| crate::calendar::edit::with_calendar_zone(&item.raw, z))
+                        .filter(|raw| raw.len() <= file::MAX_ITEM_BYTES)
+                        .unwrap_or(item.raw);
+                    let index = ItemIndex::of(DavKind::Calendar, &raw);
+                    out.push((key, raw, index));
                 }
                 Some(out)
             })
@@ -555,7 +648,8 @@ impl Scope {
             Ok(Read::File(file, got)) => (file, got),
             // Nothing was sent, so nothing can be unchanged.
             Ok(Read::Unchanged) => return Ok(SubscribeOutcome::Refused(FeedProblem::NotCalendar)),
-            Err(p) => {
+            Err(fail) => {
+                let p = fail.problem();
                 tracing::info!(
                     owner = %self.owner,
                     account = %account,
@@ -619,7 +713,8 @@ impl Scope {
         ))
     }
 
-    /// Records how a fetch ended.
+    /// Records how the read of a new subscription ended: a clean read, a
+    /// first failure, or (no read was free) a short wait.
     async fn record(
         &self,
         id: DavCollectionId,
@@ -629,13 +724,21 @@ impl Scope {
     ) -> Result<()> {
         let got = got.clone();
         let owner = self.owner.clone();
+        let jitter = jitter()?;
         self.db()
             .call(move |s| {
                 s.record_subscription_fetch(
                     &owner,
                     id,
                     &match problem {
-                        Some(p) => FetchRecord::Failed(p),
+                        Some(FeedProblem::Busy) => FetchRecord::Deferred {
+                            wait_secs: READ_BUSY_WAIT_SECS,
+                        },
+                        Some(p) => FetchRecord::Failed {
+                            problem: p,
+                            wait_secs: retry_wait(1, None, jitter),
+                            not_before: None,
+                        },
                         None => FetchRecord::Fetched {
                             etag: got.etag.as_deref(),
                             last_modified: got.last_modified.as_deref(),
@@ -647,74 +750,96 @@ impl Scope {
             .await
     }
 
-    /// Fetches subscription `row` again; the problem, if it failed (what was
-    /// stored stays).
-    async fn refresh_row(&self, row: &SubscriptionRow) -> Result<Option<FeedProblem>> {
+    /// Records how a refresh of `row` that stored nothing ended (`fail`):
+    /// nothing when the site was not asked; a short wait when the answer
+    /// could not be read yet; else one more failure in a row, and the wait
+    /// grows ([`retry_wait`]).
+    async fn record_fail(&self, row: &SubscriptionRow, fail: Fail) -> Result<()> {
+        let record = match fail {
+            Fail::Busy | Fail::SiteBusy => return Ok(()),
+            Fail::ReadBusy => FetchRecord::Deferred {
+                wait_secs: READ_BUSY_WAIT_SECS,
+            },
+            Fail::Problem(problem, retry_after) => FetchRecord::Failed {
+                problem,
+                wait_secs: retry_wait(row.failures.saturating_add(1), retry_after, jitter()?),
+                not_before: retry_after.map(|d| {
+                    unix_now().saturating_add(i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+                }),
+            },
+        };
+        let (id, owner) = (row.id, self.owner.clone());
+        self.db()
+            .call(move |s| s.record_subscription_fetch(&owner, id, &record))
+            .await
+    }
+
+    /// Fetches subscription `row` again; why it gave nothing, if it did
+    /// (what was stored stays).
+    async fn refresh_row(&self, row: &SubscriptionRow) -> Result<Option<Fail>> {
+        let fail = self.refresh_row_once(row).await?;
+        if let Some(fail) = fail {
+            self.record_fail(row, fail).await?;
+        }
+        tracing::info!(
+            owner = %self.owner,
+            account = %row.account,
+            calendar = row.id.0,
+            outcome = fail.map_or("refreshed", |f| f.problem().as_str()),
+            "calendar subscription refresh"
+        );
+        Ok(fail)
+    }
+
+    /// [`Self::refresh_row`] up to recording a failure.
+    async fn refresh_row_once(&self, row: &SubscriptionRow) -> Result<Option<Fail>> {
         let Some(address) = self.address_of(row).await? else {
-            self.record(
-                row.id,
-                &Validators::default(),
-                0,
-                Some(FeedProblem::AddressLost),
-            )
-            .await?;
-            return Ok(Some(FeedProblem::AddressLost));
+            return Ok(Some(Fail::Problem(FeedProblem::AddressLost, None)));
         };
         let url = match self.feeds().normalize(&address) {
             Ok(url) => url,
-            Err(p) => {
-                self.record(row.id, &Validators::default(), 0, Some(p))
-                    .await?;
-                return Ok(Some(p));
-            }
+            Err(p) => return Ok(Some(Fail::Problem(p, None))),
         };
         let sent = Validators {
             etag: row.etag.clone(),
             last_modified: row.last_modified.clone(),
         };
-        let problem = match self.read_feed(&url, &sent).await? {
+        Ok(match self.read_feed(&url, &sent).await? {
             Ok(Read::Unchanged) => {
                 // As before: the same validators, the same events.
                 let (id, owner) = (row.id, self.owner.clone());
                 self.db()
                     .call(move |s| s.record_subscription_fetch(&owner, id, &FetchRecord::Unchanged))
                     .await?;
-                return Ok(None);
+                None
             }
             Ok(Read::File(file, got)) => {
                 if file.items.is_empty() && row.items > 0 {
                     // Never taken as the site removing everything: an empty
                     // calendar keeps what was read (`emptied`), and one whose
                     // every event was too large to keep is not emptied.
-                    Some(if file.events == 0 {
-                        FeedProblem::Emptied
-                    } else {
-                        FeedProblem::TooLargeToKeep
-                    })
+                    Some(Fail::Problem(
+                        if file.events == 0 {
+                            FeedProblem::Emptied
+                        } else {
+                            FeedProblem::TooLargeToKeep
+                        },
+                        None,
+                    ))
                 } else {
                     let left_out = file.left_out;
-                    let problem = self.mirror(row.account, row.id, &row.host, file).await?;
-                    if problem.is_none() {
-                        self.record(row.id, &got, left_out, None).await?;
-                        return Ok(None);
+                    match self.mirror(row.account, row.id, &row.host, file).await? {
+                        None => {
+                            self.record(row.id, &got, left_out, None).await?;
+                            None
+                        }
+                        Some(FeedProblem::Busy) => Some(Fail::ReadBusy),
+                        Some(p) => Some(Fail::Problem(p, None)),
                     }
-                    problem
                 }
             }
-            Err(p) => Some(p),
-        };
-        if problem != Some(FeedProblem::Busy) {
-            self.record(row.id, &Validators::default(), 0, problem)
-                .await?;
-        }
-        tracing::info!(
-            owner = %self.owner,
-            account = %row.account,
-            calendar = row.id.0,
-            outcome = problem.map_or("refreshed", FeedProblem::as_str),
-            "calendar subscription refresh"
-        );
-        Ok(problem)
+            Err(fail) => Some(fail),
+        })
     }
 
     /// [`OwnerHandle::refresh_calendar_subscription`](crate::OwnerHandle::refresh_calendar_subscription).
@@ -728,11 +853,17 @@ impl Scope {
         }
         // By hand: not again within a minute of the last fetch, and within
         // the person's own budget (counted before anything is fetched).
+        // Nor before the site's own `Retry-After`: what it answered last is
+        // still the answer (nothing is asked, nothing counted).
         let limits = &self.inner().feed_limits;
-        let problem = if limits.too_soon(row.last_attempt_at) || !limits.count_asked(&self.owner) {
+        let problem = if limits.too_soon(row.last_attempt_at) {
+            Some(FeedProblem::Busy)
+        } else if row.not_before.is_some_and(|t| t > unix_now()) {
+            Some(row.problem.unwrap_or(FeedProblem::Refused))
+        } else if !limits.count_asked(&self.owner) {
             Some(FeedProblem::Busy)
         } else {
-            self.refresh_row(&row).await?
+            self.refresh_row(&row).await?.map(Fail::problem)
         };
         Ok(RefreshOutcome {
             calendar: self.listed_calendar(row.account, row.host, id).await?,
@@ -837,8 +968,11 @@ impl Scope {
             };
             match self.refresh_row(&row).await {
                 Ok(None) => done.refreshed += 1,
-                Ok(Some(FeedProblem::Busy)) => break,
-                Ok(Some(_)) | Err(_) => done.failed += 1,
+                // WeMailIt's own limits: the rest waits for the next pass.
+                Ok(Some(Fail::Busy | Fail::ReadBusy)) => break,
+                // That site's budget only: it stays due, others may go.
+                Ok(Some(Fail::SiteBusy)) => {}
+                Ok(Some(Fail::Problem(..))) | Err(_) => done.failed += 1,
             }
         }
         Ok(done)
@@ -866,6 +1000,16 @@ impl Scope {
     #[cfg(test)]
     pub(crate) async fn make_subscription_due_for_tests(&self, id: DavCollectionId) -> Result<()> {
         self.db().call(move |s| s.make_subscription_due(id)).await
+    }
+
+    /// When subscription `id` is next due (seconds from now), its failures
+    /// in a row, and when the site said to ask again (from now) (tests).
+    #[cfg(test)]
+    pub(crate) async fn subscription_schedule_for_tests(
+        &self,
+        id: DavCollectionId,
+    ) -> Result<(i64, u32, Option<i64>)> {
+        self.db().read(move |s| s.subscription_schedule(id)).await
     }
 
     /// The address of subscription `id` as stored (tests).
@@ -923,6 +1067,24 @@ mod tests {
         bent.push(if sealed.ends_with('A') { 'B' } else { 'A' });
         assert_eq!(open_address(&key, AccountId(3), &bent), None);
         assert_eq!(open_address(&key, AccountId(3), address), None);
+    }
+
+    #[test]
+    fn the_wait_after_failures_doubles_to_a_week_and_honours_the_site() {
+        let hour = 3_600;
+        assert_eq!(retry_wait(0, None, 0), 6 * hour);
+        assert_eq!(retry_wait(1, None, 0), 6 * hour);
+        assert_eq!(retry_wait(2, None, 0), 12 * hour);
+        assert_eq!(retry_wait(5, None, 0), 96 * hour);
+        assert_eq!(retry_wait(6, None, 0), RETRY_MAX_SECS);
+        assert_eq!(retry_wait(u32::MAX, None, 0), RETRY_MAX_SECS);
+        // Jitter lengthens by less than a tenth, never shortens.
+        let most = retry_wait(1, None, u16::MAX);
+        assert!(most > 6 * hour && most < 6 * hour + 6 * hour / 10, "{most}");
+        // A longer Retry-After wins; a shorter one never shortens the wait.
+        let two_days = Duration::from_hours(48);
+        assert_eq!(retry_wait(1, Some(two_days), 0), 48 * hour);
+        assert_eq!(retry_wait(1, Some(Duration::from_mins(1)), 0), 6 * hour);
     }
 
     #[test]

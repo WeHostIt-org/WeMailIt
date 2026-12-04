@@ -42,12 +42,28 @@
 //! a time; a fetch that would wait longer than a moment is busy, and nothing
 //! is asked of the site.
 //!
+//! **A budget per site** ([`SiteBudget`]), so WeMailIt cannot be used to
+//! hammer one site, however many people (or subscriptions) point at it:
+//! every request (each redirect hop too) is counted against its host name
+//! and, once looked up, against each address it resolved to, across the
+//! whole engine (one engine per server process, one per desktop app). A
+//! host gets at most [`HOST_FETCHES_AT_ONCE`] requests at once and
+//! [`HOST_FETCHES_PER_WINDOW`] in [`SITE_WINDOW`]; an address (which may
+//! carry many sites on shared hosting or a CDN) [`ADDRESS_FETCHES_AT_ONCE`]
+//! and [`ADDRESS_FETCHES_PER_WINDOW`]. One person takes at most
+//! [`PERSON_SITE_SHARE`] of a site's window, so a site's budget is always
+//! shared among at least ten people. A site that answers `429` or `503` is
+//! left alone by everyone for its `Retry-After` (at least [`SITE_HOLD_MIN`],
+//! at most [`SITE_HOLD_MAX`], [`SITE_HOLD_DEFAULT`] when it says nothing).
+//! Over budget, nothing is asked of the site and the fetch is busy.
+//!
 //! Failures are logged at debug level with the host only: never the path or
 //! query of an address (it may hold a private key), never what the site
 //! answered.
 
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty};
@@ -79,6 +95,260 @@ const ACCEPT: &str = "text/calendar, text/plain;q=0.5, */*;q=0.1";
 /// Longest `ETag` or `Last-Modified` kept to send back.
 const MAX_VALIDATOR_BYTES: usize = 256;
 
+/// The window a site's requests are counted in.
+pub const SITE_WINDOW: Duration = Duration::from_mins(10);
+/// Requests to one host name at once, engine-wide. Two: a refresh is one
+/// small `GET` (mostly answered `304`), so more at once only adds load.
+pub const HOST_FETCHES_AT_ONCE: usize = 2;
+/// Requests to one host name in [`SITE_WINDOW`], engine-wide: 120, one
+/// every 5 seconds on average. Enough for about 4,300 subscriptions read
+/// every 6 hours (17,000 read daily) on one host from one server, while a
+/// site never sees more than 12 a minute from one WeMailIt.
+pub const HOST_FETCHES_PER_WINDOW: usize = 120;
+/// Requests to one address at once, engine-wide. Looser than a host's, as
+/// one address may serve many sites (shared hosting, a CDN).
+pub const ADDRESS_FETCHES_AT_ONCE: usize = 4;
+/// Requests to one address in [`SITE_WINDOW`], engine-wide (twice a host's).
+pub const ADDRESS_FETCHES_PER_WINDOW: usize = 240;
+/// Requests one person makes to one host or address in [`SITE_WINDOW`]: a
+/// tenth of a host's window, so ten people always have room. Above what a
+/// person can start anyway in that time (10 by hand, 8 background reads).
+pub const PERSON_SITE_SHARE: usize = 12;
+/// Hosts and addresses tracked at once; past it, a new site waits until an
+/// old one's window has passed (busy), so memory stays bounded.
+pub const SITES_TRACKED: usize = 4_096;
+/// How long every person leaves a site alone after it answered `429` or
+/// `503` without a usable `Retry-After`.
+pub const SITE_HOLD_DEFAULT: Duration = Duration::from_mins(5);
+/// The shortest such hold (a `Retry-After` of 0 still gives the site this).
+pub const SITE_HOLD_MIN: Duration = Duration::from_mins(1);
+/// The longest such hold, whatever the site asks: the subscription itself
+/// waits longer ([`RETRY_AFTER_MAX`]); this only stops the whole engine.
+pub const SITE_HOLD_MAX: Duration = Duration::from_mins(15);
+/// The longest `Retry-After` honoured (a site asking for more is asked
+/// again after this).
+pub const RETRY_AFTER_MAX: Duration = Duration::from_hours(7 * 24);
+
+/// The limits of a [`SiteBudget`] ([`SiteLimits::default`] in every engine;
+/// tests make them smaller).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SiteLimits {
+    pub window: Duration,
+    pub host_at_once: usize,
+    pub host_per_window: usize,
+    pub address_at_once: usize,
+    pub address_per_window: usize,
+    pub person_share: usize,
+    pub tracked: usize,
+}
+
+impl Default for SiteLimits {
+    fn default() -> Self {
+        Self {
+            window: SITE_WINDOW,
+            host_at_once: HOST_FETCHES_AT_ONCE,
+            host_per_window: HOST_FETCHES_PER_WINDOW,
+            address_at_once: ADDRESS_FETCHES_AT_ONCE,
+            address_per_window: ADDRESS_FETCHES_PER_WINDOW,
+            person_share: PERSON_SITE_SHARE,
+            tracked: SITES_TRACKED,
+        }
+    }
+}
+
+/// A site as the budget counts it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SiteKey {
+    /// A host name, lower case (as the `url` crate gives it).
+    Host(String),
+    /// An address the host resolved to.
+    Address(IpAddr),
+}
+
+/// What the budget knows of one site.
+#[derive(Debug, Default)]
+struct Site {
+    /// Requests running now.
+    running: usize,
+    /// When each request of the window started, and for whom.
+    started: VecDeque<(Instant, Arc<str>)>,
+    /// Nobody asks it before this (it answered `429` or `503`).
+    held_until: Option<Instant>,
+}
+
+impl Site {
+    fn forget_old(&mut self, now: Instant, window: Duration) {
+        while self
+            .started
+            .front()
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= window)
+        {
+            self.started.pop_front();
+        }
+        if self.held_until.is_some_and(|h| h <= now) {
+            self.held_until = None;
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.running == 0 && self.started.is_empty() && self.held_until.is_none()
+    }
+}
+
+/// Requests per site, engine-wide (see the module docs). Never waits:
+/// a site over its budget is busy at once, and nothing is asked of it.
+#[derive(Debug, Default)]
+pub(crate) struct SiteBudget {
+    sites: Mutex<HashMap<SiteKey, Site>>,
+    limits: SiteLimits,
+}
+
+/// Requests taken from a [`SiteBudget`], given back (as running) when
+/// dropped; they stay counted in their window.
+#[derive(Debug)]
+pub(crate) struct SitePass<'a> {
+    budget: &'a SiteBudget,
+    keys: Vec<SiteKey>,
+}
+
+impl Drop for SitePass<'_> {
+    fn drop(&mut self) {
+        let mut sites = self
+            .budget
+            .sites
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for key in &self.keys {
+            if let Some(site) = sites.get_mut(key) {
+                site.running = site.running.saturating_sub(1);
+            }
+        }
+    }
+}
+
+impl SiteBudget {
+    #[cfg(test)]
+    fn with_limits(limits: SiteLimits) -> Self {
+        Self {
+            sites: Mutex::new(HashMap::new()),
+            limits,
+        }
+    }
+
+    fn caps(&self, key: &SiteKey) -> (usize, usize) {
+        match key {
+            SiteKey::Host(_) => (self.limits.host_at_once, self.limits.host_per_window),
+            SiteKey::Address(_) => (self.limits.address_at_once, self.limits.address_per_window),
+        }
+    }
+
+    /// Takes one request to every site of `keys` for `who`, or none of them
+    /// (`None`: one is held, running its most, used up for its window, or
+    /// `who` used their share of it).
+    fn take(&self, keys: Vec<SiteKey>, who: &str) -> Option<SitePass<'_>> {
+        let now = Instant::now();
+        let mut sites = self
+            .sites
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let new = keys.iter().filter(|k| !sites.contains_key(*k)).count();
+        if new > 0 && sites.len() + new > self.limits.tracked {
+            let window = self.limits.window;
+            sites.retain(|_, s| {
+                s.forget_old(now, window);
+                !s.idle()
+            });
+            if sites.len() + new > self.limits.tracked {
+                return None;
+            }
+        }
+        for key in &keys {
+            let (at_once, per_window) = self.caps(key);
+            let Some(site) = sites.get_mut(key) else {
+                continue;
+            };
+            site.forget_old(now, self.limits.window);
+            let mine = site.started.iter().filter(|(_, w)| &**w == who).count();
+            if site.held_until.is_some()
+                || site.running >= at_once
+                || site.started.len() >= per_window
+                || mine >= self.limits.person_share
+            {
+                return None;
+            }
+        }
+        let who: Arc<str> = Arc::from(who);
+        for key in &keys {
+            let site = sites.entry(key.clone()).or_default();
+            site.running += 1;
+            site.started.push_back((now, Arc::clone(&who)));
+        }
+        Some(SitePass { budget: self, keys })
+    }
+
+    /// Every person leaves `host` alone for `hold` (bounded by
+    /// [`SITE_HOLD_MIN`] and [`SITE_HOLD_MAX`]).
+    fn hold(&self, host: &str, hold: Duration) {
+        let hold = hold.clamp(SITE_HOLD_MIN, SITE_HOLD_MAX);
+        let mut sites = self
+            .sites
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(site) = sites.get_mut(&SiteKey::Host(host.to_owned())) {
+            let until = Instant::now() + hold;
+            site.held_until = Some(site.held_until.map_or(until, |h| h.max(until)));
+        }
+    }
+}
+
+/// Why a fetch gave no calendar ([`FeedFetcher::fetch_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchError {
+    /// Refused before asking, or the site failed or refused.
+    Problem(FeedProblem),
+    /// The site answered `429` or `503`: try again no sooner than its
+    /// `Retry-After` (at most [`RETRY_AFTER_MAX`]) when it gave one.
+    Throttled(Option<Duration>),
+    /// Over a site's budget ([`SiteBudget`]): the site was not asked.
+    SiteBusy,
+}
+
+impl FetchError {
+    /// What the person is told: a site asking to wait refused for now.
+    pub(crate) fn problem(self) -> FeedProblem {
+        match self {
+            Self::Problem(p) => p,
+            Self::Throttled(_) => FeedProblem::Refused,
+            Self::SiteBusy => FeedProblem::Busy,
+        }
+    }
+}
+
+impl From<FeedProblem> for FetchError {
+    fn from(p: FeedProblem) -> Self {
+        Self::Problem(p)
+    }
+}
+
+/// A `Retry-After` value: delay seconds or an HTTP date; at most
+/// [`RETRY_AFTER_MAX`], never negative.
+pub(crate) fn retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    let wait = if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        // More digits than fit is simply "a long time".
+        Duration::from_secs(value.parse::<u64>().unwrap_or(u64::MAX))
+    } else {
+        let at = jiff::fmt::rfc2822::DateTimeParser::new()
+            .parse_timestamp(value)
+            .ok()?;
+        let secs = at
+            .as_second()
+            .saturating_sub(jiff::Timestamp::now().as_second());
+        Duration::from_secs(u64::try_from(secs).unwrap_or(0))
+    };
+    Some(wait.min(RETRY_AFTER_MAX))
+}
+
 /// Whether `ip` is a public unicast address: the only kind a calendar is
 /// fetched from (see the module docs).
 pub fn public_address(ip: IpAddr) -> bool {
@@ -102,6 +372,7 @@ pub(crate) enum Fetched {
     NotModified,
 }
 
+#[derive(Debug)]
 enum Answer {
     Body(Vec<u8>, Validators),
     NotModified,
@@ -125,6 +396,7 @@ pub(crate) struct FeedFetcher {
     time_limit: Duration,
     max_bytes: usize,
     slots: Arc<Semaphore>,
+    sites: SiteBudget,
 }
 
 impl Default for FeedFetcher {
@@ -139,6 +411,7 @@ impl Default for FeedFetcher {
             time_limit: TIME_LIMIT,
             max_bytes: MAX_BYTES,
             slots: Arc::new(Semaphore::new(FETCHES_AT_ONCE)),
+            sites: SiteBudget::default(),
         }
     }
 }
@@ -173,6 +446,13 @@ impl FeedFetcher {
         self.rules = rules;
         self.time_limit = time_limit;
         self.max_bytes = max_bytes;
+        self
+    }
+
+    /// This fetcher with another budget per site (tests).
+    #[cfg(test)]
+    pub(crate) fn with_site_limits(mut self, limits: SiteLimits) -> Self {
+        self.sites = SiteBudget::with_limits(limits);
         self
     }
 
@@ -232,30 +512,55 @@ impl FeedFetcher {
     /// [`crate::calendar::subscribe::normalize_address`]), sending
     /// `validators`, following at most [`MAX_REDIRECTS`] redirects, within
     /// [`TIME_LIMIT`].
+    #[cfg(test)]
     pub(crate) async fn fetch(
         &self,
         url: &url::Url,
         validators: &Validators,
     ) -> Result<Fetched, FeedProblem> {
+        self.fetch_as("test", url, validators)
+            .await
+            .map_err(FetchError::problem)
+    }
+
+    /// [`Self::fetch`] for `who` (the person's id, counted in each site's
+    /// budget, [`SiteBudget`]), telling a site that asked to wait, or one
+    /// over its budget, apart.
+    pub(crate) async fn fetch_as(
+        &self,
+        who: &str,
+        url: &url::Url,
+        validators: &Validators,
+    ) -> Result<Fetched, FetchError> {
         let deadline = Instant::now() + self.time_limit;
-        tokio::time::timeout_at(deadline, self.follow(url.clone(), validators))
+        tokio::time::timeout_at(deadline, self.follow(who, url.clone(), validators))
             .await
             .unwrap_or_else(|_| {
                 tracing::debug!(
                     host = url.host_str().unwrap_or(""),
                     "calendar: no answer in time"
                 );
-                Err(FeedProblem::TimedOut)
+                Err(FeedProblem::TimedOut.into())
             })
     }
 
     async fn follow(
         &self,
+        who: &str,
         mut url: url::Url,
         validators: &Validators,
-    ) -> Result<Fetched, FeedProblem> {
+    ) -> Result<Fetched, FetchError> {
+        // The last answer's version is the first site's: sent to it only,
+        // never to another host a redirect leads to (security review I1).
+        let first_host = url.host_str().map(str::to_owned);
+        let none = Validators::default();
         for hop in 0..=MAX_REDIRECTS {
-            match self.request(&url, validators).await? {
+            let sent = if url.host_str() == first_host.as_deref() {
+                validators
+            } else {
+                &none
+            };
+            match self.request(who, &url, sent).await? {
                 Answer::Body(bytes, v) => return Ok(Fetched::Body(bytes, v)),
                 Answer::NotModified => return Ok(Fetched::NotModified),
                 Answer::Redirect(next) => {
@@ -264,13 +569,13 @@ impl FeedFetcher {
                             host = url.host_str().unwrap_or(""),
                             "calendar: too many redirects"
                         );
-                        return Err(FeedProblem::TooManyRedirects);
+                        return Err(FeedProblem::TooManyRedirects.into());
                     }
                     url = next;
                 }
             }
         }
-        Err(FeedProblem::TooManyRedirects)
+        Err(FeedProblem::TooManyRedirects.into())
     }
 
     /// The addresses of `host`, looked up once within the DNS time; refused
@@ -301,21 +606,36 @@ impl FeedFetcher {
         Ok(addrs)
     }
 
+    #[allow(clippy::too_many_lines)] // one request, from its checks to its body
     async fn request(
         &self,
+        who: &str,
         url: &url::Url,
         validators: &Validators,
-    ) -> Result<Answer, FeedProblem> {
+    ) -> Result<Answer, FetchError> {
         if url.scheme() != "https" {
             tracing::debug!(host = url.host_str().unwrap_or(""), "calendar: not https");
-            return Err(FeedProblem::NotHttps);
+            return Err(FeedProblem::NotHttps.into());
         }
         let (host, port) = target(url).ok_or(FeedProblem::NotAllowed)?;
         if !self.port_allowed(port) {
             tracing::debug!(host = %host, port, "calendar: port refused");
-            return Err(FeedProblem::NotAllowed);
+            return Err(FeedProblem::NotAllowed.into());
         }
+        // The site's budget, before anything is asked of it (not even its
+        // name): the host first, then every address it resolved to.
+        let Some(_host_pass) = self.sites.take(vec![SiteKey::Host(host.clone())], who) else {
+            tracing::debug!(host = %host, "calendar: the site's budget is used up");
+            return Err(FetchError::SiteBusy);
+        };
         let addrs = self.checked_addresses(&host, port).await?;
+        let Some(_address_pass) = self.sites.take(
+            addrs.iter().map(|a| SiteKey::Address(a.ip())).collect(),
+            who,
+        ) else {
+            tracing::debug!(host = %host, "calendar: the address's budget is used up");
+            return Err(FetchError::SiteBusy);
+        };
         let tcp = connect(&addrs, self.rules.connect)
             .await
             .map_err(|_| FeedProblem::Unreachable)?;
@@ -372,10 +692,26 @@ impl FeedFetcher {
                     .ok_or(FeedProblem::Unreachable)?;
                 return Ok(Answer::Redirect(next));
             }
-            StatusCode::NOT_FOUND | StatusCode::GONE => return Err(FeedProblem::NotFound),
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Err(FeedProblem::NotFound.into()),
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                let wait = response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(retry_after);
+                tracing::debug!(
+                    host = %host,
+                    status = response.status().as_u16(),
+                    "calendar: the site asked to wait"
+                );
+                // Everyone leaves the site alone for a while, not only
+                // this subscription.
+                self.sites.hold(&host, wait.unwrap_or(SITE_HOLD_DEFAULT));
+                return Err(FetchError::Throttled(wait));
+            }
             status => {
                 tracing::debug!(host = %host, status = status.as_u16(), "calendar: refused by the site");
-                return Err(FeedProblem::Refused);
+                return Err(FeedProblem::Refused.into());
             }
         }
         let header_text = |name: header::HeaderName| {

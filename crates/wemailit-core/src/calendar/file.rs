@@ -133,6 +133,10 @@ pub struct FileItem {
 pub struct CalendarFile {
     /// The calendar's own name (`X-WR-CALNAME`), cleaned, if it has one.
     pub name: Option<String>,
+    /// The calendar's own time zone (`X-WR-TIMEZONE`), when it names an
+    /// IANA zone WeMailIt knows: a subscription places the times its
+    /// events write without a zone in it ([`super::edit::with_calendar_zone`]).
+    pub zone: Option<String>,
     /// The items, in the order their identity first appears.
     pub items: Vec<FileItem>,
     /// Identities left out: their item would be over [`MAX_ITEM_BYTES`].
@@ -390,6 +394,7 @@ pub fn split_before(raw: &[u8], deadline: Instant) -> Result<CalendarFile, FileP
     let mut stack: Vec<String> = Vec::new();
     let mut seen_calendar = false;
     let mut name: Option<String> = None;
+    let mut zone: Option<String> = None;
     let mut blocks: Vec<Block> = Vec::new();
     let mut current: Option<Block> = None;
     let mut events = 0usize;
@@ -472,6 +477,12 @@ pub fn split_before(raw: &[u8], deadline: Instant) -> Result<CalendarFile, FileP
                     if prop.name == "X-WR-CALNAME" && name.is_none() {
                         name = clean_name(&prop.value);
                     }
+                    if prop.name == "X-WR-TIMEZONE" && zone.is_none() {
+                        let value = prop.value.trim();
+                        if super::known_zone(value) {
+                            zone = Some(value.to_owned());
+                        }
+                    }
                 }
                 (2, Some(block)) if block.name == "VEVENT" => {
                     if prop.name == "UID" && block.uid.is_none() {
@@ -508,6 +519,7 @@ pub fn split_before(raw: &[u8], deadline: Instant) -> Result<CalendarFile, FileP
     if events == 0 {
         return Ok(CalendarFile {
             name,
+            zone,
             ..CalendarFile::default()
         });
     }
@@ -555,6 +567,7 @@ pub fn split_before(raw: &[u8], deadline: Instant) -> Result<CalendarFile, FileP
     }
     let mut out = CalendarFile {
         name,
+        zone,
         events: u32::try_from(events).unwrap_or(u32::MAX),
         ..CalendarFile::default()
     };

@@ -407,3 +407,103 @@ fn an_identity_too_large_for_one_item_is_left_out_and_counted() {
     assert_eq!(file.items.len(), 1);
     assert_eq!(file.items[0].uid, "small");
 }
+
+/// A published calendar that names its zone once (`X-WR-TIMEZONE`) and
+/// writes its times without one.
+const ZONED_FEED: &str = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+X-WR-TIMEZONE:America/New_York\r\n\
+BEGIN:VEVENT\r\n\
+UID:standup\r\n\
+DTSTART:20261201T090000\r\n\
+DTEND:20261201T093000\r\n\
+RRULE:FREQ=DAILY;UNTIL=20261210T090000\r\n\
+EXDATE:20261203T090000,20261204T090000\r\n\
+SUMMARY:Standup\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:standup\r\n\
+RECURRENCE-ID:20261205T090000\r\n\
+DTSTART:20261205T110000\r\n\
+DTEND:20261205T113000\r\n\
+SUMMARY:Standup (late)\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:holiday\r\n\
+DTSTART;VALUE=DATE:20261225\r\n\
+SUMMARY:Holiday\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:call\r\n\
+DTSTART:20261202T150000Z\r\n\
+DTEND;TZID=Europe/Paris:20261202T170000\r\n\
+SUMMARY:Call\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+fn item_text(file: &CalendarFile, uid: &str) -> String {
+    let item = file.items.iter().find(|i| i.uid == uid).unwrap();
+    String::from_utf8(item.raw.clone()).unwrap()
+}
+
+#[test]
+fn the_calendars_own_zone_is_read_only_when_wemailit_knows_it() {
+    assert_eq!(
+        split(ZONED_FEED.as_bytes()).unwrap().zone.as_deref(),
+        Some("America/New_York")
+    );
+    for bad in [
+        "Not/A_Zone",
+        "../../etc/passwd",
+        "America/New York",
+        "\"Europe/Paris\"",
+        "",
+    ] {
+        let text = ZONED_FEED.replace("America/New_York", bad);
+        assert_eq!(split(text.as_bytes()).unwrap().zone, None, "{bad:?}");
+    }
+    // Only the calendar's own line counts, not one inside an event.
+    let inside = ZONED_FEED
+        .replace("X-WR-TIMEZONE:America/New_York\r\n", "")
+        .replace(
+            "SUMMARY:Holiday\r\n",
+            "SUMMARY:Holiday\r\nX-WR-TIMEZONE:Europe/Paris\r\n",
+        );
+    assert_eq!(split(inside.as_bytes()).unwrap().zone, None);
+}
+
+#[test]
+fn floating_times_are_placed_in_the_calendars_zone_and_nothing_else_changes() {
+    use super::super::edit::with_calendar_zone;
+    let file = split(ZONED_FEED.as_bytes()).unwrap();
+    let zone = file.zone.as_deref().unwrap();
+    let standup = item_text(&file, "standup");
+    let out = String::from_utf8(with_calendar_zone(standup.as_bytes(), zone).unwrap()).unwrap();
+    for line in [
+        "DTSTART;TZID=America/New_York:20261201T090000\r\n",
+        "DTEND;TZID=America/New_York:20261201T093000\r\n",
+        "EXDATE;TZID=America/New_York:20261203T090000,20261204T090000\r\n",
+        "RECURRENCE-ID;TZID=America/New_York:20261205T090000\r\n",
+        "DTSTART;TZID=America/New_York:20261205T110000\r\n",
+        // The rule's end follows its start's frame: kept as written.
+        "RRULE:FREQ=DAILY;UNTIL=20261210T090000\r\n",
+        "SUMMARY:Standup (late)\r\n",
+        "BEGIN:VTIMEZONE\r\n",
+        "TZID:America/New_York\r\n",
+    ] {
+        assert!(out.contains(line), "{line:?} in {out}");
+    }
+    assert_eq!(out.matches("BEGIN:VTIMEZONE").count(), 1);
+    // What is left is still one strict, safe item.
+    assert!(safe_to_send(out.as_bytes()), "{out}");
+    // All-day, UTC and zoned times are kept: nothing floating, nothing done.
+    assert_eq!(
+        with_calendar_zone(item_text(&file, "holiday").as_bytes(), zone),
+        None
+    );
+    let call = item_text(&file, "call");
+    assert_eq!(with_calendar_zone(call.as_bytes(), zone), None);
+    // A zone WeMailIt does not know changes nothing.
+    assert_eq!(with_calendar_zone(standup.as_bytes(), "Mars/Olympus"), None);
+    assert_eq!(with_calendar_zone(standup.as_bytes(), "a:b"), None);
+}

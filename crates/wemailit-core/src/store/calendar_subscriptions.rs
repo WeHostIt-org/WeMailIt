@@ -28,9 +28,6 @@ use crate::owner::OwnerId;
 const ACTIVE: i64 = 1;
 /// `subscribed` of a subscription removed (under Recently Deleted).
 const REMOVED: i64 = 2;
-/// How soon a failed refresh is tried again: the shortest refresh there is,
-/// so a site that fails is never asked more often than one that works.
-pub(crate) const RETRY_SECS: i64 = 6 * 3_600;
 /// The prefix of a subscription's made-up `href` (never a server path).
 const HREF_PREFIX: &str = "wemailit-subscription:";
 /// The rows of `c` (a `dav_collections` alias joined to `s`, its
@@ -83,6 +80,14 @@ pub(crate) struct SubscriptionRow {
     pub items: i64,
     /// Removed (under Recently Deleted).
     pub removed: bool,
+    /// Failed refreshes in a row since the last clean one (SQLite migration
+    /// 29, PostgreSQL 8).
+    pub failures: u32,
+    /// The site asked not to be asked again before this (Unix seconds,
+    /// its `Retry-After`), if it did.
+    pub not_before: Option<i64>,
+    /// Why the last refresh failed, while failing.
+    pub problem: Option<FeedProblem>,
 }
 
 /// What a fetch of a subscription ended with ([`Store::record_subscription_fetch`]).
@@ -96,8 +101,17 @@ pub(crate) enum FetchRecord<'a> {
     },
     /// The site said the calendar has not changed since the last fetch.
     Unchanged,
-    /// Failed: nothing stored changed.
-    Failed(FeedProblem),
+    /// Failed: nothing stored changed but the schedule. One more failure in
+    /// a row; due again in `wait_secs` (the engine's back-off), and not
+    /// asked by hand before `not_before` when the site said so.
+    Failed {
+        problem: FeedProblem,
+        wait_secs: i64,
+        not_before: Option<i64>,
+    },
+    /// Fetched, but there was no time to read it now (WeMailIt's own
+    /// limits): due again in `wait_secs`; neither a failure nor a read.
+    Deferred { wait_secs: i64 },
 }
 
 /// A new subscription ([`Store::create_subscription`]).
@@ -212,7 +226,8 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT c.id, c.account_id, c.host, s.address, s.etag, s.last_modified, \
-                     c.item_count, c.subscribed, s.last_attempt_at \
+                     c.item_count, c.subscribed, s.last_attempt_at, s.failures, s.not_before, \
+                     s.problem \
                  FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
                  JOIN calendar_subscriptions s ON s.collection_id = c.id \
                  WHERE c.id = ? AND a.owner = ? AND c.subscribed <> 0 AND {clause}"
@@ -228,6 +243,12 @@ impl Store {
                     items: r.get(6)?,
                     removed: r.get::<i64>(7)? == REMOVED,
                     last_attempt_at: r.get(8)?,
+                    failures: u32::try_from(r.get::<i64>(9)?.max(0)).unwrap_or(u32::MAX),
+                    not_before: r.get(10)?,
+                    problem: r
+                        .get::<Option<String>>(11)?
+                        .as_deref()
+                        .and_then(FeedProblem::parse),
                 })
             })
             .optional()?)
@@ -257,8 +278,9 @@ impl Store {
     }
 
     /// Records how a fetch of subscription `id` of `owner` ended and when
-    /// it is due next: after its refresh when it worked, after
-    /// [`RETRY_SECS`] when not (the events stored stay as they are either
+    /// it is due next: after its refresh when it worked (the failures in a
+    /// row and the site's `Retry-After` forgotten), after the wait the
+    /// engine chose when not (the events stored stay as they are either
     /// way).
     pub(crate) fn record_subscription_fetch(
         &mut self,
@@ -276,8 +298,9 @@ impl Store {
             } => tx.execute(
                 &format!(
                     "UPDATE calendar_subscriptions SET last_attempt_at = ?, fetched_at = ?, \
-                         failing_since = NULL, problem = NULL, etag = ?, last_modified = ?, \
-                         left_out = ?, next_due_at = ? + refresh_secs \
+                         failing_since = NULL, problem = NULL, failures = 0, not_before = NULL, \
+                         etag = ?, last_modified = ?, left_out = ?, \
+                         next_due_at = ? + refresh_secs \
                      WHERE collection_id = ? AND {OF_OWNER}"
                 ),
                 params![
@@ -294,29 +317,47 @@ impl Store {
             FetchRecord::Unchanged => tx.execute(
                 &format!(
                     "UPDATE calendar_subscriptions SET last_attempt_at = ?, fetched_at = ?, \
-                         failing_since = NULL, problem = NULL, next_due_at = ? + refresh_secs \
+                         failing_since = NULL, problem = NULL, failures = 0, not_before = NULL, \
+                         next_due_at = ? + refresh_secs \
                      WHERE collection_id = ? AND {OF_OWNER}"
                 ),
                 params![at, at, at, id.0, owner.as_str()],
             )?,
-            FetchRecord::Failed(problem) => tx.execute(
+            FetchRecord::Failed {
+                problem,
+                wait_secs,
+                not_before,
+            } => tx.execute(
                 &format!(
                     "UPDATE calendar_subscriptions SET last_attempt_at = ?, \
                          failing_since = COALESCE(failing_since, ?), problem = ?, \
-                         next_due_at = ? \
+                         failures = failures + 1, not_before = ?, next_due_at = ? \
                      WHERE collection_id = ? AND {OF_OWNER}"
                 ),
                 params![
                     at,
                     at,
                     problem.as_str(),
-                    at + RETRY_SECS,
+                    not_before,
+                    at.saturating_add((*wait_secs).max(0)),
+                    id.0,
+                    owner.as_str()
+                ],
+            )?,
+            FetchRecord::Deferred { wait_secs } => tx.execute(
+                &format!(
+                    "UPDATE calendar_subscriptions SET last_attempt_at = ?, next_due_at = ? \
+                     WHERE collection_id = ? AND {OF_OWNER}"
+                ),
+                params![
+                    at,
+                    at.saturating_add((*wait_secs).max(0)),
                     id.0,
                     owner.as_str()
                 ],
             )?,
         };
-        if changed > 0 && !matches!(record, FetchRecord::Failed(_)) {
+        if changed > 0 && matches!(record, FetchRecord::Fetched { .. } | FetchRecord::Unchanged) {
             tx.execute(
                 "UPDATE dav_collections SET last_synced_at = ?2 WHERE id = ?1",
                 params![id.0, at],
@@ -518,6 +559,27 @@ impl Store {
             params![id.0, now() - 1],
         )?;
         Ok(())
+    }
+
+    /// When subscription `id` is next due, its failures in a row and the
+    /// site's `not_before`, relative to now (tests).
+    #[cfg(test)]
+    pub(crate) fn subscription_schedule(
+        &self,
+        id: DavCollectionId,
+    ) -> Result<(i64, u32, Option<i64>)> {
+        let at = now();
+        let (due, failures, not_before): (i64, i64, Option<i64>) = self.conn.query_row(
+            "SELECT next_due_at, failures, not_before FROM calendar_subscriptions \
+             WHERE collection_id = ?1",
+            [id.0],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok((
+            due - at,
+            u32::try_from(failures).unwrap_or(u32::MAX),
+            not_before.map(|t| t - at),
+        ))
     }
 
     /// The stored (sealed) address of subscription `id` (tests: it is never
