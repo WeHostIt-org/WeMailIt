@@ -24,7 +24,7 @@ From left to right:
 
 | Area            | What it shows                                                                                                                                                                                                                                                                                                                                |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Only Mail is built; the others show a "Not Available Yet" page.                                                                                                                                                                                                         |
+| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Mail, Calendar and Contacts are built; Tasks and Notes show a "Not Available Yet" page.                                                                                                                                                                                                        |
 | Top bar         | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                             |
 | Folder pane     | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders.                                                                 |
 | Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
@@ -44,8 +44,10 @@ check the reply (**Vacation Reply Could Not Be Checked**, with **Retry**).
 ## Your Mail in the Web Client
 
 **Where it comes from.** The WeMailIt server keeps a copy of your mail and syncs it
-with your mail server when you ask. Your mailbox is added when you sign in with your
-Mail Account, if the administrator allows that (see [Signing In](signing-in.md)).
+with your mail server when you ask and in the background. Your mailbox is added when
+you sign in with your Mail Account, if the administrator allows that (see
+[Signing In](signing-in.md)), or when you link it in **Settings → Mail Accounts** (see
+[Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)).
 You only ever see your own mailboxes; administrators too see only their own.
 
 **Sync.** The sync chip in the top bar says when your mail was last synced ("Synced ·
@@ -576,7 +578,10 @@ when you have chosen several (see
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
   is. In **All Inboxes**, **Flagged** and search results, it is the folder the
-  conversation is listed from.
+  conversation is listed from. When the chosen conversations come from several folders,
+  WeMailIt changes two folders at a time and the others wait their turn, so the mail
+  server does not turn part of your change away as busy. (Changes made at the same
+  moment in another tab or the desktop app still count towards the server's limit.)
 - **At once, and taken back if refused.** The change shows immediately: an archived,
   deleted, junked or moved conversation leaves the list, the next one opens and the
   keyboard focus moves to it in the list. If the mail server refuses the change (for
