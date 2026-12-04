@@ -20,7 +20,7 @@ one method must stay on.
 |---|---|---|
 | **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in and [two-step verification](#two-step-verification) work. Self-registration is not available yet. |
 | **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Works; see [Mailbox Login](#mailbox-login). Available only when the IMAP server it checks with is configured. |
-| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. People signed in this way cannot open mail yet. |
+| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. People signed in this way open mail only once they have linked a mailbox (see [Whose Mail a Session Opens](#whose-mail-a-session-opens)). |
 
 For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
 fixed), the client id and client secret, the scopes (default `openid email profile`),
@@ -187,7 +187,8 @@ its password:
   stop syncing and sending (no password, and the connection policy no longer allows
   the server; a send answers `422 mail_authentication_failed` without contacting any
   server);
-  their cached mail stays in `mail.db` but is not shown to sessions checked elsewhere.
+  their cached mail stays in the mail store (the schema `mail`) but is not shown to
+  sessions checked elsewhere.
   An automatically added mailbox at the new server is a new account; the old one is
   left untouched.
 
@@ -298,7 +299,8 @@ person, mail account and kind of password:
 - Each row also records the IMAP server it was checked against and a version number.
 
 The mail itself (accounts, folders, messages, cached message text) is in a separate
-file, `mail.db`, which never contains passwords. See [Data and Backups](#data-and-backups).
+schema of the same database, `mail`, which never contains passwords. See
+[Data and Backups](#data-and-backups).
 
 ### Mail Servers and the Connection Policy
 
@@ -1206,7 +1208,7 @@ with `WEMAILIT_INSECURE_DEV_COOKIES`); the scheme, host and port must all match.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WEMAILIT_DATA_DIR` | `data` (`/var/lib/wemailit` in the image) | Server database and generated master key |
+| `WEMAILIT_DATA_DIR` | `data` (`/var/lib/wemailit` in the image) | Generated master key, and the old `server.db` and `mail.db` of an earlier version until they are imported (the data itself is in PostgreSQL, see [Install: Database](install.md#database)) |
 | `WEMAILIT_SECRET_KEY` | unset | Master key: base64 of 32 random bytes |
 | `WEMAILIT_SECRET_KEY_FILE` | unset | File containing the master key (e.g. a Docker secret). Set this or `WEMAILIT_SECRET_KEY`, not both. |
 | `WEMAILIT_SECRET_KEY_PREVIOUS` | unset | Older master keys, comma-separated, used only to decrypt during a key change |
@@ -1250,32 +1252,25 @@ set up again.
 The server's own data is in PostgreSQL (schema `server`): setup state, users, password
 hashes, session hashes, single sign-on identity links (provider, issuer, client id,
 subject), settings, encrypted secrets (including mailbox passwords) and the audit log.
-See [Install: Database](install.md#database).
+The mail engine's data (each person's mail accounts, folders, message headers, cached
+message text, contacts and calendars; no passwords) is in the same database, in the
+schema `mail`. See [Install: Database](install.md#database).
 
 The data directory contains:
 
 | File | Contents |
 |---|---|
-| `mail.db` (plus its `-wal` and `-shm` files while running) | The mail engine's database: each person's mail accounts, folders, message headers and cached message text. No passwords. It moves into PostgreSQL (schema `mail`) with the mail engine's move. |
 | `secret.key` | The generated master key, if you did not configure one |
-| `*.imported-<time>` | After an upgrade from a version without PostgreSQL: the old `server.db` (and later `mail.db`), renamed once imported. Never deleted by WeMailIt; they still hold password hashes and encrypted secrets, so delete them yourself once satisfied. |
+| `server.db`, `mail.db` | Only after an upgrade from a version without PostgreSQL, until the server has imported them at its next start (see [Install: Upgrading To PostgreSQL](install.md#upgrading-to-postgresql)) |
+| `*.imported-<time>` | The old `server.db` and `mail.db`, renamed once imported. Never deleted by WeMailIt; they still hold password hashes, encrypted secrets and cached mail, so delete them yourself once satisfied. |
 | `.gitignore` | Created with a new data directory so it is never committed by accident |
 
 **Back up the database and the key together.** The database alone is useless for the
 encrypted secrets, and anyone with both can decrypt them, so keep backups as private
-as the server. If you configure the key through `WEMAILIT_SECRET_KEY[_FILE]`, back up
+as the server. The database also holds people's mail, so protect its backups like the
+mail server's. If you configure the key through `WEMAILIT_SECRET_KEY[_FILE]`, back up
 that key separately. The commands (`pg_dump` of the database, a copy of the data
 volume) are in [Install: Data And Backups](install.md#data-and-backups).
-
-Copy `mail.db` while the server is stopped: a copy of a running SQLite database can be
-inconsistent, and the container image has no `sqlite3` to take a snapshot. The Docker
-commands are in [Install: Data And Backups](install.md#data-and-backups).
-
-`mail.db` holds people's mail, so protect its backups like the mail server's. It can
-be left out of a backup: after a restore without it, people press Sync to fetch their
-mail again, but mailboxes added automatically are then missing until each person signs
-in with their Mail Account again. Restore the database and `mail.db` from the same
-time when you can.
 
 With Docker Compose the database lives in the named volume `wemailit-db` and the data
 directory in `wemailit-data`. The WeMailIt container's filesystem is otherwise
@@ -1321,18 +1316,20 @@ read-only.
   `docker inspect`). Prefer `WEMAILIT_SECRET_KEY_FILE` with a Docker secret or a file
   readable only by the server's user.
 
-- **A deleted or disabled person's mail stays in `mail.db`.** Their stored mailbox
+- **A deleted or disabled person's mail stays in the mail store.** Their stored mailbox
   passwords are deleted at once, so nothing more is fetched, but the mail already
-  synced is not purged from `mail.db` yet.
-- **Mail from an earlier Mail Server stays in `mail.db`.** After the Mail Server (or
+  synced is not purged from the schema `mail` yet.
+- **Mail from an earlier Mail Server stays in the mail store.** After the Mail Server (or
   the server that checks Mailbox Login passwords) changes, accounts at the old server
   stop syncing and are hidden from Mailbox Login sessions checked elsewhere, but their
   synced mail is not purged yet.
 
 ## Not Available Yet
 
-- Settings pages in the web UI other than Two-Step Verification, Single Sign-On and
-  Account Security (use the administrator settings API).
+- Pages in the web UI for the general settings, the sign-in methods, the mail server
+  and the audit log (use the administrator settings API). Administration has pages for
+  People, Devices, Two-Step Verification, Single Sign-On and Mailcow; Settings has
+  Account Security, Mail Accounts and Sign-In Methods.
 - On the Single Sign-On page: **Add Another Provider** (a second provider is added
   through the administrator settings API), **Test Connection** for a provider, and the
   **Administrators Group** setting. None of them is shown yet.
@@ -1349,10 +1346,12 @@ read-only.
 - Using the administrator group from the provider (the setting is stored only).
 - "Confirm It Is You" by signing in with the provider again: a single sign-on session
   without two-step verification cannot confirm yet.
-- Adding or removing mail accounts yourself.
-- Detecting mail server settings and testing an SSO provider during setup (the server
-  answers `501 not_available_yet`). A provider is first contacted when someone presses
-  its button.
+- Adding mail accounts yourself other than your own mailbox at the Mail Server (see
+  [Linking Your Own Mailbox](#linking-your-own-mailbox)).
+- Testing an SSO provider during setup (the server answers `501 not_available_yet`). A
+  provider is first contacted when someone presses its button. Detecting the Mail
+  Server's settings works (see
+  [First Time Setup: Detect Settings](first-time-setup.md#detect-settings)).
 - Passkeys and security keys for two-step verification.
 - Self-registration, and adding more users through the web
   (people who use Mailbox Login are created when they first sign in).
