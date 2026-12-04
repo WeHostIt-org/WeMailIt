@@ -329,6 +329,16 @@ async fn flags_change_on_the_server_then_locally_for_every_server_kind() {
             .await
             .unwrap();
         assert_eq!(outcomes(&report), [ActionOutcome::Done], "{name}");
+        // What it was before, for Undo.
+        assert_eq!(
+            report.results[0].before,
+            Some(crate::FlagState {
+                seen: plan.flags.seen,
+                flagged: plan.flags.flagged,
+            }),
+            "{name}"
+        );
+        assert!(!plan.flags.seen, "{name}");
         assert!(f.message("INBOX", "Plan").await.flags.seen, "{name}");
         assert_eq!(f.folder("INBOX").await.unread_count, 1, "{name}");
 
@@ -338,6 +348,11 @@ async fn flags_change_on_the_server_then_locally_for_every_server_kind() {
             .await
             .unwrap();
         assert_eq!(outcomes(&report), [ActionOutcome::Done], "{name}");
+        assert_eq!(
+            report.results[0].before.map(|b| b.seen),
+            Some(true),
+            "{name}"
+        );
         let plan = f.message("INBOX", "Plan").await;
         assert!(plan.flags.flagged && plan.flags.seen, "{name}");
 
@@ -547,6 +562,10 @@ async fn moves_work_for_every_server_kind_and_never_expunge_everything() {
         }
         let report = result.unwrap();
         assert_eq!(outcomes(&report), [ActionOutcome::Done], "{name}");
+        assert_eq!(
+            report.results[0].before, None,
+            "{name}: moves report no flags"
+        );
         let commands = changing(&f.commands());
         assert!(
             !commands.iter().any(|c| c.starts_with("EXPUNGE")),

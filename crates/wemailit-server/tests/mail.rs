@@ -1746,3 +1746,57 @@ async fn mail_secrets_join_key_rotation() {
     assert_eq!(ids.len(), 1);
     assert_ne!(ids[0], old_id);
 }
+
+/// Delete and its Undo leave one copy: after both folders sync, the message
+/// is in the Inbox once and Trash is empty.
+#[tokio::test]
+async fn undo_of_delete_leaves_one_copy_after_a_sync() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut a).await;
+    let inbox = &ids["folderId"];
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{inbox}/move"),
+            &json!({ "conversationIds": [ids["conversationId"]], "target": "trash" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let report = r.json();
+    let trash = report["targetFolderId"].as_str().unwrap().to_owned();
+    let moved = report["results"][0]["movedToMessageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{trash}/move"),
+            &json!({ "messageIds": [moved], "targetFolderId": inbox }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["done"], 1, "{}", r.body);
+    for folder in [inbox.as_str(), trash.as_str()] {
+        let r = a
+            .send(
+                Method::POST,
+                &format!("/api/v1/mail/folders/{folder}/sync"),
+                None,
+                &[],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    let count = |page: serde_json::Value| page["items"].as_array().map_or(0, Vec::len);
+    let in_inbox = a
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let in_trash = a
+        .get(&format!("/api/v1/mail/folders/{trash}/conversations"))
+        .await
+        .json();
+    assert_eq!(count(in_inbox), 1);
+    assert_eq!(count(in_trash), 0);
+    assert_eq!(fake.uids("Trash").len(), 0);
+}

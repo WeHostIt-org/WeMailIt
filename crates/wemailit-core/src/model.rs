@@ -848,6 +848,20 @@ pub struct ActionResult {
     /// server reported where it went (`COPYUID`). `None` means the target's next
     /// sync brings it in.
     pub moved_to: Option<MessageId>,
+    /// After a flag change: the message's read and flagged state as stored
+    /// before the change, so the change can be undone exactly. `None` for
+    /// moves.
+    #[serde(default)]
+    pub before: Option<FlagState>,
+}
+
+/// A message's read and flagged state (for undoing a flag change).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagState {
+    /// Read (`\Seen`).
+    pub seen: bool,
+    /// Flagged (`\Flagged`).
+    pub flagged: bool,
 }
 
 /// The outcome of a mail action, per message.

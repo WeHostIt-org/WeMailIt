@@ -169,10 +169,10 @@ pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
     ActionSelection, Attachment, AttachmentContent, CalendarEventId, Conversation, ConversationId,
     ConversationPage, ConversationSummary, DavCollectionId, DavItemId, DraftEntry, DraftSentState,
-    EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
-    HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId, MessageSummary,
-    MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl, SearchPage,
-    SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
+    EmailAddress, FlagChange, FlagState, Folder, FolderFailure, FolderId, FolderRole,
+    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
+    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
+    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;

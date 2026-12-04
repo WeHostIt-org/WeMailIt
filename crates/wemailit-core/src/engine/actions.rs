@@ -48,7 +48,7 @@ use crate::imap::conn::{CopyUid, Tagged, TaggedStatus};
 use crate::imap::session::{uid_batches, Changed, Selected, Session, StoreFlag, MAX_UID_SET_LEN};
 use crate::model::{
     Account, AccountId, ActionOutcome, ActionReport, ActionResult, ActionSelection, ConversationId,
-    FlagChange, Folder, FolderId, FolderRole, MessageFlags, MessageId, MoveTarget,
+    FlagChange, FlagState, Folder, FolderId, FolderRole, MessageFlags, MessageId, MoveTarget,
 };
 use crate::store::{ActionTarget, Moved};
 
@@ -534,6 +534,10 @@ impl Scope {
                 message: t.id,
                 outcome,
                 moved_to: None,
+                before: Some(FlagState {
+                    seen: t.flags.seen,
+                    flagged: t.flags.flagged,
+                }),
             });
         }
         self.db()
@@ -1046,6 +1050,7 @@ impl Scope {
                 message,
                 outcome,
                 moved_to: stored_ids.get(&uid).copied().flatten(),
+                before: None,
             })
             .collect();
         Ok(ActionReport {

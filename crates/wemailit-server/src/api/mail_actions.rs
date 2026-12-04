@@ -127,6 +127,14 @@ pub struct ActionResultView {
     /// it; otherwise it appears there with the next sync.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved_to_message_id: Option<String>,
+    /// After a flag change: whether the message was read before it (for Undo).
+    /// Left out for moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_seen: Option<bool>,
+    /// After a flag change: whether the message was flagged before it (for
+    /// Undo). Left out for moves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_flagged: Option<bool>,
 }
 
 /// The outcome of a mail action.
@@ -185,6 +193,8 @@ impl ActionReportView {
                     message_id: r.message.0.to_string(),
                     outcome,
                     moved_to_message_id: r.moved_to.map(|m| m.0.to_string()),
+                    was_seen: r.before.map(|b| b.seen),
+                    was_flagged: r.before.map(|b| b.flagged),
                 }
             })
             .collect();

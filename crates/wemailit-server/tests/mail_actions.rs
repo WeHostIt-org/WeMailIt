@@ -470,3 +470,131 @@ async fn probing_requests_count_against_the_action_limit() {
         r.body
     );
 }
+
+/// Undo of a flag change: the answer tells what each message was before.
+#[tokio::test]
+async fn flag_changes_report_what_each_message_was_before() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let inbox = folder(&mut c, "inbox").await;
+    let (_, message) = first_message(&mut c, &inbox).await.unwrap();
+    let set = |seen: Option<bool>, flagged: Option<bool>| {
+        let mut body = json!({ "messageIds": [message.clone()] });
+        if let Some(v) = seen {
+            body["seen"] = json!(v);
+        }
+        if let Some(v) = flagged {
+            body["flagged"] = json!(v);
+        }
+        body
+    };
+    let r = c
+        .post(&flags_path(&inbox), &set(Some(false), Some(false)))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let r = c.post(&flags_path(&inbox), &set(Some(true), None)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let result = &r.json()["results"][0];
+    assert_eq!(result["wasSeen"], false, "{result}");
+    assert_eq!(result["wasFlagged"], false, "{result}");
+
+    let r = c.post(&flags_path(&inbox), &set(None, Some(true))).await;
+    let result = &r.json()["results"][0];
+    assert_eq!(result["wasSeen"], true, "{result}");
+    assert_eq!(result["wasFlagged"], false, "{result}");
+
+    // Already flagged: still reported as it was.
+    let r = c.post(&flags_path(&inbox), &set(None, Some(true))).await;
+    let result = &r.json()["results"][0];
+    assert_eq!(result["outcome"], "done", "{result}");
+    assert_eq!(result["wasFlagged"], true, "{result}");
+}
+
+/// Undo of a move is a move back from where the messages went, by the ids
+/// the answer reported; moves report no earlier flags.
+#[tokio::test]
+async fn a_move_is_undone_by_moving_the_reported_ids_back() {
+    let (fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    fake.add_mailbox("Junk", Some("\\Junk"));
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let r = c
+        .send(
+            Method::POST,
+            &format!("/api/v1/mail/accounts/{account}/sync"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let inbox = folder(&mut c, "inbox").await;
+    let trash = folder(&mut c, "trash").await;
+    let junk = folder(&mut c, "junk").await;
+    let (_, message) = first_message(&mut c, &inbox).await.unwrap();
+
+    let moved_to = |r: &common::Res| {
+        let report = r.json();
+        assert!(report["results"][0].get("wasSeen").is_none(), "{report}");
+        assert!(report["results"][0].get("wasFlagged").is_none(), "{report}");
+        report["results"][0]["movedToMessageId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no new id: {report}"))
+            .to_owned()
+    };
+
+    // Delete, then Undo: out of Trash to the Inbox, by folder id.
+    let r = c
+        .post(
+            &move_path(&inbox),
+            &json!({ "messageIds": [message], "target": "trash" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let in_trash = moved_to(&r);
+    let r = c
+        .post(
+            &move_path(&trash),
+            &json!({ "messageIds": [in_trash], "targetFolderId": inbox }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let back = moved_to(&r);
+    assert_eq!(fake.uids("INBOX").len(), 1);
+    assert_eq!(fake.uids("Trash").len(), 0);
+    // The id in Trash is gone: a second Undo is "not found", nothing moves.
+    let r = c
+        .post(
+            &move_path(&trash),
+            &json!({ "messageIds": [in_trash], "targetFolderId": inbox }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(fake.uids("INBOX").len(), 1);
+
+    // Junk, then Undo: back out of Junk, marked not junk on the way.
+    let r = c
+        .post(
+            &move_path(&inbox),
+            &json!({ "messageIds": [back], "target": "junk" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let in_junk = moved_to(&r);
+    let junk_uid = fake.uids("Junk")[0];
+    let flags = fake.flags("Junk", junk_uid).unwrap();
+    assert!(flags.iter().any(|f| f == "$Junk"), "{flags:?}");
+    let r = c
+        .post(
+            &move_path(&junk),
+            &json!({ "messageIds": [in_junk], "targetFolderId": inbox }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(fake.uids("Junk").len(), 0);
+    let uid = fake.uids("INBOX")[0];
+    let flags = fake.flags("INBOX", uid).unwrap();
+    assert!(flags.iter().any(|f| f == "$NotJunk"), "{flags:?}");
+    assert!(!flags.iter().any(|f| f == "$Junk"), "{flags:?}");
+}

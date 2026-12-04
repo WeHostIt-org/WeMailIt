@@ -19883,6 +19883,20 @@
           "outcome": {
             "$ref": "#/components/schemas/ActionOutcomeView",
             "description": "What happened."
+          },
+          "wasFlagged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "After a flag change: whether the message was flagged before it (for\nUndo). Left out for moves."
+          },
+          "wasSeen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "After a flag change: whether the message was read before it (for Undo).\nLeft out for moves."
           }
         }
       },
