@@ -6,6 +6,7 @@ mod common;
 use std::collections::HashMap;
 
 use axum::http::{Method, StatusCode};
+use common::feed_site::{self, FeedSite};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
 use serde_json::json;
@@ -376,7 +377,12 @@ END:VCARD
         "weekly.ics",
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly\r\nDTSTART:20250113T090000Z\r\nDTEND:20250113T093000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     );
-    let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
+    // ... and a calendar on a site of her own she subscribes to.
+    let site = FeedSite::start(
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Club\r\nBEGIN:VEVENT\r\nUID:club-1\r\nDTSTART:20261110T180000Z\r\nDTEND:20261110T190000Z\r\nSUMMARY:Club Night\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    )
+    .await;
+    let (_fakes, s) = feed_site::start(&contacts, Some(&site)).await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let a_ids = ids_of(&mut a).await;
@@ -402,6 +408,21 @@ END:VCARD
     let (calendar, event) = calendar_of(&mut b, &b_ids["accountId"]).await;
     b_ids.insert("calendarId", calendar);
     b_ids.insert("eventId", event);
+    // A calendar file B read for an import into B's calendar (kept for B
+    // only; nothing is written until B imports).
+    let read = b
+        .send_bytes(
+            Method::POST,
+            &fill("/mail/calendars/{calendarId}/import", &b_ids),
+            Some((
+                "text/calendar",
+                b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:lunch-1\r\nDTSTART:20250108T120000Z\r\nSUMMARY:Lunch\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".to_vec(),
+            )),
+            &[("x-file-name", "a.ics")],
+        )
+        .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    b_ids.insert("token", read.json()["token"].as_str().unwrap().to_owned());
     // An open split of B's weekly series: the original's end gets no answer.
     b_ids.insert("transferId", open_split_of(&mut b, &contacts, &work).await);
     // The open moves (a route without ids) list only one's own: B's open
@@ -437,6 +458,27 @@ END:VCARD
         .1
         .parse()
         .unwrap();
+    // B's subscription (read from B's site): the subscription routes name it.
+    let subscribed = b
+        .post(
+            &fill("/mail/accounts/{accountId}/calendars/subscriptions", &b_ids),
+            &json!({ "address": site.address() }),
+        )
+        .await;
+    assert_eq!(
+        subscribed.json()["outcome"],
+        "subscribed",
+        "{}",
+        subscribed.body
+    );
+    let mut b_subscription_ids = b_ids.clone();
+    b_subscription_ids.insert(
+        "calendarId",
+        subscribed.json()["calendar"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
     // A change of B's list, for its Undo (good for two minutes: made last).
     let r = b
         .put(
@@ -464,6 +506,16 @@ END:VCARD
                 "endDate": "2025-01-07", "endTime": "11:00",
                 "startZone": "UTC", "endZone": "UTC",
                 "repeat": { "kind": "none" } } }))
+        } else if path == "/mail/accounts/{accountId}/calendars/subscriptions" {
+            // Not https: refused before anything is fetched.
+            Some(json!({ "address": "http://calendar.example.net/holidays.ics" }))
+        } else if method == Method::PUT && path == "/mail/calendars/{calendarId}/subscription" {
+            Some(json!({ "name": "Spy" }))
+        } else if path == "/mail/calendars/imports/{token}/preview" {
+            Some(json!({ "calendarId": b_ids["calendarId"] }))
+        } else if path == "/mail/calendars/imports/{token}/events" {
+            // An identity not in the file: nothing is written.
+            Some(json!({ "calendarId": b_ids["calendarId"], "uids": ["not-in-the-file"] }))
         } else if method == Method::PUT && path == "/mail/calendars/events/{eventId}" {
             Some(
                 json!({ "revision": editor["revision"], "base": editor["fields"],
@@ -568,6 +620,8 @@ END:VCARD
     let ids_for = |path: &str| {
         if path.starts_with("/mail/messages/{messageId}/draft") {
             &b_draft_ids
+        } else if path.starts_with("/mail/calendars/{calendarId}/subscription") {
+            &b_subscription_ids
         } else {
             &b_ids
         }
@@ -665,6 +719,41 @@ END:VCARD
             checked += 1;
             continue;
         }
+        // Subscriptions and imports (tests/calendar_subscribe.rs covers them
+        // in full): the subscription routes name B's real subscription, so
+        // A's 404 above is about whose it is. B's own refresh, rename and
+        // removal are done (in the route list's order), then B's Put Back;
+        // B's own file read without a body is refused for its type; the rest
+        // of B's own get past the id checks.
+        let subscription_status = match r.path {
+            "/mail/calendars/{calendarId}/subscription" if r.method == Method::DELETE => {
+                Some(StatusCode::NO_CONTENT)
+            }
+            "/mail/calendars/{calendarId}/import" => Some(StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            "/mail/calendars/{calendarId}/subscription"
+            | "/mail/calendars/{calendarId}/subscription/refresh"
+            | "/mail/calendars/{calendarId}/subscription/restore"
+            | "/mail/accounts/{accountId}/calendars/subscriptions"
+            | "/mail/calendars/imports/{token}/preview"
+            | "/mail/calendars/imports/{token}/events" => Some(StatusCode::OK),
+            "/mail/calendars/imports/{token}" => Some(StatusCode::NO_CONTENT),
+            _ => None,
+        };
+        if let Some(status) = subscription_status {
+            assert_eq!(own.status, status, "{} {}: {}", r.method, r.path, own.body);
+            if r.path == "/mail/accounts/{accountId}/calendars/subscriptions" {
+                assert_eq!(own.json()["outcome"], "refused", "{}", own.body);
+                assert_eq!(own.json()["problem"], "not_https", "{}", own.body);
+            }
+            if r.path.ends_with("/events") {
+                assert_eq!(
+                    own.json()["results"],
+                    json!([{ "uid": "not-in-the-file", "result": "unreadable" }])
+                );
+            }
+            checked += 1;
+            continue;
+        }
         // B's message has no pictures sent inside (only `a.pdf`) and no
         // verified sender, and B trusts nobody: B's own requests get past the
         // id check and find no picture, or are refused (tests/pictures.rs
@@ -731,7 +820,7 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 30,
+        without_ids, 31,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET \
          /mail/trusted-senders (each person's own; see tests/pictures.rs), GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
@@ -748,7 +837,9 @@ END:VCARD
          POST /mail/calendars/search (each person's own: see tests/calendar.rs, \
          events_are_searched_in_the_shown_calendars_only_for_their_owner), Not \
          The Same Person, the merge preview and merging (ids in the body: see \
-         tests/contacts_merge.rs, another_persons_contacts_and_merges_are_not_found)"
+         tests/contacts_merge.rs, another_persons_contacts_and_merges_are_not_found), \
+         GET /mail/calendars/subscriptions/removed (each person's own: see \
+         tests/calendar_subscribe.rs)"
     );
     assert_eq!(
         checked,
@@ -1117,6 +1208,8 @@ async fn administrators_cannot_read_other_peoples_mail() {
     b_ids.insert("changeId", "1".to_owned());
     b_ids.insert("transferId", "1".to_owned());
     b_ids.insert("mergeId", "1".to_owned());
+    // A calendar file read for an import: a token no one has.
+    b_ids.insert("token", "0123456789abcdef0123456789abcdef".to_owned());
 
     let mut admin = s.client();
     assert_eq!(
@@ -1129,9 +1222,16 @@ async fn administrators_cannot_read_other_peoples_mail() {
         .iter()
         .filter(|r| r.access == Access::Mail && r.path.contains('{'))
     {
-        // The open-move choice reads its body before the id (a valid one here).
-        let body = (r.path == "/mail/calendars/transfers/{transferId}")
-            .then(|| json!({ "choice": "keep_both" }));
+        // The open-move choice and an import's preview and batch read their
+        // body before the id (a valid one here).
+        let body = match r.path {
+            "/mail/calendars/transfers/{transferId}" => Some(json!({ "choice": "keep_both" })),
+            "/mail/calendars/imports/{token}/preview" => Some(json!({ "calendarId": "1" })),
+            "/mail/calendars/imports/{token}/events" => {
+                Some(json!({ "calendarId": "1", "uids": ["x"] }))
+            }
+            _ => None,
+        };
         let res = admin
             .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
             .await;

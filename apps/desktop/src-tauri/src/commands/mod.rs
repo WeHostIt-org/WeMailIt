@@ -59,6 +59,7 @@ pub mod attachments;
 pub mod calendar;
 pub mod calendar_freebusy;
 pub mod calendar_meeting;
+pub mod calendar_subscribe;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_lists;
@@ -162,6 +163,16 @@ pub const COMMANDS: &[&str] = &[
     "mail_calendar_set_settings",
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
+    "mail_calendar_subscribe",
+    "mail_calendar_subscription_refresh",
+    "mail_calendar_subscription_update",
+    "mail_calendar_subscription_remove",
+    "mail_calendar_subscription_restore",
+    "mail_calendar_subscriptions_removed",
+    "mail_calendar_import_read",
+    "mail_calendar_import_preview",
+    "mail_calendar_import_events",
+    "mail_calendar_import_forget",
     "mail_calendar_event_answer",
     "mail_calendar_free_busy",
     "mail_message_invitation",
@@ -337,6 +348,16 @@ mail_commands!(
     mail_calendar_set_settings,
     mail_calendar_reminders,
     mail_calendar_reminder_state,
+    mail_calendar_subscribe,
+    mail_calendar_subscription_refresh,
+    mail_calendar_subscription_update,
+    mail_calendar_subscription_remove,
+    mail_calendar_subscription_restore,
+    mail_calendar_subscriptions_removed,
+    mail_calendar_import_read,
+    mail_calendar_import_preview,
+    mail_calendar_import_events,
+    mail_calendar_import_forget,
     mail_calendar_event_answer,
     mail_calendar_free_busy,
     mail_message_invitation,

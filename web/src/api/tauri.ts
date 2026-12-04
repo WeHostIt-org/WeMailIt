@@ -69,6 +69,8 @@ import {
   type SearchParamsWire,
   type SenderQueryWire,
   type SendRequestWire,
+  type SubscribeRequestWire,
+  type SubscriptionRefresh,
   type SyncChoice,
 } from "./types.ts";
 import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
@@ -890,6 +892,72 @@ export class TauriMailExchange implements MailExchange {
         ...(request.until === undefined ? {} : { until: request.until }),
       },
     }));
+  }
+
+  subscribeCalendar(accountId: string, request: SubscribeRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_subscribe", () => ({
+      accountId: id(accountId),
+      request: {
+        address: request.address,
+        ...(request.name === undefined ? {} : { name: request.name }),
+        ...(request.refresh === undefined ? {} : { refresh: request.refresh }),
+      },
+    }));
+  }
+
+  refreshSubscription(calendarId: string): Promise<Reply> {
+    return this.call("mail_calendar_subscription_refresh", () => ({ calendarId: id(calendarId) }));
+  }
+
+  updateSubscription(
+    calendarId: string,
+    request: { name?: string | null; refresh?: SubscriptionRefresh | null },
+  ): Promise<Reply> {
+    return this.call("mail_calendar_subscription_update", () => ({
+      calendarId: id(calendarId),
+      request: {
+        ...(request.name === undefined ? {} : { name: request.name }),
+        ...(request.refresh === undefined ? {} : { refresh: request.refresh }),
+      },
+    }));
+  }
+
+  removeSubscription(calendarId: string): Promise<Reply> {
+    return this.call("mail_calendar_subscription_remove", () => ({ calendarId: id(calendarId) }));
+  }
+
+  restoreSubscription(calendarId: string): Promise<Reply> {
+    return this.call("mail_calendar_subscription_restore", () => ({ calendarId: id(calendarId) }));
+  }
+
+  removedSubscriptions(): Promise<Reply> {
+    return this.call("mail_calendar_subscriptions_removed", () => ({}));
+  }
+
+  readCalendarFile(calendarId: string, fileName: string, text: string): Promise<Reply> {
+    return this.call("mail_calendar_import_read", () => ({
+      calendarId: id(calendarId),
+      fileName,
+      text,
+    }));
+  }
+
+  previewImport(token: string, request: { calendarId: string }): Promise<Reply> {
+    return this.call("mail_calendar_import_preview", () => ({
+      token,
+      request: { calendarId: id(request.calendarId) },
+    }));
+  }
+
+  importEvents(token: string, request: { calendarId: string; uids: string[] }): Promise<Reply> {
+    return this.call("mail_calendar_import_events", () => ({
+      token,
+      request: { calendarId: id(request.calendarId), uids: request.uids },
+    }));
+  }
+
+  forgetImport(token: string): Promise<Reply> {
+    return this.call("mail_calendar_import_forget", () => ({ token }));
   }
 }
 

@@ -60,8 +60,10 @@ mod actions;
 use actions::{check, timed_out};
 mod calendar;
 mod calendar_freebusy;
+mod calendar_import;
 mod calendar_meeting;
 mod calendar_search;
+mod calendar_subscribe;
 mod calendar_transfer;
 mod calendar_write;
 mod contacts;
@@ -949,6 +951,16 @@ pub struct TestHooks {
     /// refused.
     #[cfg(feature = "test-support")]
     picture_loopback_port: Option<u16>,
+    /// Calendars subscribed by address may be fetched from loopback
+    /// addresses on this one port (a test's local listener); every other
+    /// address and port stays refused.
+    #[cfg(feature = "test-support")]
+    feed_loopback_port: Option<u16>,
+    /// Other limits on the calendar fetches a person asks for (how many in
+    /// ten minutes, and the seconds between two Refresh Now of one
+    /// subscription): a test asks for more, faster, than a person would.
+    #[cfg(feature = "test-support")]
+    feed_budget: Option<(usize, i64)>,
     /// The filter service (ManageSieve) is asked on this port of the
     /// account's mail host instead of 4190 (a test's local listener).
     #[cfg(feature = "test-support")]
@@ -1030,6 +1042,8 @@ impl TestHooks {
         Ok(Self {
             tls: Some(crate::tls::config_with_roots(roots)?),
             picture_loopback_port: None,
+            feed_loopback_port: None,
+            feed_budget: None,
             sieve_port: None,
             dav_port: None,
             filters_time: None,
@@ -1082,6 +1096,25 @@ impl TestHooks {
     #[must_use]
     pub fn allow_picture_loopback_port(mut self, port: u16) -> Self {
         self.picture_loopback_port = Some(port);
+        self
+    }
+
+    /// Lets subscribed calendars be fetched from loopback addresses on
+    /// exactly `port` (a test's local listener; in production only public
+    /// addresses on port 443 are fetched from). Every other check still
+    /// applies.
+    #[must_use]
+    pub fn allow_feed_loopback_port(mut self, port: u16) -> Self {
+        self.feed_loopback_port = Some(port);
+        self
+    }
+
+    /// Lets a person ask for `fetches` calendar fetches in ten minutes, and
+    /// refresh one subscription by hand again after `gap_secs` (instead of
+    /// 10 and 60 seconds).
+    #[must_use]
+    pub fn with_feed_budget(mut self, fetches: usize, gap_secs: i64) -> Self {
+        self.feed_budget = Some((fetches, gap_secs));
         self
     }
 
@@ -1998,6 +2031,19 @@ struct Inner {
     /// Calendar syncs, running or ended, per owner and account
     /// ([`crate::calendar`]). They take the owner's contacts turn.
     calendar_runs: Mutex<HashMap<(OwnerId, AccountId), calendar::CalendarRun>>,
+    /// Fetches calendars subscribed by address ([`crate::calendar_feed`]);
+    /// replaced only by tests.
+    feeds: std::sync::RwLock<Arc<crate::calendar_feed::FeedFetcher>>,
+    /// Owners with a subscription being fetched: one fetch per person at
+    /// a time ([`calendar_subscribe`]).
+    feed_turns: Mutex<HashSet<OwnerId>>,
+    /// Limits on the fetches a person asks for and on reading calendar
+    /// files ([`calendar_subscribe::FeedLimits`]).
+    feed_limits: calendar_subscribe::FeedLimits,
+    /// Calendar files read for an import, per owner, until imported or
+    /// [`crate::calendar::subscribe::IMPORT_KEEP_SECS`] old
+    /// ([`calendar_import`]).
+    imports: Mutex<HashMap<OwnerId, Vec<calendar_import::PendingImport>>>,
     /// Events queries running, per owner
     /// ([`crate::calendar::RANGES_PER_OWNER`] each) and in all
     /// ([`crate::calendar::RANGES_ENGINE_WIDE`]).
@@ -2545,6 +2591,7 @@ impl Engine {
     ///
     /// [`Error::InvalidConfig`] for invalid limits, [`Error::Store`] if the
     /// database cannot be opened or migrated.
+    #[allow(clippy::too_many_lines)] // one field per part of the engine, each test hook beside it
     pub fn open(options: EngineOptions) -> Result<Self> {
         options.limits.validate()?;
         let db = Db::new(options.store);
@@ -2565,6 +2612,14 @@ impl Engine {
             Some(port) => sieve.with_sieve_port(port),
             None => sieve,
         };
+        #[cfg(feature = "test-support")]
+        let feeds = crate::calendar_feed::FeedFetcher::for_tests(
+            options.test_hooks.tls.clone(),
+            crate::net::Resolver::default(),
+            options.test_hooks.feed_loopback_port,
+        );
+        #[cfg(feature = "test-support")]
+        let feed_budget = options.test_hooks.feed_budget;
         #[cfg(feature = "test-support")]
         let dav_hooks = (options.test_hooks.tls.clone(), options.test_hooks.dav_port);
         #[cfg(feature = "test-support")]
@@ -2602,6 +2657,11 @@ impl Engine {
         let TestHooks {} = options.test_hooks;
         #[cfg(not(feature = "test-support"))]
         let pictures = crate::remote_images::Fetcher::default();
+        // Calendars subscribed by address are fetched under the same deny
+        // list as Load Images: one list of refusals for every fetch.
+        #[cfg(not(feature = "test-support"))]
+        let feeds = crate::calendar_feed::FeedFetcher::default();
+        let feeds = feeds.with_deny(options.picture_deny.clone());
         let pictures = pictures.with_deny(options.picture_deny);
         #[allow(unused_mut)] // changed only with `test-support`
         let mut engine = Self::build(
@@ -2614,6 +2674,7 @@ impl Engine {
             options.html_worker,
             pictures,
         );
+        engine.set_feeds(feeds);
         #[cfg(feature = "test-support")]
         if let Some(inner) = Arc::get_mut(&mut engine.inner) {
             let (tls, port) = dav_hooks;
@@ -2632,6 +2693,10 @@ impl Engine {
                 inner.detect = setup;
             }
             inner.test_mailcow_accounts = mailcow_accounts;
+        }
+        #[cfg(feature = "test-support")]
+        if let Some((fetches, gap)) = feed_budget {
+            engine.inner.feed_limits.set_budget(fetches, gap);
         }
         Ok(engine)
     }
@@ -2700,6 +2765,10 @@ impl Engine {
                 contacts_runs: Mutex::new(HashMap::new()),
                 contacts_turns: Mutex::new(HashMap::new()),
                 calendar_runs: Mutex::new(HashMap::new()),
+                feeds: std::sync::RwLock::default(),
+                feed_turns: Mutex::new(HashSet::new()),
+                feed_limits: calendar_subscribe::FeedLimits::default(),
+                imports: Mutex::new(HashMap::new()),
                 range_turns: Mutex::new(HashMap::new()),
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
                 search_slots: Arc::new(Semaphore::new(
@@ -2760,6 +2829,13 @@ impl Engine {
     /// load of theirs running now keeps nothing.
     pub fn forget_loaded_images(&self, owner: &OwnerId) {
         self.inner.kept_loads.forget_owner(owner);
+    }
+
+    /// Puts `feeds` in place as the fetcher of subscribed calendars.
+    pub(crate) fn set_feeds(&self, feeds: crate::calendar_feed::FeedFetcher) {
+        if let Ok(mut slot) = self.inner.feeds.write() {
+            *slot = Arc::new(feeds);
+        }
     }
 
     pub(crate) fn scope(&self, owner: OwnerId) -> Scope {
@@ -3302,6 +3378,14 @@ impl std::ops::Deref for Scope {
 impl Scope {
     fn inner(&self) -> &Inner {
         &self.engine.inner
+    }
+
+    /// The fetcher of subscribed calendars.
+    fn feeds(&self) -> Arc<crate::calendar_feed::FeedFetcher> {
+        self.inner()
+            .feeds
+            .read()
+            .map_or_else(|p| Arc::clone(&p.into_inner()), |f| Arc::clone(&f))
     }
 
     /// Load Images loads kept, of every owner (tests).
@@ -7460,6 +7544,102 @@ owner_operations! {
     ///
     /// Store errors.
     OpenCalendarTransfers => fn open_calendar_transfers() -> Vec<crate::calendar::transfer::OpenTransfer>;
+
+    /// Subscribes account `account` to the calendar at `address`
+    /// ([`crate::calendar::subscribe`]): the address is checked
+    /// (`https` only, port 443, no private or local address, also after
+    /// every redirect and once its name is looked up), read once by this
+    /// engine (at most 5 MB, 20 seconds, 3 redirects), and kept as a
+    /// read-only calendar of WeMailIt's own, never on the mail server. A
+    /// refusal keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign account;
+    /// [`ErrorCode::Refused`] when the account has 20 subscriptions.
+    SubscribeCalendar => fn subscribe_calendar(account: AccountId, address: String, name: Option<String>, refresh: crate::calendar::subscribe::Refresh) -> crate::calendar::subscribe::SubscribeOutcome;
+
+    /// Reads subscribed calendar `calendar` again now (Try Now). A failure
+    /// changes nothing stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown, foreign or removed one.
+    RefreshCalendarSubscription => fn refresh_calendar_subscription(calendar: DavCollectionId) -> crate::calendar::subscribe::RefreshOutcome;
+
+    /// Renames subscribed calendar `calendar` and changes how often it is
+    /// read (each when given).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`]; [`ErrorCode::InvalidInput`] for an empty name.
+    UpdateCalendarSubscription => fn update_calendar_subscription(calendar: DavCollectionId, name: Option<String>, refresh: Option<crate::calendar::subscribe::Refresh>) -> crate::calendar::Calendar;
+
+    /// Removes subscribed calendar `calendar`: kept with its events under
+    /// Recently Deleted for 30 days.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`].
+    RemoveCalendarSubscription => fn remove_calendar_subscription(calendar: DavCollectionId) -> ();
+
+    /// Puts removed subscription `calendar` back as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`].
+    RestoreCalendarSubscription => fn restore_calendar_subscription(calendar: DavCollectionId) -> crate::calendar::Calendar;
+
+    /// The subscriptions removed in the last 30 days.
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    RemovedCalendarSubscriptions => fn removed_calendar_subscriptions() -> Vec<crate::calendar::subscribe::RemovedSubscription>;
+
+    /// Reads again the subscriptions due (a few each time; background sync).
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    RefreshDueSubscriptions => fn refresh_due_subscriptions() -> crate::calendar::subscribe::SubscriptionsRefreshed;
+
+    /// Reads calendar file `raw` (named `file_name`) for an import into
+    /// `calendar` ([`crate::calendar::subscribe`], decision 15): at most
+    /// 5 MB and 2,000 events; kept for this person for 30 minutes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar;
+    /// [`ErrorCode::Refused`] for a read-only one or a file that cannot be
+    /// read.
+    ReadCalendarFile => fn read_calendar_file(file_name: String, raw: Vec<u8>, calendar: DavCollectionId) -> crate::calendar::subscribe::ImportPreview;
+
+    /// The preview of file `token` for another calendar.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::read_calendar_file`]; [`ErrorCode::NotFound`] for
+    /// a file no longer kept.
+    PreviewCalendarImport => fn preview_calendar_import(token: String, calendar: DavCollectionId) -> crate::calendar::subscribe::ImportPreview;
+
+    /// Adds the events `uids` (at most 50) of file `token` to `calendar` as
+    /// the person's own events without people, skipping those already
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::preview_calendar_import`];
+    /// [`ErrorCode::InvalidInput`] for more than 50.
+    ImportCalendarEvents => fn import_calendar_events(token: String, calendar: DavCollectionId, uids: Vec<String>) -> crate::calendar::subscribe::ImportAdded;
+
+    /// Forgets file `token` (the window closed).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] when no such file is kept for the person
+    /// (never read, forgotten already, expired, or another person's).
+    ForgetCalendarImport => fn forget_calendar_import(token: String) -> ();
 
     /// The person's choice for an open move (`id`, from
     /// [`OwnerHandle::open_calendar_transfers`]).

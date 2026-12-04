@@ -121,7 +121,9 @@ pub struct Policy {
     /// Calendar reads and show/hide (`mail_calendars`,
     /// `mail_calendar_sync_status`, `mail_calendar_set_shown`,
     /// `mail_calendar_events`, `mail_calendar_event`, `mail_calendar_search`,
-    /// `mail_message_invitation`), counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
+    /// `mail_message_invitation`, `mail_calendar_subscriptions_removed`,
+    /// `mail_calendar_import_preview`, `mail_calendar_import_forget`),
+    /// counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
     pub calendar: WindowLimit,
     /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5
     /// minutes (`mail_calendar_sync`).
@@ -129,7 +131,10 @@ pub struct Policy {
     /// Calendar changes (`mail_calendar_event_create`, `_update`, `_delete`,
     /// `_transfer`, `mail_calendar_restore`, `mail_calendar_set_settings`,
     /// `mail_calendar_reminder_state`, `mail_calendar_event_answer`,
-    /// `mail_message_invitation_answer`, `_update`, `_remove`), counted
+    /// `mail_message_invitation_answer`, `_update`, `_remove`,
+    /// `mail_calendar_subscribe`, `mail_calendar_subscription_refresh`,
+    /// `_update`, `_remove`, `_restore`, `mail_calendar_import_read`,
+    /// `mail_calendar_import_events`), counted
     /// before anything is looked at. Server: 60 per minute
     /// (`mail_calendar_write`). The answers (and a delete that sends a
     /// decline) also check `sends` and `send_recipients` first and count one

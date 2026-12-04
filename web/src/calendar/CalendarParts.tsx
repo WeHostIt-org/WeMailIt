@@ -18,6 +18,7 @@ import type {
   MyAnswer,
   OccurrenceWire,
 } from "../api/types.ts";
+import { MoreMenu, type MoreItem } from "../contacts/MoreMenu.tsx";
 import { withoutHidden } from "../contacts/names.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
@@ -437,6 +438,8 @@ export function CalendarsList({
   busy,
   onShown,
   idBase,
+  menuFor,
+  phone = false,
 }: {
   accounts: PaneAccount[];
   syncs: Record<string, CalendarSyncWire>;
@@ -444,6 +447,9 @@ export function CalendarsList({
   busy: ReadonlySet<string>;
   onShown: (cal: CalendarWire, shown: boolean) => void;
   idBase: string;
+  /** The "…" menu of a calendar (Import, Refresh Now, Remove…); none: no "…". */
+  menuFor?: ((cal: CalendarWire) => MoreItem[]) | undefined;
+  phone?: boolean;
 }) {
   return (
     <div className="cal-list" role="group" aria-label="Calendars">
@@ -470,6 +476,8 @@ export function CalendarsList({
                 {a.calendars.map((c) => {
                   const id = `${idBase}-cal-${c.id}`;
                   const name = clean(c.name) || "Calendar";
+                  const sub = c.subscription ?? null;
+                  const items = menuFor?.(c) ?? [];
                   return (
                     <li
                       key={c.id}
@@ -488,20 +496,45 @@ export function CalendarsList({
                       />
                       <label htmlFor={id}>
                         <bdi>{name}</bdi>
-                        {c.readOnly && <span className="visually-hidden">, Read Only</span>}
+                        {sub ? (
+                          <span className="visually-hidden">, Subscribed, Read Only</span>
+                        ) : (
+                          c.readOnly && <span className="visually-hidden">, Read Only</span>
+                        )}
                         {failed.has(c.id) && (
                           <span className="visually-hidden">, Not Synced Last Time</span>
                         )}
+                        {sub?.failingSince != null && (
+                          <span className="visually-hidden">, Not Refreshed</span>
+                        )}
                       </label>
                       {busy.has(c.id) && <Icon name="loader" size="sm" className="spin ro" />}
-                      {failed.has(c.id) && (
-                        <span className="ro warn" title="Not Synced Last Time">
+                      {(failed.has(c.id) || sub?.failingSince != null) && (
+                        <span
+                          className="ro warn"
+                          title={
+                            sub?.failingSince != null
+                              ? clean(sub.problemMessage) || "Not Refreshed"
+                              : "Not Synced Last Time"
+                          }
+                        >
                           <Icon name="alert" size="sm" />
                         </span>
                       )}
-                      {c.readOnly && (
-                        <span className="ro" title="Read Only">
-                          <Icon name="lock" size="sm" />
+                      {sub ? (
+                        <span className="ro" title={`Subscribed: ${clean(sub.host)} · Read Only`}>
+                          <Icon name="link" size="sm" />
+                        </span>
+                      ) : (
+                        c.readOnly && (
+                          <span className="ro" title="Read Only">
+                            <Icon name="lock" size="sm" />
+                          </span>
+                        )
+                      )}
+                      {items.length > 0 && (
+                        <span className="cal-row-more">
+                          <MoreMenu label={`More For ${name}`} items={items} phone={phone} />
                         </span>
                       )}
                     </li>

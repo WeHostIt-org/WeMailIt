@@ -118,6 +118,10 @@ struct Ids {
     contact: crate::model::DavItemId,
     /// A stored event (in `dav_collection`).
     event: crate::model::CalendarEventId,
+    /// A subscribed calendar (shown).
+    subscription: DavCollectionId,
+    /// A subscribed calendar removed (under Recently Deleted).
+    removed_subscription: DavCollectionId,
     /// A copy under Recently Deleted.
     deleted: i64,
     /// A copy under Recently Deleted events.
@@ -160,6 +164,9 @@ async fn attempt(
         | Operation::DeletedContacts
         | Operation::DeletedCalendarEvents
         | Operation::OpenCalendarTransfers
+        | Operation::RemovedCalendarSubscriptions
+        | Operation::RefreshDueSubscriptions
+        | Operation::ForgetCalendarImport
         | Operation::CalendarSettings
         | Operation::SetCalendarSettings
         | Operation::CalendarReminders
@@ -718,6 +725,71 @@ async fn attempt(
             .await
             .map(drop)],
         // Another owner's move id (any id not the owner's): not found.
+        Operation::SubscribeCalendar => vec![handle
+            .subscribe_calendar(
+                ids.account,
+                "https://calendar.example.org/a.ics".to_owned(),
+                None,
+                crate::calendar::subscribe::Refresh::Daily,
+            )
+            .await
+            .map(drop)],
+        // A real subscription of the other owner (and a calendar of theirs
+        // that is not one), never a made-up id only.
+        Operation::RefreshCalendarSubscription => vec![
+            handle
+                .refresh_calendar_subscription(ids.subscription)
+                .await
+                .map(drop),
+            handle
+                .refresh_calendar_subscription(ids.dav_collection)
+                .await
+                .map(drop),
+        ],
+        Operation::UpdateCalendarSubscription => vec![
+            handle
+                .update_calendar_subscription(ids.subscription, Some("Mine".to_owned()), None)
+                .await
+                .map(drop),
+            handle
+                .update_calendar_subscription(ids.removed_subscription, None, None)
+                .await
+                .map(drop),
+        ],
+        Operation::RemoveCalendarSubscription => vec![
+            handle.remove_calendar_subscription(ids.subscription).await,
+            handle
+                .remove_calendar_subscription(ids.dav_collection)
+                .await,
+        ],
+        Operation::RestoreCalendarSubscription => vec![
+            handle
+                .restore_calendar_subscription(ids.removed_subscription)
+                .await
+                .map(drop),
+            handle
+                .restore_calendar_subscription(ids.subscription)
+                .await
+                .map(drop),
+        ],
+        Operation::ReadCalendarFile => vec![handle
+            .read_calendar_file(
+                "a.ics".to_owned(),
+                b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260101T100000Z\r\n\
+                  END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    .to_vec(),
+                ids.dav_collection,
+            )
+            .await
+            .map(drop)],
+        Operation::PreviewCalendarImport => vec![handle
+            .preview_calendar_import("token".to_owned(), ids.dav_collection)
+            .await
+            .map(drop)],
+        Operation::ImportCalendarEvents => vec![handle
+            .import_calendar_events("token".to_owned(), ids.dav_collection, vec!["x".to_owned()])
+            .await
+            .map(drop)],
         Operation::ResolveCalendarTransfer => vec![handle
             .resolve_calendar_transfer(
                 ids.deleted_event,
@@ -994,6 +1066,42 @@ const SECRET_EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n
 
 /// Stores one calendar for `account` of `owner` with one event (the Secret
 /// Board Meeting, 6 January 2025 10:00 UTC), returning their ids.
+/// A subscribed calendar of `account` of `owner`, and one removed (made in
+/// the store: nothing is fetched).
+async fn seed_subscriptions(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+) -> (DavCollectionId, DavCollectionId) {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let mut made = Vec::new();
+            for token in ["seeded-shown", "seeded-removed"] {
+                let id = s
+                    .create_subscription(
+                        &owner,
+                        &crate::store::NewSubscription {
+                            account,
+                            host: "127.0.0.1",
+                            name: "Feed",
+                            address: "v1.sealed",
+                            feed_host: "feed.example.org",
+                            refresh: crate::calendar::subscribe::Refresh::Daily,
+                            token,
+                        },
+                    )?
+                    .unwrap();
+                made.push(id);
+            }
+            assert!(s.remove_subscription(&owner, made[1])?);
+            Ok((made[0], made[1]))
+        })
+        .await
+        .unwrap()
+}
+
 async fn seed_calendar_event(
     engine: &Engine,
     owner: &OwnerId,
@@ -1360,7 +1468,11 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     let deleted = seed_deleted(&engine, &alice_id(), alice.account.id, address_book).await;
     let deleted_event = seed_deleted_event(&engine, &alice_id(), alice.account.id, event).await;
     let list_undo = seed_list_undo(&engine, &alice_id(), alice.account.id, contact).await;
+    let (subscription, removed_subscription) =
+        seed_subscriptions(&engine, &alice_id(), alice.account.id).await;
     let foreign = Ids {
+        subscription,
+        removed_subscription,
         deleted,
         deleted_event,
         list_undo,
@@ -1384,6 +1496,8 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         address_book: DavCollectionId(9_001),
         contact: crate::model::DavItemId(9_000),
         event: crate::model::CalendarEventId(9_000),
+        subscription: DavCollectionId(9_002),
+        removed_subscription: DavCollectionId(9_003),
         deleted: 9_000,
         deleted_event: 9_000,
         list_undo: 9_000,
@@ -1628,7 +1742,11 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
     let deleted = seed_deleted(&engine, &alice_id(), other.account.id, address_book).await;
     let deleted_event = seed_deleted_event(&engine, &alice_id(), other.account.id, event).await;
     let list_undo = seed_list_undo(&engine, &alice_id(), other.account.id, contact).await;
+    let (subscription, removed_subscription) =
+        seed_subscriptions(&engine, &alice_id(), other.account.id).await;
     let hidden = Ids {
+        subscription,
+        removed_subscription,
         deleted,
         deleted_event,
         list_undo,
@@ -1652,6 +1770,8 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         address_book: DavCollectionId(9_001),
         contact: crate::model::DavItemId(9_000),
         event: crate::model::CalendarEventId(9_000),
+        subscription: DavCollectionId(9_002),
+        removed_subscription: DavCollectionId(9_003),
         deleted: 9_000,
         deleted_event: 9_000,
         list_undo: 9_000,

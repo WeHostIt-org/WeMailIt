@@ -63,6 +63,7 @@
 
 pub mod background;
 pub mod calendar;
+pub mod calendar_feed;
 pub mod compose;
 pub mod config;
 pub mod contacts;

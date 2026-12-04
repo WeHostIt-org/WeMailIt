@@ -292,6 +292,23 @@ const MAIL: &[(&str, &str)] = &[
     ("PUT", "/mail/calendar-settings"),
     ("GET", "/mail/calendars/reminders"),
     ("POST", "/mail/calendars/reminders/state"),
+    // Calendars subscribed by address and calendar files imported
+    // (calendar-next.html, view 5): an address is read by this server only,
+    // https on port 443 to a public address (also after every redirect and
+    // once looked up), at most 5 MB, 20 seconds and 3 redirects; kept in
+    // WeMailIt, never on the mail server. A file is previewed, then its
+    // events are added as the person's own without people, never over one
+    // that is there. Removing a subscription keeps it for 30 days.
+    ("POST", "/mail/accounts/{accountId}/calendars/subscriptions"),
+    ("POST", "/mail/calendars/{calendarId}/subscription/refresh"),
+    ("PUT", "/mail/calendars/{calendarId}/subscription"),
+    ("DELETE", "/mail/calendars/{calendarId}/subscription"),
+    ("POST", "/mail/calendars/{calendarId}/subscription/restore"),
+    ("GET", "/mail/calendars/subscriptions/removed"),
+    ("POST", "/mail/calendars/{calendarId}/import"),
+    ("POST", "/mail/calendars/imports/{token}/preview"),
+    ("POST", "/mail/calendars/imports/{token}/events"),
+    ("DELETE", "/mail/calendars/imports/{token}"),
     // Calendars, round three: meetings. Reading an invitation in a mail never
     // changes, adds or sends anything; every answer, update and removal is
     // the person's own request, only to the organizer, through the normal
@@ -501,6 +518,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/calendars/transfers"),
         ("GET", "/mail/calendars/deleted"),
         ("GET", "/mail/calendar-settings"),
+        ("GET", "/mail/calendars/subscriptions/removed"),
     ]
     .iter()
     .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), Access::Mail))

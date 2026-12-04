@@ -1657,6 +1657,7 @@ export function RecentlyDeletedDialog({
   zone,
   onClose,
   onRestored,
+  removedSubscriptions,
 }: {
   writer: CalendarWriter;
   online: boolean;
@@ -1665,6 +1666,8 @@ export function RecentlyDeletedDialog({
   zone: string;
   onClose: () => void;
   onRestored: (count: number) => void;
+  /** Removed Subscriptions, shown under the events (calendar-next.html, view 5). */
+  removedSubscriptions?: ReactNode;
 }) {
   const id = useId();
   const [items, setItems] = useState<DeletedEventWire[] | null>(null);
@@ -1771,6 +1774,7 @@ export function RecentlyDeletedDialog({
           </div>
         </div>
       )}
+      {removedSubscriptions}
       <div className="acts">
         <button type="button" className="btn btn-secondary" onClick={onClose}>
           Close

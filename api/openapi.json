@@ -8002,6 +8002,134 @@
         ]
       }
     },
+    "/mail/accounts/{accountId}/calendars/subscriptions": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Subscribes one of your accounts to the calendar at an address: this\nserver reads it now (a refused address keeps nothing and is answered\n`refused`, with why) and then by itself as often as asked.",
+        "operationId": "subscribe_calendar",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscribeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Subscribed (`subscribed`) or refused (`refused`, nothing kept)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscribeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 8 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`address`, `name`, `refresh`); or `mail_action_refused`: the account has 20 subscriptions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/accounts/{accountId}/calendars/sync": {
       "get": {
         "tags": [
@@ -11596,6 +11724,323 @@
         ]
       }
     },
+    "/mail/calendars/imports/{token}": {
+      "delete": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Forgets a file read for an import (the window closed).",
+        "operationId": "forget_calendar_import",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The file read",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such file of yours (or no longer kept)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/imports/{token}/events": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Adds events of a file read for an import (at most 50 a request) to one\nof your writable calendars, each as your own event without people, only\nwhere nothing is; one already in the calendar is skipped.",
+        "operationId": "import_calendar_events",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The file read",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportEventsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What happened to each",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportAddedView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours, or no such file of yours (or no longer kept: 30 minutes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`uids`: 1 to 50); or `mail_action_refused`: the calendar is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/imports/{token}/preview": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The preview of a file read for an import, for another calendar (Add To).",
+        "operationId": "preview_calendar_import",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The file read",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreviewView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours, or no such file of yours (or no longer kept: 30 minutes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_action_refused`: the calendar is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/reminders": {
       "get": {
         "tags": [
@@ -11886,6 +12331,62 @@
         "security": [
           {
             "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/subscriptions/removed": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The subscriptions removed in the last 30 days, with their events kept.",
+        "operationId": "removed_calendar_subscriptions",
+        "responses": {
+          "200": {
+            "description": "The removed subscriptions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedSubscriptionsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
             "session": []
           }
         ]
@@ -12351,6 +12852,137 @@
         ]
       }
     },
+    "/mail/calendars/{calendarId}/import": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Reads a calendar file (`.ics`, the body as `text/calendar`) for an\nimport into one of your writable calendars, and previews it: what is\nnew, what is already there (skipped) and what cannot be read. Nothing\nis written yet.",
+        "operationId": "read_calendar_file",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-File-Name",
+            "in": "header",
+            "description": "The file's name, shown with the preview, percent-encoded as UTF-8 (`encodeURIComponent`); never in the address, so it stays out of access logs",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The file, at most 5 MB",
+          "content": {
+            "text/calendar": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreviewView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a file over 5 MB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: not `text/calendar`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_action_refused`: the calendar is read-only, or the file is not a calendar WeMailIt can read or has more than 2,000 events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/{calendarId}/shown": {
       "post": {
         "tags": [
@@ -12442,6 +13074,359 @@
           },
           "429": {
             "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/{calendarId}/subscription": {
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Renames a subscribed calendar or changes how often it is read.",
+        "operationId": "update_calendar_subscription",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSubscriptionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The calendar as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such subscribed calendar of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 8 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`name`, `refresh`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Removes a subscribed calendar: it leaves the list and is kept with its\nevents under Recently Deleted for 30 days (Put Back brings it back).",
+        "operationId": "remove_calendar_subscription",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed (kept under Recently Deleted)"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such subscribed calendar of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/{calendarId}/subscription/refresh": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Reads a subscribed calendar again now (Try Now). A failure keeps the\nevents read before and says why.",
+        "operationId": "refresh_calendar_subscription",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refreshed, or why not",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such subscribed calendar of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/{calendarId}/subscription/restore": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Puts a removed subscription back, with its events, as it was.",
+        "operationId": "restore_calendar_subscription",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The calendar as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such removed subscription of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20318,6 +21303,17 @@
           "shown": {
             "type": "boolean",
             "description": "Shown in WeMailIt (kept by WeMailIt, never sent to the server).\nShared read-only calendars start hidden. A hidden calendar is not\ndownloaded (`events` 0) until it is shown."
+          },
+          "subscription": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SubscriptionView",
+                "description": "A calendar subscribed by address: WeMailIt's own, read only, never\non the mail server (null for the mail server's calendars)."
+              }
+            ]
           }
         }
       },
@@ -25226,6 +26222,185 @@
           }
         }
       },
+      "ImportAddedView": {
+        "type": "object",
+        "description": "What one import batch did.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The error of the `failed` one, worded for the person (the batch\nstops there)."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportResultView"
+            },
+            "description": "In the order asked."
+          }
+        }
+      },
+      "ImportEventView": {
+        "type": "object",
+        "description": "One event identity of a file read for an import.",
+        "required": [
+          "uid",
+          "summary",
+          "location",
+          "start",
+          "end",
+          "allDay",
+          "repeats",
+          "people",
+          "state"
+        ],
+        "properties": {
+          "allDay": {
+            "type": "boolean",
+            "description": "All day."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End (Unix seconds; `start` when it has no length)."
+          },
+          "location": {
+            "type": "string",
+            "description": "Place (show as text only)."
+          },
+          "people": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People named in it, left out when imported.",
+            "minimum": 0
+          },
+          "repeats": {
+            "type": "boolean",
+            "description": "It repeats."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start (Unix seconds; all-day: UTC midnight)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day (`YYYY-MM-DD`)."
+          },
+          "state": {
+            "type": "string",
+            "description": "`new`, `already_there` (skipped) or `unreadable` (skipped)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Title (show as text only)."
+          },
+          "uid": {
+            "type": "string",
+            "description": "Its identity in the file (what an import names)."
+          }
+        }
+      },
+      "ImportEventsRequest": {
+        "type": "object",
+        "description": "One batch of an import.",
+        "required": [
+          "calendarId",
+          "uids"
+        ],
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "Calendar id."
+          },
+          "uids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "1 to 50 identities from the preview."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportPreviewRequest": {
+        "type": "object",
+        "description": "The calendar a file is previewed for.",
+        "required": [
+          "calendarId"
+        ],
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "Calendar id."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportPreviewView": {
+        "type": "object",
+        "description": "A file read for an import, previewed for one calendar.",
+        "required": [
+          "token",
+          "fileName",
+          "calendarId",
+          "events",
+          "leftOut"
+        ],
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "The calendar previewed."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportEventView"
+            },
+            "description": "Every event identity of the file, in its order."
+          },
+          "fileName": {
+            "type": "string",
+            "description": "The file's name (show as text only)."
+          },
+          "leftOut": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Identities left out: too large for one event.",
+            "minimum": 0
+          },
+          "token": {
+            "type": "string",
+            "description": "Names the file for the preview and the import (kept 30 minutes, for\nyou only)."
+          }
+        }
+      },
+      "ImportResultView": {
+        "type": "object",
+        "description": "What one import batch did with each event asked for.",
+        "required": [
+          "uid",
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "type": "string",
+            "description": "`added`, `already_there` (also when the mail server already has it\nat its address: an earlier import whose answer was lost),\n`unreadable`, `failed` (can be tried again) or `not_tried` (the batch\nstopped at a `failed` one; can be tried again)."
+          },
+          "uid": {
+            "type": "string",
+            "description": "The identity asked for."
+          }
+        }
+      },
       "InvitationActionView": {
         "type": "object",
         "description": "How an invitation action ended.",
@@ -30121,6 +31296,33 @@
         },
         "additionalProperties": false
       },
+      "RefreshView": {
+        "type": "object",
+        "description": "How a refresh asked for ended.",
+        "required": [
+          "calendar"
+        ],
+        "properties": {
+          "calendar": {
+            "$ref": "#/components/schemas/CalendarView",
+            "description": "The calendar as it is now."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A fixed sentence for `problem`."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed (the events read before are still there); null:\nrefreshed. `busy` also when it was read less than a minute ago, or\nmore than 10 fetches were asked for in 10 minutes (nothing was\nfetched); `emptied` when the site answered an empty calendar;\n`address_lost` when its address can no longer be read (subscribe\nagain)."
+          }
+        }
+      },
       "RejectedRecipientView": {
         "type": "object",
         "description": "A recipient the mail server refused.",
@@ -30352,6 +31554,63 @@
           }
         },
         "additionalProperties": false
+      },
+      "RemovedSubscriptionView": {
+        "type": "object",
+        "description": "A subscription removed, kept under Recently Deleted.",
+        "required": [
+          "id",
+          "accountId",
+          "name",
+          "host",
+          "events",
+          "removedAt"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "events": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Events kept with it.",
+            "minimum": 0
+          },
+          "host": {
+            "type": "string",
+            "description": "The host of its address."
+          },
+          "id": {
+            "type": "string",
+            "description": "Calendar id (for Put Back)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name (show as text only)."
+          },
+          "removedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was removed (Unix seconds)."
+          }
+        }
+      },
+      "RemovedSubscriptionsView": {
+        "type": "object",
+        "description": "The removed subscriptions.",
+        "required": [
+          "subscriptions"
+        ],
+        "properties": {
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemovedSubscriptionView"
+            },
+            "description": "The latest first."
+          }
+        }
       },
       "RepeatView": {
         "type": "object",
@@ -32609,6 +33868,127 @@
           }
         }
       },
+      "SubscribeRequest": {
+        "type": "object",
+        "description": "A calendar to subscribe to.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "`https://…` (or `webcal://…`, read over https), at most 2,048 bytes."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name shown (else the calendar's own, else the host); at most 80\ncharacters."
+          },
+          "refresh": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`six_hours`, `daily` (the default) or `weekly`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SubscribeView": {
+        "type": "object",
+        "description": "How subscribing ended.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "calendar": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarView",
+                "description": "`subscribed`: the new calendar."
+              }
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`refused`: a fixed sentence to show."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`subscribed` or `refused` (nothing kept)."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`refused`: `not_https`, `private_address` (an address written as\nnumbers only; a name that leads to a private network is\n`unreachable`), `not_allowed`, `unreachable`, `timed_out`,\n`too_large`, `not_found`, `refused`, `too_many_redirects`,\n`not_calendar`, `too_many_events` or `busy` (too many calendars read\nat once, or more than 10 fetches asked for in 10 minutes: try again\nlater)."
+          }
+        }
+      },
+      "SubscriptionView": {
+        "type": "object",
+        "description": "What the calendar list says of a subscribed calendar.",
+        "required": [
+          "host",
+          "refresh",
+          "leftOut"
+        ],
+        "properties": {
+          "failingSince": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Since when reading it fails (null: the last refresh worked)."
+          },
+          "fetchedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When its events were last read cleanly (Unix seconds)."
+          },
+          "host": {
+            "type": "string",
+            "description": "The host of its address (the rest is never sent back)."
+          },
+          "leftOut": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Events of the address left out (too large for one event).",
+            "minimum": 0
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last refresh failed (`problem` codes as for `refused`)."
+          },
+          "problemMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A fixed sentence for `problem`."
+          },
+          "refresh": {
+            "type": "string",
+            "description": "`six_hours`, `daily` or `weekly`."
+          }
+        }
+      },
       "SyncChoiceName": {
         "type": "string",
         "description": "How often a person's mail syncs by itself.",
@@ -33472,6 +34852,27 @@
               "null"
             ],
             "description": "The `revision` of the list as read."
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateSubscriptionRequest": {
+        "type": "object",
+        "description": "A change to a subscription.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name (at most 80 characters, not empty)."
+          },
+          "refresh": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`six_hours`, `daily` or `weekly`."
           }
         },
         "additionalProperties": false

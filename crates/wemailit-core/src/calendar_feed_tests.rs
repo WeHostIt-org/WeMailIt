@@ -1,0 +1,529 @@
+//! Fetching subscribed calendars against a local TLS listener (no test
+//! reaches the internet): what is sent, and every refusal of decision 12.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+
+use super::*;
+use crate::net::FixedDns;
+
+const CAL: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\n\
+DTSTART;VALUE=DATE:20271225\r\nSUMMARY:Christmas Day\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+/// What the listener answers, by request path.
+#[derive(Clone)]
+pub(crate) enum Reply {
+    /// Status line, extra headers, body; the connection then closes.
+    Raw(&'static str, Vec<(&'static str, String)>, Vec<u8>),
+    /// Accepts and never answers.
+    Silent,
+    /// A `200` head without a length, then `.0` bytes.
+    Stream(usize),
+}
+
+/// A `200` with the body and no version (never answered `304`).
+pub(crate) fn plain(body: &[u8]) -> Reply {
+    Reply::Raw(
+        "200 OK",
+        vec![("Content-Length", body.len().to_string())],
+        body.to_vec(),
+    )
+}
+
+pub(crate) fn ok(body: &[u8]) -> Reply {
+    Reply::Raw(
+        "200 OK",
+        vec![
+            ("Content-Length", body.len().to_string()),
+            ("Content-Type", "text/calendar".into()),
+            ("ETag", "\"v1\"".into()),
+            ("Last-Modified", "Mon, 29 Nov 2027 10:00:00 GMT".into()),
+        ],
+        body.to_vec(),
+    )
+}
+
+fn moved(to: &str) -> Reply {
+    Reply::Raw(
+        "302 Found",
+        vec![("Location", to.to_owned()), ("Content-Length", "0".into())],
+        Vec::new(),
+    )
+}
+
+/// A local HTTPS listener on 127.0.0.1 with a certificate for `feed.test`
+/// and `other.test`, answering by path and recording every request head.
+pub(crate) struct Site {
+    pub(crate) port: u16,
+    heads: Arc<Mutex<Vec<String>>>,
+    replies: Arc<Mutex<HashMap<String, Reply>>>,
+    client: Arc<rustls::ClientConfig>,
+}
+
+impl Site {
+    #[allow(clippy::too_many_lines)] // the whole fake site: TLS, heads and replies
+    pub(crate) async fn start(replies: Vec<(&'static str, Reply)>) -> Self {
+        let cert = crate::imap::fake::TestCert::new(&[
+            "feed.test",
+            "other.test",
+            "private.test",
+            "meta.test",
+            "10.0.0.1",
+        ]);
+        let client = crate::tls::config_with_roots(vec![cert.cert.clone()]).unwrap();
+        let acceptor = TlsAcceptor::from(cert.server_config.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let replies: Arc<Mutex<HashMap<String, Reply>>> = Arc::new(Mutex::new(
+            replies
+                .into_iter()
+                .map(|(p, r)| (p.to_owned(), r))
+                .collect(),
+        ));
+        let table = Arc::clone(&replies);
+        let seen = Arc::clone(&heads);
+        tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let acceptor = acceptor.clone();
+                let replies = Arc::clone(&table);
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let Ok(mut socket) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&head).into_owned();
+                    let path = head
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_owned();
+                    seen.lock().unwrap().push(head.clone());
+                    let reply = if head.contains("If-None-Match: \"v1\"")
+                        || head.contains("if-none-match: \"v1\"")
+                    {
+                        Some(Reply::Raw("304 Not Modified", Vec::new(), Vec::new()))
+                    } else {
+                        replies.lock().unwrap().get(path.as_str()).cloned()
+                    };
+                    match reply {
+                        Some(Reply::Silent) => {
+                            tokio::time::sleep(Duration::from_secs(60)).await;
+                        }
+                        Some(Reply::Stream(n)) => {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                                .await;
+                            let chunk = vec![b'x'; 1024];
+                            let mut sent = 0;
+                            while sent < n {
+                                if socket.write_all(&chunk).await.is_err() {
+                                    return;
+                                }
+                                sent += chunk.len();
+                            }
+                            let _ = socket.shutdown().await;
+                        }
+                        Some(Reply::Raw(status, headers, body)) => {
+                            let mut out = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+                            for (name, value) in headers {
+                                for part in [name, ": ", value.as_str(), "\r\n"] {
+                                    out.push_str(part);
+                                }
+                            }
+                            out.push_str("\r\n");
+                            let _ = socket.write_all(out.as_bytes()).await;
+                            let _ = socket.write_all(&body).await;
+                            let _ = socket.shutdown().await;
+                        }
+                        None => {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                            let _ = socket.shutdown().await;
+                        }
+                    }
+                });
+            }
+        });
+        Self {
+            port,
+            heads,
+            replies,
+            client,
+        }
+    }
+
+    pub(crate) fn set(&self, path: &str, reply: Reply) {
+        self.replies.lock().unwrap().insert(path.to_owned(), reply);
+    }
+
+    fn url(&self, host: &str, path: &str) -> url::Url {
+        url::Url::parse(&format!("https://{host}:{}{path}", self.port)).unwrap()
+    }
+
+    pub(crate) fn heads(&self) -> Vec<String> {
+        self.heads.lock().unwrap().clone()
+    }
+}
+
+/// A fetcher whose names resolve through `dns`, allowed to reach the
+/// listener's loopback port only, trusting its certificate.
+pub(crate) fn fetcher(dns: &Arc<FixedDns>, site: &Site) -> FeedFetcher {
+    FeedFetcher::for_tests(
+        Some(site.client.clone()),
+        Resolver::Fixed(Arc::clone(dns)),
+        Some(site.port),
+    )
+}
+
+pub(crate) fn dns() -> Arc<FixedDns> {
+    let dns = FixedDns::new();
+    dns.set("feed.test", &[ip("127.0.0.1")]);
+    dns.set("other.test", &[ip("127.0.0.1")]);
+    dns.set("private.test", &[ip("192.168.1.20")]);
+    dns
+}
+
+#[test]
+fn only_public_addresses_on_port_443_are_fetched_from() {
+    let production = FeedFetcher::default();
+    for addr in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.20",
+        "169.254.1.1",
+        "169.254.169.254",
+        "100.100.100.200",
+        "168.63.129.16",
+        "100.64.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "::1",
+        "fe80::1",
+        "fd00:ec2::254",
+        "::ffff:127.0.0.1",
+        "64:ff9b::a9fe:a9fe",
+    ] {
+        assert!(
+            !production.address_allowed(ip(addr), 443),
+            "{addr} must be refused"
+        );
+        assert!(!public_address(ip(addr)), "{addr}");
+    }
+    assert!(production.address_allowed(ip("93.184.216.34"), 443));
+    assert!(!production.address_allowed(ip("93.184.216.34"), 80));
+    assert!(!production.address_allowed(ip("93.184.216.34"), 8443));
+    assert!(!production.port_allowed(80));
+    assert!(production.port_allowed(443));
+    let denied = FeedFetcher::default()
+        .with_deny(crate::net::PictureDenyList::parse("93.184.216.0/24").unwrap());
+    assert!(!denied.address_allowed(ip("93.184.216.34"), 443));
+}
+
+#[tokio::test]
+async fn a_calendar_is_fetched_over_https_with_nothing_that_identifies_anyone() {
+    let site = Site::start(vec![("/uk.ics?key=secret", ok(CAL))]).await;
+    let f = fetcher(&dns(), &site);
+    let got = f
+        .fetch(
+            &site.url("feed.test", "/uk.ics?key=secret"),
+            &Validators::default(),
+        )
+        .await
+        .unwrap();
+    let Fetched::Body(bytes, v) = got else {
+        panic!("a body was expected");
+    };
+    assert_eq!(bytes, CAL);
+    assert_eq!(v.etag.as_deref(), Some("\"v1\""));
+    assert_eq!(
+        v.last_modified.as_deref(),
+        Some("Mon, 29 Nov 2027 10:00:00 GMT")
+    );
+    let heads = site.heads();
+    assert_eq!(heads.len(), 1);
+    let head = heads[0].to_ascii_lowercase();
+    assert!(head.starts_with("get /uk.ics?key=secret http/1.1\r\n"));
+    assert!(head.contains("user-agent: wemailit\r\n"));
+    for absent in [
+        "cookie",
+        "referer",
+        "authorization",
+        "if-none-match",
+        "origin",
+    ] {
+        assert!(!head.contains(absent), "{absent} must not be sent");
+    }
+    // The version is sent back: an unchanged calendar is not sent again.
+    let again = f
+        .fetch(&site.url("feed.test", "/uk.ics?key=secret"), &v)
+        .await
+        .unwrap();
+    assert_eq!(again, Fetched::NotModified);
+}
+
+#[tokio::test]
+async fn a_name_that_resolves_to_a_private_or_metadata_address_is_refused() {
+    let site = Site::start(vec![("/a.ics", ok(CAL))]).await;
+    let dns = dns();
+    dns.set("mixed.test", &[ip("127.0.0.1"), ip("10.0.0.1")]);
+    dns.set("meta.test", &[ip("169.254.169.254")]);
+    dns.set("link.test", &[ip("fe80::1")]);
+    dns.set("cgnat.test", &[ip("100.64.0.1")]);
+    let f = fetcher(&dns, &site);
+    for host in [
+        "private.test",
+        "mixed.test",
+        "meta.test",
+        "link.test",
+        "cgnat.test",
+    ] {
+        assert_eq!(
+            f.fetch(&site.url(host, "/a.ics"), &Validators::default())
+                .await,
+            // Security review L1: a name is never said to be private (no
+            // oracle on internal names); the same answer as no answer.
+            Err(FeedProblem::Unreachable),
+            "{host}"
+        );
+    }
+    // Loopback on the standard port (no test exception there).
+    let loopback = url::Url::parse("https://feed.test/a.ics").unwrap();
+    assert_eq!(
+        f.fetch(&loopback, &Validators::default()).await,
+        Err(FeedProblem::Unreachable)
+    );
+    assert!(site.heads().is_empty(), "no site was asked");
+}
+
+#[tokio::test]
+async fn the_operators_deny_list_refuses_too() {
+    let site = Site::start(vec![("/a.ics", ok(CAL))]).await;
+    let f =
+        fetcher(&dns(), &site).with_deny(crate::net::PictureDenyList::parse("127.0.0.1").unwrap());
+    assert_eq!(
+        f.fetch(&site.url("feed.test", "/a.ics"), &Validators::default())
+            .await,
+        Err(FeedProblem::Unreachable)
+    );
+    assert_eq!(site.heads(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn http_other_ports_and_credentials_are_refused_without_asking() {
+    let site = Site::start(vec![("/a.ics", ok(CAL))]).await;
+    let f = fetcher(&dns(), &site);
+    let cases = [
+        (
+            format!("http://feed.test:{}/a.ics", site.port),
+            FeedProblem::NotHttps,
+        ),
+        (
+            "https://feed.test:8443/a.ics".to_owned(),
+            FeedProblem::NotAllowed,
+        ),
+        (
+            format!("https://user:pw@feed.test:{}/a.ics", site.port),
+            FeedProblem::NotAllowed,
+        ),
+    ];
+    for (address, problem) in cases {
+        let url = url::Url::parse(&address).unwrap();
+        assert_eq!(
+            f.fetch(&url, &Validators::default()).await,
+            Err(problem),
+            "{address}"
+        );
+    }
+    assert_eq!(site.heads(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn every_redirect_is_checked_again() {
+    let site = Site::start(vec![
+        ("/to-port", moved("https://feed.test:8443/a.ics")),
+        ("/to-good", moved("/good.ics")),
+        ("/good.ics", ok(CAL)),
+        ("/r1", moved("/r2")),
+        ("/r2", moved("/r3")),
+        ("/r3", moved("/r4")),
+        ("/r4", moved("/good.ics")),
+    ])
+    .await;
+    // Redirects to the listener's own (test) port, so only the scheme or the
+    // address refuses them.
+    let port = site.port;
+    site.set("/to-http", moved(&format!("http://feed.test:{port}/a.ics")));
+    site.set(
+        "/to-private",
+        moved(&format!("https://private.test:{port}/a.ics")),
+    );
+    site.set(
+        "/to-metadata",
+        moved(&format!("https://meta.test:{port}/latest/meta-data")),
+    );
+    site.set(
+        "/to-literal",
+        moved(&format!("https://10.0.0.1:{port}/a.ics")),
+    );
+    let dns = dns();
+    dns.set("meta.test", &[ip("169.254.169.254")]);
+    let f = fetcher(&dns, &site);
+    let none = Validators::default();
+    let at = |path: &str| site.url("feed.test", path);
+    assert_eq!(
+        f.fetch(&at("/to-http"), &none).await,
+        Err(FeedProblem::NotHttps)
+    );
+    assert_eq!(
+        f.fetch(&at("/to-private"), &none).await,
+        Err(FeedProblem::Unreachable)
+    );
+    assert_eq!(
+        f.fetch(&at("/to-metadata"), &none).await,
+        Err(FeedProblem::Unreachable)
+    );
+    assert_eq!(
+        f.fetch(&at("/to-literal"), &none).await,
+        Err(FeedProblem::Unreachable)
+    );
+    assert_eq!(
+        f.fetch(&at("/to-port"), &none).await,
+        Err(FeedProblem::NotAllowed)
+    );
+    let got = f.fetch(&at("/to-good"), &none).await.unwrap();
+    assert!(matches!(got, Fetched::Body(b, _) if b == CAL));
+    // Three redirects are followed, a fourth is not.
+    assert_eq!(
+        f.fetch(&at("/r1"), &none).await,
+        Err(FeedProblem::TooManyRedirects)
+    );
+    let asked = site.heads().iter().filter(|h| h.contains("GET /r")).count();
+    assert_eq!(asked, 4, "r1 to r4 asked, the fourth redirect not followed");
+    assert!(
+        !site.heads().iter().any(|h| h.contains("GET /a.ics")),
+        "no refused target was asked"
+    );
+}
+
+#[tokio::test]
+async fn answers_over_five_megabytes_are_refused_while_they_stream() {
+    let site = Site::start(vec![
+        (
+            "/declared",
+            Reply::Raw(
+                "200 OK",
+                vec![("Content-Length", (MAX_BYTES + 1).to_string())],
+                Vec::new(),
+            ),
+        ),
+        ("/streamed", Reply::Stream(64 * 1024)),
+        ("/fits", Reply::Stream(8 * 1024)),
+    ])
+    .await;
+    let f = fetcher(&dns(), &site).with_limits(Rules::default(), TIME_LIMIT, 32 * 1024);
+    let none = Validators::default();
+    assert_eq!(
+        f.fetch(&site.url("feed.test", "/declared"), &none).await,
+        Err(FeedProblem::TooLarge)
+    );
+    assert_eq!(
+        f.fetch(&site.url("feed.test", "/streamed"), &none).await,
+        Err(FeedProblem::TooLarge)
+    );
+    let got = f
+        .fetch(&site.url("feed.test", "/fits"), &none)
+        .await
+        .unwrap();
+    assert!(matches!(got, Fetched::Body(b, _) if b.len() == 8 * 1024));
+}
+
+#[tokio::test]
+async fn a_site_that_does_not_answer_is_given_up_in_time() {
+    let site = Site::start(vec![("/silent", Reply::Silent)]).await;
+    let rules = Rules {
+        head: Duration::from_secs(30),
+        ..Rules::default()
+    };
+    let f = fetcher(&dns(), &site).with_limits(rules, Duration::from_millis(500), MAX_BYTES);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        f.fetch(&site.url("feed.test", "/silent"), &Validators::default())
+            .await,
+        Err(FeedProblem::TimedOut)
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn refusals_by_the_site_are_told_apart() {
+    let site = Site::start(vec![
+        (
+            "/secret",
+            Reply::Raw(
+                "401 Unauthorized",
+                vec![("Content-Length", "0".into())],
+                Vec::new(),
+            ),
+        ),
+        (
+            "/gone",
+            Reply::Raw("410 Gone", vec![("Content-Length", "0".into())], Vec::new()),
+        ),
+    ])
+    .await;
+    let f = fetcher(&dns(), &site);
+    let none = Validators::default();
+    assert_eq!(
+        f.fetch(&site.url("feed.test", "/secret"), &none).await,
+        Err(FeedProblem::Refused)
+    );
+    assert_eq!(
+        f.fetch(&site.url("feed.test", "/gone"), &none).await,
+        Err(FeedProblem::NotFound)
+    );
+    assert_eq!(
+        f.fetch(&site.url("feed.test", "/missing"), &none).await,
+        Err(FeedProblem::NotFound)
+    );
+    // A name nobody knows.
+    assert_eq!(
+        f.fetch(&site.url("nowhere.test", "/a.ics"), &none).await,
+        Err(FeedProblem::Unreachable)
+    );
+}
+
+#[tokio::test]
+async fn a_certificate_for_another_name_is_refused() {
+    let site = Site::start(vec![("/a.ics", ok(CAL))]).await;
+    let dns = dns();
+    dns.set("wrong.test", &[ip("127.0.0.1")]);
+    let f = fetcher(&dns, &site);
+    assert_eq!(
+        f.fetch(&site.url("wrong.test", "/a.ics"), &Validators::default())
+            .await,
+        Err(FeedProblem::Unreachable)
+    );
+}

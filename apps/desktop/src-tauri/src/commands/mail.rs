@@ -138,6 +138,16 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_calendar_set_settings",
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
+    "mail_calendar_subscribe",
+    "mail_calendar_subscription_refresh",
+    "mail_calendar_subscription_update",
+    "mail_calendar_subscription_remove",
+    "mail_calendar_subscription_restore",
+    "mail_calendar_subscriptions_removed",
+    "mail_calendar_import_read",
+    "mail_calendar_import_preview",
+    "mail_calendar_import_events",
+    "mail_calendar_import_forget",
     "mail_calendar_event_answer",
     "mail_calendar_free_busy",
     "mail_message_invitation",
@@ -865,6 +875,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_calendar_event_create" | "mail_calendar_event_update" => {
             super::calendar_write::MAX_EVENT_ARGS_BYTES
         }
+        "mail_calendar_import_read" => super::calendar_subscribe::MAX_IMPORT_ARGS_BYTES,
         _ => MAX_ARGS_BYTES,
     };
     if json_size(&args, limit) > limit {
@@ -909,6 +920,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::calendar_write::CALENDAR_WRITE_COMMANDS.contains(&name) => {
             super::calendar_write::dispatch(host, name, args).await
+        }
+        name if super::calendar_subscribe::CALENDAR_SUBSCRIBE_COMMANDS.contains(&name) => {
+            super::calendar_subscribe::dispatch(host, name, args).await
         }
         name if super::calendar_meeting::CALENDAR_MEETING_COMMANDS.contains(&name) => {
             super::calendar_meeting::dispatch(host, name, args).await
@@ -1439,10 +1453,21 @@ impl BackgroundHost for DesktopSync {
                 let work = async {
                     let contacts = mail.sync_contacts_in_background(account).await;
                     let calendars = mail.sync_calendars_in_background(account).await;
-                    (contacts, calendars)
+                    // Then the subscribed calendars that are due, read by
+                    // this computer from their sites (never the mail
+                    // server; a few a pass, the rest at the next one).
+                    let subscriptions = mail.refresh_due_subscriptions().await;
+                    (contacts, calendars, subscriptions)
                 };
                 match after.until_give_way(work).await {
-                    Some((contacts, calendars)) => {
+                    Some((contacts, calendars, subscriptions)) => {
+                        if let Err(e) = subscriptions {
+                            tracing::warn!(
+                                account = account.0,
+                                code = e.code.as_str(),
+                                "background calendar subscriptions failed"
+                            );
+                        }
                         if let Err(e) = contacts {
                             tracing::warn!(
                                 account = account.0,

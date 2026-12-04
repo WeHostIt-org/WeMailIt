@@ -47,6 +47,7 @@ pub mod auth;
 pub mod calendar;
 pub mod calendar_freebusy;
 pub mod calendar_meeting;
+pub mod calendar_subscribe;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_lists;
@@ -1258,6 +1259,57 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/calendars/reminders/state",
             calendar_write::set_reminder_state,
         )
+        // Calendars subscribed by address and calendar files imported (see
+        // `calendar_subscribe`): read by this server, never the mail server.
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/calendars/subscriptions",
+            calendar_subscribe::subscribe,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/subscription/refresh",
+            calendar_subscribe::refresh,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/calendars/{calendarId}/subscription",
+            calendar_subscribe::update,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/calendars/{calendarId}/subscription",
+            calendar_subscribe::remove,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/subscription/restore",
+            calendar_subscribe::restore,
+        )
+        .mail_read(
+            "/mail/calendars/subscriptions/removed",
+            calendar_subscribe::removed,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/import",
+            calendar_subscribe::read_file,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/imports/{token}/preview",
+            calendar_subscribe::preview,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/imports/{token}/events",
+            calendar_subscribe::import_events,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/calendars/imports/{token}",
+            calendar_subscribe::forget_import,
+        )
         // Calendars, round three (see `calendar_meeting`): answers to
         // meetings, invitations in mail.
         .mail(
@@ -1827,6 +1879,16 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar_write::set_calendar_settings,
         calendar_write::reminders,
         calendar_write::set_reminder_state,
+        calendar_subscribe::subscribe,
+        calendar_subscribe::refresh,
+        calendar_subscribe::update,
+        calendar_subscribe::remove,
+        calendar_subscribe::restore,
+        calendar_subscribe::removed,
+        calendar_subscribe::read_file,
+        calendar_subscribe::preview,
+        calendar_subscribe::import_events,
+        calendar_subscribe::forget_import,
         calendar_meeting::event_answer,
         calendar_meeting::message_invitation,
         calendar_meeting::invitation_answer,

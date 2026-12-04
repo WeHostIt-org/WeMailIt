@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -36,6 +37,15 @@ import {
   type WritableCalendar,
 } from "./CalendarWrite.tsx";
 import { writeErrorText } from "./writeHelpers.ts";
+import {
+  ChangeSubscriptionDialog,
+  ImportDialog,
+  RemovedSubscriptions,
+  RemoveSubscriptionDialog,
+  SubscribeDialog,
+} from "./CalendarFeeds.tsx";
+import { failingText, lowerFirst, readCalendarFile, type CalendarFile } from "./feedWords.ts";
+import { MoreMenu, type MoreItem } from "../contacts/MoreMenu.tsx";
 import { MoveDialogs } from "./EventMove.tsx";
 import { useEventMoves, type MoveCalendar } from "./eventMoves.ts";
 import { fromDay, isFirstDay, SPLIT_MEETING_TEXT } from "./eventDrag.ts";
@@ -236,6 +246,13 @@ type WriteStep =
     }
   | { kind: "notice"; title: string; text: string }
   | { kind: "deleted" };
+
+/** Subscribe, Change Subscription, Remove Subscription and Import (calendar-next.html, view 5). */
+type FeedStep =
+  | { kind: "subscribe" }
+  | { kind: "change"; cal: CalendarWire }
+  | { kind: "remove"; cal: CalendarWire }
+  | { kind: "import"; calendarId: string; file: CalendarFile };
 
 /** What survives the window being closed and opened again (Settings and back). */
 interface Remembered {
@@ -1136,6 +1153,288 @@ export function CalendarView({
     setToast({ text, deleted, undo, ms });
   };
 
+  // ------------------------------------------- subscribed calendars and calendar files
+
+  const feeds = client.feeds ?? null;
+  const [feedStep, setFeedStep] = useState<FeedStep | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  /** The calendar a file chosen with Import… goes to first. */
+  const importTo = useRef<string | null>(null);
+  const openFile = async (file: File, calendarId: string | null) => {
+    const target = calendarId ?? writable[0]?.id ?? null;
+    if (!target) {
+      setStep({
+        kind: "notice",
+        title: "Nowhere To Import",
+        text: "None of your calendars can be changed here, so the file cannot be imported.",
+      });
+      return;
+    }
+    const got = await readCalendarFile(file);
+    if (!alive.current) return;
+    if ("problem" in got) setStep({ kind: "notice", title: "Cannot Import", text: got.problem });
+    else setFeedStep({ kind: "import", calendarId: target, file: got });
+  };
+  const chooseFile = (calendarId: string | null) => {
+    importTo.current = calendarId;
+    if (fileInput.current) {
+      fileInput.current.value = "";
+      fileInput.current.click();
+    }
+  };
+  // A subscribed calendar that cannot be refreshed: said once in this window (Try Now).
+  const failingSaid = useRef(new Set<string>());
+  const failingKey = (c: CalendarWire) => `${c.id}:${String(c.subscription?.failingSince ?? "")}`;
+  const refreshNow = (cal: CalendarWire) => {
+    if (!feeds) return;
+    const name = clean(cal.name) || "Calendar";
+    setShownBusy((s) => new Set(s).add(cal.id));
+    feeds
+      .refreshSubscription(cal.id)
+      .then(
+        (got) => {
+          if (!alive.current) return;
+          // Said here: not again as soon as the calendars are read.
+          failingSaid.current.add(failingKey(got.calendar));
+          reloadAll();
+          if (got.problem)
+            say(
+              `“${name}” could not be refreshed${got.message ? ` (${lowerFirst(got.message)})` : ""}. The events read before are still shown.`,
+            );
+          else say(`Refreshed “${name}”.`);
+        },
+        (e: unknown) => {
+          if (alive.current) say(writeErrorText(e));
+        },
+      )
+      .finally(() => {
+        if (!alive.current) return;
+        setShownBusy((s) => {
+          const next = new Set(s);
+          next.delete(cal.id);
+          return next;
+        });
+      });
+  };
+  const sayFailing = useEffectEvent(() => {
+    if (!feeds || toast) return;
+    for (const a of accounts)
+      for (const c of a.calendars) {
+        const text = failingText(c, nowOf());
+        const key = failingKey(c);
+        if (!text || failingSaid.current.has(key)) continue;
+        failingSaid.current.add(key);
+        say(
+          text,
+          false,
+          {
+            label: "Try Now",
+            run: () => {
+              refreshNow(c);
+            },
+          },
+          15_000,
+        );
+        return;
+      }
+  });
+  useEffect(() => {
+    if (!visible) return;
+    const t = window.setTimeout(() => {
+      sayFailing();
+    }, 0);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [accounts, visible]);
+  const calendarMenu = (c: CalendarWire): MoreItem[] => {
+    if (!feeds) return [];
+    if (c.subscription)
+      return [
+        {
+          icon: "refresh",
+          label: "Refresh Now",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            refreshNow(c);
+          },
+        },
+        {
+          icon: "pen",
+          label: "Change Subscription…",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            setFeedStep({ kind: "change", cal: c });
+          },
+        },
+        {
+          icon: "trash",
+          label: "Remove Subscription…",
+          danger: true,
+          separated: true,
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            setFeedStep({ kind: "remove", cal: c });
+          },
+        },
+      ];
+    if (writer && !c.readOnly && writable.some((w) => w.id === c.id))
+      return [
+        {
+          icon: "upload",
+          label: "Import From File…",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            chooseFile(c.id);
+          },
+        },
+      ];
+    return [];
+  };
+  const addMenu: MoreItem[] = feeds
+    ? [
+        {
+          icon: "link",
+          label: "Subscribe To A Calendar…",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            setFeedStep({ kind: "subscribe" });
+          },
+        },
+        ...(writer
+          ? [
+              {
+                icon: "upload" as const,
+                label: "Import From File…",
+                disabled: !online
+                  ? "Needs A Connection"
+                  : writable.length === 0
+                    ? "No Calendar Of Yours Can Be Changed Here"
+                    : null,
+                onSelect: () => {
+                  chooseFile(null);
+                },
+              },
+            ]
+          : []),
+      ]
+    : [];
+  // An .ics file dropped on the window: imported into the calendar it was dropped on (its row
+  // in the pane), else the first of yours.
+  const dropHandlers =
+    feeds && writer
+      ? {
+          onDragOver: (e: DragEvent<HTMLElement>) => {
+            if (e.dataTransfer.types.includes("Files")) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+            }
+          },
+          onDrop: (e: DragEvent<HTMLElement>) => {
+            const file = e.dataTransfer.files[0];
+            if (!file) return;
+            e.preventDefault();
+            const row =
+              e.target instanceof Element
+                ? e.target.closest<HTMLElement>("[data-cal-drop]")?.dataset.calDrop
+                : undefined;
+            const onto = row && writable.some((w) => w.id === row) ? row : null;
+            if (online) void openFile(file, onto);
+          },
+        }
+      : {};
+  const feedDialogs = feeds ? (
+    <>
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".ics,text/calendar"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void openFile(file, importTo.current);
+        }}
+      />
+      {feedStep?.kind === "subscribe" && (
+        <SubscribeDialog
+          feeds={feeds}
+          accounts={accounts.map((a) => ({ accountId: a.accountId, email: a.email }))}
+          phone={phone}
+          online={online}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onSubscribed={(cal) => {
+            setFeedStep(null);
+            reloadAll();
+            say(`Subscribed to “${clean(cal.name) || "Calendar"}”. It is read only.`);
+          }}
+        />
+      )}
+      {feedStep?.kind === "change" && (
+        <ChangeSubscriptionDialog
+          feeds={feeds}
+          cal={feedStep.cal}
+          phone={phone}
+          online={online}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onChanged={(cal) => {
+            setFeedStep(null);
+            reloadAll();
+            say(`Saved “${clean(cal.name) || "Calendar"}”.`);
+          }}
+        />
+      )}
+      {feedStep?.kind === "remove" && (
+        <RemoveSubscriptionDialog
+          feeds={feeds}
+          cal={feedStep.cal}
+          phone={phone}
+          online={online}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onRemoved={() => {
+            const name = clean(feedStep.cal.name) || "Calendar";
+            setFeedStep(null);
+            reloadAll();
+            say(
+              `Removed “${name}”. WeMailIt keeps it for 30 days under Recently Deleted.`,
+              writer !== null,
+            );
+          }}
+        />
+      )}
+      {feedStep?.kind === "import" && (
+        <ImportDialog
+          feeds={feeds}
+          file={feedStep.file}
+          calendarId={feedStep.calendarId}
+          calendars={writable}
+          phone={phone}
+          online={online}
+          hour12={hour12}
+          zone={zone}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onImported={(added, missed, calendarName) => {
+            setFeedStep(null);
+            reload();
+            say(
+              `Imported ${added === 1 ? "1 event" : `${String(added)} events`} into “${calendarName}”.` +
+                (missed > 0
+                  ? ` ${missed === 1 ? "1 event was" : `${String(missed)} events were`} not added.`
+                  : ""),
+            );
+          }}
+        />
+      )}
+    </>
+  ) : null;
+
   /** The editor of `occ`: the series (`series`) or this day only. */
   const editorFor = async (occ: OccurrenceWire, series: boolean): Promise<EventEditorWire> => {
     if (!writer) throw new Error("Calendar changes are not available here.");
@@ -1891,6 +2190,12 @@ export function CalendarView({
           {shownError}
         </p>
       )}
+      {addMenu.length > 0 && found && (
+        <div className="cal-add">
+          <span className="cal-add-label">Calendars</span>
+          <MoreMenu label="Add Calendar" items={addMenu} phone={phone} icon="plus" />
+        </div>
+      )}
       <CalendarsList
         accounts={accounts}
         syncs={syncs}
@@ -1898,6 +2203,8 @@ export function CalendarView({
         busy={shownBusy}
         onShown={setShown}
         idBase={idBase}
+        menuFor={feeds ? calendarMenu : undefined}
+        phone={phone}
       />
       {anyCalendars && (
         // Round three: meetings you declined are hidden; this shows them again (struck
@@ -2502,6 +2809,18 @@ export function CalendarView({
             reload();
             say(count === 1 ? "Put back 1 event." : `Put back ${String(count)} events.`);
           }}
+          removedSubscriptions={
+            feeds ? (
+              <RemovedSubscriptions
+                feeds={feeds}
+                online={online}
+                onRestored={(cal) => {
+                  reloadAll();
+                  say(`Put back “${clean(cal.name) || "Calendar"}” with its events.`);
+                }}
+              />
+            ) : undefined
+          }
         />
       )}
       {toast && (
@@ -2579,7 +2898,13 @@ export function CalendarView({
     // Back from the event returns to the results.
     const searchScreen = searching?.open === true && open === null;
     return (
-      <main className="calendar calendar--phone" id={mainId} hidden={!visible} onKeyDown={onKey}>
+      <main
+        className="calendar calendar--phone"
+        id={mainId}
+        hidden={!visible}
+        onKeyDown={onKey}
+        {...dropHandlers}
+      >
         {searching &&
           searchScreen &&
           searchPanel(
@@ -2677,6 +3002,7 @@ export function CalendarView({
         {detailsPane}
         {drawerPane}
         {writeDialogs}
+        {feedDialogs}
         {liveRegion}
       </main>
     );
@@ -2688,6 +3014,7 @@ export function CalendarView({
       id={mainId}
       hidden={!visible}
       onKeyDown={onKey}
+      {...dropHandlers}
     >
       {!inDrawer && pane}
       {drawerPane}
@@ -2760,6 +3087,7 @@ export function CalendarView({
       </section>
       {detailsPane}
       {writeDialogs}
+      {feedDialogs}
       {liveRegion}
     </main>
   );

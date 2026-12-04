@@ -78,6 +78,10 @@ const MOVE_REDIRECTED: &str = "Your calendar server answered the move with a red
 /// `MOVE` answered `412` and the event could not be read again.
 const MOVE_NOT_READ: &str = "Your calendar server did not move the event, and WeMailIt could not \
                              read it again to see why. Nothing was moved; try again in a moment";
+/// A copy whose text could be read more than one way, or could still name
+/// people (`file::safe_to_send`).
+const COPY_UNSAFE: &str = "This event has lines WeMailIt cannot copy safely (they could send \
+                           invitations). Nothing was copied";
 /// A copy whose `PUT` got no answer and the calendar could not be read.
 const COPY_NOT_KNOWN: &str = "WeMailIt could not tell whether the copy was saved. Look in the \
                               calendar you chose before trying again";
@@ -171,7 +175,7 @@ impl Scope {
     /// Stores the item written at `href` of `cal` (as fetched, else as
     /// sent) and answers the id here of its event `key` (`None` when it
     /// could not be stored: the next sync shows it).
-    async fn store_written(
+    pub(super) async fn store_written(
         &self,
         cal: &WritableCalendar,
         href: &str,
@@ -315,9 +319,20 @@ impl Scope {
         });
         let uid = crate::contacts::edit::new_uid()?;
         let (raw, item_uid) = (e.raw.clone(), uid.clone());
-        let body = blocking(move || transfer::copy_as_own(&raw, &item_uid, now, note.as_deref()))
-            .await?
-            .map_err(refused)?;
+        let body = blocking(move || {
+            transfer::copy_as_own(&raw, &item_uid, now, note.as_deref()).map(|body| {
+                // The source may be a subscribed calendar (text from a
+                // site): the same last check as an import (recheck N1).
+                let safe = crate::calendar::file::safe_to_send(&body);
+                (body, safe)
+            })
+        })
+        .await?
+        .map_err(refused)?;
+        let (body, safe) = body;
+        if !safe {
+            return Err(Error::Refused(COPY_UNSAFE.into()));
+        }
         let href = super::calendar_write::member_href(&to.href, &uid);
         let key = crate::calendar::event::event_key(Some(&uid), None);
         let put = match self

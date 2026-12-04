@@ -1575,15 +1575,35 @@ export class FakeServer implements ApiClients {
     const headers = new Headers(init.headers);
     let request: unknown = undefined;
     let answer: Answer;
+    // A calendar file for an import is sent as text, never read as JSON.
+    const calendarFile =
+      method === "POST" &&
+      /^\/mail\/calendars\/[^/]+\/import(\?|$)/.test(path) &&
+      (headers.get("Content-Type") ?? "").split(";")[0]?.trim() === "text/calendar";
     if (typeof init.body === "string") {
-      try {
-        request = JSON.parse(init.body);
-      } catch {
-        request = init.body;
-      }
+      if (calendarFile) {
+        // Its name comes in a header, percent-encoded (never in the address).
+        const named = headers.get("X-File-Name") ?? "";
+        let fileName: string;
+        try {
+          fileName = decodeURIComponent(named);
+        } catch {
+          fileName = named;
+        }
+        request = { calendarFile: init.body, fileName };
+      } else
+        try {
+          request = JSON.parse(init.body);
+        } catch {
+          request = init.body;
+        }
     }
     this.loseResponse = false;
-    if (init.body !== undefined && headers.get("Content-Type") !== "application/json") {
+    if (
+      init.body !== undefined &&
+      !calendarFile &&
+      headers.get("Content-Type") !== "application/json"
+    ) {
       answer = err(415, "unsupported_media_type", "Send the body as application/json.");
     } else {
       answer = this.handle(method, path, headers.get("X-CSRF-Token"), request);

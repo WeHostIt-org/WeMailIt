@@ -18,6 +18,7 @@ use wemailit_sql::{params, params_from_iter, Conn, OptionalExt, Value};
 
 use super::SqlResult;
 
+use super::calendar_subscriptions::subscription_info;
 use super::contacts::visible_clause;
 use super::{now, Store, Visible};
 use crate::calendar::event::IndexRow;
@@ -109,8 +110,11 @@ pub(crate) struct EventRow {
 /// regard to ASCII case on both back ends: `upper` folds ASCII letters only
 /// (SQLite; PostgreSQL on the store's `COLLATE "C"` text), and SQLite's
 /// `LIKE` would ignore ASCII case anyway where PostgreSQL's does not.
-const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
-     OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
+///
+/// A removed subscription (`subscribed` 2, kept under Recently Deleted) is
+/// not one: its events are neither shown nor found until it is put back.
+pub(super) const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND c.subscribed <> 2 \
+     AND (c.components = '' OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
 
 /// Writes the index rows of stored item `item` (inside the caller's
 /// transaction), replacing the ones it had: a row whose key
@@ -241,26 +245,40 @@ impl Store {
             "SELECT c.id, c.display_name, c.href, c.color, c.read_only, c.shown, \
                  c.last_synced_at, \
                  (SELECT COUNT(DISTINCT e.item_id) FROM calendar_events e \
-                   WHERE e.collection_id = c.id) \
+                   WHERE e.collection_id = c.id), \
+                 s.feed_host, s.refresh_secs, s.fetched_at, s.failing_since, s.problem, \
+                 s.left_out \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+             LEFT JOIN calendar_subscriptions s ON s.collection_id = c.id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.host = ?3 AND {EVENT_CALENDAR} \
              ORDER BY c.id"
         ))?;
         let rows = stmt.query_map(params![id.0, owner.as_str(), host], |r| {
             Ok((
-                DavCollectionId(r.get(0)?),
-                r.get::<Option<String>>(1)?,
-                r.get::<String>(2)?,
-                r.get::<Option<String>>(3)?,
-                r.get::<bool>(4)?,
-                r.get::<bool>(5)?,
-                r.get::<Option<i64>>(6)?,
-                r.get::<i64>(7)?,
+                (
+                    DavCollectionId(r.get(0)?),
+                    r.get::<Option<String>>(1)?,
+                    r.get::<String>(2)?,
+                    r.get::<Option<String>>(3)?,
+                    r.get::<bool>(4)?,
+                    r.get::<bool>(5)?,
+                    r.get::<Option<i64>>(6)?,
+                    r.get::<i64>(7)?,
+                ),
+                subscription_info(
+                    r.get::<Option<String>>(8)?,
+                    r.get::<Option<i64>>(9)?,
+                    r.get::<Option<i64>>(10)?,
+                    r.get::<Option<i64>>(11)?,
+                    r.get::<Option<String>>(12)?.as_deref(),
+                    r.get::<Option<i64>>(13)?,
+                ),
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (cal, name, href, color, read_only, shown, last_synced_at, events) = row?;
+            let ((cal, name, href, color, read_only, shown, last_synced_at, events), subscription) =
+                row?;
             // Without a server colour, the calendar's id picks one: it
             // never shifts when another calendar comes or goes.
             let fallback = usize::try_from(cal.0.rem_euclid(6)).unwrap_or(0);
@@ -274,6 +292,7 @@ impl Store {
                 shown,
                 events: u32::try_from(events).unwrap_or(u32::MAX),
                 last_synced_at,
+                subscription,
             });
         }
         Ok(out)
@@ -504,21 +523,27 @@ impl Store {
         let tx = super::sql::write_tx(&self.conn)?;
         let mut values = vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("c", visible, &mut values);
-        let before: Option<bool> = tx
+        let found: Option<(bool, i64)> = tx
             .prepare(&format!(
-                "SELECT c.shown FROM dav_collections c \
+                "SELECT c.shown, c.subscribed FROM dav_collections c \
                  JOIN accounts a ON a.id = c.account_id \
                  WHERE c.id = ? AND a.owner = ? AND {EVENT_CALENDAR} AND {clause}"
             ))?
-            .query_row(params_from_iter(values), |r| r.get(0))
+            .query_row(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let Some(before) = before else {
+        let Some((before, subscribed)) = found else {
             return Ok(None);
         };
         tx.execute(
             "UPDATE dav_collections SET shown = ?2 WHERE id = ?1",
             params![id.0, shown],
         )?;
+        // A calendar subscribed by address keeps its events while hidden:
+        // they are WeMailIt's only copy of what the site gave.
+        if subscribed != 0 {
+            tx.commit()?;
+            return Ok(Some(before));
+        }
         if !shown {
             tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [id.0])?;
         }

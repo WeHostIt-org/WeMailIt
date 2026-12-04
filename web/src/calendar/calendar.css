@@ -216,6 +216,34 @@
   color: var(--color-warning-text);
 }
 
+/* View 5: the "…" of a calendar (Import, Refresh Now, Remove) and the pane's "+" menu. */
+.cal-row-more {
+  display: inline-flex;
+  flex: none;
+}
+
+.cal-pane .c-menu-group {
+  display: contents;
+}
+
+.cal-pane .c-danger {
+  color: var(--color-danger);
+}
+
+.cal-add {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-0) var(--space-2) var(--space-0) var(--space-4);
+}
+
+.cal-add-label {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+}
+
 .pane-empty {
   display: flex;
   gap: var(--space-2);
@@ -1630,6 +1658,114 @@ button.tg-dh:hover {
 
 .ev-deleted .help {
   display: block;
+}
+
+/* View 5: Subscribe To A Calendar, Change Subscription and Import "file.ics". */
+.feed-form {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.feed-form .dlg-text {
+  margin: var(--space-0);
+}
+
+.feed-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--field-sm), 1fr));
+  gap: var(--space-6);
+}
+
+.feed-target {
+  margin-top: var(--space-6);
+}
+
+.feed-sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+
+.ics-list {
+  max-height: var(--ics-preview-h);
+  margin-top: var(--space-5);
+  overflow-y: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.ics-row {
+  display: grid;
+  grid-template-columns: auto minmax(var(--space-0), 1fr) auto;
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--space-4) var(--space-5);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.ics-row:first-child {
+  border-top: var(--space-0);
+}
+
+.ics-row input {
+  margin: var(--space-0);
+  accent-color: var(--color-accent);
+}
+
+.ics-text {
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.ics-row .m {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.ics-row.skip {
+  color: var(--color-text-faint);
+  cursor: default;
+}
+
+.feed-limits {
+  margin-top: var(--space-5);
+}
+
+.feed-body {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-5) var(--gutter-touch);
+}
+
+.feed-sheet .ics-list {
+  max-height: none;
+}
+
+.feed-removed {
+  margin-top: var(--space-7);
+  padding-top: var(--space-5);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.feed-removed-head {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.feed-removed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+}
+
+.feed-removed-row > span {
+  min-width: var(--space-0);
 }
 
 /* The editor on a phone: a full-screen sheet, Close left and Save right. */

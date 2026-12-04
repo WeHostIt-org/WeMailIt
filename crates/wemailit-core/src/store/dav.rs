@@ -502,11 +502,13 @@ impl Store {
                 ])?;
             }
         }
-        // Gone from the server: dropped with their items.
+        // Gone from the server: dropped with their items. Calendars
+        // subscribed by address are never on the server, never dropped here.
         let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
         let stale: Vec<i64> = {
             let mut stmt = tx.prepare_cached(
-                "SELECT id, href_key FROM dav_collections WHERE account_id = ?1 AND kind = ?2",
+                "SELECT id, href_key FROM dav_collections \
+                 WHERE account_id = ?1 AND kind = ?2 AND subscribed = 0",
             )?;
             let rows = stmt.query_map(params![id.0, kind.as_str()], |r| {
                 Ok((r.get::<i64>(0)?, r.get::<String>(1)?))
@@ -525,7 +527,9 @@ impl Store {
     }
 
     /// The stored collections of `kind` of account `id` of `owner` (on the
-    /// account's current host), in the order found.
+    /// account's current host), in the order found: the mail server's only
+    /// (what a sync goes through; a calendar subscribed by address is never
+    /// asked of the mail server).
     pub fn dav_collections(
         &self,
         owner: &OwnerId,
@@ -539,6 +543,7 @@ impl Store {
             "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
              JOIN accounts a ON a.id = c.account_id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = ?3 AND c.host = ?4 \
+                 AND c.subscribed = 0 \
              ORDER BY c.id"
         ))?;
         let rows = stmt.query_map(
@@ -550,7 +555,9 @@ impl Store {
             .collect::<SqlResult<_>>()?)
     }
 
-    /// Collection `id` if it belongs to an account of `owner`.
+    /// Collection `id` if it belongs to an account of `owner` and is the
+    /// mail server's (a calendar subscribed by address is not: it is never
+    /// synced with, nor read through, the mail server's DAV routes).
     pub fn dav_collection(
         &self,
         owner: &OwnerId,
@@ -561,7 +568,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
                  JOIN accounts a ON a.id = c.account_id \
-                 WHERE c.id = ?1 AND a.owner = ?2"
+                 WHERE c.id = ?1 AND a.owner = ?2 AND c.subscribed = 0"
             ))?
             .query_row(params![id.0, owner.as_str()], collection_row)
             .optional()?)
@@ -575,8 +582,8 @@ impl Store {
         shown: bool,
     ) -> Result<bool> {
         let n = self.conn.execute(
-            "UPDATE dav_collections SET shown = ?3 WHERE id = ?1 AND account_id IN \
-             (SELECT id FROM accounts WHERE owner = ?2)",
+            "UPDATE dav_collections SET shown = ?3 WHERE id = ?1 AND subscribed = 0 \
+             AND account_id IN (SELECT id FROM accounts WHERE owner = ?2)",
             params![id.0, owner.as_str(), shown],
         )?;
         Ok(n > 0)
@@ -899,13 +906,34 @@ pub type CollectionTotals = (i64, (i64, i64), (i64, i64));
 /// with its contacts index and its Recently Written To (which belong to the
 /// mail host too): the account is removed, or now points at another mail
 /// host.
-pub(super) fn delete_account_dav(tx: &Conn, id: AccountId) -> Result<()> {
+///
+/// Calendars subscribed by address are WeMailIt's own, not the mail host's:
+/// when the account only points at another host (`moved_to`), they stay,
+/// with their events, and move to it; they go only with the account.
+pub(super) fn delete_account_dav(tx: &Conn, id: AccountId, moved_to: Option<&str>) -> Result<()> {
+    if let Some(host) = moved_to {
+        tx.execute(
+            "UPDATE dav_collections SET host = ?2 WHERE account_id = ?1 AND subscribed <> 0",
+            params![id.0, host],
+        )?;
+    }
+    // Every collection of the account but the subscriptions kept.
+    let dropped = if moved_to.is_some() {
+        "(SELECT id FROM dav_collections WHERE account_id = ?1 AND subscribed = 0)"
+    } else {
+        "(SELECT id FROM dav_collections WHERE account_id = ?1)"
+    };
     tx.execute(
-        "DELETE FROM calendar_reminders WHERE event_id IN \
-             (SELECT id FROM calendar_events WHERE account_id = ?1)",
+        &format!(
+            "DELETE FROM calendar_reminders WHERE event_id IN \
+                 (SELECT id FROM calendar_events WHERE collection_id IN {dropped})"
+        ),
         [id.0],
     )?;
-    tx.execute("DELETE FROM calendar_events WHERE account_id = ?1", [id.0])?;
+    tx.execute(
+        &format!("DELETE FROM calendar_events WHERE collection_id IN {dropped}"),
+        [id.0],
+    )?;
     tx.execute("DELETE FROM calendar_deleted WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM contact_emails WHERE account_id = ?1", [id.0])?;
     tx.execute(
@@ -914,8 +942,18 @@ pub(super) fn delete_account_dav(tx: &Conn, id: AccountId) -> Result<()> {
         [id.0],
     )?;
     tx.execute("DELETE FROM contact_index WHERE account_id = ?1", [id.0])?;
-    tx.execute("DELETE FROM dav_items WHERE account_id = ?1", [id.0])?;
-    tx.execute("DELETE FROM dav_collections WHERE account_id = ?1", [id.0])?;
+    tx.execute(
+        &format!("DELETE FROM dav_items WHERE collection_id IN {dropped}"),
+        [id.0],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM calendar_subscriptions WHERE collection_id IN {dropped}"),
+        [id.0],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM dav_collections WHERE id IN {dropped}"),
+        [id.0],
+    )?;
     tx.execute(
         "DELETE FROM recent_recipients WHERE account_id = ?1",
         [id.0],

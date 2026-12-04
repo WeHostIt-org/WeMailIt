@@ -11,6 +11,9 @@ import type {
   CalendarSettingsWire,
   CalendarSyncWire,
   CalendarWire,
+  FeedProblem,
+  ImportEventWire,
+  SubscriptionRefresh,
   ContactsOutcome,
   EventEditorWire,
   EventFieldsWire,
@@ -31,6 +34,15 @@ import type {
   SeriesSplitWire,
 } from "./types.ts";
 import { editProblems, instantOf, knownZone, sameFields, wallText } from "../calendar/eventEdit.ts";
+import {
+  FEED_REASONS,
+  FILE_LIMITS,
+  FILE_REASONS,
+  feedAddress,
+  readFile,
+  shownFileName,
+  type FileEvent,
+} from "./fakeCalendarFiles.ts";
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { FakeFreeBusy } from "./fakeFreeBusy.ts";
 
@@ -165,6 +177,8 @@ interface FakeEvent {
   repliesBy?: "server" | "wemailit";
   /** Round three: the invitation version (SEQUENCE) your copy has (default 1). */
   inviteVersion?: number;
+  /** Its identity (UID), for an event imported from a file or read from a subscription. */
+  uid?: string;
 }
 
 /** Round three: an invitation carried by a message of the fake mailbox. */
@@ -223,6 +237,17 @@ interface CalendarOf {
   reminderStates: Map<string, { dismissed: boolean; until: number | null }>;
   /** Round three: the invitations of the person's messages, by message id. */
   invitations: Map<string, FakeInvitation>;
+  /** Subscriptions removed (kept with their events for 30 days), newest last. */
+  removedSubs: { calendar: CalendarWire; events: FakeEvent[]; removedAt: number }[];
+}
+
+/** A calendar file read for an import (kept 30 minutes, for its person only). */
+interface FakeImport {
+  owner: string;
+  token: string;
+  fileName: string;
+  events: FileEvent[];
+  readAt: number;
 }
 
 /** Round three: one answer, cancellation or decline that went out (tests). */
@@ -893,6 +918,7 @@ export class FakeCalendar {
         },
         reminderStates: new Map(),
         invitations: new Map(),
+        removedSubs: [],
       };
       this.people.set(owner, found);
     }
@@ -1495,6 +1521,360 @@ export class FakeCalendar {
 
   private refusal(why: EventNotEditable): Answer {
     return err(422, "mail_action_refused", `${NOT_EDITABLE[why]}.`);
+  }
+
+  /** Tests: the next subscription refreshes fail with this (null: they work). */
+  feedFails: FeedProblem | null = null;
+
+  /**
+   * Tests: an import batch adds this many events, then the mail server fails for the next
+   * one and the batch stops there (the rest are `not_tried`); null: it does not fail.
+   */
+  importFailsAfter: number | null = null;
+  /** Calendar files read for an import, by token. */
+  private readonly imports = new Map<string, FakeImport>();
+  private nextSub = 1;
+  private nextImport = 1;
+
+  /** The fictional holidays every subscribed address "answers" with. */
+  private feedEvents(calendarId: string): FakeEvent[] {
+    const base = { location: "", description: "", status: "confirmed" as const, free: true };
+    return [
+      ["St Andrew's Day", 3],
+      ["Christmas Day", 24],
+      ["Boxing Day", 25],
+    ].map(([summary, day], i) => ({
+      ...base,
+      id: `e${String(this.nextEvent++)}`,
+      uid: `holiday-${String(i + 1)}`,
+      calendarId,
+      summary: summary as string,
+      day: day as number,
+      startMin: 0,
+      endMin: 0,
+      allDayDays: 1,
+      rev: 1,
+    }));
+  }
+
+  /** An event of a file, placed as the fake keeps times (local, around the Monday). */
+  private placed(of: CalendarOf, calendarId: string, f: FileEvent): FakeEvent {
+    const local = (t: number): Date => new Date(t * 1000);
+    const dayOf = (d: Date): number => {
+      const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
+      return Math.round((midnight - of.monday) / 86_400);
+    };
+    const base = { location: f.location, description: "", status: "confirmed" as const };
+    if (f.allDay && f.startDate) {
+      const [y, m, d] = f.startDate.split("-").map(Number);
+      const day = dayOf(new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1));
+      return {
+        ...base,
+        id: `e${String(this.nextEvent++)}`,
+        uid: f.uid,
+        calendarId,
+        summary: f.summary,
+        free: true,
+        day,
+        startMin: 0,
+        endMin: 0,
+        allDayDays: 1,
+        rev: 1,
+      };
+    }
+    const start = local(f.start);
+    const minutes = (d: Date) => d.getHours() * 60 + d.getMinutes();
+    const startMin = minutes(start);
+    const end = f.end !== null && f.end > f.start ? local(f.end) : null;
+    const endMin =
+      end && dayOf(end) === dayOf(start) ? Math.max(minutes(end), startMin + 15) : startMin + 60;
+    return {
+      ...base,
+      id: `e${String(this.nextEvent++)}`,
+      uid: f.uid,
+      calendarId,
+      summary: f.summary,
+      free: false,
+      day: dayOf(start),
+      startMin,
+      endMin: Math.min(endMin, 24 * 60),
+      rev: 1,
+    };
+  }
+
+  private importView(of: CalendarOf, imp: FakeImport, calendarId: string) {
+    const there = new Set(
+      of.events.filter((e) => e.calendarId === calendarId && e.uid).map((e) => e.uid),
+    );
+    const events: ImportEventWire[] = imp.events.map((e) => ({
+      uid: e.uid,
+      summary: e.summary,
+      location: e.location,
+      start: e.start,
+      end: e.end ?? e.start,
+      allDay: e.allDay,
+      startDate: e.startDate,
+      repeats: e.repeats,
+      people: e.people,
+      state: there.has(e.uid) ? "already_there" : "new",
+    }));
+    return { token: imp.token, fileName: imp.fileName, calendarId, events, leftOut: 0 };
+  }
+
+  /**
+   * Subscribed calendars and calendar files, as the server: the ids first (404), then the
+   * body. Nothing is ever fetched: an address that passes the checks "answers" with
+   * fictional holidays; a host with "unreachable" in it does not answer.
+   */
+  private subscribeRoute(
+    of: CalendarOf,
+    method: string,
+    parts: string[],
+    body: unknown,
+    accountId: string | null,
+  ): Answer | null {
+    const notFound = err(404, "not_found", "Not found.");
+    const badBody = err(400, "invalid_body", "The request body could not be read.");
+    const record =
+      body !== null && typeof body === "object" ? (body as Record<string, unknown>) : null;
+    const now = this.clock();
+    const refreshes = ["six_hours", "daily", "weekly"];
+    const nameProblem = (name: unknown): Answer | null => {
+      if (name === undefined || name === null) return null;
+      if (typeof name !== "string") return badBody;
+      if (Array.from(name).length > 80)
+        return fields("name", "too_long", "Use at most 80 characters.");
+      if (/[\p{Cc}]/u.test(name))
+        return fields("name", "control_characters", "Use one line of text.");
+      return null;
+    };
+    const refreshProblem = (refresh: unknown): Answer | null =>
+      refresh === undefined || refresh === null || refreshes.includes(refresh as string)
+        ? null
+        : fields("refresh", "invalid", "Choose every 6 hours, every day or every week.");
+    const subscription = (id: string | undefined) =>
+      of.calendars.find((c) => c.id === id && c.subscription);
+    const path = `${method} ${parts.join("/")}`;
+
+    if (parts[0] === "accounts" && parts[3] === "subscriptions" && parts.length === 4) {
+      if (method !== "POST") return null;
+      if (accountId === null || parts[1] !== accountId) return notFound;
+      if (!record || typeof record.address !== "string") return badBody;
+      const address = record.address.trim();
+      if (address === "") return fields("address", "required", "Enter the calendar's address.");
+      if (address.length > 2048)
+        return fields("address", "too_long", "Use at most 2,048 characters.");
+      const bad = nameProblem(record.name) ?? refreshProblem(record.refresh);
+      if (bad) return bad;
+      const checked = feedAddress(address);
+      const refused = (problem: FeedProblem) =>
+        ok({ outcome: "refused", calendar: null, problem, message: FEED_REASONS[problem] });
+      if ("problem" in checked) return refused(checked.problem);
+      const host = checked.url.hostname;
+      if (host.includes("unreachable")) return refused("unreachable");
+      const mine = of.calendars.filter((c) => c.subscription).length;
+      // Removed ones count until they are forgotten (30 days).
+      const kept = of.removedSubs.filter((r) => r.removedAt > now - 30 * 86_400).length;
+      if (mine + kept >= 20)
+        return err(
+          422,
+          "mail_action_refused",
+          "This account has 20 subscribed calendars, the most it can have. Remove one first.",
+        );
+      const asked = typeof record.name === "string" ? record.name.trim() : "";
+      const cal: CalendarWire = {
+        id: `s${String(this.nextSub++)}`,
+        accountId,
+        name: asked === "" ? "UK Holidays" : asked,
+        colorIndex: 3,
+        serverColor: null,
+        readOnly: true,
+        shown: true,
+        events: 0,
+        lastSyncedAt: now,
+        subscription: {
+          host,
+          refresh: (record.refresh as SubscriptionRefresh | undefined) ?? "daily",
+          fetchedAt: now,
+          failingSince: null,
+          problem: null,
+          problemMessage: null,
+          leftOut: 0,
+        },
+      };
+      of.calendars.push(cal);
+      of.events.push(...this.feedEvents(cal.id));
+      this.recount(of);
+      return ok({ outcome: "subscribed", calendar: { ...cal }, problem: null, message: null });
+    }
+    if (path === "GET calendars/subscriptions/removed")
+      return ok({
+        subscriptions: of.removedSubs
+          .filter((r) => r.removedAt > now - 30 * 86_400)
+          .map((r) => ({
+            id: r.calendar.id,
+            accountId: r.calendar.accountId,
+            name: r.calendar.name,
+            host: r.calendar.subscription?.host ?? "",
+            events: r.events.length,
+            removedAt: r.removedAt,
+          }))
+          .reverse(),
+      });
+    if (parts[0] === "calendars" && parts[2] === "subscription") {
+      if (method === "POST" && parts[3] === "restore" && parts.length === 4) {
+        const at = of.removedSubs.findIndex((r) => r.calendar.id === parts[1]);
+        const r = of.removedSubs[at];
+        if (!r) return notFound;
+        of.removedSubs.splice(at, 1);
+        of.calendars.push(r.calendar);
+        of.events.push(...r.events);
+        this.recount(of);
+        return ok({ ...r.calendar });
+      }
+      const cal = subscription(parts[1]);
+      if (!cal?.subscription) return notFound;
+      if (method === "POST" && parts[3] === "refresh" && parts.length === 4) {
+        const fails =
+          this.feedFails ?? (cal.subscription.host.includes("unreachable") ? "unreachable" : null);
+        if (fails) {
+          cal.subscription = {
+            ...cal.subscription,
+            failingSince: cal.subscription.failingSince ?? now,
+            problem: fails,
+            problemMessage: FEED_REASONS[fails],
+          };
+          return ok({ calendar: { ...cal }, problem: fails, message: FEED_REASONS[fails] });
+        }
+        cal.subscription = {
+          ...cal.subscription,
+          fetchedAt: now,
+          failingSince: null,
+          problem: null,
+          problemMessage: null,
+        };
+        cal.lastSyncedAt = now;
+        return ok({ calendar: { ...cal }, problem: null, message: null });
+      }
+      if (parts.length !== 3) return null;
+      if (method === "PUT") {
+        if (!record) return badBody;
+        const bad = nameProblem(record.name) ?? refreshProblem(record.refresh);
+        if (bad) return bad;
+        if (typeof record.name === "string") {
+          if (record.name.trim() === "") return fields("name", "required", "Enter a name.");
+          cal.name = record.name.trim();
+        }
+        if (typeof record.refresh === "string")
+          cal.subscription = {
+            ...cal.subscription,
+            refresh: record.refresh as SubscriptionRefresh,
+          };
+        return ok({ ...cal });
+      }
+      if (method === "DELETE") {
+        of.calendars = of.calendars.filter((c) => c !== cal);
+        const kept = of.events.filter((e) => e.calendarId === cal.id);
+        of.events = of.events.filter((e) => e.calendarId !== cal.id);
+        of.removedSubs.push({ calendar: cal, events: kept, removedAt: now });
+        this.recount(of);
+        return { status: 204 };
+      }
+      return null;
+    }
+    if (
+      method === "POST" &&
+      parts[0] === "calendars" &&
+      parts[2] === "import" &&
+      parts.length === 3
+    ) {
+      const cal = of.calendars.find((c) => c.id === parts[1]);
+      if (!cal) return notFound;
+      if (cal.readOnly)
+        return err(
+          422,
+          "mail_action_refused",
+          "The calendar you chose is read-only for this account, so nothing can be added to it. Choose another calendar.",
+        );
+      const text = record && typeof record.calendarFile === "string" ? record.calendarFile : null;
+      if (text === null)
+        return err(415, "unsupported_media_type", "Send the file as text/calendar.");
+      if (new TextEncoder().encode(text).length > FILE_LIMITS.bytes)
+        return err(413, "payload_too_large", "The file is larger than 5 MB.");
+      const read = readFile(text);
+      if ("problem" in read) return err(422, "mail_action_refused", FILE_REASONS[read.problem]);
+      // At most two files per person (the oldest is dropped).
+      const mine = [...this.imports.values()].filter((i) => i.owner === of.owner);
+      if (mine.length >= 2 && mine[0]) this.imports.delete(mine[0].token);
+      const imp: FakeImport = {
+        owner: of.owner,
+        token: `import${String(this.nextImport++).padStart(26, "0")}`,
+        fileName: shownFileName(typeof record?.fileName === "string" ? record.fileName : ""),
+        events: read.events,
+        readAt: now,
+      };
+      this.imports.set(imp.token, imp);
+      return ok(this.importView(of, imp, cal.id));
+    }
+    if (parts[0] === "calendars" && parts[1] === "imports" && parts.length >= 3) {
+      const token = decodeURIComponent(parts[2] ?? "");
+      const found = this.imports.get(token);
+      const imp = found && found.owner === of.owner && found.readAt > now - 30 * 60 ? found : null;
+      if (method === "DELETE" && parts.length === 3) {
+        if (!imp) return notFound;
+        this.imports.delete(token);
+        return { status: 204 };
+      }
+      if (method !== "POST" || parts.length !== 4) return null;
+      if (!record || typeof record.calendarId !== "string") return badBody;
+      const cal = of.calendars.find((c) => c.id === record.calendarId);
+      if (!cal) return notFound;
+      if (parts[3] === "events") {
+        const uids = record.uids;
+        if (!Array.isArray(uids) || !uids.every((u) => typeof u === "string")) return badBody;
+        if (uids.length === 0 || uids.length > 50)
+          return fields("uids", "too_many", "Choose 1 to 50 events.");
+        if (cal.readOnly)
+          return err(
+            422,
+            "mail_action_refused",
+            "The calendar you chose is read-only for this account, so nothing can be added to it. Choose another calendar.",
+          );
+        if (!imp) return notFound;
+        if (this.failWrites !== null) return this.writeFailure();
+        // As the engine: the batch stops at the first failure; the rest are not tried.
+        let problem: string | null = null;
+        let added = 0;
+        const results = uids.map((uid) => {
+          if (problem !== null) return { uid, result: "not_tried" };
+          const f = imp.events.find((e) => e.uid === uid);
+          if (!f) return { uid, result: "unreadable" };
+          if (of.events.some((e) => e.calendarId === cal.id && e.uid === uid))
+            return { uid, result: "already_there" };
+          if (this.importFailsAfter !== null && added >= this.importFailsAfter) {
+            problem = "The mail server did not answer. Try again in a moment.";
+            return { uid, result: "failed" };
+          }
+          of.events.push(this.placed(of, cal.id, f));
+          added += 1;
+          return { uid, result: "added" };
+        });
+        this.recount(of);
+        return ok({ results, problem });
+      }
+      if (parts[3] === "preview") {
+        if (cal.readOnly)
+          return err(
+            422,
+            "mail_action_refused",
+            "The calendar you chose is read-only for this account, so nothing can be added to it. Choose another calendar.",
+          );
+        if (!imp) return notFound;
+        return ok(this.importView(of, imp, cal.id));
+      }
+      return null;
+    }
+    return null;
   }
 
   private writeRoute(
@@ -2889,7 +3269,9 @@ export class FakeCalendar {
     const isCalendar =
       parts[0] === "calendars" ||
       parts[0] === "calendar-settings" ||
-      (parts[0] === "accounts" && parts[2] === "calendars" && parts[3] === "sync");
+      (parts[0] === "accounts" &&
+        parts[2] === "calendars" &&
+        (parts[3] === "sync" || parts[3] === "subscriptions"));
     if (!isCalendar) return null;
     if (this.forbidden)
       return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
@@ -2901,6 +3283,8 @@ export class FakeCalendar {
     const notFound = err(404, "not_found", "Not found.");
     const path = `${method} ${parts.join("/")}`;
     if (path === "POST calendars/search") return this.search(of, body);
+    const subscribed = this.subscribeRoute(of, method, parts, body, accountId);
+    if (subscribed) return subscribed;
     if (method === "POST" && parts.length === 3 && parts[2] === "free-busy") {
       // The calendar must be the person's before the body is looked at.
       if (!of.calendars.some((c) => c.id === parts[1])) return notFound;

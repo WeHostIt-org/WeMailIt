@@ -17,10 +17,29 @@ type SearchMethods = "searchEvents";
 /** The Scheduling Assistant (calendar-next.html, view 4): absent, the editor has no switch. */
 type FreeBusyMethods = "freeBusy";
 
+/** Subscribed calendars and calendar files (calendar-next.html, view 5). */
+type FeedMethods =
+  | "subscribeCalendar"
+  | "refreshSubscription"
+  | "updateSubscription"
+  | "removeSubscription"
+  | "restoreSubscription"
+  | "removedSubscriptions"
+  | "readCalendarFile"
+  | "previewImport"
+  | "importEvents"
+  | "forgetImport";
+
 export type CalendarWriter = Required<
-  Omit<CalendarMethods, ReadMethods | TransferMethods | SearchMethods | FreeBusyMethods>
+  Omit<
+    CalendarMethods,
+    ReadMethods | TransferMethods | SearchMethods | FeedMethods | FreeBusyMethods
+  >
 > &
   Pick<CalendarMethods, TransferMethods | FreeBusyMethods>;
+
+/** Subscribing to calendars by address and importing calendar files. */
+export type CalendarFeeds = Required<Pick<CalendarMethods, FeedMethods>>;
 
 /** What the Calendar window needs of the client. */
 export type CalendarClient = Required<Pick<CalendarMethods, ReadMethods>> &
@@ -29,7 +48,38 @@ export type CalendarClient = Required<Pick<CalendarMethods, ReadMethods>> &
     write: CalendarWriter | null;
     /** Searching the stored events; absent: no Search Events box. */
     searchEvents?: Required<CalendarMethods>["searchEvents"];
+    /** Subscribe and Import; absent: neither is offered. */
+    feeds?: CalendarFeeds;
   };
+
+/** The subscribe and import methods of `client`, when it has them all. */
+export function calendarFeeds(client: MailClient | null | undefined): CalendarFeeds | null {
+  if (
+    !client?.subscribeCalendar ||
+    !client.refreshSubscription ||
+    !client.updateSubscription ||
+    !client.removeSubscription ||
+    !client.restoreSubscription ||
+    !client.removedSubscriptions ||
+    !client.readCalendarFile ||
+    !client.previewImport ||
+    !client.importEvents ||
+    !client.forgetImport
+  )
+    return null;
+  return {
+    subscribeCalendar: client.subscribeCalendar.bind(client),
+    refreshSubscription: client.refreshSubscription.bind(client),
+    updateSubscription: client.updateSubscription.bind(client),
+    removeSubscription: client.removeSubscription.bind(client),
+    restoreSubscription: client.restoreSubscription.bind(client),
+    removedSubscriptions: client.removedSubscriptions.bind(client),
+    readCalendarFile: client.readCalendarFile.bind(client),
+    previewImport: client.previewImport.bind(client),
+    importEvents: client.importEvents.bind(client),
+    forgetImport: client.forgetImport.bind(client),
+  };
+}
 
 /** The round-two methods of `client`, when it has them all. */
 export function calendarWriter(client: MailClient | null | undefined): CalendarWriter | null {
@@ -78,6 +128,7 @@ export function calendarClient(client: MailClient | null | undefined): CalendarC
     !client.event
   )
     return null;
+  const feeds = calendarFeeds(client);
   return {
     accounts: client.accounts.bind(client),
     calendars: client.calendars.bind(client),
@@ -88,6 +139,7 @@ export function calendarClient(client: MailClient | null | undefined): CalendarC
     event: client.event.bind(client),
     write: calendarWriter(client),
     ...(client.searchEvents ? { searchEvents: client.searchEvents.bind(client) } : {}),
+    ...(feeds ? { feeds } : {}),
   };
 }
 
