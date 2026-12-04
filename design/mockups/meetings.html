@@ -1,0 +1,1171 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Meetings: The Remaining Gaps Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite") and calendar.html. Tokens added for these screens are
+   grouped under "Calendar Next (new)"; "Mockup-only" ones belong to the
+   review strip, the notes and the drawn phones.
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-tooltip-bg: #172027;
+  --color-tooltip-text: #ffffff;
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --cal-1-bg: var(--tag-cyan-bg);  --cal-1-fg: var(--tag-cyan-fg);
+  --cal-2-bg: var(--tag-green-bg); --cal-2-fg: var(--tag-green-fg);
+  --cal-3-bg: var(--tag-blue-bg);  --cal-3-fg: var(--tag-blue-fg);
+  --cal-4-bg: var(--tag-amber-bg); --cal-4-fg: var(--tag-amber-fg);
+  --cal-5-bg: var(--tag-pink-bg);  --cal-5-fg: var(--tag-pink-fg);
+  --cal-6-bg: #eee8f7;             --cal-6-fg: #5b3d99;
+  --color-cal-now: var(--color-brand);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0; --space-1: 2px; --space-2: 4px; --space-3: 6px; --space-4: 8px;
+  --space-5: 10px; --space-6: 12px; --space-7: 16px; --space-8: 20px; --space-9: 24px; --space-10: 32px;
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --folder-pad-y: 5px;
+
+  --radius-xs: 6px; --radius-sm: 7px; --radius-md: 8px; --radius-lg: 12px; --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --field-max: 440px;
+  --dialog-w: 420px;
+  --dialog-wide-w: 560px;
+  --toast-w: 460px;
+  --row-menu-w: 232px;
+  --skel-h: 10px;
+  --spin: 900ms linear infinite;
+  --z-sticky: 1;
+  --z-toast: 6;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --transition-fast: 120ms ease;
+
+  /* Calendar (as calendar.html / tokens.css) */
+  --cal-pane-w: 236px;
+  --time-gutter-w: 56px;
+  --hour-h: 44px;
+  --allday-row-h: 22px;
+  --mini-cell: 28px;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --gutter-touch: 16px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+  --z-scrim: 19;
+  --z-sheet: 20;
+
+  /* Calendar Next (new) */
+  --drag-ghost-opacity: 0.55;           /* where the event was, while moving */
+  --resize-handle-h: 6px;               /* grab strip at an event's bottom */
+  --fb-row-h: 30px;                     /* one person's row in Scheduling Assistant */
+  --fb-name-w: 220px;                   /* the name column there */
+  --fb-hours: 11;                       /* hours shown there, 8:00 to 19:00 */
+  --search-pane-w: 420px;               /* event search results */
+  --ics-preview-h: 220px;               /* import preview list, scroll beyond */
+
+  /* Meetings (as tokens.css; the last four new) */
+  --invite-tile-w: 56px;                 /* date tile on an invitation card */
+  --msg-card-pad: 16px;
+  --list-w: 376px;
+  --details-w-wide: 380px;               /* details pane with the answers list */
+  --editor-w: 720px;
+  --ed-label-w: 120px;
+  --plain-box-h: 120px;                 /* invitation notes, scroll beyond */
+  --flow-who-w: 180px;
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-tooltip-bg: #f3f5f7;
+  --color-tooltip-text: #171b1f;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --cal-6-bg: #2a2140;     --cal-6-fg: #cdb8ff;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; text-align: inherit; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: var(--space-1); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+.show-focus { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn.sm { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--cal-1-bg); color: var(--cal-1-fg); }
+.av-2 { background: var(--cal-4-bg); color: var(--cal-4-fg); }
+.av-3 { background: var(--cal-3-bg); color: var(--cal-3-fg); }
+.av-4 { background: var(--cal-2-bg); color: var(--cal-2-fg); }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.input, .select { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout b { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon { color: var(--color-danger); }
+.menu { position: absolute; z-index: var(--z-menu); min-width: var(--menu-min-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.menu-item .icon { color: var(--color-text-muted); }
+.menu-item:hover, .menu-item.hl { background: var(--color-surface-hover); }
+.menu-item .k { margin-left: auto; font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { position: relative; margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.radio-list { display: grid; gap: var(--space-4); margin-top: var(--space-6); font-size: var(--font-size-sm); }
+.radio-list label { display: flex; gap: var(--space-4); align-items: flex-start; line-height: var(--line-height-body); }
+.radio-list input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); }
+.radio-list .d { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.acts { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.toast { position: absolute; left: var(--space-8); right: var(--space-8); bottom: calc(var(--statusbar-h) + var(--space-7)); z-index: var(--z-toast); max-width: var(--toast-w); margin: var(--space-0) auto; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6); border-radius: var(--radius-md); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast span { flex: 1; }
+.toast .link-btn { color: inherit; text-decoration: underline; font-weight: var(--font-weight-semibold); }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* Strip, stage, views, notes (as the other mockups) */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .ctl-l + .segmented + .ctl-l { margin-top: var(--space-5); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.tbl-wrap { overflow-x: auto; }
+
+/* =====================================================================
+   CALENDAR WINDOW (as calendar.html)
+   ===================================================================== */
+.cshell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) var(--cal-pane-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top top" "rail pane main" "status status status"; overflow: hidden; background: var(--color-bg-app); }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before { content: ""; position: absolute; left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4); width: var(--stripe-width); border-radius: var(--radius-pill); background: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: 0; position: relative; }
+.topbar .spacer { flex: 1; }
+.search { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); flex: 0 1 var(--search-w); min-width: 0; font-size: var(--font-size-sm); }
+.search.active { border-color: var(--color-focus); box-shadow: var(--shadow-focus); color: var(--color-text); }
+.search .clear { margin-left: auto; }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.sync-chip.off .icon { color: var(--color-warning-text); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; }
+.statusbar .dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+.cal-pane { grid-area: pane; min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-4); background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; gap: var(--space-2); }
+.cal-acct { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-6) var(--space-0) var(--space-2); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted); }
+.acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; display: inline-block; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+.cal-row { position: relative; display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: var(--control-h); padding: var(--folder-pad-y) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.cal-row:hover { background: var(--color-surface-hover); }
+.cal-row .sw { width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg); flex: none; }
+.cal-row .sw.off { background: transparent; border: var(--border-width-strong) solid var(--ev-fg); }
+.cal-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-row .ro { color: var(--color-text-faint); display: inline-flex; }
+.cal-row.drop { background: var(--color-accent-soft); box-shadow: inset 0 0 0 var(--border-width-strong) var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.cal-row.nodrop { color: var(--color-text-faint); }
+.pane-foot { margin-top: auto; padding-top: var(--space-5); border-top: var(--border-width) solid var(--color-divider); display: grid; gap: var(--space-1); }
+.c1 { --ev-bg: var(--cal-1-bg); --ev-fg: var(--cal-1-fg); }
+.c2 { --ev-bg: var(--cal-2-bg); --ev-fg: var(--cal-2-fg); }
+.c3 { --ev-bg: var(--cal-3-bg); --ev-fg: var(--cal-3-fg); }
+.c4 { --ev-bg: var(--cal-4-bg); --ev-fg: var(--cal-4-fg); }
+.c5 { --ev-bg: var(--cal-5-bg); --ev-fg: var(--cal-5-fg); }
+.c6 { --ev-bg: var(--cal-6-bg); --ev-fg: var(--cal-6-fg); }
+.cal-main { grid-area: main; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-surface); }
+.cal-tools { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-bottom: var(--border-width) solid var(--color-border); }
+.cal-tools h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.cal-tools .spacer { flex: 1; }
+.tg-row { display: grid; grid-template-columns: var(--time-gutter-w) repeat(var(--days), minmax(0, 1fr)); }
+.tg-head { border-bottom: var(--border-width) solid var(--color-divider); }
+.tg-dh { padding: var(--space-3) var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); border-left: var(--border-width) solid var(--color-divider); }
+.tg-dh b { display: block; font-size: var(--font-size-lg); color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.tg-dh.today b { color: var(--color-cal-now); }
+.tg-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tg-gutter { display: grid; grid-auto-rows: var(--hour-h); font-size: var(--font-size-2xs); color: var(--color-text-faint); text-align: right; padding-right: var(--space-3); }
+.tg-hour { transform: translateY(calc(-1 * var(--space-3))); }
+.tg-day { position: relative; border-left: var(--border-width) solid var(--color-divider); background-image: linear-gradient(to bottom, var(--color-divider) var(--border-width), transparent var(--border-width)); background-size: 100% var(--hour-h); }
+.ev { position: absolute; left: var(--space-1); right: var(--space-2); padding: var(--space-1) var(--space-3); border-radius: var(--radius-xs); background: var(--ev-bg); color: var(--ev-fg); border-left: var(--stripe-width) solid var(--ev-fg); font-size: var(--font-size-xs); line-height: var(--line-height-tight); overflow: hidden; text-align: left; }
+.ev .ev-t { display: block; font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev .ev-m { display: block; }
+.ev.select, .ev.lifted { overflow: visible; }
+.ev.ghost { opacity: var(--drag-ghost-opacity); border-left-style: dashed; }
+.ev.lifted { z-index: var(--z-menu); box-shadow: 0 0 0 var(--border-width-strong) var(--color-accent); }
+.ev.select { background: var(--color-accent-soft); color: var(--color-accent-text); border: var(--border-width-strong) dashed var(--color-accent); }
+.ev.snapback { box-shadow: 0 0 0 var(--border-width-strong) var(--color-danger); }
+.ev .grip { position: absolute; left: 0; right: 0; bottom: 0; height: var(--resize-handle-h); cursor: ns-resize; background: linear-gradient(to bottom, transparent, var(--ev-fg)); opacity: 0.4; }
+.ev .ro-i { position: absolute; right: var(--space-2); top: var(--space-2); }
+.time-tip { position: absolute; z-index: var(--z-menu); left: calc(100% + var(--space-2)); top: var(--space-0); white-space: nowrap; padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); }
+.now-line { position: absolute; left: 0; right: 0; height: var(--border-width-strong); background: var(--color-cal-now); }
+
+/* Search results (new) */
+.sr-pane { position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--search-pane-w); z-index: var(--z-menu); background: var(--color-surface-raised); border-left: var(--border-width) solid var(--color-border-strong); display: flex; flex-direction: column; }
+.sr-head { padding: var(--space-5) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); display: flex; align-items: center; gap: var(--space-4); }
+.sr-head h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); flex: 1; }
+.sr-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.sr-day { padding: var(--space-2) var(--row-pad-x); background: var(--color-surface-sunken); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.sr-row { display: grid; grid-template-columns: var(--stripe-width) minmax(0, 1fr) auto; gap: var(--space-5); width: 100%; padding: var(--row-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-divider); text-align: left; font-size: var(--font-size-sm); }
+.sr-row:hover { background: var(--color-surface-hover); }
+.sr-row[aria-selected="true"] { background: var(--color-surface-selected); }
+.sr-row .bar { background: var(--ev-fg); border-radius: var(--radius-pill); }
+.sr-row .t { font-weight: var(--font-weight-medium); }
+.sr-row .t mark { background: var(--color-warning-soft); color: inherit; border-radius: var(--space-1); }
+.sr-row .m { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.sr-row .w { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sr-foot { padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.skel { display: grid; gap: var(--space-3); padding: var(--row-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-divider); }
+.skel span { display: block; height: var(--skel-h); border-radius: var(--radius-pill); background: var(--color-surface-sunken); width: 70%; }
+.skel span + span { width: 40%; }
+
+/* Scheduling Assistant (new) */
+.fb { margin-top: var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow-x: auto; background: var(--color-surface); }
+.fb-grid { display: grid; grid-template-columns: var(--fb-name-w) minmax(calc(var(--fb-hours) * var(--space-10) * 2), 1fr); min-width: 0; }
+.fb-name { display: flex; align-items: center; gap: var(--space-4); height: var(--fb-row-h); padding: var(--space-0) var(--space-5); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fb-name .r { margin-left: auto; color: var(--color-text-faint); font-size: var(--font-size-2xs); }
+.fb-name.head, .fb-line.head { border-top: var(--space-0); height: var(--fb-row-h); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.fb-line { position: relative; height: var(--fb-row-h); border-top: var(--border-width) solid var(--color-divider); border-left: var(--border-width) solid var(--color-divider); background-image: linear-gradient(to right, var(--color-divider) var(--border-width), transparent var(--border-width)); background-size: calc(100% / var(--fb-hours)) 100%; }
+.fb-line.head { display: grid; grid-template-columns: repeat(var(--fb-hours), 1fr); align-items: center; background: none; }
+.fb-line.head span { padding-left: var(--space-2); }
+.busy { position: absolute; top: var(--space-2); bottom: var(--space-2); border-radius: var(--space-1); background: var(--color-border-strong); }
+.busy.tent { background: repeating-linear-gradient(135deg, var(--color-border-strong) 0 var(--space-1), transparent var(--space-1) var(--space-3)); border: var(--border-width) solid var(--color-border-strong); }
+.busy.away { background: var(--color-brand); }
+.unk { position: absolute; inset: var(--space-2) var(--space-0); background: repeating-linear-gradient(90deg, var(--color-surface-sunken) 0 var(--space-4), transparent var(--space-4) var(--space-7)); display: flex; align-items: center; padding-left: var(--space-4); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.slot { position: absolute; top: 0; bottom: 0; background: var(--color-accent-soft); border-left: var(--border-width-strong) solid var(--color-accent); border-right: var(--border-width-strong) solid var(--color-accent); opacity: 0.8; }
+.fb-legend { display: flex; flex-wrap: wrap; gap: var(--space-7); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.fb-legend span { display: inline-flex; align-items: center; gap: var(--space-3); }
+.fb-legend i { display: inline-block; width: var(--space-7); height: var(--space-4); border-radius: var(--space-1); }
+.sugg { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
+.sugg .btn[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); }
+.page { padding: var(--space-8) var(--space-9) var(--space-10); overflow-y: auto; min-height: 0; flex: 1; }
+.page h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(var(--field-max) / 2), 1fr)); gap: var(--space-6); margin-top: var(--space-6); max-width: var(--reader-max); }
+
+/* Subscribe and import (new) */
+.ics-list { max-height: var(--ics-preview-h); overflow-y: auto; margin-top: var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); }
+.ics-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-5); align-items: center; padding: var(--space-4) var(--space-5); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); }
+.ics-row:first-child { border-top: var(--space-0); }
+.ics-row input { accent-color: var(--color-accent); margin: var(--space-0); }
+.ics-row .m { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.ics-row.skip { color: var(--color-text-faint); }
+.sum-line { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+
+/* =====================================================================
+   PHONE (frames as phone-layout.html)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.tap.txt { padding: var(--space-0) var(--space-5); font-size: var(--font-size-touch-md); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: 0; padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.ti { width: 100%; height: var(--touch-min); padding: var(--space-0) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-touch-input); color: var(--color-text); }
+.phone .sr-row { font-size: var(--font-size-touch-sm); min-height: var(--touch-min); }
+.phone .tg-day { min-height: calc(var(--hour-h) * 8); }
+.ph-pad { padding: var(--gutter-touch); display: grid; gap: var(--space-6); }
+.ph-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-sheet); display: flex; flex-direction: column; background: var(--color-surface-raised); border-top: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0); }
+.sheet-handle { align-self: center; width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) var(--space-0) var(--space-2); }
+.sheet-head { padding: var(--space-3) var(--gutter-touch) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.sheet-head h3 { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.sheet-body { padding: var(--space-2) var(--space-0) var(--space-4); }
+.sheet-item { width: 100%; min-height: var(--sheet-item-h); display: flex; align-items: center; gap: var(--space-7); padding: var(--space-0) var(--gutter-touch); font-size: var(--font-size-touch-md); text-align: left; }
+.sheet-item .icon { color: var(--color-text-muted); }
+.sheet-item .sw { width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-xs); background: var(--ev-fg); }
+.sheet-note { padding: var(--space-3) var(--gutter-touch) var(--space-5); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* =====================================================================
+   MEETINGS (this mockup). Tokens for these screens are declared in
+   :root under "Meetings (as tokens.css)".
+   ===================================================================== */
+.is-built { }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-built { background: var(--color-surface-sunken); color: var(--color-text-muted); border: var(--border-width) dashed var(--color-border-strong); }
+.tag-newmark { background: var(--tag-pink-bg); color: var(--tag-pink-fg); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); color: var(--color-danger); background: var(--color-surface-raised); }
+.btn-danger.solid { background: var(--color-danger); color: var(--color-surface); }
+.btn[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.check { display: flex; align-items: flex-start; gap: var(--space-4); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.check input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); }
+.check .help { display: block; }
+.textarea { width: 100%; min-height: calc(var(--control-h) * 2); padding: var(--space-3) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); resize: vertical; }
+.backdrop { position: relative; min-height: 100%; display: grid; padding: var(--space-9); background: var(--color-scrim); }
+.backdrop .dialog { align-self: center; }
+.dlg-list { display: grid; gap: var(--space-2); margin-top: var(--space-4); font-size: var(--font-size-sm); }
+.dlg-list li { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); }
+.dlg-list .who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dlg-list .who small { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.dlg-group { margin-top: var(--space-6); }
+.dlg-group h3 { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.dlg-group p { margin-top: var(--space-1); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-foot { margin-top: var(--space-6); padding-top: var(--space-5); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* Editor (as the built editor) */
+.editor { width: var(--editor-w); max-width: 100%; margin: var(--space-9) auto; background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.ed-head { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-6) var(--space-8); border-bottom: var(--border-width) solid var(--color-divider); }
+.ed-head h2 { flex: 1; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.ed-tabs { display: flex; gap: var(--space-2); padding: var(--space-0) var(--space-8); border-bottom: var(--border-width) solid var(--color-divider); }
+.ed-tabs button { padding: var(--space-5) var(--space-5); font-size: var(--font-size-sm); color: var(--color-text-muted); border-bottom: var(--border-width-strong) solid transparent; }
+.ed-tabs button[aria-selected="true"] { color: var(--color-accent-text); border-bottom-color: var(--color-accent); font-weight: var(--font-weight-semibold); }
+.ed-body { padding: var(--space-7) var(--space-8); display: grid; gap: var(--space-6); }
+.ed-row { display: grid; grid-template-columns: var(--ed-label-w) minmax(0, 1fr); gap: var(--space-6); align-items: start; }
+.ed-row > .field-l { padding-top: var(--space-3); }
+.ed-val { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; font-size: var(--font-size-sm); min-height: var(--control-h); }
+.chipbox { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3); min-height: var(--control-h); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-raised); }
+.chipbox[aria-invalid="true"] { border-color: var(--color-danger); }
+.chip { display: inline-flex; align-items: center; gap: var(--space-3); max-width: 100%; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4); border-radius: var(--radius-pill); background: var(--color-surface-sunken); font-size: var(--font-size-xs); }
+.chip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.chip .role { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-3); border-radius: var(--radius-pill); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.chip .x { width: var(--avatar-sm); height: var(--avatar-sm); display: inline-grid; place-items: center; border-radius: var(--radius-pill); color: var(--color-text-muted); }
+.chip-input { flex: 1; min-width: calc(var(--field-max) / 3); border: var(--space-0); background: transparent; font-size: var(--font-size-sm); padding: var(--space-0) var(--space-3); }
+.send-line { display: flex; gap: var(--space-4); align-items: flex-start; padding: var(--space-5) var(--space-8); border-top: var(--border-width) solid var(--color-divider); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text-muted); }
+.send-line .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.ed-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-4); padding: var(--space-5) var(--space-8); border-top: var(--border-width) solid var(--color-divider); }
+.ed-foot .spacer { flex: 1; }
+
+/* Details pane (as the built one) */
+.det-wrap { display: grid; grid-template-columns: minmax(0, 1fr) var(--details-w-wide); height: 100%; min-height: var(--mock-shell-min-h); }
+.det-grid { background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; min-width: 0; }
+.det { background: var(--color-surface-raised); overflow-y: auto; display: flex; flex-direction: column; }
+.det-head { padding: var(--space-7) var(--space-7) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.det-head h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.det-head .tags { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-4); }
+.det-sec { padding: var(--space-6) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.det-sec h3 { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.det-line { display: flex; gap: var(--space-5); align-items: flex-start; }
+.det-line + .det-line { margin-top: var(--space-4); }
+.det-line > .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.det-line .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.ppl { display: grid; gap: var(--space-1); }
+.ppl li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-5); align-items: start; padding: var(--space-3) var(--space-0); }
+.ppl .who { min-width: 0; overflow-wrap: anywhere; }
+.ppl .who small { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.ppl .cmt { display: block; margin-top: var(--space-2); padding: var(--space-2) var(--space-4); border-left: var(--stripe-width) solid var(--color-border); color: var(--color-text-muted); font-size: var(--font-size-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.det-acts { display: flex; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-6) var(--space-7); }
+.answer-bar { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.mini-week { flex: 1; display: grid; grid-template-columns: var(--time-gutter-w) repeat(5, minmax(0, 1fr)); }
+.ev.unans { background: repeating-linear-gradient(135deg, var(--ev-bg) 0 var(--space-3), var(--color-surface) var(--space-3) var(--space-5)); border-left-style: dashed; }
+.ev.sel { box-shadow: 0 0 0 var(--border-width-strong) var(--color-accent); }
+.ev.struck { background: var(--color-surface-sunken); color: var(--color-text-faint); border-left-color: var(--color-text-faint); }
+.ev.struck .ev-t { text-decoration: line-through; }
+.wait-list { display: grid; gap: var(--space-1); }
+.wait-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); text-align: left; font-size: var(--font-size-sm); }
+.wait-row:hover { background: var(--color-surface-hover); }
+.wait-row small { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.wait-dot { width: var(--dot-size); height: var(--dot-size); margin-top: var(--space-3); border-radius: var(--radius-pill); border: var(--border-width-strong) dashed var(--ev-fg); }
+
+/* Mail window (as the built reading pane) */
+.mshell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) var(--list-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top top" "rail list read" "status status status"; overflow: hidden; background: var(--color-bg-app); }
+.mlist { grid-area: list; overflow-y: auto; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.mrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-4); width: 100%; padding: var(--row-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); text-align: left; }
+.mrow[aria-selected="true"] { background: var(--color-surface-selected); }
+.mrow .f { font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrow .d { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.mrow .s { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--color-text-muted); }
+.mread { grid-area: read; overflow-y: auto; padding: var(--space-8) var(--space-9); background: var(--color-bg-app); }
+.mread-in { max-width: var(--reader-max); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-7); overflow-wrap: anywhere; }
+.mail { padding: var(--msg-card-pad); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mail-head .name { font-weight: var(--font-weight-semibold); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.mail-head .to { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); line-height: var(--line-height-body); }
+.attach-line { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.attach { display: inline-flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--font-size-xs); background: var(--color-surface); }
+
+/* The invitation card (as the built card; new parts outlined) */
+.invite { position: relative; margin-bottom: var(--space-7); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; }
+.invite.is-cancel { box-shadow: inset var(--stripe-width) 0 0 var(--color-danger); }
+.invite.is-update { box-shadow: inset var(--stripe-width) 0 0 var(--color-warning-text); }
+.invite.is-off { box-shadow: inset var(--stripe-width) 0 0 var(--color-border-strong); }
+.inv-head { display: flex; align-items: flex-start; gap: var(--space-7); padding: var(--space-7); }
+.inv-tile { flex: none; width: var(--invite-tile-w); text-align: center; border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; background: var(--color-surface); }
+.inv-tile .mo { display: block; padding: var(--space-1) var(--space-0); background: var(--color-accent); color: var(--color-surface); font-size: var(--font-size-2xs); font-weight: var(--font-weight-bold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); }
+.inv-tile .dn { display: block; padding-top: var(--space-2); font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
+.inv-tile .wd { display: block; padding-bottom: var(--space-3); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.invite.is-cancel .inv-tile .mo { background: var(--color-danger); }
+.invite.is-off .inv-tile .mo { background: var(--color-border-strong); }
+.inv-main { flex: 1; min-width: 0; }
+.inv-kind { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-accent-text); }
+.invite.is-cancel .inv-kind { color: var(--color-danger); }
+.invite.is-update .inv-kind { color: var(--color-warning-text); }
+.invite.is-off .inv-kind { color: var(--color-text-muted); }
+.inv-main h2 { margin-top: var(--space-2); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; unicode-bidi: isolate; }
+.inv-main h2.struck { text-decoration: line-through; color: var(--color-text-muted); }
+.inv-main h2.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.inv-lines { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-6); margin-top: var(--space-5); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.inv-lines dt { color: var(--color-text-muted); }
+.inv-lines dd { min-width: 0; overflow-wrap: anywhere; }
+.inv-lines .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.inv-lines .old { text-decoration: line-through; color: var(--color-text-muted); display: block; }
+.inv-lines .new { font-weight: var(--font-weight-semibold); color: var(--color-warning-text); }
+.inv-lines .conf { color: var(--color-warning-text); font-weight: var(--font-weight-medium); }
+.plain { font-family: var(--font-sans); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.plain-box { margin-top: var(--space-2); padding: var(--space-4) var(--space-5); background: var(--color-surface-sunken); border-radius: var(--radius-sm); font-size: var(--font-size-xs); color: var(--color-text-muted); max-height: var(--plain-box-h); overflow-y: auto; }
+.inv-note { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-7); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text-muted); }
+.inv-note .icon { margin-top: var(--space-1); flex: none; }
+.inv-note.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.inv-note.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.inv-note.ok .icon { color: var(--color-success); }
+.inv-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); background: var(--color-surface-sunken); }
+.inv-acts .spacer { flex: 1; }
+.inv-acts .field { flex-direction: row; align-items: center; gap: var(--space-3); }
+.inv-acts .field .select { width: auto; }
+.inv-acts .check { align-items: center; }
+.inv-acts .check input { margin-top: var(--space-0); }
+.inv-as { padding: var(--space-0) var(--space-7) var(--space-5); background: var(--color-surface-sunken); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.answered { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.answered.acc .icon { color: var(--color-success); }
+.answered.dec .icon { color: var(--color-danger); }
+.tally { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+
+/* Design note tables */
+.ref-t td.ok { color: var(--color-success); font-weight: var(--font-weight-semibold); }
+.ref-t td.no { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+.ref-t td.mid { color: var(--color-warning-text); font-weight: var(--font-weight-semibold); }
+.flow { display: grid; gap: var(--space-4); }
+.flow li { display: grid; grid-template-columns: var(--flow-who-w) minmax(0, 1fr); gap: var(--space-6); padding: var(--space-5) var(--space-6); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.flow .who { font-weight: var(--font-weight-semibold); }
+.assume { color: var(--color-warning-text); font-weight: var(--font-weight-semibold); }
+.never li::before { background: var(--color-danger); }
+
+/* Phone extras */
+.ph-card { margin: var(--gutter-touch); }
+.ph-card .inv-head { padding: var(--space-6); gap: var(--space-6); }
+.ph-card .inv-lines { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+.ph-card .inv-lines dt { font-size: var(--font-size-touch-xs); margin-top: var(--space-3); }
+.ph-bar { flex: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); padding: var(--space-4) var(--gutter-touch); background: var(--color-surface-raised); border-top: var(--border-width) solid var(--color-border); }
+.ph-bar .btn-touch { padding: var(--space-0) var(--space-3); border: var(--border-width) solid var(--color-border-strong); font-size: var(--font-size-touch-sm); }
+.ph-bar .btn-touch[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); }
+.ph-note { padding: var(--space-0) var(--gutter-touch) var(--space-4); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.sheet .dlg-list { padding: var(--space-0) var(--gutter-touch); font-size: var(--font-size-touch-sm); }
+.sheet .acts { padding: var(--space-0) var(--gutter-touch) var(--space-5); margin-top: var(--space-6); }
+</style>
+</head>
+<body class="mark-new">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+    <symbol id="i-help-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.8 9.5a2.3 2.3 0 0 1 4.4.8c0 1.6-2.2 1.9-2.2 3.4M12 16.8v.1"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-recent" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4"/><path d="M12 8v4.5l3 1.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><path d="M3.5 18.5c.8-2.8 2.8-4.2 5.5-4.2s4.7 1.4 5.5 4.2"/><circle cx="16.5" cy="8.5" r="2.5"/><path d="M15.5 13.5c2.4 0 4.2 1.3 5 3.8"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4.5 11V9a3 3 0 0 1 3-3h12M16.5 3l3 3-3 3M19.5 13v2a3 3 0 0 1-3 3h-12M7.5 21l-3-3 3-3"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7 18.5h10a4 4 0 0 0 1-7.9A6 6 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18.5z"/><path d="M4 4l16 16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.1M12 12h.1M18 12h.1"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.2 3 7.6 7 9 4-1.4 7-4.8 7-9V6z"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m19 11.5-7.4 7.4a4.6 4.6 0 0 1-6.5-6.5l7.8-7.8a3.1 3.1 0 0 1 4.4 4.4l-7.8 7.8a1.5 1.5 0 0 1-2.2-2.2l7.1-7.1"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19.5 12h-15M10 6.5 4.5 12l5.5 5.5"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 7 4.5 12l5 5M4.5 12h9a6 6 0 0 1 6 6"/></symbol>
+  </defs>
+</svg>
+
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="day" aria-pressed="true">1 Answer One Day</button>
+    <button type="button" data-view="onemail" aria-pressed="false">2 Mails About One Day</button>
+    <button type="button" data-view="notyou" aria-pressed="false">3 Not Your Address</button>
+    <button type="button" data-view="reply" aria-pressed="false">4 Answers From Outside</button>
+    <button type="button" data-view="putback" aria-pressed="false">5 Put Back A Meeting</button>
+    <button type="button" data-view="phone" aria-pressed="false">6 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">7 Findings And Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Parts</label>
+  <span class="spacer"></span>
+  <span>Static mockup of the gaps only; meetings and invitations are built (Calendar round three). All names are invented. "Today" is Friday 4 December 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+</div>
+
+<main class="stage" id="stage">
+
+<!-- ===================== 1. Answer one day ===================== -->
+<section class="view fill" data-view="day" aria-label="Answer One Day">
+  <div class="view-main"><div class="backdrop">
+    <div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="d1-h" data-for="day" data-v="decline">
+      <h2 class="dlg-title" id="d1-h">Decline "Weekly Sync"</h2>
+      <p class="dlg-text">Lee Chen's meeting repeats every Monday. You opened <b>Mon 14 Dec</b>.</p>
+      <div class="radio-list">
+        <label><input type="radio" name="d1" checked><span>Only Mon 14 Dec<span class="d">Your answer for the other Mondays stays Accepted.</span></span></label>
+        <label><input type="radio" name="d1"><span>The Whole Series<span class="d">Every Monday, also days the organiser changed on their own.</span></span></label>
+      </div>
+      <div class="check" style="margin-top: var(--space-6)"><input type="checkbox" id="d1-c" checked><label for="d1-c">Send A Reply To Lee Chen<span class="help">Your calendar server sends it (Lee Chen is on your mail server).</span></label></div>
+      <div class="acts"><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-primary">Decline</button></div>
+    </div>
+    <div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="d2-h" data-for="day" data-v="mixed" hidden>
+      <h2 class="dlg-title" id="d2-h">Accept "Weekly Sync"</h2>
+      <p class="dlg-text">You declined 2 days of this series on their own (Mon 14 Dec, Mon 21 Dec).</p>
+      <div class="radio-list">
+        <label><input type="radio" name="d2" checked><span>Only Mon 14 Dec<span class="d">Mon 21 Dec stays Declined.</span></span></label>
+        <label><input type="radio" name="d2"><span>The Whole Series<span class="d">Every Monday becomes Accepted, the 2 declined days too.</span></span></label>
+      </div>
+      <div class="acts"><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-primary">Accept</button></div>
+    </div>
+    <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="d3-h" data-for="day" data-v="failed" hidden>
+      <h2 class="dlg-title" id="d3-h">Your Answer Was Not Saved</h2>
+      <p class="dlg-text">mail.example.com refused the answer for one day. Nothing was changed and nobody was told. You can still answer for the whole series.</p>
+      <div class="acts"><button type="button" class="btn btn-secondary">Close</button><button type="button" class="btn btn-primary">Answer For The Whole Series…</button></div>
+    </div>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-d-h">
+    <h2 class="notes-h" id="n-d-h">About This View</h2>
+    <p class="notes-p">Gap: today an answer is always for the whole series (docs/calendar.md, "Answering"; "Not Supported Yet"). Opens from Accept / Tentative / Decline in the details of one day of someone else's repeating meeting, and from a card about one day (view 2).</p>
+    <div class="notes-group"><h3 class="sub-head">Mockup State</h3>
+      <div class="segmented" role="group" aria-label="Case" data-ctl="day">
+        <button type="button" data-v="decline" aria-pressed="true">Decline One Day</button>
+        <button type="button" data-v="mixed" aria-pressed="false">Earlier Days Differ</button>
+        <button type="button" data-v="failed" aria-pressed="false">Refused</button>
+      </div></div>
+    <div class="notes-group"><h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Asked only when it matters:</b> Accept on a series with no day answered differently goes straight to the whole series, as today. Tentative and Decline always ask, with Only This Day chosen.</li>
+        <li><b>One day</b> writes an override of that day (<code>RECURRENCE-ID</code>) with your answer; the series keeps its answer.</li>
+        <li><b>Who tells the organiser</b> is unchanged: SOGo for meetings SOGo put in your calendar, WeMailIt (one <code>REPLY</code> with <code>RECURRENCE-ID</code>) for meetings added from mail.</li>
+        <li>A declined day is hidden like a declined meeting, with Undo and Show Declined Meetings.</li>
+      </ul></div>
+  </aside>
+</section>
+
+<!-- ===================== 2. Mails about one day ===================== -->
+<section class="view fill" data-view="onemail" aria-label="Mails About One Day" hidden>
+  <div class="view-main"><div class="ref">
+    <article class="invite is-cancel is-new" data-for="om" data-v="cancel" aria-label="One Day Cancelled">
+      <div class="inv-head">
+        <div class="inv-tile" aria-hidden="true"><span class="mo">Dec</span><span class="dn">14</span><span class="wd">Mon</span></div>
+        <div class="inv-main">
+          <p class="inv-kind"><svg class="icon sm" aria-hidden="true"><use href="#i-repeat"/></svg>One Day Cancelled</p>
+          <h2>Supplier Weekly Call</h2>
+          <dl class="inv-lines"><dt>Day</dt><dd><span class="old">Mon 14 Dec 2026, 15:00 – 15:30</span><span class="sub">The series goes on: every Monday, 15:00 – 15:30</span></dd><dt>Organiser</dt><dd>Jo Miller <span class="sub">jo.miller@supplier.example.co.uk · sender confirmed by your mail server</span></dd></dl>
+        </div>
+      </div>
+      <div class="inv-note"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Mon 14 Dec is still in <b>Work</b>. Nothing changes until you press the button; nobody is told. The series as it was is kept 30 days under Recently Deleted.</span></div>
+      <div class="inv-acts"><button type="button" class="btn btn-secondary">Remove This Day From My Calendar…</button><span class="spacer"></span><button type="button" class="link-btn">Open In Calendar</button></div>
+    </article>
+    <article class="invite is-update is-new" data-for="om" data-v="moved" aria-label="One Day Changed" hidden>
+      <div class="inv-head">
+        <div class="inv-tile" aria-hidden="true"><span class="mo">Dec</span><span class="dn">15</span><span class="wd">Tue</span></div>
+        <div class="inv-main">
+          <p class="inv-kind"><svg class="icon sm" aria-hidden="true"><use href="#i-repeat"/></svg>One Day Changed</p>
+          <h2>Supplier Weekly Call</h2>
+          <dl class="inv-lines"><dt>Day</dt><dd><span class="old">Mon 14 Dec 2026, 15:00 – 15:30</span><span class="new">Tue 15 Dec 2026, 11:00 – 11:30</span></dd><dt>Organiser</dt><dd>Jo Miller <span class="sub">jo.miller@supplier.example.co.uk · sender confirmed by your mail server</span></dd><dt>Your Answer</dt><dd>Accepted (the series)</dd></dl>
+        </div>
+      </div>
+      <div class="inv-note warn"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Your calendar still has Mon 14 Dec at 15:00. The time changed, so answer this day again after updating.</span></div>
+      <div class="inv-acts"><button type="button" class="btn btn-primary">Update This Day In My Calendar</button><span class="spacer"></span><button type="button" class="btn btn-secondary" disabled>Accept</button><button type="button" class="btn btn-secondary" disabled>Tentative</button><button type="button" class="btn btn-secondary" disabled>Decline</button></div>
+    </article>
+    <article class="invite is-off" data-for="om" data-v="noseries" aria-label="One Day, Series Not Here" hidden>
+      <div class="inv-head">
+        <div class="inv-tile" aria-hidden="true"><span class="mo">Dec</span><span class="dn">14</span><span class="wd">Mon</span></div>
+        <div class="inv-main">
+          <p class="inv-kind"><svg class="icon sm" aria-hidden="true"><use href="#i-repeat"/></svg>One Day Changed</p>
+          <h2>Supplier Weekly Call</h2>
+          <dl class="inv-lines"><dt>Day</dt><dd>Tue 15 Dec 2026, 11:00 – 11:30</dd><dt>Organiser</dt><dd>Jo Miller <span class="sub">jo.miller@supplier.example.co.uk</span></dd></dl>
+        </div>
+      </div>
+      <div class="inv-note"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>This is about one day of a series that is not in your calendars, so there is nothing to change here (as today).</span></div>
+    </article>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-om-h">
+    <h2 class="notes-h" id="n-om-h">About This View</h2>
+    <p class="notes-p">Gap: today an invitation, update or cancellation about one day of a series is shown but offers nothing (docs/calendar.md, "Invitations In Mail"). The card is the built <code>InvitationCard.tsx</code>; only the buttons are new.</p>
+    <div class="notes-group"><h3 class="sub-head">Mockup State</h3>
+      <div class="segmented" role="group" aria-label="Case" data-ctl="om">
+        <button type="button" data-v="cancel" aria-pressed="true">Day Cancelled</button>
+        <button type="button" data-v="moved" aria-pressed="false">Day Moved</button>
+        <button type="button" data-v="noseries" aria-pressed="false">Series Not Here</button>
+      </div></div>
+    <div class="notes-group"><h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li>Acts only when the series is in your own calendar, from the same organiser as the series, newer than your copy of that day, and the day belongs to the series. The built sender checks (sender = organiser, unverified asks again, Junk offers nothing) apply unchanged.</li>
+        <li><b>Remove This Day</b> leaves that day out of your copy (<code>EXDATE</code>); <b>Update This Day</b> writes the organiser's version of the day as an override. Neither sends anything.</li>
+        <li>An answer after updating opens view 1 with Only This Day chosen.</li>
+      </ul></div>
+  </aside>
+</section>
+
+<!-- ===================== 3. Not your address ===================== -->
+<section class="view fill" data-view="notyou" aria-label="Not Your Address" hidden>
+  <div class="view-main"><div class="ref">
+    <article class="invite" aria-label="Invitation">
+      <div class="inv-head">
+        <div class="inv-tile" aria-hidden="true"><span class="mo">Dec</span><span class="dn">10</span><span class="wd">Thu</span></div>
+        <div class="inv-main">
+          <p class="inv-kind"><svg class="icon sm" aria-hidden="true"><use href="#i-calendar"/></svg>Invitation</p>
+          <h2>All-Hands Update</h2>
+          <dl class="inv-lines">
+            <dt>When</dt><dd>Thu 10 Dec 2026, 16:00 – 17:00</dd>
+            <dt>Organiser</dt><dd>Jo Miller <span class="sub">jo.miller@example.com · sender confirmed by your mail server</span></dd>
+            <dt>Invited</dt><dd class="is-new">all-staff@example.com and 2 others, <b>not you</b> (dana.reyes@example.com)</dd>
+          </dl>
+        </div>
+      </div>
+      <div class="inv-note warn is-new"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Your address is not among the people invited: this reached you through all-staff@example.com (a list, or another address of yours). Adding it to your calendar tells nobody. Answering as yourself adds you to the organiser's list as a person they did not invite.</span></div>
+      <div class="inv-acts is-new" data-for="ny" data-v="card">
+        <div class="field"><label for="ny-add" class="field-l">Add To</label><select id="ny-add" class="select"><option>Work</option><option>Personal</option></select></div>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-primary">Add To My Calendar Only</button>
+        <button type="button" class="btn btn-secondary" aria-haspopup="menu" aria-expanded="false" data-go="ny:menu">Answer As…<svg class="icon sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+      </div>
+      <div class="inv-acts is-new" data-for="ny" data-v="menu" hidden style="position: relative">
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-primary">Add To My Calendar Only</button>
+        <button type="button" class="btn btn-secondary" aria-haspopup="menu" aria-expanded="true" data-go="ny:card">Answer As…<svg class="icon sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <div class="menu" role="menu" style="right: var(--space-7); top: calc(100% - var(--space-2)); width: var(--row-menu-w)">
+          <button type="button" class="menu-item" role="menuitem" data-go="ny:added">dana.reyes@example.com<span class="k">You</span></button>
+          <div class="menu-item" role="menuitem" aria-disabled="true" style="color: var(--color-text-faint)">all-staff@example.com<span class="k">Not known as yours</span></div>
+        </div>
+      </div>
+      <div class="inv-note ok is-new" data-for="ny" data-v="added" hidden><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span>You accepted as dana.reyes@example.com. Added to <b>Work</b>; WeMailIt sent your answer to jo.miller@example.com.</span></div>
+    </article>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-ny-h">
+    <h2 class="notes-h" id="n-ny-h">About This View</h2>
+    <p class="notes-p">Risk in what is built: when the account's address is not among the invited (<code>addressed_to_you</code> false), the engine still offers the answer buttons and answers as the account's own address, shown as "You Answer As …" (<code>engine/calendar_meeting.rs</code> about line 407; <code>InvitationCard.tsx</code> about line 956). New: the card leads with Add To My Calendar Only; answering is a deliberate choice.</p>
+    <div class="notes-group"><h3 class="sub-head">Mockup State</h3>
+      <div class="segmented" role="group" aria-label="Case" data-ctl="ny">
+        <button type="button" data-v="card" aria-pressed="true">Card</button>
+        <button type="button" data-v="menu" aria-pressed="false">Answer As Open</button>
+        <button type="button" data-v="added" aria-pressed="false">Answered As You</button>
+      </div></div>
+    <div class="notes-group"><h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Add To My Calendar Only</b> adds your copy without your address as attendee and with no scheduling (nothing is ever sent for it); it shows as "added from a mail, not invited".</li>
+        <li><b>Answer As</b> lists the account's address, then (later) the invited address when WeMailIt knows it is an alias of this mailbox. A list address is never offered.</li>
+        <li>Answer As then shows the same Accept / Tentative / Decline and Send A Reply To as a normal invitation.</li>
+      </ul></div>
+  </aside>
+</section>
+
+<!-- ===================== 4. Answers from outside ===================== -->
+<section class="view fill" data-view="reply" aria-label="Answers From Outside" hidden>
+  <div class="view-main"><div class="ref">
+    <article class="invite" aria-label="An Answer To Your Invitation">
+      <div class="inv-head">
+        <div class="inv-tile" aria-hidden="true"><span class="mo">Dec</span><span class="dn">10</span><span class="wd">Thu</span></div>
+        <div class="inv-main">
+          <p class="inv-kind"><svg class="icon sm" aria-hidden="true"><use href="#i-reply"/></svg>An Answer To Your Invitation</p>
+          <h2>pat.kim@partner.example.org Accepted</h2>
+          <dl class="inv-lines">
+            <dt>Meeting</dt><dd>Quarterly Planning<span class="sub">Thu 10 Dec 2026, 14:00 – 15:00 · Work</span></dd>
+            <dt>Comment</dt><dd class="plain">Looking forward to it.</dd>
+            <dt>Answers</dt><dd><span class="tally"><span class="tag tag-on">2 Accepted</span><span class="tag">2 No Answer</span></span></dd>
+          </dl>
+        </div>
+      </div>
+      <div class="inv-note" data-for="rp" data-v="wait"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Built today: "Your calendar does not show this answer yet. The calendar server records it; it shows after the next calendar sync."</span></div>
+      <div class="inv-note is-new" data-for="rp" data-v="record"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>Your calendar still shows pat.kim@partner.example.org as <b>No Answer</b>. People outside your mail server answer by mail only, and your calendar server does not read mail. The sender is confirmed and is the person answering.</span></div>
+      <div class="inv-acts is-new" data-for="rp" data-v="record"><button type="button" class="btn btn-primary" data-go="rp:done">Record This Answer</button><span class="help">Changes only pat.kim's answer on your event. Nothing is sent.</span></div>
+      <div class="inv-note ok is-new" data-for="rp" data-v="done" hidden><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span>Recorded: Quarterly Planning now shows pat.kim@partner.example.org as Accepted. Nothing was sent.</span></div>
+      <div class="inv-note bad is-new" data-for="rp" data-v="unverified" hidden><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Your mail server could not confirm the sender, so this answer cannot be recorded. Ask pat.kim to answer again, or change nothing.</span></div>
+    </article>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-rp-h">
+    <h2 class="notes-h" id="n-rp-h">About This View</h2>
+    <p class="notes-p">Possible gap, depending on assumption A6 (view 7): the built card assumes SOGo records every answer. For a colleague it does (A4). For an outside person the answer is only a mail; if SOGo does not apply it, the organiser's event says No Answer forever and the card's "after the next sync" is wrong.</p>
+    <div class="notes-group"><h3 class="sub-head">Mockup State</h3>
+      <div class="segmented" role="group" aria-label="Case" data-ctl="rp">
+        <button type="button" data-v="wait" aria-pressed="false">Built Today</button>
+        <button type="button" data-v="record" aria-pressed="true">Record This Answer</button>
+        <button type="button" data-v="done" aria-pressed="false">Recorded</button>
+        <button type="button" data-v="unverified" aria-pressed="false">Sender Not Confirmed</button>
+      </div></div>
+    <div class="notes-group"><h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li>Offered only when: not recorded yet; the sender is confirmed and is the person answering; that person is already on your event; the answer is not older than the event (<code>SEQUENCE</code>, <code>DTSTAMP</code>).</li>
+        <li>Writes only that person's <code>PARTSTAT</code> and comment, with <code>If-Match</code>. Never adds a person, never changes time or place.</li>
+        <li>Build only if the real test shows A6 true and A7 safe (writing it does not make SOGo mail everyone).</li>
+      </ul></div>
+  </aside>
+</section>
+
+<!-- ===================== 5. Put back a meeting ===================== -->
+<section class="view fill" data-view="putback" aria-label="Put Back A Meeting" hidden>
+  <div class="view-main"><div class="backdrop">
+    <div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="pb-h" data-for="pb" data-v="own">
+      <h2 class="dlg-title" id="pb-h">Put Back "Quarterly Planning"?</h2>
+      <p class="dlg-text">It is saved in <b>Work</b> again, so mail.example.com sends the invitation again to the 4 people it had. Their earlier answers are not kept: everyone is asked again.</p>
+      <div class="acts"><button type="button" class="btn btn-secondary">Keep In Recently Deleted</button><button type="button" class="btn btn-primary">Put Back And Invite Again</button></div>
+    </div>
+    <div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="pb2-h" data-for="pb" data-v="invited" hidden>
+      <h2 class="dlg-title" id="pb2-h">Put Back "Supplier Review"?</h2>
+      <p class="dlg-text">Jo Miller organises it. It comes back with your earlier answer (Declined) and <b>nothing is sent</b>; to change your answer, open it after putting it back.</p>
+      <div class="acts"><button type="button" class="btn btn-secondary">Keep In Recently Deleted</button><button type="button" class="btn btn-primary">Put Back</button></div>
+    </div>
+    <div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="pb3-h" data-for="pb" data-v="several" hidden>
+      <h2 class="dlg-title" id="pb3-h">Put Back 3 Events?</h2>
+      <p class="dlg-text">1 of them is a meeting you organise: <b>Quarterly Planning</b>. Putting it back sends its 4 people the invitation again. The other 2 have no people.</p>
+      <div class="acts"><button type="button" class="btn btn-secondary">Back</button><button type="button" class="btn btn-primary">Put Back And Invite Again</button></div>
+    </div>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-pb-h">
+    <h2 class="notes-h" id="n-pb-h">About This View</h2>
+    <p class="notes-p">Risk in what is built: Recently Deleted Events says only "Putting one back saves it in its calendar on the mail server again" (<code>web/src/calendar/CalendarWrite.tsx</code> about line 1725); the engine re-saves the meeting with its people (<code>engine/calendar_write.rs</code> about line 942, "so Put Back invites them again"), so SOGo mails everyone without a word in the dialog. docs/calendar.md does say it.</p>
+    <div class="notes-group"><h3 class="sub-head">Mockup State</h3>
+      <div class="segmented" role="group" aria-label="Case" data-ctl="pb">
+        <button type="button" data-v="own" aria-pressed="true">Your Meeting</button>
+        <button type="button" data-v="invited" aria-pressed="false">Someone Else's</button>
+        <button type="button" data-v="several" aria-pressed="false">Several At Once</button>
+      </div></div>
+    <div class="notes-group"><h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li>Asked only when a chosen event has people. Events without people are put back as today.</li>
+        <li>Someone else's meeting: whether SOGo sends the organiser an answer when the attendee copy is saved again is unknown (A5); until tested, the dialog promises nothing is sent only if the copy keeps <code>SCHEDULE-AGENT=CLIENT</code> or the test confirms it.</li>
+      </ul></div>
+  </aside>
+</section>
+
+<!-- ===================== 6. Phone ===================== -->
+<section class="view" data-view="phone" aria-label="Phone" hidden>
+  <div class="view-main"><div class="devices">
+    <div class="device">
+      <div class="device-cap"><b>A. Answer One Day</b><span>A bottom sheet</span></div>
+      <div class="phone"><div class="sys-top"><span>10:41</span><span class="sys-batt"></span></div>
+        <div class="screen">
+          <div class="appbar"><button type="button" class="tap" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button><div class="ab-title"><h2>Weekly Sync</h2><span class="sub">Mon 14 Dec · 09:00 – 09:30</span></div></div>
+          <div class="scroll"></div>
+          <div class="ph-scrim"></div>
+          <div class="sheet is-new" role="dialog" aria-modal="true" aria-labelledby="ph1-h">
+            <span class="sheet-handle"></span>
+            <div class="sheet-head"><h3 id="ph1-h">Decline "Weekly Sync"</h3></div>
+            <button type="button" class="sheet-item"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg>Only Mon 14 Dec</button>
+            <button type="button" class="sheet-item"><svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg>The Whole Series</button>
+            <p class="sheet-note">Your calendar server tells Lee Chen.</p>
+          </div>
+        </div>
+        <div class="sys-bottom"><span class="home-ind"></span></div></div>
+    </div>
+    <div class="device">
+      <div class="device-cap"><b>B. Not Your Address</b><span>Card with full-width buttons</span></div>
+      <div class="phone"><div class="sys-top"><span>10:41</span><span class="sys-batt"></span></div>
+        <div class="screen">
+          <div class="appbar"><button type="button" class="tap" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button><div class="ab-title"><h2>Invitation: All-Hands Update</h2></div></div>
+          <div class="scroll">
+            <article class="invite ph-card" aria-label="Invitation">
+              <div class="inv-head"><div class="inv-tile" aria-hidden="true"><span class="mo">Dec</span><span class="dn">10</span><span class="wd">Thu</span></div>
+                <div class="inv-main"><p class="inv-kind">Invitation</p><h2>All-Hands Update</h2>
+                  <dl class="inv-lines"><dt>When</dt><dd>Thu 10 Dec, 16:00 – 17:00</dd><dt>Invited</dt><dd>all-staff@example.com and 2 others, not you</dd></dl></div></div>
+              <div class="inv-note warn is-new"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>Not sent to your address. Adding it tells nobody.</span></div>
+            </article>
+            <div class="ph-pad is-new"><button type="button" class="btn-touch primary block">Add To My Calendar Only</button><button type="button" class="btn-touch block" style="border: var(--border-width) solid var(--color-border-strong)">Answer As…</button></div>
+          </div>
+        </div>
+        <div class="sys-bottom"><span class="home-ind"></span></div></div>
+    </div>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-ph-h">
+    <h2 class="notes-h" id="n-ph-h">About This View</h2>
+    <p class="notes-p">Below 720 px (phone-layout.html); frames drawn at 390 px. Touch targets 44 px. Record This Answer, Remove This Day and Update This Day are full-width buttons in the card; the Put Back question is a bottom sheet with the same words.</p>
+  </aside>
+</section>
+
+<!-- ===================== 7. Findings and decisions ===================== -->
+<section class="view" data-view="decisions" aria-label="Findings And Decisions" hidden>
+  <div class="view-main"><div class="ref">
+    <h1>Findings And Decisions</h1>
+    <p class="lede">Meetings and invitations are built (commit 95efc47, Calendar round three) on the web and in the desktop app. This mockup covers only what is missing or risky. Approve by number.</p>
+
+    <div class="ref-block"><h2>Decisions</h2><ol class="decisions">
+      <li><b>Answering one day of a repeating meeting.</b><span class="opts">Options: ask Only This Day / The Whole Series (view 1); whole series only (today).</span><span class="rec">Ask, for Tentative and Decline always, for Accept only when days differ. Build after the real test confirms A8.</span><span class="unsure">Unsure: A8.</span></li>
+      <li><b>Mails about one day of a series.</b><span class="opts">Options: Remove This Day / Update This Day with the built checks (view 2); show only (today).</span><span class="rec">Offer them. Weekly meetings change one day at a time; today they leave a stale day in your calendar.</span></li>
+      <li><b>An invitation not for your address.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: Add To My Calendar Only first, Answer As… on request (view 3); answer as the account (today); no buttons.</span><span class="rec">Add To My Calendar Only first. Answering a list invitation as yourself confirms your address to the sender and adds a stranger to the organiser's list.</span></li>
+      <li><b>Answering as an alias.</b><span class="opts">Options: offer the invited address only when WeMailIt knows it is an alias of this mailbox; never; let the person type one.</span><span class="rec">Only when known. Typing would let anyone answer as any address.</span><span class="unsure">Unsure: A11.</span></li>
+      <li><b>Outside answers that arrive by mail.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: Record This Answer (view 4); record by itself on arrival; show only (today).</span><span class="rec">The button, only if the real test shows A6 true and A7 safe. Recording by itself would let any mail change your meeting. If A6 is false, change only the card's wording.</span></li>
+      <li><b>Put Back of a meeting.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: ask "Put Back And Invite Again" (view 5); put back silently (today); put back without people.</span><span class="rec">Ask. Today it re-invites everyone with no word in the dialog.</span></li>
+      <li><b>Propose New Time (counter proposals).</b><span class="opts">Options: not offered; offer iTIP <code>COUNTER</code>; offer it for colleagues only.</span><span class="rec">Not offered, no screen. SOGo's handling of <code>COUNTER</code> is unknown and many programs ignore it; Add A Comment (built) or an ordinary reply covers it. Revisit after the real test if wanted.</span></li>
+    </ol></div>
+
+    <div class="ref-block"><h2>Real Mailcow Checks These Depend On</h2>
+      <div class="tbl-wrap"><table class="ref-t">
+        <thead><tr><th scope="col">#</th><th scope="col">Assumption</th><th scope="col">If wrong</th></tr></thead>
+        <tbody>
+          <tr><td>A1, A2</td><td>SOGo sends invitations, updates and cancellations for meetings saved over CalDAV, outside addresses included (built on this).</td><td>Nobody is invited; WeMailIt would have to send iMIP itself.</td></tr>
+          <tr><td>A4</td><td>SOGo records a colleague's answer on the organiser's event.</td><td>Organiser sees No Answer.</td></tr>
+          <tr><td>A5</td><td>SOGo honours <code>SCHEDULE-AGENT=CLIENT</code> / <code>NONE</code> and <code>Schedule-Reply</code> (constants in <code>calendar/itip.rs</code>).</td><td>Answers or cancellations sent twice.</td></tr>
+          <tr><td>A6</td><td>SOGo does not apply an outside <code>REPLY</code> that arrives by mail.</td><td>D5 not needed.</td></tr>
+          <tr><td>A7</td><td>Writing one attendee's answer on your own meeting makes SOGo send nothing.</td><td>D5 must not be built.</td></tr>
+          <tr><td>A8</td><td>SOGo keeps an attendee's answer for one day (<code>RECURRENCE-ID</code>) and tells the organiser about that day.</td><td>D1 not possible for colleagues' meetings.</td></tr>
+          <tr><td>A9</td><td>A WebDAV <code>MOVE</code> of a meeting between calendars of one account sends nothing.</td><td>Moving a meeting would re-invite or cancel.</td></tr>
+          <tr><td>A11</td><td>A mailbox may send as its Mailcow aliases.</td><td>D4 not offered.</td></tr>
+        </tbody>
+      </table></div></div>
+
+    <div class="ref-block"><h2>Build Steps</h2>
+      <ol class="notes-list">
+        <li>Put Back asks (D6), web dialog; no engine change.</li>
+        <li>Not your address (D3): engine path to add without attendee or scheduling; card; tests in <code>mail</code> and <code>mail_security</code>.</li>
+        <li>One-day mails (D2): engine Remove / Update This Day; card buttons.</li>
+        <li>After the real test: Answer One Day (D1), Record This Answer (D5), alias (D4).</li>
+        <li>Each step updates docs/calendar.md; docs/index.md row 89 is stale ("meetings and answering invitations planned").</li>
+      </ol></div>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-dc-h">
+    <h2 class="notes-h" id="n-dc-h">About This View</h2>
+    <p class="notes-p">A list for review, not a screen in the app.</p>
+    <div class="notes-group"><h3 class="sub-head">Rules Followed</h3>
+      <ul class="notes-list">
+        <li>Nothing permanently deleted: removing a day keeps the series as it was under Recently Deleted.</li>
+        <li>Nothing is sent without a button that says so.</li>
+        <li>Invitation text stays plain text, as built.</li>
+        <li>Title Case; meaning never by colour alone.</li>
+      </ul></div>
+  </aside>
+</section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), mode = 'system', tb = $('#themeToggle');
+  function applyTheme() {
+    var dark = mode === 'dark' || (mode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    tb.setAttribute('aria-pressed', String(dark));
+    tb.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    tb.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    tb.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (mode === 'system') applyTheme(); });
+  tb.addEventListener('click', function () { mode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  var MODS = [['Mail', 'i-mail', 'mail'], ['Calendar', 'i-calendar', 'calendar'], ['Contacts', 'i-contacts', 'contacts'], ['Tasks', 'i-tasks', 'tasks'], ['Notes', 'i-notes', 'notes']];
+  $$('[data-rail]').forEach(function (r) {
+    var cur = r.getAttribute('data-rail');
+    r.innerHTML = '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      MODS.map(function (m) { return '<li><button type="button" class="rail-btn"' + (m[2] === cur ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '">' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button>';
+  });
+  $$('[data-top]').forEach(function (t) {
+    var m = t.getAttribute('data-top') === 'mail';
+    t.innerHTML = '<div class="search">' + icon('i-search', 'sm') + (m ? 'Search Mail' : 'Search Events') + '</div><span class="spacer"></span><span class="sync-chip">' + icon('i-check', 'sm') + 'Synced · 10:32</span><span class="avatar av-1" aria-label="Account: Dana Reyes">DR</span>';
+  });
+
+  function showView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $('#stage').scrollTop = 0;
+  }
+  $$('#viewSwitch button').forEach(function (b) { b.addEventListener('click', function () { showView(b.getAttribute('data-view')); }); });
+
+  function setState(ctl, v) {
+    $$('[data-ctl="' + ctl + '"] button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === v)); });
+    $$('[data-for="' + ctl + '"]').forEach(function (el) { el.hidden = el.getAttribute('data-v').split(' ').indexOf(v) < 0; });
+  }
+  $$('[data-ctl]').forEach(function (g) {
+    var ctl = g.getAttribute('data-ctl');
+    g.addEventListener('click', function (e) { var b = e.target.closest('button[data-v]'); if (b) setState(ctl, b.getAttribute('data-v')); });
+    var p = g.querySelector('[aria-pressed="true"]'); if (p) setState(ctl, p.getAttribute('data-v'));
+  });
+  // Buttons inside the screens that move the mockup to another state (data-go="ctl:value").
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-go]'); if (!b) return;
+    var p = b.getAttribute('data-go').split(':'); setState(p[0], p[1]);
+  });
+  // Editor tabs switch the editor state.
+  $$('.ed-tabs button').forEach(function (b) {
+    b.addEventListener('click', function () { setState('ed', b.textContent === 'Scheduling Assistant' ? 'assistant' : 'details'); });
+  });
+})();
+</script>
+</body>
+</html>
