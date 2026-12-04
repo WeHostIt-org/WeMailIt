@@ -776,6 +776,22 @@ fn apply_later_migrations_of(
     wemailit_sql::apply_after_baseline(tx, migrations, applied_at)
 }
 
+/// The SQLite migration that makes the one-open-transfer index: before it
+/// runs on the old file's copy, [`OPEN_TRANSFER_DUPLICATES`] must find no
+/// row (else refuse with [`open_transfer_duplicates_message`]), as the
+/// engine's own migration does.
+pub const ONE_OPEN_TRANSFER_VERSION: usize = super::migrations::ONE_OPEN_TRANSFER_VERSION;
+
+/// The ids of open `calendar_transfers` rows that share their item with
+/// another open row (at most 10; no parameters).
+pub const OPEN_TRANSFER_DUPLICATES: &str = super::calendar_transfer::OPEN_TRANSFER_DUPLICATES;
+
+/// The refusal for open rows `ids` that share one item: names the rows and
+/// says how to settle them. Holds no value from the rows.
+pub fn open_transfer_duplicates_message(ids: &[i64]) -> String {
+    super::calendar_transfer::open_transfer_duplicates_message(ids)
+}
+
 /// The PostgreSQL schema version this engine makes.
 ///
 /// # Errors

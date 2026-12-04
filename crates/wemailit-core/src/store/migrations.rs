@@ -1004,6 +1004,11 @@ CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_i
 ",
 ];
 
+/// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):
+/// before it runs, a store with two open rows for one item is refused by
+/// name (`calendar_transfer::check_no_open_duplicates`).
+pub(super) const ONE_OPEN_TRANSFER_VERSION: usize = 27;
+
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).
 pub(super) const STORE_ID_KEY: &str = "store_id";
 
@@ -1070,6 +1075,9 @@ pub(super) fn migrate_to(conn: &Conn, target: usize) -> Result<()> {
 fn apply(conn: &Conn, current: usize, target: usize) -> Result<()> {
     for (index, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
         let tx = conn.write()?;
+        if index + 1 == ONE_OPEN_TRANSFER_VERSION {
+            super::calendar_transfer::check_no_open_duplicates(&tx)?;
+        }
         tx.batch(sql)?;
         let violations: i64 =
             tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
