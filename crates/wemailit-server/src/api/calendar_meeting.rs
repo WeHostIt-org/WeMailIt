@@ -137,6 +137,12 @@ pub struct EventAnswerRequest {
     /// Tell the organizer (default `true`). `false`: saved, nobody told.
     #[serde(default = "yes")]
     pub send_reply: bool,
+    /// Answer As your own address: required when the event does not name
+    /// your address among its people (`yourAnswer` is empty), else `422`
+    /// on `answerAsSelf`. The address is always your account's; no other
+    /// can be chosen.
+    #[serde(default)]
+    pub answer_as_self: bool,
 }
 
 /// Your answer to the invitation in a mail.
@@ -415,8 +421,11 @@ pub struct InvitationView {
     /// A series.
     pub repeats: bool,
     /// About one day of a series only. With the series in your calendar:
-    /// Update This Day In My Calendar (`update`) or Remove This Day From My
-    /// Calendar (`remove`); a day new to you can be answered.
+    /// Update This Day In My Calendar (`update`, your answer kept) or Remove
+    /// This Day From My Calendar (`remove`, the day kept 30 days under
+    /// Recently Deleted: `deletedId`); a day of a series you do not have is
+    /// new to you and can be answered. "This day and every day after it"
+    /// (a `RANGE`) offers nothing.
     pub occurrence: bool,
     /// The organizer.
     pub organizer: InvitationOrganizerView,
@@ -442,6 +451,10 @@ pub struct InvitationView {
     /// address of yours): answering is only as this address, your
     /// account's, and only with `answerAsSelf`. WeMailIt knows no aliases.
     pub you_answer_as: Option<String>,
+    /// Not addressed to you: the list it most likely came through (an
+    /// address of the mail's To or Cc among the people invited, else a
+    /// group among them). Shown only; never answered as.
+    pub via: Option<String>,
     /// Your address is among the people invited.
     pub addressed_to_you: bool,
     /// Your answer.
@@ -493,6 +506,7 @@ fn invitation_view(c: InvitationCard) -> InvitationView {
         times_known: c.times_known,
         attendee_count: c.attendee_count,
         you_answer_as: c.you_answer_as,
+        via: c.via,
         addressed_to_you: c.addressed_to_you,
         your_answer: c.your_answer.map(part_stat_name),
         event: c.event.map(|e| InvitationEventView {
@@ -694,7 +708,7 @@ async fn audit_action(
         (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such event of yours", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (`answer`, `revision`); or `mail_action_refused`: not an invitation to you, cancelled, in a calendar shared with you, or a read-only calendar", body = ApiError),
+        (status = 422, description = "`validation_failed` (`answer`, `revision`, `answerAsSelf`: the event does not name your address and Answer As was not chosen); or `mail_action_refused`: not an invitation to you, cancelled, in a calendar shared with you, or a read-only calendar", body = ApiError),
         (status = 429, description = "`rate_limited` (60 calendar changes a minute, or the sending limits) or `mail_busy`", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
@@ -723,7 +737,14 @@ pub async fn event_answer(
     let (budget, gate) = send_gate(&mail);
     let answer = mail
         .mail()
-        .answer_calendar_event(id, part_stat, request.revision, request.send_reply, gate)
+        .answer_calendar_event(
+            id,
+            part_stat,
+            request.revision,
+            request.send_reply,
+            request.answer_as_self,
+            gate,
+        )
         .await
         .map_err(|e| budget.error(&e))?;
     let saved = answer.outcome == AnswerOutcome::Saved;

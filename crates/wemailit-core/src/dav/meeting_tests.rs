@@ -601,6 +601,7 @@ async fn answering_in_the_calendar_and_its_checks() {
             PartStat::Delegated,
             rev.clone(),
             true,
+            false,
             crate::calendar::meeting::SendGate::unlimited()
         )
         .await
@@ -612,6 +613,7 @@ async fn answering_in_the_calendar_and_its_checks() {
             PartStat::Tentative,
             "\"old\"".into(),
             true,
+            false,
             crate::calendar::meeting::SendGate::unlimited(),
         )
         .await
@@ -628,6 +630,7 @@ async fn answering_in_the_calendar_and_its_checks() {
             r,
             PartStat::Tentative,
             rev,
+            false,
             false,
             crate::calendar::meeting::SendGate::unlimited(),
         )
@@ -648,6 +651,7 @@ async fn answering_in_the_calendar_and_its_checks() {
             PartStat::Accepted,
             "\"r\"".into(),
             true,
+            false,
             crate::calendar::meeting::SendGate::unlimited()
         )
         .await
@@ -897,7 +901,14 @@ async fn a_shared_calendars_copy_is_never_the_accounts_own() {
     env.dav.clear_log();
     assert_eq!(
         env.handle
-            .answer_calendar_event(theirs, PartStat::Accepted, rev, true, SendGate::unlimited())
+            .answer_calendar_event(
+                theirs,
+                PartStat::Accepted,
+                rev,
+                true,
+                false,
+                SendGate::unlimited()
+            )
             .await
             .map(drop)
             .map_err(code),
@@ -1089,7 +1100,7 @@ async fn an_answer_the_server_sends_needs_no_room_in_the_limits() {
     let (spent, none_left) = budget(0);
     let done = env
         .handle
-        .answer_calendar_event(r, PartStat::Accepted, rev, true, none_left)
+        .answer_calendar_event(r, PartStat::Accepted, rev, true, false, none_left)
         .await
         .unwrap();
     assert_eq!(done.reply, ReplyStatus::ByServer);
@@ -1292,6 +1303,9 @@ async fn a_cancelled_day_is_left_out_of_the_series_only_on_request() {
         .unwrap();
     assert_eq!(done.outcome, InvitationOutcome::Saved);
     assert_eq!(done.reply, ReplyStatus::NotSent);
+    // The day is kept 30 days under Recently Deleted, as an event of its
+    // own without people (review M1).
+    assert!(done.deleted.is_some());
     let w = writes(&env);
     assert_eq!(w.len(), 1, "one write, nothing deleted");
     assert_eq!(w[0].method, "PUT");
@@ -1308,10 +1322,10 @@ async fn a_cancelled_day_is_left_out_of_the_series_only_on_request() {
         on_server(&env, &c.work_path, "review.ics").unwrap(),
         w[0].body
     );
-    // Now that day is not in the series: nothing more to do.
+    // Now that day is not in the calendar: nothing more to do.
     let card = done.card.unwrap();
     assert_eq!(card.actions, InvitationActions::default());
-    assert!(card.reason.unwrap().contains("not in the series"));
+    assert!(card.reason.unwrap().contains("no longer in your calendar"));
 }
 
 #[tokio::test]
@@ -1361,10 +1375,14 @@ async fn a_changed_day_updates_that_day_only() {
     assert_eq!(body.matches("SCHEDULE-AGENT=CLIENT").count(), 2);
     assert_eq!(body.matches("BEGIN:VEVENT").count(), 2);
     assert!(!body.contains("METHOD:") && !body.contains("VTODO"));
-    // The time changed: that day's answer is asked again; the series'
-    // stays.
-    assert!(body.contains(&format!("PARTSTAT=ACCEPTED:mailto:{ME}")));
-    assert!(body.lines().any(|l| l.starts_with("ATTENDEE")
+    // The time changed, yet the earlier answer stays on that day: the
+    // organizer still holds the answer to the series (review M2).
+    assert_eq!(
+        body.matches(&format!("PARTSTAT=ACCEPTED:mailto:{ME}"))
+            .count(),
+        2
+    );
+    assert!(!body.lines().any(|l| l.starts_with("ATTENDEE")
         && l.contains("PARTSTAT=NEEDS-ACTION")
         && l.ends_with(&format!("mailto:{ME}"))));
     assert!(on_server(&env, &c.work_path, "review.ics").is_some());
@@ -1434,7 +1452,7 @@ async fn a_day_that_is_not_one_of_the_series_is_never_acted_on() {
         .unwrap()
         .unwrap();
     assert_eq!(card.actions, InvitationActions::default());
-    assert!(card.reason.unwrap().contains("not in the series"));
+    assert!(card.reason.unwrap().contains("no longer in your calendar"));
 }
 
 /// [`invite`] addressed to a list, not to the account's address.
@@ -1513,13 +1531,18 @@ async fn an_invitation_not_for_your_address_is_added_without_answering() {
     assert_eq!(w.len(), 1);
     assert_eq!(w[0].if_none_match.as_deref(), Some("*"));
     let body = &w[0].body;
-    assert!(body.contains("UID:review-7"));
+    // A UID of its own; the invitation's is named only (review L1).
+    let uid = crate::engine::calendar_meeting::added_uid(env.account.id, "review-7");
+    assert!(body.contains(&format!("\r\nUID:{uid}\r\n")));
+    assert!(!body.contains("\r\nUID:review-7"));
+    assert!(body.contains("X-WEMAILIT-ADDED-FROM:review-7"));
+    assert!(w[0].path.ends_with(&format!("/{uid}.ics")), "{}", w[0].path);
     assert!(!body.contains("ORGANIZER") && !body.contains("ATTENDEE"));
     assert!(!body.contains("METHOD:") && !body.contains("VTODO"));
     assert!(body.contains("Added from an invitation without answering it"));
     // Found again: the person's own copy, nothing more to do or send.
     let card = done.card.unwrap();
-    assert_eq!(card.kind, InvitationKind::Current);
+    assert_eq!(card.kind, InvitationKind::New);
     assert_eq!(card.actions, InvitationActions::default());
     assert!(card.reason.unwrap().contains("own copy"));
     env.dav.clear_log();
@@ -1597,4 +1620,646 @@ async fn answering_as_your_address_is_a_deliberate_choice() {
             .map_err(code),
         Err(ErrorCode::Refused)
     );
+}
+
+// ---------------------------------------------------------------- review fix pass
+
+/// The card of message `id`.
+async fn card_of(env: &Env, id: MessageId) -> crate::calendar::meeting::InvitationCard {
+    env.handle
+        .message_invitation(id, None)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// [`series_copy`] (WeMailIt answers) with 25 Nov changed on its own: at
+/// 15:00, with its own place, notes and a reminder.
+fn series_with_changed_day() -> Vec<u8> {
+    let s = String::from_utf8(series_copy(true)).unwrap();
+    let day = format!(
+        "BEGIN:VEVENT\r\nUID:review-7\r\nRECURRENCE-ID:20261125T140000Z\r\n\
+         DTSTAMP:20261102T080000Z\r\nSEQUENCE:0\r\nSUMMARY:Design Review\r\n\
+         DTSTART:20261125T150000Z\r\nDTEND:20261125T160000Z\r\nLOCATION:Room 4\r\n\
+         DESCRIPTION:Bring the drafts\r\n\
+         ORGANIZER;CN=Bo Boss;SCHEDULE-AGENT=CLIENT:mailto:boss@example.org\r\n\
+         ATTENDEE;PARTSTAT=TENTATIVE:mailto:{ME}\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:cy@example.org\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    s.replace("END:VCALENDAR\r\n", &day).into_bytes()
+}
+
+/// Remove This Day of the cancellation `raw` (a fresh card first).
+async fn remove_day(env: &Env, id: MessageId) -> crate::calendar::meeting::InvitationAction {
+    let card = card_of(env, id).await;
+    assert!(card.actions.remove, "{:?}", card.reason);
+    let rev = card.event.unwrap().revision.unwrap();
+    env.handle
+        .remove_from_invitation(id, rev, true)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_removed_day_is_kept_30_days_and_put_back_sends_nothing() {
+    // Review M1: a day the rule makes, kept as an event of its own.
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[("review.ics", &series_copy(true))]).await;
+    let id = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "k1@x",
+            "CANCEL",
+            &day_invite("CANCEL", 1, "140000"),
+        ),
+    )
+    .await;
+    env.dav.clear_log();
+    let done = remove_day(&env, id).await;
+    assert_eq!(done.outcome, InvitationOutcome::Saved);
+    let copy = done.deleted.expect("kept");
+    assert_eq!(writes(&env).len(), 1, "only the series is written");
+    let listed = env.handle.deleted_calendar_events().await.unwrap();
+    let kept = listed.iter().find(|d| d.id == copy).unwrap();
+    assert_eq!(kept.summary, "Design Review");
+    assert_eq!(kept.start, 1_795_615_200, "25 Nov 14:00 UTC");
+    assert_eq!((kept.people, kept.invited), (0, false), "nobody to tell");
+    // Put Back: the day as an event of its own, nothing sent or counted.
+    env.dav.clear_log();
+    let (spent, gate) = budget(100);
+    let back = env
+        .handle
+        .restore_calendar_events(vec![copy], false, gate)
+        .await
+        .unwrap();
+    assert!(matches!(
+        back[0].outcome,
+        crate::calendar::write::EventRestoreOutcome::Restored(_)
+    ));
+    assert!(spent.counted.lock().unwrap().iter().all(|n| *n == 0));
+    let w = writes(&env);
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].if_none_match.as_deref(), Some("*"));
+    assert!(!w[0].path.ends_with("/review.ics"), "never over the series");
+    let body = &w[0].body;
+    assert!(body.contains("DTSTART:20261125T140000Z"));
+    assert!(!body.contains("ORGANIZER") && !body.contains("ATTENDEE"));
+    assert!(!body.contains("RRULE") && !body.contains("RECURRENCE-ID"));
+    assert!(!body.contains("\r\nUID:review-7\r\n"));
+    assert!(on_server(&env, &c.work_path, "review.ics")
+        .unwrap()
+        .contains("EXDATE"));
+}
+
+#[tokio::test]
+async fn a_removed_changed_day_keeps_its_own_time_place_notes_and_reminders() {
+    let env = env(DavState::default()).await;
+    let _c = cals(&env, &[("review.ics", &series_with_changed_day())]).await;
+    let id = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "k2@x",
+            "CANCEL",
+            &day_invite("CANCEL", 1, "140000"),
+        ),
+    )
+    .await;
+    let done = remove_day(&env, id).await;
+    let copy = done.deleted.expect("kept");
+    let listed = env.handle.deleted_calendar_events().await.unwrap();
+    let kept = listed.iter().find(|d| d.id == copy).unwrap();
+    assert_eq!(kept.start, 1_795_618_800, "its own time, 15:00 UTC");
+    env.dav.clear_log();
+    let (spent, gate) = budget(100);
+    env.handle
+        .restore_calendar_events(vec![copy], false, gate)
+        .await
+        .unwrap();
+    assert!(spent.counted.lock().unwrap().iter().all(|n| *n == 0));
+    let body = writes(&env).remove(0).body;
+    for line in [
+        "DTSTART:20261125T150000Z",
+        "LOCATION:Room 4",
+        "DESCRIPTION:Bring the drafts",
+        "TRIGGER:-PT30M",
+    ] {
+        assert!(body.contains(line), "{line}: {body}");
+    }
+    assert!(!body.contains("ORGANIZER") && !body.contains("ATTENDEE"));
+}
+
+#[tokio::test]
+async fn a_removed_day_still_in_the_series_is_not_put_back_twice() {
+    // A removal whose answer was lost: the series still makes that day.
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[("review.ics", &series_copy(true))]).await;
+    let id = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "k3@x",
+            "CANCEL",
+            &day_invite("CANCEL", 1, "140000"),
+        ),
+    )
+    .await;
+    let copy = remove_day(&env, id).await.deleted.unwrap();
+    env.dav
+        .put_item(&c.work_path, "review.ics", &series_copy(true));
+    env.dav.clear_log();
+    let back = env
+        .handle
+        .restore_calendar_events(vec![copy], false, SendGate::unlimited())
+        .await
+        .unwrap();
+    assert_eq!(
+        back[0].outcome,
+        crate::calendar::write::EventRestoreOutcome::Exists
+    );
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn a_day_changed_meanwhile_changes_nothing_and_keeps_no_copy() {
+    // An ETag conflict, for both buttons.
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[("review.ics", &series_copy(true))]).await;
+    let cancel = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "e1@x",
+            "CANCEL",
+            &day_invite("CANCEL", 1, "140000"),
+        ),
+    )
+    .await;
+    let update = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "e2@x",
+            "REQUEST",
+            &day_invite("REQUEST", 1, "150000"),
+        ),
+    )
+    .await;
+    let rev_cancel = card_of(&env, cancel).await.event.unwrap().revision.unwrap();
+    let rev_update = card_of(&env, update).await.event.unwrap().revision.unwrap();
+    // Changed elsewhere (a new version on the server, not yet synced).
+    let other = String::from_utf8(series_copy(true))
+        .unwrap()
+        .replace("SUMMARY:Design Review", "SUMMARY:Design Review (moved)");
+    env.dav
+        .put_item(&c.work_path, "review.ics", other.as_bytes());
+    env.dav.clear_log();
+    let done = env
+        .handle
+        .remove_from_invitation(cancel, rev_cancel, true)
+        .await
+        .unwrap();
+    assert_eq!(done.outcome, InvitationOutcome::Changed);
+    assert!(done.deleted.is_none());
+    assert!(env
+        .handle
+        .deleted_calendar_events()
+        .await
+        .unwrap()
+        .is_empty());
+    let done = env
+        .handle
+        .update_from_invitation(update, rev_update, true)
+        .await
+        .unwrap();
+    assert_eq!(done.outcome, InvitationOutcome::Changed);
+    assert!(writes(&env).iter().all(|w| w.if_match.is_some()));
+    assert!(on_server(&env, &c.work_path, "review.ics")
+        .unwrap()
+        .contains("(moved)"));
+}
+
+#[tokio::test]
+async fn a_day_with_a_range_is_never_acted_on() {
+    // Review M3: this day and every later one.
+    let env = env(DavState::default()).await;
+    let _c = cals(&env, &[("review.ics", &series_copy(true))]).await;
+    for (n, method, start) in [(0, "CANCEL", "140000"), (1, "REQUEST", "150000")] {
+        let raw = day_invite(method, 1, start).replace(
+            "RECURRENCE-ID:20261125T140000Z",
+            "RECURRENCE-ID;RANGE=THISANDFUTURE:20261125T140000Z",
+        );
+        let id = deliver(
+            &env,
+            &mail("boss@example.org", &format!("r{n}@x"), method, &raw),
+        )
+        .await;
+        env.dav.clear_log();
+        let card = card_of(&env, id).await;
+        assert_eq!(card.actions, InvitationActions::default(), "{method}");
+        assert!(card.reason.unwrap().contains("every day after it"));
+        let rev = card.event.unwrap().revision.unwrap();
+        for result in [
+            env.handle
+                .update_from_invitation(id, rev.clone(), true)
+                .await
+                .map(drop),
+            env.handle
+                .remove_from_invitation(id, rev.clone(), true)
+                .await
+                .map(drop),
+        ] {
+            assert_eq!(result.map_err(code), Err(ErrorCode::Refused));
+        }
+        assert!(writes(&env).is_empty());
+    }
+    // And never written by the day itself.
+    let raw = series_copy(true);
+    let key = crate::calendar::event::event_key(Some("review-7"), None);
+    let day = day_invite("REQUEST", 1, "150000").replace(
+        "RECURRENCE-ID:20261125T140000Z",
+        "RECURRENCE-ID;RANGE=THISANDFUTURE:20261125T140000Z",
+    );
+    let item = crate::calendar::itip::cleaned_item(day.as_bytes(), 0).unwrap();
+    let day_key = crate::calendar::itip::read(day.as_bytes(), 0).unwrap().key;
+    assert!(crate::calendar::edit::with_invited_day(
+        &raw,
+        &key,
+        1_795_615_200,
+        &item,
+        &day_key,
+        ME,
+        "ACCEPTED"
+    )
+    .is_err());
+}
+
+#[tokio::test]
+async fn a_day_is_written_without_repeat_lines_and_without_adding_you() {
+    // Review M3 (rules in the day) and L6 (a day that leaves you out).
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[("review.ics", &series_copy(true))]).await;
+    let raw = day_invite("REQUEST", 1, "150000")
+        .replace(
+            "SUMMARY:Design Review\r\n",
+            "SUMMARY:Design Review\r\nRRULE:FREQ=DAILY;COUNT=9\r\nRDATE:20261130T150000Z\r\n\
+             EXDATE:20261126T140000Z\r\n",
+        )
+        .replace(
+            &format!("ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{ME}\r\n"),
+            "",
+        );
+    let id = deliver(&env, &mail("boss@example.org", "w1@x", "REQUEST", &raw)).await;
+    let card = card_of(&env, id).await;
+    assert!(card.actions.update, "{:?}", card.reason);
+    env.dav.clear_log();
+    let rev = card.event.unwrap().revision.unwrap();
+    env.handle
+        .update_from_invitation(id, rev, true)
+        .await
+        .unwrap();
+    let body = on_server(&env, &c.work_path, "review.ics").unwrap();
+    assert_eq!(body.matches("RRULE:").count(), 1, "the series' only");
+    assert!(body.contains("RRULE:FREQ=DAILY;COUNT=5"));
+    assert!(!body.contains("RDATE") && !body.contains("EXDATE"));
+    assert_eq!(
+        body.matches(&format!("mailto:{ME}")).count(),
+        1,
+        "the series names you; the day does not"
+    );
+}
+
+#[tokio::test]
+async fn an_invitation_with_two_organizer_lines_is_never_acted_on() {
+    // Review L7.
+    let env = env(DavState::default()).await;
+    let _c = cals(&env, &[]).await;
+    let raw = invite("REQUEST", 0, "140000").replace(
+        "ORGANIZER;CN=Bo Boss:mailto:boss@example.org\r\n",
+        "ORGANIZER;CN=Bo Boss:mailto:boss@example.org\r\nORGANIZER:mailto:eve@example.net\r\n",
+    );
+    let id = deliver(&env, &mail("boss@example.org", "o2@x", "REQUEST", &raw)).await;
+    let card = card_of(&env, id).await;
+    assert_eq!(card.actions, InvitationActions::default());
+    assert!(card.reason.unwrap().contains("more than one organizer"));
+}
+
+#[tokio::test]
+async fn the_same_time_in_another_zone_keeps_the_day_and_its_answer() {
+    // Review M4: instants, not zone names; the answer is kept.
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[("review.ics", &series_copy(true))]).await;
+    let raw = day_invite("REQUEST", 1, "140000").replace(
+        "DTSTART:20261125T140000Z\r\nDTEND:20261125T160000Z",
+        "DTSTART;TZID=Europe/London:20261125T140000\r\nDTEND;TZID=Europe/London:20261125T150000",
+    );
+    let id = deliver(&env, &mail("boss@example.org", "z1@x", "REQUEST", &raw)).await;
+    let card = card_of(&env, id).await;
+    assert!(card.actions.update, "{:?}", card.reason);
+    assert!(!card.changes.clone().unwrap().time_changed);
+    env.dav.clear_log();
+    let rev = card.event.unwrap().revision.unwrap();
+    env.handle
+        .update_from_invitation(id, rev, true)
+        .await
+        .unwrap();
+    let body = on_server(&env, &c.work_path, "review.ics").unwrap();
+    assert_eq!(
+        body.matches(&format!("PARTSTAT=ACCEPTED:mailto:{ME}"))
+            .count(),
+        2
+    );
+}
+
+/// A daily series (`dtstart` line, five days) of someone else's, answered
+/// by WeMailIt; `extra` goes into its main event.
+fn other_series(dtstart: &str, extra: &str) -> Vec<u8> {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VEVENT\r\nUID:review-7\r\n\
+         DTSTAMP:20261102T080000Z\r\nSEQUENCE:0\r\nSUMMARY:Design Review\r\n{dtstart}\
+         RRULE:FREQ=DAILY;COUNT=5\r\n{extra}\
+         ORGANIZER;CN=Bo Boss;SCHEDULE-AGENT=CLIENT:mailto:boss@example.org\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:{ME}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    .into_bytes()
+}
+
+/// A cancellation of the day `rid` (a `RECURRENCE-ID` line) of
+/// `review-7`.
+fn cancel_of(rid: &str, dtstart: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:other\r\nMETHOD:CANCEL\r\nBEGIN:VEVENT\r\n\
+         UID:review-7\r\n{rid}DTSTAMP:20261103T080000Z\r\nSEQUENCE:1\r\n{dtstart}\
+         SUMMARY:Design Review\r\nSTATUS:CANCELLED\r\n\
+         ORGANIZER;CN=Bo Boss:mailto:boss@example.org\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:{ME}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+#[tokio::test]
+async fn a_day_is_found_across_zones_summer_time_all_day_and_extra_days() {
+    // Review L14: a zoned series over the end of summer time (25 Oct 2026),
+    // an all-day series, and a day added with RDATE.
+    let cases: [(&str, Vec<u8>, String, &str); 3] = [
+        (
+            "zoned",
+            other_series("DTSTART;TZID=Europe/Berlin:20261023T100000\r\n", ""),
+            // 26 Oct 10:00 in Berlin is 09:00 UTC (winter time).
+            cancel_of(
+                "RECURRENCE-ID:20261026T090000Z\r\n",
+                "DTSTART:20261026T090000Z\r\n",
+            ),
+            "EXDATE;TZID=Europe/Berlin:20261026T100000",
+        ),
+        (
+            "all day",
+            other_series("DTSTART;VALUE=DATE:20261123\r\n", ""),
+            cancel_of(
+                "RECURRENCE-ID;VALUE=DATE:20261125\r\n",
+                "DTSTART;VALUE=DATE:20261125\r\n",
+            ),
+            "EXDATE;VALUE=DATE:20261125",
+        ),
+        (
+            "rdate",
+            other_series("DTSTART:20261123T140000Z\r\n", "RDATE:20261201T140000Z\r\n"),
+            cancel_of(
+                "RECURRENCE-ID:20261201T140000Z\r\n",
+                "DTSTART:20261201T140000Z\r\n",
+            ),
+            "EXDATE:20261201T140000Z",
+        ),
+    ];
+    for (n, (name, series, cancel, exdate)) in cases.into_iter().enumerate() {
+        let env = env(DavState::default()).await;
+        let c = cals(&env, &[("review.ics", &series)]).await;
+        let id = deliver(
+            &env,
+            &mail("boss@example.org", &format!("t{n}@x"), "CANCEL", &cancel),
+        )
+        .await;
+        let done = remove_day(&env, id).await;
+        assert_eq!(done.outcome, InvitationOutcome::Saved, "{name}");
+        assert!(done.deleted.is_some(), "{name}");
+        let body = on_server(&env, &c.work_path, "review.ics").unwrap();
+        assert!(body.contains(exdate), "{name}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_updated_changed_day_keeps_your_reminders_for_it() {
+    // Review L14: an existing changed day replaced, its reminder kept.
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[("review.ics", &series_with_changed_day())]).await;
+    let id = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "a1@x",
+            "REQUEST",
+            &day_invite("REQUEST", 1, "160000"),
+        ),
+    )
+    .await;
+    let card = card_of(&env, id).await;
+    assert!(card.actions.update, "{:?}", card.reason);
+    let rev = card.event.unwrap().revision.unwrap();
+    env.handle
+        .update_from_invitation(id, rev, true)
+        .await
+        .unwrap();
+    let body = on_server(&env, &c.work_path, "review.ics").unwrap();
+    assert_eq!(body.matches("RECURRENCE-ID").count(), 1, "replaced");
+    assert!(body.contains("DTSTART:20261125T160000Z"));
+    assert!(body.contains("TRIGGER:-PT30M"));
+    assert!(!body.contains("LOCATION:Room 4"), "the organizer's version");
+    // The day's own earlier answer (tentative) stays.
+    assert!(body.contains(&format!("PARTSTAT=TENTATIVE:mailto:{ME}")));
+}
+
+#[tokio::test]
+async fn mails_about_one_day_out_of_order_never_go_back() {
+    // Review L14: the newer change first, then the older one and an older
+    // cancellation.
+    let env = env(DavState::default()).await;
+    let _c = cals(&env, &[("review.ics", &series_copy(true))]).await;
+    let newer = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "o1@x",
+            "REQUEST",
+            &day_invite("REQUEST", 2, "160000"),
+        ),
+    )
+    .await;
+    let card = card_of(&env, newer).await;
+    let rev = card.event.unwrap().revision.unwrap();
+    env.handle
+        .update_from_invitation(newer, rev, true)
+        .await
+        .unwrap();
+    for (n, method, raw) in [
+        (0, "REQUEST", day_invite("REQUEST", 1, "150000")),
+        (1, "CANCEL", day_invite("CANCEL", 1, "140000")),
+    ] {
+        let id = deliver(
+            &env,
+            &mail("boss@example.org", &format!("o{}@x", n + 2), method, &raw),
+        )
+        .await;
+        let card = card_of(&env, id).await;
+        assert!(!card.actions.update && !card.actions.remove, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn an_added_copy_never_blocks_the_real_invitation() {
+    // Review L1 and L3.
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[]).await;
+    let id = deliver(
+        &env,
+        &mail("boss@example.org", "u1@x", "REQUEST", &list_invite()),
+    )
+    .await;
+    env.dav.clear_log();
+    // Two Adds at once: one copy.
+    let (a, b) = tokio::join!(
+        env.handle.add_invitation_to_calendar(id, c.work),
+        env.handle.add_invitation_to_calendar(id, c.work)
+    );
+    assert!(a.is_ok() || b.is_ok());
+    assert_eq!(
+        writes(&env).iter().filter(|w| w.method == "PUT").count(),
+        1,
+        "one copy"
+    );
+    // Again later: refused, nothing written.
+    env.dav.clear_log();
+    assert_eq!(
+        env.handle
+            .add_invitation_to_calendar(id, c.work)
+            .await
+            .map(drop)
+            .map_err(code),
+        Err(ErrorCode::Refused)
+    );
+    assert!(writes(&env).is_empty());
+    // A real invitation with the organizer's UID, naming you: answerable.
+    let real = deliver(
+        &env,
+        &mail(
+            "boss@example.org",
+            "u2@x",
+            "REQUEST",
+            &invite("REQUEST", 1, "140000"),
+        ),
+    )
+    .await;
+    let card = card_of(&env, real).await;
+    assert_eq!(card.kind, InvitationKind::New);
+    assert!(card.actions.answer, "{:?}", card.reason);
+    // The own copy removed: the list's invitation is not "removed" by it.
+    let (own, _) = find(&env, "Design Review").await[0];
+    let rev = env
+        .handle
+        .calendar_event(own)
+        .await
+        .unwrap()
+        .revision
+        .unwrap();
+    env.handle
+        .delete_calendar_event(own, None, true, rev, false, SendGate::unlimited())
+        .await
+        .unwrap();
+    let card = card_of(&env, id).await;
+    assert!(
+        card.actions.add_only && card.actions.answer,
+        "{:?}",
+        card.reason
+    );
+}
+
+#[tokio::test]
+async fn answering_in_the_calendar_as_your_address_is_a_deliberate_choice() {
+    // Review M1: the calendar's own Your Answer, as the card.
+    let env = env(DavState::default()).await;
+    let listed = String::from_utf8(client_copy(0, "NEEDS-ACTION"))
+        .unwrap()
+        .replace(
+            &format!("ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:{ME}"),
+            "ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:all-staff@example.org",
+        );
+    let _c = cals(&env, &[("review.ics", listed.as_bytes())]).await;
+    let (event, _) = find(&env, "Design Review").await[0];
+    let rev = env
+        .handle
+        .calendar_event(event)
+        .await
+        .unwrap()
+        .revision
+        .unwrap();
+    env.dav.clear_log();
+    assert_eq!(
+        env.handle
+            .answer_calendar_event(
+                event,
+                PartStat::Accepted,
+                rev.clone(),
+                false,
+                false,
+                SendGate::unlimited()
+            )
+            .await
+            .map(drop)
+            .map_err(code),
+        Err(ErrorCode::InvalidInput)
+    );
+    assert!(writes(&env).is_empty());
+    let done = env
+        .handle
+        .answer_calendar_event(
+            event,
+            PartStat::Accepted,
+            rev,
+            false,
+            true,
+            SendGate::unlimited(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.reply, ReplyStatus::NotSent);
+    assert!(writes(&env)[0]
+        .body
+        .contains(&format!("PARTSTAT=ACCEPTED:mailto:{ME}")));
+}
+
+#[test]
+fn put_back_counts_everyone_of_every_day_and_every_address_of_yours() {
+    // Review L2: people only on a changed day; the organizer under another
+    // of the account's addresses.
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:t\r\nBEGIN:VEVENT\r\nUID:m\r\n\
+               DTSTAMP:20261102T080000Z\r\nDTSTART:20261123T140000Z\r\n\
+               RRULE:FREQ=DAILY;COUNT=5\r\nORGANIZER:mailto:Ada.L@Example.org\r\n\
+               END:VEVENT\r\nBEGIN:VEVENT\r\nUID:m\r\nRECURRENCE-ID:20261125T140000Z\r\n\
+               DTSTAMP:20261102T080000Z\r\nDTSTART:20261125T150000Z\r\n\
+               ORGANIZER:mailto:ada.l@example.org\r\n\
+               ATTENDEE:mailto:cy@example.org\r\nATTENDEE:mailto:CY@example.org\r\n\
+               ATTENDEE:mailto:dee@example.org\r\nATTENDEE:mailto:ada@example.org\r\n\
+               END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let own = vec!["ada@example.org".to_owned(), "ada.l@example.org".to_owned()];
+    let m = crate::store::DeletedMeeting::of(raw.as_bytes(), &own).unwrap();
+    assert_eq!(m.people, 2);
+    assert!(!m.invited);
+    // Someone else's organizer: nobody is invited by putting it back.
+    let theirs = raw
+        .replace("ada.l@example.org", "boss@example.org")
+        .replace("Ada.L@Example.org", "boss@example.org");
+    let m = crate::store::DeletedMeeting::of(theirs.as_bytes(), &own).unwrap();
+    assert_eq!(m.people, 0);
+    assert!(m.invited);
 }

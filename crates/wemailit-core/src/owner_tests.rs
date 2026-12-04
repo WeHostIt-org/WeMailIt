@@ -696,6 +696,7 @@ async fn attempt(
                 crate::calendar::PartStat::Accepted,
                 "\"any\"".to_owned(),
                 true,
+                false,
                 crate::calendar::meeting::SendGate::unlimited(),
             )
             .await
@@ -720,10 +721,22 @@ async fn attempt(
             .map(drop)],
         // The other owner's message, then the other owner's calendar with
         // this owner's message: neither is found.
-        Operation::AddInvitationToCalendar => vec![handle
-            .add_invitation_to_calendar(ids.message, ids.dav_collection)
-            .await
-            .map(drop)],
+        Operation::AddInvitationToCalendar => {
+            let mut out = vec![handle
+                .add_invitation_to_calendar(ids.message, ids.dav_collection)
+                .await
+                .map(drop)];
+            // Where the caller has a message of its own (the cross-owner test).
+            if let Some(mine) = own_message(handle, own).await {
+                out.push(
+                    handle
+                        .add_invitation_to_calendar(mine, ids.dav_collection)
+                        .await
+                        .map(drop),
+                );
+            }
+            out
+        }
         Operation::UpdateFromInvitation => vec![handle
             .update_from_invitation(ids.message, "\"any\"".to_owned(), true)
             .await
@@ -1400,6 +1413,26 @@ async fn own_inbox(handle: &OwnerHandle, own: AccountId) -> FolderId {
         .id
 }
 
+/// A message of the caller's own Inbox, when it has one.
+async fn own_message(handle: &OwnerHandle, own: AccountId) -> Option<MessageId> {
+    let inbox = own_inbox(handle, own).await;
+    let page = handle
+        .list_conversations(inbox, Paging::first(10))
+        .await
+        .unwrap();
+    let first = page.items.first()?.id;
+    Some(
+        handle
+            .conversation(first)
+            .await
+            .unwrap()
+            .messages
+            .first()
+            .unwrap()
+            .id,
+    )
+}
+
 /// Selections naming `ids`: in their own folder, and messages or conversations
 /// of `ids` in the caller's own Inbox.
 async fn selections(handle: &OwnerHandle, own: AccountId, ids: Ids) -> Vec<ActionSelection> {
@@ -1440,6 +1473,10 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         .imap
         .add("INBOX", &Spec::new("a2@example.org", "Other"));
     alice.handle.sync_account(alice.account.id).await.unwrap();
+    // A message of Bob's own: used with Alice's ids (own message, another
+    // owner's calendar).
+    bob.imap.add("INBOX", &Spec::new("b1@example.org", "Bob's"));
+    bob.handle.sync_account(bob.account.id).await.unwrap();
     let inbox = alice
         .handle
         .list_folders(alice.account.id)

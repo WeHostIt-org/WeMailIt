@@ -3037,6 +3037,11 @@ pub fn override_at(raw: &[u8], series_key: &str, occurrence: i64) -> Option<Stri
 /// `children` also those of the components inside it), unfolded, as
 /// written lines.
 fn comp_lines(doc: &Doc<'_>, c: usize, children: bool) -> Vec<Written> {
+    comp_lines_without(doc, c, children, &[])
+}
+
+/// [`comp_lines`] without the properties named `skip`.
+fn comp_lines_without(doc: &Doc<'_>, c: usize, children: bool, skip: &[&str]) -> Vec<Written> {
     let Some(comp) = doc.comps.get(c) else {
         return Vec::new();
     };
@@ -3047,20 +3052,44 @@ fn comp_lines(doc: &Doc<'_>, c: usize, children: bool) -> Vec<Written> {
                     && (children || matches!(l.role, Role::Begin(x) | Role::End(x) | Role::Prop(x) if x == c))
             })
         })
-        .filter_map(|i| doc.prop(i).map(|p| Written::Line(property_line(p))))
+        .filter_map(|i| doc.prop(i))
+        .filter(|p| !skip.iter().any(|s| p.name.eq_ignore_ascii_case(s)))
+        .map(|p| Written::Line(property_line(p)))
         .collect()
+}
+
+/// Whether the `RECURRENCE-ID` of the event with key `day_key` of the
+/// invitation `invite` has a `RANGE` (`THISANDFUTURE`: that day and every
+/// later one, RFC 5545 3.8.4.4), or its event has more than one
+/// `RECURRENCE-ID`: WeMailIt changes one day only, never such a range.
+pub fn day_has_range(invite: &[u8], day_key: &str) -> bool {
+    let Ok(doc) = Doc::parse(invite) else {
+        return false;
+    };
+    let Ok(t) = find_target(&doc, day_key) else {
+        return false;
+    };
+    doc.props(t.comp, "RECURRENCE-ID").len() > 1
+        || t.rid
+            .and_then(|i| doc.prop(i))
+            .is_some_and(|p| p.param("RANGE").is_some())
 }
 
 /// The account's copy `raw` of someone else's repeating meeting with the
 /// day at frame time `occurrence` of the series with key `series_key`
 /// replaced by the organizer's version of that day (Meetings D2): the event
 /// with key `day_key` of the invitation item `invite` (already cleaned: no
-/// `VALARM`, no `METHOD`), with the account's answer `answer` and
+/// `VALARM`, no `METHOD`), with the account's answer `answer` when that day
+/// names the account (it is never added to a day it was left out of) and
 /// `SCHEDULE-AGENT=CLIENT` on its organizer (WeMailIt answers for this
-/// copy, so the calendar server never also does). The copy's own reminders
-/// for that day (its changed copy's, else the series') go with it; the
-/// invitation's `VTIMEZONE`s the copy lacks are added. Nothing else of the
-/// copy changes: no stamps, no other day.
+/// copy, so the calendar server never also does). Only that day: a
+/// `RECURRENCE-ID` with a `RANGE` is refused, and repeat lines in the day
+/// (`RRULE`, `RDATE`, `EXDATE`, `EXRULE`) are left out. The copy's own
+/// reminders for that day (its changed copy's, else the series') go with
+/// it; the invitation's `VTIMEZONE`s the copy lacks are added, each name
+/// once; the copy's own zone of a name both have is kept, and the day must
+/// then still read as the same day (else refused). Nothing else of the copy
+/// changes: no stamps, no other day.
 ///
 /// # Errors
 ///
@@ -3074,13 +3103,21 @@ pub fn with_invited_day(
     own: &str,
     answer: &str,
 ) -> Result<Vec<u8>, NotEditable> {
-    let answered = super::itip::with_answer(invite, own, answer, true)?;
+    if day_has_range(invite, day_key) {
+        return Err(NotEditable::NotAnOccurrence);
+    }
+    let answered = super::itip::with_answer_of(invite, own, answer, true, false)?;
     let idoc = Doc::parse(&answered)?;
     let it = find_target(&idoc, day_key)?;
     if it.rid.is_none() {
         return Err(NotEditable::NotAnOccurrence);
     }
-    let mut day = comp_lines(&idoc, it.comp, false);
+    let mut day = comp_lines_without(
+        &idoc,
+        it.comp,
+        false,
+        &["RRULE", "RDATE", "EXDATE", "EXRULE"],
+    );
     let mut doc = Doc::parse(raw)?;
     let t = find_target(&doc, series_key)?;
     if t.rid.is_some() || t.uid.is_none() || t.uid != it.uid {
@@ -3129,7 +3166,7 @@ pub fn with_invited_day(
             .and_then(|i| d.prop(i))
             .map(|p| p.value.trim().to_owned())
     };
-    let have: Vec<String> = doc
+    let mut have: Vec<String> = doc
         .children(0, "VTIMEZONE")
         .into_iter()
         .filter_map(|c| tzid(&doc, c))
@@ -3141,10 +3178,14 @@ pub fn with_invited_day(
         .map(|c| c.begin)
         .ok_or(NotEditable::Unreadable)?;
     for z in idoc.children(0, "VTIMEZONE").into_iter().take(50) {
-        if tzid(&idoc, z).is_some_and(|name| !have.contains(&name)) {
+        let Some(name) = tzid(&idoc, z) else {
+            continue;
+        };
+        if !have.contains(&name) {
             for w in comp_lines(&idoc, z, true) {
                 doc.insert_before(first_event, w);
             }
+            have.push(name);
         }
     }
     let out = doc.render();
@@ -3152,6 +3193,11 @@ pub fn with_invited_day(
         return Err(NotEditable::TooLarge);
     }
     super::event::index_rows(&out).map_err(|_| NotEditable::Unreadable)?;
+    // The day as written must read as the day the card showed: a zone name
+    // the copy already has keeps the copy's definition (review L4).
+    if override_at(&out, series_key, occurrence).is_none() {
+        return Err(NotEditable::Unreadable);
+    }
     Ok(out)
 }
 
@@ -3297,6 +3343,95 @@ pub fn meeting_of(raw: &[u8], key: &str, own: &str) -> Option<Meeting> {
                 .trim()
                 .to_ascii_uppercase()
         }),
+        client_replies: organizer.is_some_and(|o| {
+            o.param("SCHEDULE-AGENT")
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case("CLIENT"))
+        }),
+    })
+}
+
+/// The property naming the invitation an own copy was added from (Add To My
+/// Calendar Only, Meetings D3): that invitation's `UID`.
+pub const ADDED_FROM: &str = "X-WEMAILIT-ADDED-FROM";
+
+/// Item `raw` with every event marked as added from the invitation with
+/// `UID` `source_uid` ([`ADDED_FROM`]).
+///
+/// # Errors
+///
+/// Why it cannot be written.
+pub fn mark_added_from(raw: &[u8], source_uid: &str) -> Result<Vec<u8>, NotEditable> {
+    let mut doc = Doc::parse(raw)?;
+    let value = escape(&clean_line(source_uid, 1024));
+    for c in doc.events() {
+        doc.set_or_add(c, ADDED_FROM, &value);
+    }
+    let out = doc.render();
+    if out.len() > super::write::MAX_EVENT_ITEM_BYTES {
+        return Err(NotEditable::TooLarge);
+    }
+    Ok(out)
+}
+
+/// What the whole item `raw` is to the account with the addresses `own`
+/// (any of them is the account), for Recently Deleted and Put Back: the
+/// main event's facts ([`meeting_of`]), but the people counted over every
+/// event of the item (the series and its changed days), each address once,
+/// and the account's meeting when every organizer named is one of `own`
+/// (review L2: people only on a changed day, or an organizer under another
+/// of the account's addresses, are still the account's meeting). `None`
+/// when it cannot be read.
+pub fn item_meeting(raw: &[u8], own: &[String]) -> Option<Meeting> {
+    let own: Vec<&str> = own
+        .iter()
+        .map(|o| o.trim())
+        .filter(|o| !o.is_empty())
+        .collect();
+    let mine = |p: &Property| own.iter().any(|o| is_own(p, o));
+    let doc = Doc::parse(raw).ok()?;
+    let events = doc.events();
+    let main = events
+        .iter()
+        .copied()
+        .find(|c| doc.first(*c, "RECURRENCE-ID").is_none())
+        .or_else(|| events.first().copied())?;
+    let comp = doc.component(main);
+    let mut people: Vec<String> = Vec::new();
+    let mut organized_here = true;
+    for c in &events {
+        let e = doc.component(*c);
+        for o in e.all("ORGANIZER") {
+            if !mine(o) {
+                organized_here = false;
+            }
+        }
+        for p in e.all("ATTENDEE") {
+            let a = address(p).to_lowercase();
+            if !mine(p) && !a.is_empty() && !people.contains(&a) && people.len() < 10_000 {
+                people.push(a);
+            }
+        }
+    }
+    let organizer = comp.first("ORGANIZER");
+    let invited = organizer.is_some_and(|o| !mine(o));
+    let cancelled = comp
+        .first("STATUS")
+        .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("CANCELLED"));
+    let answer = comp.all("ATTENDEE").find(|p| mine(p)).map(|p| {
+        p.param("PARTSTAT")
+            .unwrap_or("NEEDS-ACTION")
+            .trim()
+            .to_ascii_uppercase()
+    });
+    Some(Meeting {
+        organizer: organized_here && !invited && !people.is_empty(),
+        invited,
+        cancelled,
+        attendees: people.len(),
+        organizer_address: organizer
+            .filter(|_| invited)
+            .map(|o| clean_line(&address(o), 254)),
+        answer,
         client_replies: organizer.is_some_and(|o| {
             o.param("SCHEDULE-AGENT")
                 .is_some_and(|a| a.trim().eq_ignore_ascii_case("CLIENT"))

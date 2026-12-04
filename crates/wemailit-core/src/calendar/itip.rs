@@ -133,6 +133,9 @@ pub(crate) struct Invitation {
     /// Every `ATTENDEE` line's address (lower case) and answer, however
     /// many: who the invitation is addressed to is found among all of them.
     pub everyone: Vec<(String, String)>,
+    /// The `ATTENDEE`s that are groups (`CUTYPE=GROUP`: a list), lower
+    /// case, at most a few.
+    pub groups: Vec<String>,
     /// How many people are invited in all.
     pub attendee_count: usize,
     /// The title (cleaned text).
@@ -279,11 +282,22 @@ pub(crate) fn read(part: &[u8], now: i64) -> Option<Invitation> {
     let organizer = main.first("ORGANIZER").and_then(invitee);
     let organizer_of = |e: &Component| e.first("ORGANIZER").map(|p| address(p).to_lowercase());
     let main_organizer = organizer_of(main);
-    let organizers_agree = events.iter().all(|e| organizer_of(e) == main_organizer);
+    // One organizer for every event, each naming it once (review L7: only
+    // the first of two `ORGANIZER` lines would be checked and marked).
+    let organizers_agree = events
+        .iter()
+        .all(|e| organizer_of(e) == main_organizer && e.all("ORGANIZER").count() <= 1);
     let mut attendees = Vec::new();
     let mut everyone = Vec::new();
+    let mut groups = Vec::new();
     for p in main.all("ATTENDEE") {
         everyone.push((address(p).to_lowercase(), answer_param(p)));
+        if groups.len() < 4
+            && p.param("CUTYPE")
+                .is_some_and(|c| c.trim().eq_ignore_ascii_case("GROUP"))
+        {
+            groups.push(address(p).to_lowercase());
+        }
         if attendees.len() < super::MAX_ATTENDEES {
             if let Some(i) = invitee(p) {
                 attendees.push(i);
@@ -307,6 +321,7 @@ pub(crate) fn read(part: &[u8], now: i64) -> Option<Invitation> {
         attendee_count: everyone.len(),
         attendees,
         everyone,
+        groups,
         summary: text_of(main, "SUMMARY"),
         location: text_of(main, "LOCATION"),
         indexed,
@@ -444,6 +459,23 @@ pub fn with_answer(
     answer: &str,
     client: bool,
 ) -> Result<Vec<u8>, NotEditable> {
+    with_answer_of(raw, own, answer, client, true)
+}
+
+/// [`with_answer`]; with `add` false, an event that does not name `own` is
+/// left without it (Meetings D2: the account is never added to a day the
+/// organizer left it out of).
+///
+/// # Errors
+///
+/// Why it cannot be written.
+pub fn with_answer_of(
+    raw: &[u8],
+    own: &str,
+    answer: &str,
+    client: bool,
+    add: bool,
+) -> Result<Vec<u8>, NotEditable> {
     let mut doc = Doc::parse(raw)?;
     let asks = answer == "NEEDS-ACTION";
     for c in doc.events() {
@@ -452,7 +484,7 @@ pub fn with_answer(
             .into_iter()
             .filter(|i| doc.prop(*i).is_some_and(|p| is_own(p, own)))
             .collect();
-        if mine.is_empty() {
+        if mine.is_empty() && add {
             if let Some(at) = doc.property_slot(c) {
                 let rsvp = if asks { ";RSVP=TRUE" } else { "" };
                 doc.insert_before(
@@ -688,12 +720,19 @@ pub fn answer_of(raw: &[u8], key: &str, own: &str) -> Option<String> {
     super::edit::meeting_of(raw, key, own)?.answer
 }
 
-/// Whether the times of two index readings differ (start, length, kind,
-/// zone, rule): an update that moves the event asks everyone again.
+/// Whether the times of two index readings differ: the instants the first
+/// time starts and ends, the kind (all day or not), the length and the
+/// repeat. The zone's name alone is no change (review M4: a zone spelled
+/// otherwise, for the same instants, does not move the event).
 pub(crate) fn times_differ(a: &Indexed, b: &Indexed) -> bool {
-    a.start != b.start
-        || a.kind != b.kind
-        || a.zone != b.zone
+    let (a_start, a_end, a_days, a_first, _) = times_of(a);
+    let (b_start, b_end, b_days, b_first, _) = times_of(b);
+    a_start != b_start
+        || a_end != b_end
+        || a_days != b_days
+        || a_first != b_first
+        // All day or not; a time in UTC and the same instant in a zone is no change.
+        || (a.kind == super::event::Kind::Date) != (b.kind == super::event::Kind::Date)
         || a.dur_days != b.dur_days
         || a.dur_secs != b.dur_secs
         || a.rule != b.rule

@@ -605,16 +605,17 @@ async fn an_invitation_not_for_your_address_is_added_without_answering() {
     let (f, work_path, fakes, s) = start().await;
     let to_list =
         launch("REQUEST", 0, "").replace("mailto:ada@example.com", "mailto:all-staff@example.com");
-    fakes.imap.add_raw_message(
-        "INBOX",
-        &invitation_mail(
-            "list1",
-            "Mira <mira@example.com>",
-            "Invitation: Launch",
-            "REQUEST",
-            &to_list,
-        ),
-    );
+    // Sent to the list (review CR L: the card names the address it came through).
+    let mail = String::from_utf8(invitation_mail(
+        "list1",
+        "Mira <mira@example.com>",
+        "Invitation: Launch",
+        "REQUEST",
+        &to_list,
+    ))
+    .unwrap()
+    .replace("To: ada@example.com", "To: all-staff@example.com");
+    fakes.imap.add_raw_message("INBOX", mail.as_bytes());
     let (mut c, account) = mailbox_user(&s).await;
     let work = synced(&mut c, &account).await;
     let message = message_of(&mut c, &account, "Invitation: Launch").await;
@@ -627,6 +628,7 @@ async fn an_invitation_not_for_your_address_is_added_without_answering() {
     assert_eq!(card["youAnswerAs"], "ada@example.com");
     assert_eq!(card["actions"]["addOnly"], true, "{card}");
     assert_eq!(card["actions"]["answer"], true);
+    assert_eq!(card["via"], "all-staff@example.com", "{card}");
     let writes = f.writes().len();
 
     // Answering without the deliberate choice names the field; no other
@@ -664,15 +666,19 @@ async fn an_invitation_not_for_your_address_is_added_without_answering() {
     assert_eq!(done["reply"], "not_sent");
     assert_eq!(done["sent"], false);
     assert_eq!(done["added"], true);
-    assert_eq!(done["invitation"]["kind"], "current", "{done}");
+    // Review L1: the copy has its own UID and names where it came from, so
+    // the mail still reads as new; the copy is found as Ada's own.
+    assert_eq!(done["invitation"]["kind"], "new", "{done}");
     assert_eq!(done["invitation"]["actions"]["addOnly"], false);
     assert_eq!(done["invitation"]["actions"]["answer"], false);
     let items = f.items(&work_path);
     let (_, added) = items
         .iter()
-        .find(|(_, v)| String::from_utf8_lossy(v).contains("UID:launch"))
+        .find(|(_, v)| String::from_utf8_lossy(v).contains("X-WEMAILIT-ADDED-FROM:launch"))
         .unwrap();
     let added = String::from_utf8_lossy(added);
+    assert!(!added.contains("UID:launch\r\n"), "{added}");
+    assert!(added.contains("UID:wemailit-added-"), "{added}");
     for absent in ["ORGANIZER", "ATTENDEE", "METHOD", "all-staff"] {
         assert!(!added.contains(absent), "{added}");
     }
@@ -727,6 +733,57 @@ async fn answering_an_invitation_not_for_you_is_a_deliberate_choice() {
     assert!(items
         .values()
         .any(|v| String::from_utf8_lossy(v).contains("PARTSTAT=ACCEPTED:mailto:ada@example.com")));
+}
+
+/// Review M1 (security): a meeting in Ada's calendar that does not name her
+/// (it came to a list) is answered there only with `answerAsSelf`.
+#[tokio::test]
+async fn answering_in_the_calendar_as_your_address_is_a_deliberate_choice() {
+    let (f, work_path, fakes, s) = start().await;
+    f.put_event(
+        &work_path,
+        "all-hands.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VEVENT\r\n\
+UID:all-hands\r\nDTSTAMP:20261101T000000Z\r\nSEQUENCE:0\r\nSUMMARY:All Hands\r\n\
+DTSTART:20261126T130000Z\r\nDTEND:20261126T140000Z\r\n\
+ORGANIZER;CN=Mira:mailto:mira@example.com\r\n\
+ATTENDEE;CUTYPE=GROUP;PARTSTAT=NEEDS-ACTION:mailto:all-staff@example.com\r\n\
+ATTENDEE;PARTSTAT=ACCEPTED:mailto:cy@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let (mut c, account) = mailbox_user(&s).await;
+    synced(&mut c, &account).await;
+    let event = event_of(&mut c, "All Hands").await.expect("shown");
+    let id = event["eventId"].as_str().unwrap().to_owned();
+    let details = c.get(&format!("{CALENDARS}/events/{id}")).await.json();
+    assert_eq!(details["role"], "attendee", "{details}");
+    let answer = format!("{CALENDARS}/events/{id}/answer");
+    let writes = f.writes().len();
+    let r = c
+        .post(
+            &answer,
+            &json!({ "answer": "accepted", "revision": details["revision"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["field"], "answerAsSelf", "{}", r.body);
+    assert_eq!(f.writes().len(), writes, "nothing written");
+    // Chosen: answered as Ada's own address (never another one).
+    let r = c
+        .post(
+            &answer,
+            &json!({ "answer": "accepted", "revision": details["revision"],
+                "answerAsSelf": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
+    let stored = String::from_utf8(f.items(&work_path)["all-hands.ics"].clone()).unwrap();
+    assert!(stored.contains("mailto:ada@example.com"), "{stored}");
+    assert_eq!(
+        fakes.smtp.messages().len(),
+        0,
+        "the server sends it, not WeMailIt"
+    );
 }
 
 /// Ada's daily stand-up of Mira's that WeMailIt answers for (it came from

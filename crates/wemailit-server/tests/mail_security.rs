@@ -96,6 +96,29 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
     ])
 }
 
+/// The first message of the caller's own Inbox, when it has an account and one.
+async fn own_message(c: &mut Client<'_>) -> Option<String> {
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let account = accounts[0]["id"].as_str()?.to_owned();
+    let folders = c
+        .get(&format!("/api/v1/mail/accounts/{account}/folders"))
+        .await
+        .json();
+    let inbox = folders.as_array()?.iter().find(|f| f["role"] == "inbox")?["id"]
+        .as_str()?
+        .to_owned();
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let conversation = page["items"][0]["id"].as_str()?.to_owned();
+    let conv = c
+        .get(&format!("/api/v1/mail/conversations/{conversation}"))
+        .await
+        .json();
+    conv["messages"][0]["id"].as_str().map(str::to_owned)
+}
+
 fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     let mut out = String::from("/api/v1");
     let mut rest = path;
@@ -172,11 +195,12 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
         return Some(json!({ "calendarId": ids["calendarId"], "uids": ["x"] }));
     }
     // The meeting answers and invitation actions: valid ones.
+    // Answer As chosen (review M1): it never gets past the session or the ids.
     if path == "/mail/calendars/events/{eventId}/answer" {
-        return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));
+        return Some(json!({ "answer": "accepted", "revision": "\"1\"", "answerAsSelf": true }));
     }
     if path == "/mail/messages/{messageId}/invitation/answer" {
-        return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));
+        return Some(json!({ "answer": "accepted", "revision": "\"1\"", "answerAsSelf": true }));
     }
     if path == "/mail/messages/{messageId}/invitation/add" {
         return Some(json!({ "calendarId": ids["calendarId"] }));
@@ -334,6 +358,19 @@ async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, Stri
     let deleted = c.get("/api/v1/mail/calendars/deleted").await;
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
     assert_eq!(deleted.json()["items"], json!([]));
+
+    // Review L5: a message of one's own, added to the other person's
+    // calendar, reads like a calendar that does not exist (another person's
+    // real calendar: tests/mail.rs, other_peoples_ids_are_not_found_on_every_mail_route).
+    if let Some(mine) = own_message(c).await {
+        let add = format!("/api/v1/mail/messages/{mine}/invitation/add");
+        let foreign = c
+            .post(&add, &json!({ "calendarId": ids["calendarId"] }))
+            .await;
+        let absent = c.post(&add, &json!({ "calendarId": "987654321" })).await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body);
+    }
 
     // Drafts, from an account of one's own: another's message as the saved
     // copy (to save over, to send from) or another's folder as the Drafts

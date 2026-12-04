@@ -1006,6 +1006,17 @@ CREATE TABLE calendar_subscriptions (
 CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
 CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
 ",
+    // 29: Recently Deleted of events, meetings (`store/calendar_write.rs`).
+    //    `meeting` holds what the copy is as a meeting (who Put Back invites
+    //    again, the account's answer), worked out once when it is kept, so
+    //    the list never reads every copy; NULL for copies kept before (read
+    //    from the copy then). `origin_frame` is the frame time of a day the
+    //    series' rule makes, kept when that day was removed (Remove This
+    //    Day), so Put Back can tell whether the series still has that day.
+    r"
+ALTER TABLE calendar_deleted ADD COLUMN meeting TEXT;
+ALTER TABLE calendar_deleted ADD COLUMN origin_frame INTEGER;
+",
 ];
 
 /// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):

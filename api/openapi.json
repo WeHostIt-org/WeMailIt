@@ -11155,7 +11155,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (`answer`, `revision`); or `mail_action_refused`: not an invitation to you, cancelled, in a calendar shared with you, or a read-only calendar",
+            "description": "`validation_failed` (`answer`, `revision`, `answerAsSelf`: the event does not name your address and Answer As was not chosen); or `mail_action_refused`: not an invitation to you, cancelled, in a calendar shared with you, or a read-only calendar",
             "content": {
               "application/json": {
                 "schema": {
@@ -24430,6 +24430,10 @@
             "type": "string",
             "description": "Your answer: `accepted`, `tentative` or `declined` (another value\nis `422`)."
           },
+          "answerAsSelf": {
+            "type": "boolean",
+            "description": "Answer As your own address: required when the event does not name\nyour address among its people (`yourAnswer` is empty), else `422`\non `answerAsSelf`. The address is always your account's; no other\ncan be chosen."
+          },
           "revision": {
             "type": "string",
             "description": "The event's `revision` as read."
@@ -27018,7 +27022,7 @@
           },
           "occurrence": {
             "type": "boolean",
-            "description": "About one day of a series only. With the series in your calendar:\nUpdate This Day In My Calendar (`update`) or Remove This Day From My\nCalendar (`remove`); a day new to you can be answered."
+            "description": "About one day of a series only. With the series in your calendar:\nUpdate This Day In My Calendar (`update`, your answer kept) or Remove\nThis Day From My Calendar (`remove`, the day kept 30 days under\nRecently Deleted: `deletedId`); a day of a series you do not have is\nnew to you and can be answered. \"This day and every day after it\"\n(a `RANGE`) offers nothing."
           },
           "organizer": {
             "$ref": "#/components/schemas/InvitationOrganizerView",
@@ -27102,6 +27106,13 @@
           "timesKnown": {
             "type": "boolean",
             "description": "The times are known (a reply or cancellation without them, and no\ncopy: `start` and `end` are 0)."
+          },
+          "via": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Not addressed to you: the list it most likely came through (an\naddress of the mail's To or Cc among the people invited, else a\ngroup among them). Shown only; never answered as."
           },
           "youAnswerAs": {
             "type": [

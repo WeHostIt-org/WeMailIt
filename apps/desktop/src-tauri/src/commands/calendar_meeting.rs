@@ -128,6 +128,10 @@ pub struct EventAnswerRequest {
     /// Tell the organizer (default `true`).
     #[serde(default = "yes")]
     pub send_reply: bool,
+    /// Answer As your own address: required when the event does not name
+    /// your address (else `422` on `answerAsSelf`).
+    #[serde(default)]
+    pub answer_as_self: bool,
 }
 
 /// An id inside a `request`: a whole number like every desktop id, or a
@@ -426,6 +430,8 @@ pub struct InvitationView {
     /// Your address is not among the people invited: answering is only as
     /// this address, your account's, and only with `answerAsSelf`.
     pub you_answer_as: Option<String>,
+    /// Not addressed to you: the list it most likely came through.
+    pub via: Option<String>,
     /// Your address is among the people invited.
     pub addressed_to_you: bool,
     /// Your answer.
@@ -477,6 +483,7 @@ pub fn invitation_view(c: InvitationCard) -> InvitationView {
         times_known: c.times_known,
         attendee_count: c.attendee_count,
         you_answer_as: c.you_answer_as,
+        via: c.via,
         addressed_to_you: c.addressed_to_you,
         your_answer: c.your_answer.map(part_stat_name),
         event: c.event.map(|e| InvitationEventView {
@@ -638,7 +645,14 @@ async fn event_answer(host: &MailHost, args: Value) -> Result<EventAnswerView, C
     revision_ok(&request.revision)?;
     let (budget, gate) = send_gate(host);
     let answer = mail
-        .answer_calendar_event(event, part_stat, request.revision, request.send_reply, gate)
+        .answer_calendar_event(
+            event,
+            part_stat,
+            request.revision,
+            request.send_reply,
+            request.answer_as_self,
+            gate,
+        )
         .await
         .map_err(|e| budget.error(&e))?;
     Ok(EventAnswerView {
@@ -820,6 +834,19 @@ mod tests {
         let r: InvitationAnswerRequest =
             serde_json::from_value(json!({ "answer": "accepted", "answerAsSelf": true })).unwrap();
         assert!(r.answer_as_self);
+        // The calendar's answer too (review M1): never assumed, carried when chosen.
+        let r: EventAnswerRequest =
+            serde_json::from_value(json!({ "answer": "accepted", "revision": "\"1\"" })).unwrap();
+        assert!(!r.answer_as_self, "Answer As is never assumed");
+        let r: EventAnswerRequest = serde_json::from_value(
+            json!({ "answer": "accepted", "revision": "\"1\"", "answerAsSelf": true }),
+        )
+        .unwrap();
+        assert!(r.answer_as_self);
+        assert!(serde_json::from_value::<EventAnswerRequest>(
+            json!({ "answer": "accepted", "revision": "\"1\"", "answerAs": "boss@example.com" })
+        )
+        .is_err());
         // Add To My Calendar Only names a calendar and nothing else: no
         // address can be given.
         let r: InvitationAddRequest = serde_json::from_value(json!({ "calendarId": "3" })).unwrap();

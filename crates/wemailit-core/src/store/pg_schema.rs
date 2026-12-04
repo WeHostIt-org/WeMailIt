@@ -574,6 +574,14 @@ CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
 CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
 "#;
 
+/// Migration 8: what a Recently Deleted event copy is as a meeting, worked
+/// out when it is kept, and the frame time of a removed day the series'
+/// rule makes (SQLite migration 29).
+pub(super) const DELETED_EVENT_MEETINGS: &str = r#"
+ALTER TABLE calendar_deleted ADD COLUMN meeting TEXT COLLATE "C";
+ALTER TABLE calendar_deleted ADD COLUMN origin_frame BIGINT;
+"#;
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -585,4 +593,5 @@ pub(super) const PG_MIGRATIONS: &[&[&str]] = &[
     &[CONTACT_MERGE],
     &[ONE_OPEN_TRANSFER],
     &[CALENDAR_SUBSCRIPTIONS],
+    &[DELETED_EVENT_MEETINGS],
 ];

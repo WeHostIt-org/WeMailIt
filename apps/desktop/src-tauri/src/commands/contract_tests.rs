@@ -2888,6 +2888,7 @@ fn invitation(full: bool) -> mtg::InvitationView {
         times_known: full,
         attendee_count: 4,
         you_answer_as: full.then(|| "me@example.com".into()),
+        via: full.then(|| "team@example.com".into()),
         addressed_to_you: full,
         your_answer: full.then_some(cal::PartStatName::Accepted),
         event: full.then(|| mtg::InvitationEventView {
@@ -3070,6 +3071,7 @@ fn meeting_arguments() -> Vec<(&'static str, Value)> {
                     answer: "tentative".into(),
                     revision: "\"1\"".into(),
                     send_reply: false,
+                    answer_as_self: true,
                 },
             }),
         ),

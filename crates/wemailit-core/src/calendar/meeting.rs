@@ -205,6 +205,11 @@ pub struct InvitationCard {
     /// WeMailIt knows no aliases of an account, so no other address is ever
     /// offered (Meetings D4).
     pub you_answer_as: Option<String>,
+    /// Not addressed to the account: the list it most likely came through
+    /// (an address of the mail's `To` or `Cc` that is among the people
+    /// invited, else a group among them). Shown only; never answered as
+    /// (Meetings D4).
+    pub via: Option<String>,
     /// The account's address is among the people invited.
     pub addressed_to_you: bool,
     /// The account's answer.
