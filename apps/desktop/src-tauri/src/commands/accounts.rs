@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `account_list` | The accounts with their servers, last sync and status. |
 //! | `account_detect` | Runs the engine's Detect Settings for `mail.<domain>` (the Mailcow layout, the same detection as the web setup's), without signing in; `found` says whether IMAP answered on 993. |
+//! | `account_lookup` | Looks up the settings the address's domain publishes (`autoconfig.<domain>`, then the domain's web site; the engine's `lookup_mail_settings`), without signing in: a suggestion with where it came from and, for each server, whether it is in the address's domain and whether its addresses are public. Stopped by `account_add_cancel`. |
 //! | `account_add` | Signs in to the incoming server, then to the outgoing server (nothing is sent), then adds the account and saves its passwords. |
 //! | `account_add_cancel` | Stops the check `account_add` is running, while it can still be stopped. |
 //! | `account_change_password` | Signs in to both servers with the new password(s), then saves them (and the separate sending password, or removes it). |
@@ -78,6 +79,7 @@ use super::wire::{AccountArgs, NoArgs};
 pub const ACCOUNT_COMMANDS: &[&str] = &[
     "account_list",
     "account_detect",
+    "account_lookup",
     "account_add",
     "account_add_cancel",
     "account_change_password",
@@ -88,6 +90,9 @@ pub const ACCOUNT_COMMANDS: &[&str] = &[
 
 /// Longest name shown to recipients (the server's limit on sender names).
 pub const MAX_NAME_CHARS: usize = 256;
+
+/// Longest login name accepted (as a looked-up one).
+pub const MAX_LOGIN_CHARS: usize = wemailit_core::autoconfig::MAX_LOGIN_CHARS;
 
 /// Longest password accepted (the server's limit on stored secrets).
 pub const MAX_PASSWORD_CHARS: usize = 1024;
@@ -269,6 +274,117 @@ pub struct DetectView {
     pub smtp: Endpoint,
 }
 
+/// One server `account_lookup` suggests.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedView {
+    /// Host name in ASCII (an international name in its `xn--` form).
+    pub host: String,
+    /// 993 or 143 (IMAP), 465 or 587 (SMTP).
+    pub port: u16,
+    /// Never unencrypted.
+    pub security: Security,
+    /// `in_domain` (the address's domain or a subdomain) or `elsewhere`.
+    pub place: &'static str,
+    /// `public`, `not_public` (any private, loopback, link-local or reserved
+    /// address: the person must confirm it separately) or `not_found`.
+    pub addresses: &'static str,
+    /// A login name other than the email address, if the file names one.
+    pub username: Option<String>,
+}
+
+/// Settings `account_lookup` found: a suggestion to show and confirm.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundView {
+    /// `autoconfig_host` or `well_known`.
+    pub source: &'static str,
+    /// The address that answered, without its query.
+    pub source_address: String,
+    /// Incoming server.
+    pub imap: SuggestedView,
+    /// Outgoing server.
+    pub smtp: SuggestedView,
+    /// IMAP and SMTP entries of the file that were refused.
+    pub refused: u32,
+}
+
+/// A source that gave nothing.
+#[derive(Debug, Clone, Serialize)]
+pub struct TriedView {
+    /// `autoconfig_host` or `well_known`.
+    pub source: &'static str,
+    /// Why (`not_published`, `unreachable`, `timed_out`, `refused`,
+    /// `too_large`, `not_settings`, `no_secure_settings`,
+    /// `redirected_elsewhere`).
+    pub problem: &'static str,
+}
+
+/// What `account_lookup` found.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookupView {
+    /// The domain asked, in ASCII.
+    pub domain: String,
+    /// The settings, if a source gave usable ones.
+    pub found: Option<FoundView>,
+    /// The sources that gave none, in order.
+    pub tried: Vec<TriedView>,
+}
+
+fn suggested_view(
+    endpoint: &ServerEndpoint,
+    check: wemailit_core::HostCheck,
+    username: Option<String>,
+) -> SuggestedView {
+    SuggestedView {
+        host: endpoint.host.clone(),
+        port: endpoint.port,
+        security: Endpoint::from(endpoint).security,
+        place: match check.place {
+            wemailit_core::HostPlace::InDomain => "in_domain",
+            wemailit_core::HostPlace::Elsewhere => "elsewhere",
+        },
+        addresses: match check.addresses {
+            wemailit_core::HostAddresses::Public => "public",
+            wemailit_core::HostAddresses::NotPublic => "not_public",
+            wemailit_core::HostAddresses::NotFound => "not_found",
+        },
+        username,
+    }
+}
+
+impl LookupView {
+    fn of(domain: String, found: wemailit_core::MailSettingsLookup) -> Self {
+        Self {
+            domain,
+            found: found.found.map(|f| FoundView {
+                source: f.source.as_str(),
+                source_address: f.source_address,
+                imap: suggested_view(&f.imap, f.imap_host, f.imap_username),
+                smtp: suggested_view(&f.smtp, f.smtp_host, f.smtp_username),
+                refused: f.refused,
+            }),
+            tried: found
+                .tried
+                .iter()
+                .map(|t| TriedView {
+                    source: t.source.as_str(),
+                    problem: t.problem.as_str(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// `account_lookup`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LookupArgs {
+    /// The email address whose domain's published settings are looked up.
+    pub email: String,
+}
+
 /// A password argument: wiped when dropped, `[redacted]` when printed, never
 /// serialised.
 pub struct Password(Secret);
@@ -315,6 +431,11 @@ pub struct AddArgs {
     /// Outgoing server.
     #[serde(default)]
     pub smtp: Option<Endpoint>,
+    /// A login name other than the email address (Server Settings' Login
+    /// Name, filled in from a looked-up suggestion); absent, `null` or
+    /// empty: the email address. Used for both servers.
+    #[serde(default)]
+    pub username: Option<String>,
 }
 
 /// `account_update_servers` (Server Settings): both servers, always.
@@ -388,6 +509,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
     match name {
         "account_list" => to_json(list(host, parse(args)?).await),
         "account_detect" => to_json(detect(host, parse(args)?).await),
+        "account_lookup" => to_json(lookup(host, parse(args)?).await),
         "account_add" => to_json(add(host, parse(args)?).await),
         "account_add_cancel" => {
             let NoArgs {} = parse(args)?;
@@ -615,8 +737,27 @@ fn add_config(args: &AddArgs) -> Result<AccountConfig, CommandError> {
             None
         }
     };
+    let username = match args.username.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(login)
+            if login.len() <= MAX_LOGIN_CHARS && login.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            Some(login.to_owned())
+        }
+        Some(_) => {
+            problems.add(
+                "username",
+                "invalid",
+                &format!(
+                    "Use at most {MAX_LOGIN_CHARS} letters, digits or symbols, without spaces."
+                ),
+            );
+            None
+        }
+    };
     problems.finish()?;
     let mut config = mailcow(name, &email);
+    config.username = username.filter(|u| !u.eq_ignore_ascii_case(&email));
     if let Some((imap, smtp)) = servers {
         // Servers typed in: not known to be a Mailcow server (Always Load
         // From This Sender relies on one).
@@ -962,6 +1103,36 @@ async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, Command
         imap: Endpoint::from(&config.imap),
         smtp: Endpoint::from(&config.smtp),
     })
+}
+
+/// `409 conflict`: the lookup was stopped (`account_add_cancel`).
+fn lookup_stopped() -> CommandError {
+    CommandError::new(
+        409,
+        ErrorCode::Conflict,
+        "The lookup was stopped. Nothing was filled in.",
+    )
+}
+
+/// Looks up the settings the address's domain publishes (the engine's
+/// `lookup_mail_settings`: its rules and limits, nothing signed in to). On
+/// this computer a suggested server on a private address is kept and marked
+/// `not_public`, for the form to confirm separately; it is never fetched
+/// from. Stopped by `account_add_cancel` (Stop).
+async fn lookup(host: &MailHost, args: LookupArgs) -> Result<LookupView, CommandError> {
+    let email = args.email.trim().to_owned();
+    let domain = wemailit_core::lookup_domain(&email)
+        .ok_or_else(|| CommandError::problem("email", "invalid", EMAIL_MESSAGE))?;
+    let mail = host.mail()?;
+    let (slot, cancel) = host.check_slot()?;
+    let found = tokio::select! {
+        Ok(()) = cancel => return Err(lookup_stopped()),
+        found = mail.lookup_mail_settings(email) => found,
+    };
+    host.keep_check();
+    drop(slot);
+    let found = found.map_err(|e| field_or_mail_error(&e))?;
+    Ok(LookupView::of(domain, found))
 }
 
 /// Checks the password with the incoming server, then the sending password with

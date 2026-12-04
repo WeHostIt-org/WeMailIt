@@ -227,6 +227,137 @@ impl FakeImap {
     }
 }
 
+/// A local HTTPS site on `127.0.0.1` that publishes mail settings files (account
+/// setup from an email address, [`crate::autoconfig`]), answering by path (404
+/// otherwise). Its certificate names the hosts given to [`Self::start`].
+///
+/// An engine reaches it only with [`TestHooks::allow_feed_loopback_port`] (its
+/// port) and [`TestHooks::with_feed_names`] (the names pointing at
+/// `127.0.0.1`), and trusts it with [`TestHooks::trust_roots`]
+/// ([`Self::certificate_der`]).
+pub struct FakeSettingsSite {
+    port: u16,
+    cert: Vec<u8>,
+    files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::fmt::Debug for FakeSettingsSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeSettingsSite")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeSettingsSite {
+    /// Starts the site with a certificate for `hosts`.
+    ///
+    /// # Panics
+    ///
+    /// If the listener cannot be bound or the certificate cannot be made.
+    pub async fn start(hosts: &[&str]) -> Self {
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cert = TestCert::new(hosts);
+        let acceptor = tokio_rustls::TlsAcceptor::from(cert.server_config.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let files: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+            Arc::default();
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (served, counted, waiting) = (
+            Arc::clone(&files),
+            Arc::clone(&requests),
+            Arc::clone(&paused),
+        );
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let served = Arc::clone(&served);
+                let counted = Arc::clone(&counted);
+                let waiting = Arc::clone(&waiting);
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match tls.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    if waiting.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        return;
+                    }
+                    let head = String::from_utf8_lossy(&head).into_owned();
+                    let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                    let body = served.lock().unwrap().get(&path).cloned();
+                    let out = match body {
+                        Some(body) => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        ),
+                        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\
+                                 Connection: close\r\n\r\n"
+                            .to_owned(),
+                    };
+                    let _ = tls.write_all(out.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        Self {
+            port,
+            cert: cert.cert.to_vec(),
+            files,
+            requests,
+            hold: paused,
+        }
+    }
+
+    /// The TCP port it listens on (on `127.0.0.1`).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The site certificate (DER).
+    pub fn certificate_der(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// Serves `body` at `path` (with its query, exactly as requested).
+    ///
+    /// # Panics
+    ///
+    /// If a previous request panicked while holding the table.
+    pub fn serve(&self, path: &str, body: &str) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), body.to_owned());
+    }
+
+    /// Requests received so far.
+    pub fn requests(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// While `true`, requests are read and then never answered.
+    pub fn hold(&self, hold: bool) {
+        self.hold.store(hold, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// A running fake ManageSieve server (the filter service, STARTTLS on
 /// `127.0.0.1`). It stops when the test's Tokio runtime ends.
 ///
