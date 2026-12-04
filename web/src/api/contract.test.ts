@@ -1485,6 +1485,48 @@ describe("contract with api/openapi.json", () => {
     ]);
   });
 
+  it("Look Up: found, nothing found, refusals, limits and the end of setup match", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    expect(await setup.lookUpMailSettings("priya@example.test")).toEqual({
+      kind: "sessionExpired",
+    });
+    await setup.startSession(FAKE_SETUP_CODE);
+    const found = await setup.lookUpMailSettings("priya@example.test");
+    expect(found).toMatchObject({
+      kind: "done",
+      lookup: {
+        domain: "example.test",
+        found: {
+          source: "autoconfig_host",
+          imap: { host: "mail.example.test", port: 993, place: "in_domain", addresses: "public" },
+        },
+      },
+    });
+    expect(await setup.lookUpMailSettings("priya@elsewhere.test")).toMatchObject({
+      kind: "done",
+      lookup: { found: { source: "well_known", imap: { place: "elsewhere" } } },
+    });
+    expect(await setup.lookUpMailSettings("priya@nothing.test")).toMatchObject({
+      kind: "done",
+      lookup: { found: null, tried: [{ problem: "not_published" }, { problem: "not_published" }] },
+    });
+    expect((await setup.lookUpMailSettings("not an address")).kind).toBe("invalid");
+    for (let i = 0; i < 7; i += 1) await setup.lookUpMailSettings("priya@example.test");
+    expect(await setup.lookUpMailSettings("priya@example.test")).toMatchObject({
+      kind: "throttled",
+      retryAfterSeconds: 900,
+    });
+    await setup.complete(buildCompleteRequest(fullState(), "dark"));
+    expect(await setup.lookUpMailSettings("priya@example.test")).toEqual({
+      kind: "alreadyComplete",
+    });
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([
+      401, 200, 200, 200, 200, 422, 200, 200, 200, 200, 200, 200, 200, 429, 202, 409,
+    ]);
+  });
+
   it("Detect Settings: the newer outcomes and findings match", async () => {
     const fake = new FakeServer({ start: "setupRequired" });
     const { setup } = fake;

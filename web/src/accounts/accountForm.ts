@@ -7,7 +7,9 @@
  * clear them (`withoutPassword`).
  */
 
+import type { LookupConfirm } from "../api/lookup.ts";
 import { AccountError, type AddAccountRequest, type Endpoint } from "../api/tauriAccounts.ts";
+import type { FoundMailSettings, MailSettingsLookup } from "../api/types.ts";
 import {
   isEmail,
   normaliseHost,
@@ -33,6 +35,13 @@ export interface AccountDraft {
   imapSecurity: ImapSecurity;
   smtpHost: string;
   smtpSecurity: SmtpSecurity;
+  /** Login Name (Server Settings); empty: the email address. */
+  username: string;
+  /**
+   * The host that published the server settings in use (Use These Settings was pressed),
+   * or null. While set, the server settings are sent even with Server Settings closed.
+   */
+  lookedUpFrom: string | null;
 }
 
 /** The Mailcow layout: IMAP 993 with TLS, SMTP 587 with STARTTLS. */
@@ -48,19 +57,42 @@ export function emptyDraft(): AccountDraft {
     imapSecurity: "993-tls",
     smtpHost: "",
     smtpSecurity: "587-starttls",
+    username: "",
+    lookedUpFrom: null,
   };
+}
+
+/** The server settings fields are what is sent (typed, or used from a lookup). */
+export function sendsServers(d: AccountDraft): boolean {
+  return d.manual || d.lookedUpFrom !== null;
 }
 
 export function withoutPassword(d: AccountDraft): AccountDraft {
   return { ...d, password: "", smtpPassword: "" };
 }
 
-/** Detect Settings. */
+/**
+ * Detect Settings: the published settings first (`lookup`), then the Mailcow layout
+ * (`layout`) when the domain publishes none (D1).
+ */
 export type DetectState =
   | { kind: "idle" }
-  | { kind: "busy"; email: string }
-  | { kind: "found"; host: string }
-  | { kind: "notFound"; domain: string }
+  | { kind: "busy"; email: string; domain: string; step: "lookup" | "layout" }
+  /**
+   * The domain published settings: shown in full, used only once confirmed (`used`).
+   */
+  | {
+      kind: "lookedUp";
+      lookup: MailSettingsLookup & { found: FoundMailSettings };
+      confirm: LookupConfirm;
+      used: boolean;
+    }
+  /** Nothing published (`lookup`, when asked), and the Mailcow layout answered. */
+  | { kind: "found"; host: string; lookup: MailSettingsLookup | null }
+  /** Neither published settings nor the Mailcow layout. */
+  | { kind: "notFound"; domain: string; lookup: MailSettingsLookup | null }
+  /** Published settings WeMailIt does not use (unencrypted only, redirected away, private). */
+  | { kind: "notUsable"; lookup: MailSettingsLookup }
   | { kind: "failed"; message: string };
 
 /** What is wrong, and where it is shown. */
@@ -72,6 +104,10 @@ export interface FormProblems {
   smtpPassword?: string | undefined;
   imapHost?: string | undefined;
   smtpHost?: string | undefined;
+  /** Login Name. */
+  username?: string | undefined;
+  /** Detect Settings found settings that were not confirmed (Use These Settings). */
+  lookup?: string | undefined;
   /** A connection problem, under the incoming or the outgoing server. */
   server?: { where: "imap" | "smtp"; text: ServerProblemText } | undefined;
   /** The mail server asked to wait. */
@@ -89,10 +125,13 @@ export function validateDraft(d: AccountDraft): FormProblems {
   if (!d.name.trim()) p.name = "Enter your name.";
   if (!isEmail(d.email)) p.email = EMAIL_MESSAGE;
   if (!d.password) p.password = PASSWORD_MESSAGE;
-  if (d.manual) {
+  if (sendsServers(d)) {
     if (!normaliseHost(d.imapHost)) p.imapHost = "Enter the IMAP host name.";
     if (!normaliseHost(d.smtpHost)) p.smtpHost = "Enter the SMTP host name.";
   }
+  const login = d.username.trim();
+  if (login.length > 256 || /[^\x21-\x7e]/.test(login))
+    p.username = "Use at most 256 letters, digits or symbols, without spaces.";
   return p;
 }
 
@@ -122,17 +161,23 @@ export function mailcowHost(email: string): string {
 
 /** The server the check signs in to first. */
 export function incomingHost(d: AccountDraft): string {
-  return d.manual ? d.imapHost.trim() : mailcowHost(d.email);
+  return sendsServers(d) ? d.imapHost.trim() : mailcowHost(d.email);
 }
 
-/** `account_add`: the manual settings when they are open, else the Mailcow layout. */
+/**
+ * `account_add`: the server settings when they are open or were used from a lookup, else
+ * the Mailcow layout. The Login Name only with server settings.
+ */
 export function addRequest(d: AccountDraft): AddAccountRequest {
+  const servers = sendsServers(d);
+  const username = d.username.trim();
   return {
     displayName: d.name.trim(),
     email: d.email.trim(),
     password: d.password,
     smtpPassword: d.outgoing && d.smtpPassword ? d.smtpPassword : null,
-    ...(d.manual ? { servers: { imap: imapEndpoint(d), smtp: smtpEndpoint(d) } } : {}),
+    ...(servers ? { servers: { imap: imapEndpoint(d), smtp: smtpEndpoint(d) } } : {}),
+    ...(servers && username ? { username } : {}),
   };
 }
 
@@ -169,7 +214,7 @@ export function problemsFromError(
   let manual = false;
   let outgoing = false;
   // The settings that were used, to name the server in the message.
-  const used = d.manual
+  const used = sendsServers(d)
     ? { imap: imapEndpoint(d), smtp: smtpEndpoint(d) }
     : {
         imap: { host: mailcowHost(d.email), port: 993, security: "tls" as const },
@@ -183,7 +228,10 @@ export function problemsFromError(
       outgoing = true;
       p.smtpPassword = f.message;
     } else if (f.field === "form") p.wait = f.message;
-    else if (f.field === "imap.host" || f.field === "smtp.host") {
+    else if (f.field === "username") {
+      manual = true;
+      p.username = f.message;
+    } else if (f.field === "imap.host" || f.field === "smtp.host") {
       const where = f.field === "imap.host" ? "imap" : "smtp";
       manual = true;
       if (CONNECT_CODES.has(f.code))

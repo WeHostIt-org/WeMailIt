@@ -149,6 +149,62 @@ describe("TauriAccountsClient", () => {
     ]);
   });
 
+  it("looks up settings and sends a login name with the servers (account_lookup, D8)", async () => {
+    const suggested = {
+      host: "mail.example.com",
+      port: 993,
+      security: "tls",
+      place: "in_domain",
+      addresses: "not_public",
+      username: "ada",
+    };
+    const lookup = {
+      domain: "example.com",
+      found: {
+        source: "autoconfig_host",
+        sourceAddress: "https://autoconfig.example.com/mail/config-v1.1.xml",
+        imap: suggested,
+        smtp: { ...suggested, port: 587, security: "starttls" },
+        refused: 0,
+      },
+      tried: [],
+    };
+    const { invoke, calls } = fakeInvoke({ account_lookup: lookup, account_add: ada });
+    const accounts = new TauriAccountsClient(invoke);
+    expect(await accounts.lookup("ada@example.com")).toEqual(lookup);
+    await accounts.add({
+      displayName: "Ada",
+      email: "ada@example.com",
+      password: "pw-1",
+      servers: { imap: { ...imap, security: "tls" }, smtp: { ...smtp, security: "starttls" } },
+      username: "ada",
+    });
+    expect(calls).toEqual([
+      { command: "account_lookup", args: { email: "ada@example.com" } },
+      {
+        command: "account_add",
+        args: {
+          displayName: "Ada",
+          email: "ada@example.com",
+          password: "pw-1",
+          smtpPassword: null,
+          imap,
+          smtp,
+          username: "ada",
+        },
+      },
+    ]);
+    const malformed = fakeInvoke({
+      account_lookup: { domain: "example.com", found: {}, tried: [] },
+    });
+    await expect(
+      new TauriAccountsClient(malformed.invoke).lookup("a@example.com"),
+    ).rejects.toMatchObject({
+      status: 500,
+      code: "internal",
+    });
+  });
+
   it("reads a missing status and last sync as null", async () => {
     const { invoke } = fakeInvoke({
       account_list: [{ ...ada, kind: "imap", state: null, lastSyncedAt: 1_700_000_100 }],

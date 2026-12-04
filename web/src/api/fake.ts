@@ -41,6 +41,7 @@ import type {
   MadeElsewhereWire,
   MailClient,
   MailLimits,
+  MailSettingsLookup,
   NewPeoplePolicy,
   SecondStep,
   SessionMethod,
@@ -839,6 +840,55 @@ function refusedAddress(host: string, privateNetwork: boolean): DetectOutcome | 
  * `plaintext.*` → IMAP not encrypted, SMTP TLS failed, Sieve without a trust store, DAV found;
  * anything else → all four Mailcow services.
  */
+/**
+ * A lookup's answer by domain: `nothing.*` publishes nothing; `elsewhere.*` has its file on
+ * its web site, naming servers of another provider; any other domain publishes
+ * `mail.<domain>` on `autoconfig.<domain>` (Mailcow's layout).
+ */
+export function fakeLookup(domain: string): MailSettingsLookup {
+  if (domain.startsWith("nothing."))
+    return {
+      domain,
+      found: null,
+      tried: [
+        { source: "autoconfig_host", problem: "not_published" },
+        { source: "well_known", problem: "not_published" },
+      ],
+    };
+  const elsewhere = domain.startsWith("elsewhere.");
+  const server = (host: string, port: number, security: "tls" | "starttls") => ({
+    host,
+    port,
+    security,
+    place: elsewhere ? ("elsewhere" as const) : ("in_domain" as const),
+    addresses: "public" as const,
+    username: null,
+  });
+  return elsewhere
+    ? {
+        domain,
+        found: {
+          source: "well_known",
+          sourceAddress: `https://${domain}/.well-known/autoconfig/mail/config-v1.1.xml`,
+          imap: server("imap.mailhost.example", 993, "tls"),
+          smtp: server("smtp.mailhost.example", 587, "starttls"),
+          refused: 0,
+        },
+        tried: [{ source: "autoconfig_host", problem: "not_published" }],
+      }
+    : {
+        domain,
+        found: {
+          source: "autoconfig_host",
+          sourceAddress: `https://autoconfig.${domain}/mail/config-v1.1.xml`,
+          imap: server(`mail.${domain}`, 993, "tls"),
+          smtp: server(`mail.${domain}`, 587, "starttls"),
+          refused: 0,
+        },
+        tried: [],
+      };
+}
+
 function fakeDetection(host: string, privateNetwork: boolean): Record<string, unknown> {
   const service = (port: number, security: string, result: DetectFinding) => ({
     port,
@@ -1114,6 +1164,12 @@ export class FakeServer implements ApiClients {
    * WeMailIt server cannot be reached) or an HTTP status the client does not expect.
    */
   nextDetectTrouble: "network" | number | null = null;
+  /** Tests: looking up mail settings waits for this (aborted like {@link detectHold}). */
+  lookupHold: Promise<void> | null = null;
+  /** Tests: the next lookup answers this instead of {@link fakeLookup}'s. */
+  nextLookup: MailSettingsLookup | null = null;
+  /** Lookups per setup session (the server allows 10 in 15 minutes). */
+  private readonly lookupsBySession = new Map<string, number>();
   /** Tests: every folder's conversation list answers `502 mail_server_unavailable`. */
   failingLists = false;
   /** Tests: conversation ids whose message lists come back empty. */
@@ -1564,6 +1620,8 @@ export class FakeServer implements ApiClients {
         });
       if (this.detectHold) await this.heldUnlessAborted(this.detectHold, init.signal);
     }
+    if (method === "POST" && path === "/setup/mail-server/look-up" && this.lookupHold)
+      await this.heldUnlessAborted(this.lookupHold, init.signal);
     if (method === "POST" && /^\/mail\/accounts\/[^/]+\/drafts$/.test(path)) {
       this.draftSaveStarts += 1;
       if (this.draftHold) await this.draftHold;
@@ -1644,6 +1702,8 @@ export class FakeServer implements ApiClients {
         );
       case "POST /setup/mail-server/detect":
         return this.withSetup(csrf, true, (token) => this.detect(token, body));
+      case "POST /setup/mail-server/look-up":
+        return this.withSetup(csrf, true, (token) => this.lookUp(token, body));
       case "POST /setup/sso/test":
         return this.withSetup(csrf, true, () => this.testSso(body));
       case "POST /setup/complete":
@@ -1853,6 +1913,34 @@ export class FakeServer implements ApiClients {
     this.detectionsFromAddress += 1;
     this.detectionsOnServer += 1;
     return ok(fakeDetection(host, body.privateNetwork === true));
+  }
+
+  /** Like `look_up_mail_settings`: no `privateNetwork`, 10 per setup session. */
+  private lookUp(token: string, body: unknown): Answer {
+    if (!isObject(body) || typeof body.email !== "string" || Object.keys(body).length !== 1)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const email = body.email.trim();
+    const at = email.lastIndexOf("@");
+    const domain = at > 0 ? email.slice(at + 1).toLowerCase() : "";
+    if (!isHost(domain) || !domain.includes(".") || /\s/.test(email))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "email",
+            code: "invalid",
+            message: "Enter a full email address, such as name@example.com.",
+          },
+        ],
+      });
+    const count = this.lookupsBySession.get(token) ?? 0;
+    if (count >= 10)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: 900,
+      });
+    this.lookupsBySession.set(token, count + 1);
+    const answer = this.nextLookup ?? fakeLookup(domain);
+    this.nextLookup = null;
+    return ok(answer);
   }
 
   private testSso(body: unknown): Answer {

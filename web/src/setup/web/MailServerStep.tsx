@@ -1,8 +1,20 @@
+import type { ReactNode } from "react";
+
+import { FoundBox, TriedList } from "../../accounts/LookedUp.tsx";
 import { useSetupClient } from "../../api/clientsContext.ts";
+import {
+  confirmed,
+  emailDomain,
+  imapChoice,
+  NO_CONFIRM,
+  smtpChoice,
+  stoppedText,
+} from "../../api/lookup.ts";
 import {
   ApiError,
   type DetectedService,
   type DetectResult,
+  type LookupResult,
   type MailDetection,
 } from "../../api/types.ts";
 import { formatWait } from "../../signin/signInText.ts";
@@ -13,11 +25,15 @@ import { PanelHead } from "../PanelHead.tsx";
 import {
   DETECT_SERVICES,
   FIELD,
+  isEmail,
   normaliseHost,
   SECURITY_OPTIONS,
   type WebSetupState,
 } from "./model.ts";
 import type { StepProps } from "./stepProps.ts";
+
+/** The address field of Look Up. */
+const LOOKUP_EMAIL = "lookup-email";
 
 function DetectStatus({ state }: { state: WebSetupState["mail"] }) {
   const { detect, detectedHost } = state;
@@ -223,6 +239,56 @@ function DetectionOutcome({ host, detection }: { host: string; detection: MailDe
   );
 }
 
+/** The answer of Look Up (Use A Different Mail Server), except Settings Found. */
+function LookupAnswer({ result }: { result: LookupResult }) {
+  switch (result.kind) {
+    case "invalid":
+      return (
+        <Result tone="bad">
+          <strong>Check The Address.</strong> {result.message}
+        </Result>
+      );
+    case "throttled":
+      return (
+        <Result tone="bad">
+          <strong>Too Many Lookups.</strong> {result.message} You can try again in{" "}
+          {formatWait(result.retryAfterSeconds)}, or enter the servers below.
+        </Result>
+      );
+    case "sessionExpired":
+      return (
+        <Result tone="bad">
+          <strong>The Setup Session Has Ended.</strong> Go back to Welcome and enter the Setup Code
+          again; your other choices are kept.
+        </Result>
+      );
+    case "alreadyComplete":
+      return (
+        <Result tone="info">
+          <strong>Setup Is Already Complete.</strong> Someone finished setting up this server.
+          Reload this page to sign in.
+        </Result>
+      );
+    case "done": {
+      const { lookup } = result;
+      const stopped = stoppedText(lookup);
+      return (
+        <Result tone="bad">
+          <strong>{stopped ? stopped.title : "No Settings Found."}</strong>{" "}
+          {stopped
+            ? stopped.text
+            : `${lookup.domain} publishes no mail settings. Enter the servers below.`}
+          <TriedList domain={lookup.domain} tried={lookup.tried} />
+        </Result>
+      );
+    }
+  }
+}
+
+/** Requests of running lookups, by `lookupRequest` (as `running` for detections). */
+const lookups = new Map<number, AbortController>();
+let lastLookupRequest = 0;
+
 /**
  * The requests of running detections, by `detectRequest`. Kept outside the component so
  * a detection can still be stopped after the step was left and opened again.
@@ -300,6 +366,130 @@ export function MailServerStep({ state, update, errors }: StepProps) {
       running.delete(id);
     }
   };
+
+  /** The address changed, or Stop: any running lookup is stopped and its answer dropped. */
+  const forgetLookup = (patch: Partial<WebSetupState["mail"]>) => {
+    lookups.get(mail.lookupRequest)?.abort();
+    lookups.delete(mail.lookupRequest);
+    lastLookupRequest += 1;
+    set({
+      ...patch,
+      lookup: { kind: "idle" },
+      lookupRequest: lastLookupRequest,
+      lookupConfirm: NO_CONFIRM,
+      lookupUsed: false,
+    });
+  };
+
+  const lookUp = async () => {
+    const email = mail.lookupEmail.trim();
+    if (!isEmail(email)) {
+      set({
+        lookup: { kind: "error", message: "Enter a full email address, such as name@example.com." },
+      });
+      document.getElementById(LOOKUP_EMAIL)?.focus();
+      return;
+    }
+    lookups.get(mail.lookupRequest)?.abort();
+    lookups.delete(mail.lookupRequest);
+    lastLookupRequest += 1;
+    const id = lastLookupRequest;
+    const controller = new AbortController();
+    lookups.set(id, controller);
+    set({
+      lookup: { kind: "busy" },
+      lookupRequest: id,
+      lookupConfirm: NO_CONFIRM,
+      lookupUsed: false,
+    });
+    const answer =
+      (next: (s: WebSetupState) => WebSetupState) =>
+      (s: WebSetupState): WebSetupState =>
+        s.mail.lookupRequest === id && s.mail.lookup.kind === "busy" ? next(s) : s;
+    try {
+      const result = await setup.lookUpMailSettings(email, controller.signal);
+      update(
+        answer((s) => ({
+          ...s,
+          ...(result.kind === "sessionExpired" ? { codeVerified: false } : {}),
+          mail: { ...s.mail, lookup: { kind: "done", result } },
+        })),
+      );
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      update(
+        answer((s) => ({
+          ...s,
+          mail: { ...s.mail, lookup: { kind: "error", message: requestFailure(error) } },
+        })),
+      );
+    } finally {
+      lookups.delete(id);
+    }
+  };
+
+  /**
+   * Use These Settings: the confirmed servers go into the fields below. The Private
+   * Network box is cleared: an allowance for private addresses is never applied silently
+   * to a looked-up host (the administrator can tick it again deliberately).
+   */
+  const useFound = () => {
+    if (mail.lookup.kind !== "done" || mail.lookup.result.kind !== "done") return;
+    const found = mail.lookup.result.lookup.found;
+    if (!found || !confirmed(found, mail.lookupConfirm)) return;
+    set({
+      imapHost: found.imap.host,
+      imapSecurity: imapChoice(found.imap),
+      smtpHost: found.smtp.host,
+      smtpSecurity: smtpChoice(found.smtp),
+      lookupUsed: true,
+      privateNetwork: false,
+    });
+    document.getElementById(FIELD.otherImap)?.focus();
+  };
+
+  let lookupStatus: ReactNode = null;
+  const lk = mail.lookup;
+  if (lk.kind === "busy") {
+    const domain = emailDomain(mail.lookupEmail);
+    lookupStatus = (
+      <Result tone="busy">
+        Asking autoconfig.{domain} for the mail settings of {domain}…
+      </Result>
+    );
+  } else if (lk.kind === "error")
+    lookupStatus = (
+      <Result tone="bad">
+        <strong>Could Not Look Up.</strong> {lk.message}
+      </Result>
+    );
+  else if (lk.kind === "done") {
+    const r = lk.result;
+    if (r.kind === "done" && r.lookup.found) {
+      lookupStatus = (
+        <div className="stack">
+          <FoundBox
+            idPrefix="web"
+            lookup={{ ...r.lookup, found: r.lookup.found }}
+            confirm={mail.lookupConfirm}
+            onConfirm={(patch) => {
+              set({ lookupConfirm: { ...mail.lookupConfirm, ...patch } });
+            }}
+            onUse={useFound}
+            used={mail.lookupUsed}
+            passwordNote="Mailbox Login sends people's passwords to these servers when they sign in."
+            showLogin={false}
+          />
+          {mail.lookupUsed && (
+            <Result tone="info">
+              The servers were filled in below. This Mail Server Is On A Private Network is off;
+              looked-up servers are public.
+            </Result>
+          )}
+        </div>
+      );
+    } else lookupStatus = <LookupAnswer result={r} />;
+  }
 
   const fieldError = (id: string) => errors[id];
 
@@ -417,6 +607,64 @@ export function MailServerStep({ state, update, errors }: StepProps) {
         </div>
       ) : (
         <div className="section">
+          <div className="section setup-card">
+            <div className="field">
+              <label htmlFor={LOOKUP_EMAIL}>
+                Find The Settings From An Email Address <span className="opt">(Optional)</span>
+              </label>
+              <div className="input-row input-row--wide">
+                <input
+                  className="input"
+                  id={LOOKUP_EMAIL}
+                  type="email"
+                  placeholder="name@example.com"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={mail.lookupEmail}
+                  aria-describedby="lookup-email-help"
+                  onChange={(e) => {
+                    forgetLookup({ lookupEmail: e.target.value });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (mail.lookup.kind !== "busy") void lookUp();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={mail.lookup.kind === "busy"}
+                  onClick={() => {
+                    void lookUp();
+                  }}
+                >
+                  <Icon name="wand" size="sm" />
+                  Look Up
+                </button>
+                {mail.lookup.kind === "busy" && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      forgetLookup({});
+                    }}
+                  >
+                    <Icon name="x" size="sm" />
+                    Stop
+                  </button>
+                )}
+              </div>
+              <p className="help" id="lookup-email-help">
+                An address on this mail server. The WeMailIt server asks its domain for the
+                settings; the address is sent to that domain only. No password is needed.
+              </p>
+            </div>
+            <div className="detect-status" role="status" aria-live="polite">
+              {lookupStatus}
+            </div>
+          </div>
           <div className="section setup-card">
             <div className="stack">
               <div className="fields two">

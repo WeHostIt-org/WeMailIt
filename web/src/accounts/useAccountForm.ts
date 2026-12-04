@@ -11,6 +11,19 @@ import {
   type DesktopAccount,
   type DesktopAccountsClient,
 } from "../api/tauriAccounts.ts";
+import {
+  confirmed,
+  emailDomain,
+  imapChoice,
+  mayTryMailcowLayout,
+  NO_CONFIRM,
+  smtpChoice,
+  sourceHost,
+  suggestedLogin,
+  type LookupConfirm,
+} from "../api/lookup.ts";
+import type { MailSettingsLookup } from "../api/types.ts";
+import type { DetectControls } from "./AccountFields.tsx";
 import { isEmail } from "../setup/web/model.ts";
 import {
   addRequest,
@@ -35,6 +48,8 @@ export function firstProblemField(idPrefix: string, p: FormProblems): string | n
   if (p.smtpPassword) return `${idPrefix}-outgoing-password`;
   if (p.imapHost || p.server?.where === "imap") return `${idPrefix}-imap`;
   if (p.smtpHost || p.server?.where === "smtp") return `${idPrefix}-smtp`;
+  if (p.username) return `${idPrefix}-login`;
+  if (p.lookup) return `${idPrefix}-lookup-hosts`;
   return null;
 }
 
@@ -44,6 +59,12 @@ export interface AccountForm {
   problems: FormProblems;
   detect: DetectState;
   runDetect: () => void;
+  /** Stop: ends the running Detect Settings (D10). */
+  stopDetect: () => void;
+  /** Ticks a confirmation of found settings. */
+  confirmLookup: (patch: Partial<LookupConfirm>) => void;
+  /** Use These Settings. */
+  useLookup: () => void;
   /** The check is running. */
   busy: boolean;
   /** The last Add Account failed: "Nothing was saved." */
@@ -88,10 +109,53 @@ export function useAccountForm(
     document.getElementById(target)?.focus();
   });
 
-  const change = useCallback((patch: Partial<AccountDraft>) => {
-    setDraft((d) => ({ ...d, ...patch }));
-    // A detected result belongs to the address it was found for.
-    if (patch.email !== undefined) setDetect({ kind: "idle" });
+  /** Which Detect Settings run is current; an answer for an older one is dropped. */
+  const detectRun = useRef(0);
+
+  const change = useCallback(
+    (patch: Partial<AccountDraft>) => {
+      // A found result belongs to the address it was found for; a running lookup for the
+      // old address is stopped (D10).
+      if (patch.email !== undefined) {
+        if (detect.kind === "busy") void client.cancelAdd().catch(() => undefined);
+        detectRun.current += 1;
+        setDetect({ kind: "idle" });
+        setDraft((d) => ({
+          ...d,
+          ...patch,
+          ...(d.lookedUpFrom !== null ? { lookedUpFrom: null, manual: true } : {}),
+        }));
+        return;
+      }
+      setDraft((d) => ({ ...d, ...patch }));
+    },
+    [client, detect.kind],
+  );
+
+  const failedDetect = useCallback((err: unknown) => {
+    if (err instanceof AccountError && err.status === 409 && err.code === "conflict") {
+      // Stop: nothing is filled in.
+      setDetect({ kind: "idle" });
+      return;
+    }
+    if (err instanceof AccountError && err.field("email")) {
+      setDetect({ kind: "idle" });
+      setProblems((p) => ({ ...p, email: err.field("email")?.message }));
+      return;
+    }
+    if (err instanceof AccountError && err.status === 429) {
+      setDetect({
+        kind: "failed",
+        message:
+          "Too Many Lookups. WeMailIt looked up settings many times in the last few minutes. Try again in a few minutes, or enter the settings below.",
+      });
+      setDraft((d) => ({ ...d, manual: true }));
+      return;
+    }
+    setDetect({
+      kind: "failed",
+      message: err instanceof Error ? err.message : "The desktop app did not answer.",
+    });
   }, []);
 
   const runDetect = useCallback(() => {
@@ -101,37 +165,96 @@ export function useAccountForm(
       focusNext.current = `${idPrefix}-email`;
       return;
     }
-    setProblems((p) => ({ ...p, email: undefined }));
-    setDetect({ kind: "busy", email });
-    client.detect(email).then(
-      (found) => {
-        if (!alive.current) return;
+    setProblems((p) => ({ ...p, email: undefined, lookup: undefined }));
+    detectRun.current += 1;
+    const run = detectRun.current;
+    const current = () => alive.current && detectRun.current === run;
+    const domain = emailDomain(email);
+    // A new run forgets settings used from an earlier one.
+    setDraft((d) => (d.lookedUpFrom !== null ? { ...d, lookedUpFrom: null, username: "" } : d));
+    void (async () => {
+      let lookup: MailSettingsLookup | null = null;
+      if (client.lookup) {
+        setDetect({ kind: "busy", email, domain, step: "lookup" });
+        try {
+          lookup = await client.lookup(email);
+        } catch (err) {
+          if (current()) failedDetect(err);
+          return;
+        }
+        if (!current()) return;
+        if (lookup.found) {
+          setDetect({
+            kind: "lookedUp",
+            lookup: { ...lookup, found: lookup.found },
+            confirm: NO_CONFIRM,
+            used: false,
+          });
+          return;
+        }
+        if (!mayTryMailcowLayout(lookup)) {
+          setDetect({ kind: "notUsable", lookup });
+          setDraft((d) => ({ ...d, manual: true }));
+          focusNext.current = `${idPrefix}-imap`;
+          return;
+        }
+      }
+      setDetect({ kind: "busy", email, domain, step: "layout" });
+      try {
+        const found = await client.detect(email);
+        if (!current()) return;
         if (found.found) {
-          setDetect({ kind: "found", host: found.imap.host });
+          setDetect({ kind: "found", host: found.imap.host, lookup });
           setDraft((d) => withDetected(d, found.imap.host));
           focusNext.current = `${idPrefix}-password`;
         } else {
-          setDetect({ kind: "notFound", domain: email.split("@")[1] ?? email });
+          setDetect({ kind: "notFound", domain, lookup });
           setDraft((d) => ({ ...d, manual: true }));
+          if (lookup) focusNext.current = `${idPrefix}-imap`;
         }
-      },
-      (err: unknown) => {
-        if (!alive.current) return;
-        if (err instanceof AccountError && err.field("email")) {
-          setDetect({ kind: "idle" });
-          setProblems((p) => ({ ...p, email: err.field("email")?.message }));
-          return;
-        }
-        setDetect({
-          kind: "failed",
-          message: err instanceof Error ? err.message : "The desktop app did not answer.",
-        });
-      },
-    );
-  }, [client, draft.email, idPrefix]);
+      } catch (err) {
+        if (current()) failedDetect(err);
+      }
+    })();
+  }, [client, draft.email, failedDetect, idPrefix]);
+
+  /** Stop (D10): ends the running lookup; nothing is filled in. */
+  const stopDetect = useCallback(() => {
+    detectRun.current += 1;
+    setDetect({ kind: "idle" });
+    void client.cancelAdd().catch(() => undefined);
+  }, [client]);
+
+  const confirmLookup = useCallback((patch: Partial<LookupConfirm>) => {
+    setDetect((s) => (s.kind === "lookedUp" ? { ...s, confirm: { ...s.confirm, ...patch } } : s));
+  }, []);
+
+  /** Use These Settings: the confirmed servers (and login name) go into Server Settings. */
+  const useLookup = useCallback(() => {
+    if (detect.kind !== "lookedUp" || !confirmed(detect.lookup.found, detect.confirm)) return;
+    const { found, domain } = detect.lookup;
+    setDetect({ ...detect, used: true });
+    setProblems((p) => ({ ...p, lookup: undefined }));
+    setDraft((d) => ({
+      ...d,
+      imapHost: found.imap.host,
+      imapSecurity: imapChoice(found.imap),
+      smtpHost: found.smtp.host,
+      smtpSecurity: smtpChoice(found.smtp),
+      username: suggestedLogin(found) ?? "",
+      lookedUpFrom: sourceHost(found.source, domain),
+    }));
+    focusNext.current = `${idPrefix}-password`;
+  }, [detect, idPrefix]);
 
   const submit = useCallback(async () => {
     const found = validateDraft(draft);
+    // Found settings are never signed in to unconfirmed, and the Mailcow layout is not
+    // tried behind their back (condition 1): use them, or type the settings.
+    if (detect.kind === "lookedUp" && !detect.used && !draft.manual)
+      found.lookup =
+        "Check the server names WeMailIt found and press Use These Settings, or enter the settings yourself.";
+    if (detect.kind === "busy") found.lookup = "Wait for Detect Settings to finish, or press Stop.";
     if (hasProblems(found)) {
       setProblems(found);
       focusNext.current = firstProblemField(idPrefix, found);
@@ -160,7 +283,7 @@ export function useAccountForm(
     } finally {
       if (alive.current) setBusy(false);
     }
-  }, [client, draft, idPrefix]);
+  }, [client, detect, draft, idPrefix]);
 
   const cancel = useCallback(() => {
     void client.cancelAdd().catch(() => undefined);
@@ -174,13 +297,40 @@ export function useAccountForm(
   }, [draft, idPrefix]);
 
   const reset = useCallback(() => {
+    detectRun.current += 1;
     setDraft(emptyDraft());
     setProblems({});
     setDetect({ kind: "idle" });
     setFailed(false);
   }, []);
 
-  return { draft, change, problems, detect, runDetect, busy, failed, submit, cancel, check, reset };
+  return {
+    draft,
+    change,
+    problems,
+    detect,
+    runDetect,
+    stopDetect,
+    confirmLookup,
+    useLookup,
+    busy,
+    failed,
+    submit,
+    cancel,
+    check,
+    reset,
+  };
+}
+
+/** The Detect Settings controls of `AccountFields` for a form. */
+export function detectControls(form: AccountForm): DetectControls {
+  return {
+    state: form.detect,
+    onDetect: form.runDetect,
+    onStop: form.stopDetect,
+    onConfirm: form.confirmLookup,
+    onUse: form.useLookup,
+  };
 }
 
 /** "Signing in to mail.example.com, then checking that it can send. Nothing is saved yet." */

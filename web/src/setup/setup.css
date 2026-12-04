@@ -680,6 +680,59 @@ table.endpoints {
   white-space: nowrap;
 }
 
+/* Settings found from an email address (account-setup-from-address.html) */
+.detected-src {
+  padding: var(--space-4) var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.lookup-confirm {
+  padding: var(--space-5) var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.detected-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-4) var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+}
+
+.detected > .help {
+  padding: 0 var(--space-6) var(--space-4);
+}
+
+.host-name {
+  overflow-wrap: anywhere;
+}
+
+.host-name strong {
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text);
+}
+
+.tried-head {
+  margin-top: var(--space-4);
+}
+
+ul.tried {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-6);
+  display: grid;
+  gap: var(--space-2);
+}
+
+ul.tried .mono {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .ok-dot {
   display: inline-block;
   width: var(--dot-size);

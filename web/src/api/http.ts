@@ -24,6 +24,7 @@
  * like every request and kept only in component state; message bodies are plain text.
  */
 
+import { parseMailSettingsLookup } from "./lookup.ts";
 import { HttpMailcowClient } from "./mailcow.ts";
 import {
   ApiError,
@@ -48,6 +49,7 @@ import {
   type DetectFinding,
   type DetectOutcome,
   type DetectResult,
+  type LookupResult,
   type MailDetection,
   type ConfirmResult,
   type PendingCodeResult,
@@ -869,6 +871,41 @@ class HttpSetupClient implements SetupClient {
     }
     if (reply.status === 409) return { kind: "alreadyComplete" };
     throw unexpected(reply, "Detecting the mail server");
+  }
+
+  /**
+   * POST /setup/mail-server/look-up { email } → 200 `LookUpMailSettingsResponse`;
+   * 422 (`email`); 429 `rate_limited` (busy or too many); 401 / 403 (enter the code
+   * again); 409 `setup_completed`. `signal` aborts the request; the server then stops.
+   */
+  async lookUpMailSettings(email: string, signal?: AbortSignal): Promise<LookupResult> {
+    const reply = await this.http.request(
+      "POST",
+      "/setup/mail-server/look-up",
+      "setup",
+      { email },
+      signal ? { signal } : undefined,
+    );
+    if (reply.status === 200) {
+      const lookup = parseMailSettingsLookup(reply.body);
+      if (lookup) return { kind: "done", lookup };
+    }
+    if (reply.status === 400 || reply.status === 422) {
+      const field = errorFields(reply.body)[0];
+      return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
+    }
+    if (reply.status === 429)
+      return {
+        kind: "throttled",
+        retryAfterSeconds: retryAfter(reply),
+        message: errorMessage(reply.body),
+      };
+    if (reply.status === 401 || reply.status === 403) {
+      this.http.forget("setup");
+      return { kind: "sessionExpired" };
+    }
+    if (reply.status === 409) return { kind: "alreadyComplete" };
+    throw unexpected(reply, "Looking up the mail settings");
   }
 
   /** POST /setup/sso/test { type, issuer? } → 501 `not_available_yet` or 422 (`issuer`). */

@@ -23,7 +23,9 @@ import type {
   Theme,
   TransportSecurity,
   TwoStepPolicy,
+  LookupResult,
 } from "../../api/types.ts";
+import { NO_CONFIRM, type LookupConfirm } from "../../api/lookup.ts";
 import { PRESETS, slugify } from "./presets.ts";
 
 export const WEB_STEPS = [
@@ -113,6 +115,16 @@ export interface WebSetupState {
      * old one is never shown.
      */
     detectRequest: number;
+    /** Use A Different Mail Server → Find The Settings From An Email Address. */
+    lookupEmail: string;
+    /** Look Up: what the server found for {@link lookupEmail}. */
+    lookup: AsyncCheck<LookupResult>;
+    /** Which lookup {@link lookup} belongs to (as {@link detectRequest}). */
+    lookupRequest: number;
+    /** The ticks the found settings need before Use These Settings. */
+    lookupConfirm: LookupConfirm;
+    /** Use These Settings was pressed: the found servers were filled in below. */
+    lookupUsed: boolean;
     imapHost: string;
     imapSecurity: ImapSecurity;
     smtpHost: string;
@@ -181,6 +193,11 @@ export function initialWebState(): WebSetupState {
       detect: { kind: "idle" },
       detectedHost: "",
       detectRequest: 0,
+      lookupEmail: "",
+      lookup: { kind: "idle" },
+      lookupRequest: 0,
+      lookupConfirm: NO_CONFIRM,
+      lookupUsed: false,
       imapHost: "",
       imapSecurity: "993-tls",
       smtpHost: "",
