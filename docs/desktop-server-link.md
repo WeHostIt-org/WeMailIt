@@ -66,7 +66,9 @@ in Windows Credential Manager, like your mail passwords, and never in a file.
 
 **Settings → WeMailIt Server** shows a read-only view: the **Server**, **Signed In As**,
 **Linked Since** and the **Last Check-In**, with "Only your administrator can unlink
-this app." **Check Now** checks in at once and says what it found.
+this app." **Check Now** checks in at once and says what it found. Under it, **Your
+WeMailIt Account** opens your Mail Accounts and Sign-In Methods in your browser (see
+[Your WeMailIt Account Settings](#your-wemailit-account-settings)).
 
 If the app cannot reach the server, the page says **Cannot Reach The Server** and since
 when. Once it has been without the server for 4 days (when the limit is 7 days), the
@@ -114,9 +116,29 @@ it again later.
 ## Your WeMailIt Account Settings
 
 The app's link only lets it check in with the server; it is not a WeMailIt sign-in for
-your account settings. **Mail Accounts** (Link Mailbox) and **Sign-In Methods** are on the
-WeMailIt server's own pages: open the server's address in your browser, sign in, and choose
-them under your account. The desktop app has no screens for them.
+your account settings. **Mail Accounts** (link your mailbox, replace its saved password or
+unlink it) and **Sign-In Methods** (how you sign in, linking single sign-on) stay on the
+WeMailIt server's own pages. The desktop app shows nothing of them; it opens them for you.
+
+While the app is linked, **Settings → WeMailIt Server** has a second card under **Linked**:
+**Your WeMailIt Account**, with a row for **Mail Accounts** and one for **Sign-In Methods**,
+each with **Open In Your Browser**. Pressing it opens that page of your linked server in
+your usual browser, for example `https://webmail.example.com/settings/mail-accounts`. Sign
+in there if you are asked to (as on the web: password, two-step verification or single
+sign-on); the page you chose opens afterwards. The app gives the browser nothing but the
+address: no sign-in, no token, no code.
+
+- **Opened In Your Browser** under the row means the app handed the address to your
+  browser. It cannot tell whether the page loaded.
+- **Your Browser Could Not Be Opened** shows the full address as plain text. Select it, or
+  press **Copy Address**, and paste it into your browser yourself; or press **Try Again**.
+  The address is your server's public address and a fixed page, nothing secret.
+- The app only ever opens these two pages of the server it is linked to. It never takes
+  an address from a mail or a web page for them.
+- If the app **cannot reach the server**, the card says so and the buttons still work:
+  your browser may reach the server when the app cannot.
+- The card is not shown while the app is standalone, and not on the lock screens: a
+  locked app shows only the lock screen.
 
 ## What Your Administrator Cannot Do
 

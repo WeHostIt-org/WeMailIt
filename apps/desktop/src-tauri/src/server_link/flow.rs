@@ -250,7 +250,7 @@ impl LinkHost {
     }
 
     /// `429` when requests come faster than a person clicks.
-    fn paced(&self) -> Result<(), CommandError> {
+    pub(super) fn paced(&self) -> Result<(), CommandError> {
         if lock(&self.inner.pace).allow(Instant::now()) {
             Ok(())
         } else {

@@ -7,7 +7,8 @@
     "link_open_browser",
     "link_cancel",
     "link_sign_in_again",
-    "link_check_now"
+    "link_check_now",
+    "link_open_account_page"
   ],
   "states": {
     "standalone": {
@@ -108,5 +109,11 @@
     "check_needed"
   ],
   "waitOutcomes": ["linked", "denied", "expired", "cancelled"],
-  "address": { "serverAddress": "https://webmail.example.com" }
+  "address": { "serverAddress": "https://webmail.example.com" },
+  "accountPages": ["mailAccounts", "signInMethods"],
+  "accountPage": {
+    "page": "mailAccounts",
+    "address": "https://webmail.example.com/settings/mail-accounts",
+    "opened": true
+  }
 }

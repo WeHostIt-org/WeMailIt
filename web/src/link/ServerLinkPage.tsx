@@ -2,7 +2,8 @@
  * Settings → WeMailIt Server in the desktop app (docs/desktop-link.md): Link To A WeMailIt
  * Server while standalone, the code to type in the browser while linking, and a read-only
  * Linked view afterwards. There is no Unlink button: once linked, only the administrator
- * can unlink this app (from the server).
+ * can unlink this app (from the server). While linked, Your WeMailIt Account opens the
+ * person's Mail Accounts and Sign-In Methods on the server in the browser (AccountPagesCard).
  */
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
@@ -12,6 +13,7 @@ import { AccountError } from "../api/tauriAccounts.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
+import { AccountPagesCard } from "./AccountPagesCard.tsx";
 import { LinkCodePanel } from "./LinkCodePanel.tsx";
 import { useLinkState } from "./linkState.ts";
 import { checkResult, day, serverName, signedInAs, timeLeft, when } from "./linkText.ts";
@@ -221,13 +223,19 @@ export function ServerLinkFlow({
     );
   } else {
     body = (
-      <Linked
-        state={state}
-        client={client}
-        now={now}
-        onState={setState}
-        focusHeading={justLinked}
-      />
+      <>
+        <Linked
+          state={state}
+          client={client}
+          now={now}
+          onState={setState}
+          focusHeading={justLinked}
+        />
+        {/* Settings only, while linked and not locked; absent otherwise (D2). */}
+        {!inSetup && state.state === "linked" && state.server && (
+          <AccountPagesCard client={client} server={state.server} unreachable={state.unreachable} />
+        )}
+      </>
     );
   }
 

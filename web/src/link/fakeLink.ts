@@ -75,6 +75,8 @@ export function fakeLink(initial: LinkState = STANDALONE) {
   const answers: Partial<Record<string, (args: Record<string, unknown>) => unknown>> = {};
   /** The state after a successful browser step. */
   let afterLink: LinkState = LINKED;
+  /** Whether the system hands an account page to a browser. */
+  let browserOpens = true;
 
   const invoke = vi.fn<Invoke>(async (command, args) => {
     const custom = answers[command];
@@ -123,6 +125,26 @@ export function fakeLink(initial: LinkState = STANDALONE) {
         if (state.pending) end("cancelled");
         kept = null;
         return state;
+      case "link_open_account_page": {
+        // As the app: only while linked, the two pages, the saved server and a fixed path.
+        if (state.state !== "linked" || !state.server)
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+          return Promise.reject({ status: 409, code: "conflict", message: "Not linked." });
+        const path =
+          args.page === "mailAccounts"
+            ? "/settings/mail-accounts"
+            : args.page === "signInMethods"
+              ? "/settings/sign-in-methods"
+              : null;
+        if (!path)
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+          return Promise.reject({
+            status: 400,
+            code: "invalid_body",
+            message: "The request could not be read.",
+          });
+        return { page: args.page, address: `${state.server}${path}`, opened: browserOpens };
+      }
       default:
         // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
         return Promise.reject({ status: 404, code: "not_found", message: "Not found." });
@@ -138,6 +160,10 @@ export function fakeLink(initial: LinkState = STANDALONE) {
     },
     afterLink(next: LinkState) {
       afterLink = next;
+    },
+    /** Whether Open In Your Browser finds a browser. */
+    browserOpens(opens: boolean) {
+      browserOpens = opens;
     },
     /** Ends the browser step (kept for the next wait when nobody waits). */
     finish(outcome: Outcome) {

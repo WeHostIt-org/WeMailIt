@@ -28,7 +28,25 @@ export const LINK_COMMAND_NAMES = [
   "link_cancel",
   "link_sign_in_again",
   "link_check_now",
+  "link_open_account_page",
 ] as const;
+
+/**
+ * The person's own pages on the server that Open In Your Browser opens: the whole allow-list.
+ * The app builds the address from its saved link and the page's fixed path; the page never
+ * passes an address.
+ */
+export const ACCOUNT_PAGES = ["mailAccounts", "signInMethods"] as const;
+export type AccountPage = (typeof ACCOUNT_PAGES)[number];
+
+/** Wire: `link_open_account_page`. */
+export interface AccountPageResult {
+  page: AccountPage;
+  /** The server's public address and the page's fixed path, for opening it by hand. */
+  address: string;
+  /** The system handed it to a browser (not that the page loaded). */
+  opened: boolean;
+}
 
 export type LinkCommand = (typeof LINK_COMMAND_NAMES)[number];
 
@@ -106,6 +124,8 @@ export interface DesktopLinkClient {
   signInAgain(): Promise<PendingLink>;
   /** Try Again: checks in now. */
   checkNow(): Promise<LinkState>;
+  /** Open In Your Browser: one of the person's pages on the linked server. */
+  openAccountPage(page: AccountPage): Promise<AccountPageResult>;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -261,4 +281,16 @@ export class TauriLinkClient implements DesktopLinkClient {
   checkNow(): Promise<LinkState> {
     return this.call("link_check_now", {}, parseLinkState);
   }
+
+  openAccountPage(page: AccountPage): Promise<AccountPageResult> {
+    return this.call("link_open_account_page", { page }, parseAccountPageResult);
+  }
+}
+
+export function parseAccountPageResult(value: unknown): AccountPageResult {
+  if (!isObject(value) || typeof value.address !== "string" || typeof value.opened !== "boolean")
+    throw new Malformed();
+  const page = ACCOUNT_PAGES.find((p) => p === value.page);
+  if (!page) throw new Malformed();
+  return { page, address: value.address, opened: value.opened };
 }

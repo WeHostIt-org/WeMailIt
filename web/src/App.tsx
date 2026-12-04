@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
@@ -43,6 +43,13 @@ import {
   type OwnSettingsPage,
 } from "./settings/ownPages.ts";
 import { SignInMethodsPage } from "./settings/SignInMethodsPage.tsx";
+import {
+  forgetReturnPage,
+  keptReturnPage,
+  rememberReturnPage,
+  returnPageOfPath,
+  type ReturnPage,
+} from "./settings/returnPage.ts";
 import type { SyncStatusSource } from "./shell/useSyncStatus.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
 import { DesktopLinkGate } from "./link/DesktopLinkGate.tsx";
@@ -155,15 +162,27 @@ export function App({
     };
   }, [loadEngineInfo, attempt]);
 
+  /**
+   * `/settings/mail-accounts` or `/settings/sign-in-methods` (the desktop app's Open In Your
+   * Browser): that page opens once signed in, by any sign-in method. Only a page name from a
+   * fixed list is kept (in this tab, for the single sign-on round trip), never an address
+   * (settings/returnPage.ts).
+   */
+  const [returnPage] = useState<ReturnPage | null>(() => {
+    if (runtime !== "web") return null;
+    const fromPath = returnPageOfPath(pathProp ?? window.location.pathname);
+    if (fromPath) {
+      rememberReturnPage(fromPath);
+      return fromPath;
+    }
+    return keptReturnPage();
+  });
+  /** Still to open: taken by the first signed-in start, or by `openMail` after a sign-in. */
+  const pendingReturn = useRef(returnPage);
   useEffect(() => {
-    let cancelled = false;
-    void resolveStart(runtime, clients, firstRun, path, desktop).then((next) => {
-      if (!cancelled) setStart(next);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [runtime, clients, firstRun, path, desktop, startAttempt]);
+    if (runtime === "web" && returnPageOfPath(window.location.pathname))
+      window.history.replaceState(null, "", "/");
+  }, [runtime]);
 
   const retryEngine = useCallback(() => {
     setEngine({ kind: "loading" });
@@ -193,11 +212,33 @@ export function App({
     setSsoReturn(null);
   }, []);
   /** Mail, or a settings page from the account menu (kept in memory, not in the address). */
-  const [page, setPage] = useState<"mail" | AccountPage>(ssoReturn ? "security" : "mail");
+  const [page, setPage] = useState<"mail" | AccountPage>(
+    ssoReturn || returnPage ? "security" : "mail",
+  );
   /** Which of your own settings pages is open (beside Account Security). */
   const [ownPage, setOwnPage] = useState<OwnSettingsPage>(
-    ssoReturn ? "sign-in-methods" : "security",
+    ssoReturn ? "sign-in-methods" : (returnPage ?? "security"),
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    void resolveStart(runtime, clients, firstRun, path, desktop).then((next) => {
+      if (cancelled) return;
+      // Already signed in (a session, or back from single sign-on): the page asked for.
+      const target = next.kind === "mail" && next.user ? pendingReturn.current : null;
+      if (target) {
+        pendingReturn.current = null;
+        forgetReturnPage();
+        setOwnPage(target);
+        setPage("security");
+      }
+      setStart(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, clients, firstRun, path, desktop, startAttempt]);
+
   const openAccountPage = useCallback((next: AccountPage) => {
     if (next === "security") setOwnPage("security");
     setPage(next);
@@ -230,7 +271,16 @@ export function App({
       if (runtime === "web" && window.location.pathname === RECOVERY_PATH)
         window.history.replaceState(null, "", "/");
       setPath("/");
-      setPage("mail");
+      // Signed in (password, two-step, recovery): the page asked for opens, once.
+      const target = pendingReturn.current;
+      if (target) {
+        pendingReturn.current = null;
+        forgetReturnPage();
+        setOwnPage(target);
+        setPage("security");
+      } else {
+        setPage("mail");
+      }
       setStart({ kind: "mail", user });
     },
     [runtime],

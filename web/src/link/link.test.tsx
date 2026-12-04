@@ -598,11 +598,11 @@ describe("Settings → WeMailIt Server", () => {
     expect(await screen.findByText("The server was reached.")).toBeInTheDocument();
   });
 
-  it("is read-only while linked: Check Now only", async () => {
+  it("is read-only while linked: Check Now, and Open In Your Browser for the server's pages", async () => {
     page(fakeLink(LINKED));
     expect(await screen.findByRole("heading", { name: "Linked" })).toBeInTheDocument();
     const buttons = screen.getAllByRole("button").map((b) => b.textContent);
-    expect(buttons).toEqual(["Check Now"]);
+    expect(buttons).toEqual(["Check Now", "Open In Your Browser", "Open In Your Browser"]);
   });
 });
 

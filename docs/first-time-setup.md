@@ -399,7 +399,7 @@ WeMailIt never shows a saved password.
 | Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |
 | Desktop Detect Settings | Works (looks for the Mailcow layout; shows IMAP and SMTP only, Sieve and CalDAV/CardDAV are not shown yet) |
 | Desktop first run: Link To A WeMailIt Server (step 3) | Works, the same link as Settings → WeMailIt Server |
-| Desktop app: Mail Accounts and Sign-In Methods of a linked person | Not available; use the WeMailIt server's own pages in a browser |
+| Desktop app: Mail Accounts and Sign-In Methods of a linked person | On the WeMailIt server's own pages; Settings → WeMailIt Server → Your WeMailIt Account opens them in the browser |
 
 Developers can try the screens without a server against a built-in fake, see
 [Development](development.md#trying-setup-and-sign-in-without-a-server).

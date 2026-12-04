@@ -18,6 +18,12 @@
 //! - `link_sign_in_again` `{}`: Sign In Again ([`PendingView`]).
 //! - `link_check_now` `{}`: Try Again / Check Again: checks in now (paced
 //!   with the commands above, `429`), returns [`LinkStateView`].
+//! - `link_open_account_page` `{page}`: Open In Your Browser while linked
+//!   (not locked): `page` is `mailAccounts` or `signInMethods`, nothing else;
+//!   the address is the saved server origin plus that page's fixed path
+//!   ([`AccountPage`]). Waits for the system's answer and returns
+//!   [`AccountPageView`] `{page, address, opened}`; `409` when not linked or
+//!   locked, `429` when paced.
 //! - `link_state` counts the offline time but saves it only once a minute of
 //!   count or when the lock changes, so asking often writes nothing.
 //!
@@ -29,7 +35,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::CommandError;
-use crate::server_link::{origin, LinkHost, LinkStateView, PendingView, WaitOutcome};
+use crate::server_link::{
+    origin, AccountPage, AccountPageView, LinkHost, LinkStateView, PendingView, WaitOutcome,
+};
 
 /// The link command names.
 pub const LINK_COMMANDS: &[&str] = &[
@@ -41,7 +49,15 @@ pub const LINK_COMMANDS: &[&str] = &[
     "link_cancel",
     "link_sign_in_again",
     "link_check_now",
+    "link_open_account_page",
 ];
+
+/// Which account page to open: one of the allow-list, never an address.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccountPageArgs {
+    page: AccountPage,
+}
 
 /// No arguments.
 #[derive(Debug, Deserialize)]
@@ -150,6 +166,11 @@ async fn run(host: &LinkHost, name: &str, args: Value) -> Result<Value, CommandE
             parse::<NoArgs>(args)?;
             host.check_now().await?;
             to_json(&host.state())
+        }
+        "link_open_account_page" => {
+            let args: AccountPageArgs = parse(args)?;
+            let view: AccountPageView = host.open_account_page(args.page).await?;
+            to_json(&view)
         }
         _ => Err(CommandError::not_found()),
     }

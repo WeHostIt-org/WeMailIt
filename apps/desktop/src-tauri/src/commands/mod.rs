@@ -198,6 +198,7 @@ pub const COMMANDS: &[&str] = &[
     "link_cancel",
     "link_sign_in_again",
     "link_check_now",
+    "link_open_account_page",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -447,6 +448,7 @@ link_commands!(
     link_cancel,
     link_sign_in_again,
     link_check_now,
+    link_open_account_page,
 );
 
 /// The `window_close_guard` command (see [`window`]): while `guarded`,

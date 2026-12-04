@@ -34,6 +34,105 @@
   line-height: var(--line-height-body);
 }
 
+/* ---------- Your WeMailIt Account: Open In Your Browser ---------- */
+.link-account {
+  container: link-account / inline-size;
+}
+
+.link-account .set-body--flush {
+  padding-left: var(--space-7);
+}
+
+.link-account__row {
+  display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto;
+  column-gap: var(--space-6);
+  row-gap: var(--space-5);
+  align-items: start;
+  padding: var(--space-6) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.link-account__row > .head-act {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  justify-content: flex-end;
+}
+
+.link-account__title {
+  margin: var(--space-0);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.link-account__status {
+  margin: var(--space-3) var(--space-0) var(--space-0);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+  color: var(--color-text-muted);
+}
+
+.link-account__status:empty {
+  margin: var(--space-0);
+}
+
+.link-account__status .icon {
+  margin-top: var(--space-1);
+  color: var(--color-success);
+}
+
+.link-account__status strong {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.link-account__problem {
+  grid-column: 2 / -1;
+}
+
+.link-account__problem p {
+  margin: var(--space-0);
+}
+
+.link-account__problem p + p {
+  margin-top: var(--space-3);
+}
+
+/* The address to open by hand: plain text, one click selects it all, wraps anywhere. */
+.link-account__address {
+  display: inline-block;
+  max-width: 100%;
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-xs);
+  color: var(--color-text);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.link-account__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+
+@container link-account (max-width: 620px) {
+  .link-account__row {
+    grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+  }
+
+  .link-account__row > .head-act {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
 /* ---------- The code to type in the browser ---------- */
 .link-code__label {
   margin: var(--space-0);

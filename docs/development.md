@@ -2785,7 +2785,8 @@ server unlinks (no unlink command exists).
 | `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `SealState` (epoch, the `Guard`: server, verdict, offline count, limit, lost link; or the server that unlinked) is kept in the secret store with the key; the guard anchors the link and the stricter of file and guard wins. |
 | `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
 | `server_link/tests.rs` | The tests below, against a fake server in the test. |
-| `commands/link.rs` | The eight `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
+| `server_link/account_pages.rs` | Open In Your Browser: `AccountPage` (`mailAccounts`, `signInMethods`; the whole allow-list, each with its fixed path), `page_address` (the saved origin joined with that path, refused unless the result is exactly that origin and path), and `LinkHost::open_account_page` (linked and not locked only, paced with the other link commands, then `Browser::open_and_wait` on a blocking thread). |
+| `commands/link.rs` | The nine `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
 | `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, and the seal `WeMailIt/<store id>/device-link-seal`, blob `{"v":1,"key","guard"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
 
 - **Who decides http.** `LinkConfig::app` allows plain `http` to loopback only when
@@ -2871,12 +2872,38 @@ server unlinks (no unlink command exists).
   and Skip This Step cancel a waiting request with `link_cancel` first (as Cancel under the
   code does), and are disabled while Link And Sign In waits for the app (`onStarting`: its
   native confirmation window may be open) or while the cancel runs.
-- **Not in the desktop app:** Mail Accounts and Sign-In Methods (`web/src/settings/`). The
-  device token is accepted only on the `/device/` routes, and those pages need a WeMailIt
-  session, so showing them in the app would need new server authority; a linked person
-  uses them on the server's own pages in a browser.
+- **Mail Accounts and Sign-In Methods stay on the server**
+  (`design/mockups/desktop-open-in-browser.html`, D1–D8). The device token is accepted only
+  on the `/device/` routes and those pages need a WeMailIt session, so the app shows nothing
+  of them; Settings → WeMailIt Server has a **Your WeMailIt Account** card
+  (`web/src/link/AccountPagesCard.tsx`, under the Linked card, only while linked and not
+  locked, not in First Time Setup) whose two **Open In Your Browser** buttons call
+  `link_open_account_page {page}`. The page passes only `mailAccounts` or `signInMethods`
+  (`deny_unknown_fields`: an address or extra field is `400`); the address is the saved
+  origin plus `/settings/mail-accounts` or `/settings/sign-in-methods`; nothing is sent to
+  the server. The answer `{page, address, opened}` is the system's real result:
+  `links::open_server_page_and_wait` runs `open::that_detached` (on Windows
+  `ShellExecuteExW` through `open`'s `shellexecute-on-windows`) and waits for it, through
+  `open_server_page_with` so tests pass a fake opener (`Browser::open_and_wait`; no test
+  opens a real browser). `opened: false` shows the address as selectable text with Copy
+  Address and Try Again. Not verified on a real machine: what Windows does with no program
+  for `https` (the `open` crate does not set `SEE_MASK_FLAG_NO_UI`, so Windows may show its
+  "How do you want to open this?" chooser instead of failing; the result then depends on
+  that window). Tests: `open_in_your_browser_*` in `server_link/tests.rs`,
+  `account_pages.rs`'s own, `a_server_page_reports_what_the_opener_answered` in `links.rs`,
+  and `web/src/link/AccountPagesCard.test.tsx`.
+- **The pages' own addresses (web).** `/settings/mail-accounts` and
+  `/settings/sign-in-methods` open that page once signed in, by password, two-step or
+  single sign-on (`web/src/settings/returnPage.ts`). The target is a page name from an exact
+  match of the path against a fixed `Map` (no `//host`, backslashes, encoded, relative or
+  absolute forms; anything else opens the mail window as before). For single sign-on's round
+  trip the name is kept in `sessionStorage` (`wemailit.returnPage`, `{page, at}`, 30
+  minutes), checked against the same list when read, and removed once the page opened. The
+  server is unchanged: its single sign-on callback still returns to `/` (or the self-link's
+  `/settings/sign-in-methods?sso=…`), and the client never navigates anywhere from a return.
+  Tests: `web/src/settings/returnPage.test.tsx` (every hostile path and kept value).
 - **Run the tests:** `cargo test -p wemailit-desktop server_link` and, in `web/`,
-  `npx vitest run src/link src/setup/desktop`.
+  `npx vitest run src/link src/setup/desktop src/settings/returnPage.test.tsx`.
 
 ## Checks
 

@@ -112,6 +112,7 @@
     "allow-link-open-browser",
     "allow-link-cancel",
     "allow-link-sign-in-again",
-    "allow-link-check-now"
+    "allow-link-check-now",
+    "allow-link-open-account-page"
   ]
 }
