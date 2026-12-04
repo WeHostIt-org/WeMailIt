@@ -873,6 +873,11 @@ pub(crate) enum Resolver {
     /// Fixed answers (tests only). Names not in the map fail; IP literals work.
     #[cfg(test)]
     Fixed(Arc<FixedDns>),
+    /// A fixed table of names (other crates' tests, through
+    /// `TestHooks::with_feed_names`; absent from release builds). Names not
+    /// in it fail; IP literals work.
+    #[cfg(feature = "test-support")]
+    Table(Arc<HashMap<String, Vec<IpAddr>>>),
 }
 
 /// Answers of the test resolver, changeable while in use (to simulate DNS
@@ -929,6 +934,8 @@ impl fmt::Debug for Resolver {
             Self::Pinned { .. } => f.write_str("Pinned"),
             #[cfg(test)]
             Self::Fixed(_) => f.write_str("Fixed"),
+            #[cfg(feature = "test-support")]
+            Self::Table(_) => f.write_str("Table"),
         }
     }
 }
@@ -968,6 +975,14 @@ impl Resolver {
                         message: "unknown host".into(),
                     })
             }
+            #[cfg(feature = "test-support")]
+            Self::Table(table) => table
+                .get(&normalize_host(host))
+                .map(|ips| ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
+                .ok_or_else(|| Error::Io {
+                    context: crate::error::RESOLVING,
+                    message: "unknown host".into(),
+                }),
         }
     }
 }

@@ -117,6 +117,13 @@ pub struct Policies {
     /// per-session and per-address limits, so one setup session or address
     /// cannot use it up for everyone.
     pub setup_detect_global: WindowLimit,
+    /// `POST /setup/mail-server/look-up` (Look Up): lookups per setup
+    /// session. Each one fetches at most two addresses of the domain typed.
+    pub setup_lookup_session: WindowLimit,
+    /// `POST /setup/mail-server/look-up`: lookups per client address.
+    pub setup_lookup_ip: WindowLimit,
+    /// `POST /setup/mail-server/look-up`: lookups server-wide.
+    pub setup_lookup_global: WindowLimit,
     /// `POST /mail/.../sync`: sync requests per signed-in user.
     pub mail_sync: WindowLimit,
     /// `POST /mail/accounts/{accountId}/send`: messages sent per signed-in user.
@@ -328,6 +335,18 @@ impl Default for Policies {
                 max: 100,
                 window: 15 * 60,
             },
+            setup_lookup_session: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_lookup_ip: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_lookup_global: WindowLimit {
+                max: 100,
+                window: 15 * 60,
+            },
             mail_sync: WindowLimit {
                 max: 20,
                 window: 5 * 60,
@@ -460,6 +479,12 @@ pub enum Scope {
     SetupDetectIp,
     /// Detect Settings runs server-wide (one key).
     SetupDetectGlobal,
+    /// Look Up (mail settings) runs per setup session.
+    SetupLookupSession,
+    /// Look Up runs per address.
+    SetupLookupIp,
+    /// Look Up runs server-wide (one key).
+    SetupLookupGlobal,
     /// Mail sync requests per signed-in user.
     MailSync,
     /// Messages sent per signed-in user.

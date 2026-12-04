@@ -758,6 +758,413 @@ pub async fn detect_mail_server(
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Look Up (mail settings published for an email address)
+// ---------------------------------------------------------------------------
+
+/// An email address whose domain's published mail settings are looked up.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LookUpMailSettingsRequest {
+    /// The address. Only its domain decides where the server looks; the
+    /// whole address is sent once, to `autoconfig.<domain>`, and is never
+    /// logged or recorded.
+    #[schema(example = "priya@example.com")]
+    pub email: String,
+}
+
+/// Where suggested settings came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LookupSource {
+    /// `https://autoconfig.<domain>/mail/config-v1.1.xml` (the mail
+    /// provider's own host; what Mailcow serves).
+    AutoconfigHost,
+    /// `https://<domain>/.well-known/autoconfig/mail/config-v1.1.xml` (the
+    /// domain's web site, often run by someone else).
+    WellKnown,
+}
+
+impl From<wemailit_core::SettingsSource> for LookupSource {
+    fn from(s: wemailit_core::SettingsSource) -> Self {
+        match s {
+            wemailit_core::SettingsSource::AutoconfigHost => Self::AutoconfigHost,
+            wemailit_core::SettingsSource::WellKnown => Self::WellKnown,
+        }
+    }
+}
+
+/// Why a source gave no settings. Never the site's own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LookupProblem {
+    /// Nothing published there (404, 410).
+    NotPublished,
+    /// No answer (no such name, no connection, or an address the server never
+    /// fetches from; not told apart).
+    Unreachable,
+    /// No answer in time.
+    TimedOut,
+    /// Another error status.
+    Refused,
+    /// Larger than 64 KB.
+    TooLarge,
+    /// Not a settings file.
+    NotSettings,
+    /// A settings file with no encrypted IMAP and SMTP pair with a password
+    /// sign-in.
+    NoSecureSettings,
+    /// It redirected outside the address's domain (not followed).
+    RedirectedElsewhere,
+    /// A suggested server has an address that is not public, so the
+    /// suggestion was dropped.
+    ServerNotPublic,
+}
+
+impl From<wemailit_core::SourceProblem> for LookupProblem {
+    fn from(p: wemailit_core::SourceProblem) -> Self {
+        use wemailit_core::SourceProblem as P;
+        match p {
+            P::NotPublished => Self::NotPublished,
+            P::Unreachable => Self::Unreachable,
+            P::TimedOut => Self::TimedOut,
+            P::Refused => Self::Refused,
+            P::TooLarge => Self::TooLarge,
+            P::NotSettings => Self::NotSettings,
+            P::NoSecureSettings => Self::NoSecureSettings,
+            P::RedirectedElsewhere => Self::RedirectedElsewhere,
+            P::ServerNotPublic => Self::ServerNotPublic,
+        }
+    }
+}
+
+/// Whether a suggested server is in the address's domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LookupHostPlace {
+    /// The domain itself or one of its subdomains.
+    InDomain,
+    /// Another domain: shown as servers elsewhere, confirmed separately.
+    Elsewhere,
+}
+
+/// What a suggested server's addresses are (looked up, not connected to).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LookupHostAddresses {
+    /// All public. (A server with any other address is dropped here.)
+    Public,
+    /// No address now.
+    NotFound,
+}
+
+/// One suggested server.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedServer {
+    /// Host name, in ASCII (an international name in its `xn--` form).
+    pub host: String,
+    /// 993 or 143 (IMAP), 465 or 587 (SMTP).
+    pub port: u16,
+    /// `tls` (993, 465) or `starttls` (143, 587). Never unencrypted.
+    pub security: DetectSecurity,
+    /// In the address's domain or elsewhere.
+    pub place: LookupHostPlace,
+    /// What its addresses are.
+    pub addresses: LookupHostAddresses,
+    /// A login name other than the email address, if the file names one
+    /// (printable ASCII only).
+    pub username: Option<String>,
+}
+
+/// Settings a domain publishes: a suggestion the administrator confirms.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundMailSettings {
+    /// Where they came from.
+    pub source: LookupSource,
+    /// The address that answered (after redirects within the domain),
+    /// without its query: never the email address.
+    pub source_address: String,
+    /// The incoming server.
+    pub imap: SuggestedServer,
+    /// The outgoing server.
+    pub smtp: SuggestedServer,
+    /// IMAP and SMTP entries of the file that were refused (unencrypted,
+    /// another port, a sign-in WeMailIt cannot do).
+    pub refused: u32,
+}
+
+/// One source that gave no settings.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TriedSource {
+    /// The source.
+    pub source: LookupSource,
+    /// Why it gave nothing.
+    pub problem: LookupProblem,
+}
+
+/// What a lookup found.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LookUpMailSettingsResponse {
+    /// The domain that was asked, in ASCII.
+    pub domain: String,
+    /// The settings, if a source gave usable ones.
+    pub found: Option<FoundMailSettings>,
+    /// The sources asked that gave none, in order.
+    pub tried: Vec<TriedSource>,
+}
+
+fn suggested(
+    endpoint: &wemailit_core::ServerEndpoint,
+    check: wemailit_core::HostCheck,
+    username: Option<String>,
+) -> SuggestedServer {
+    SuggestedServer {
+        host: endpoint.host.clone(),
+        port: endpoint.port,
+        security: match endpoint.security {
+            wemailit_core::TransportSecurity::Tls => DetectSecurity::Tls,
+            _ => DetectSecurity::Starttls,
+        },
+        place: match check.place {
+            wemailit_core::HostPlace::InDomain => LookupHostPlace::InDomain,
+            wemailit_core::HostPlace::Elsewhere => LookupHostPlace::Elsewhere,
+        },
+        addresses: match check.addresses {
+            wemailit_core::HostAddresses::Public => LookupHostAddresses::Public,
+            // Dropped by the server's engine before it gets here; never
+            // shown as usable if it ever did.
+            wemailit_core::HostAddresses::NotPublic | wemailit_core::HostAddresses::NotFound => {
+                LookupHostAddresses::NotFound
+            }
+        },
+        username,
+    }
+}
+
+impl LookUpMailSettingsResponse {
+    fn of(domain: String, found: wemailit_core::MailSettingsLookup) -> Self {
+        Self {
+            domain,
+            found: found.found.map(|f| FoundMailSettings {
+                source: f.source.into(),
+                source_address: f.source_address,
+                imap: suggested(&f.imap, f.imap_host, f.imap_username),
+                smtp: suggested(&f.smtp, f.smtp_host, f.smtp_username),
+                refused: f.refused,
+            }),
+            tried: found
+                .tried
+                .iter()
+                .map(|t| TriedSource {
+                    source: t.source.into(),
+                    problem: t.problem.into(),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn invalid_lookup_email() -> AppError {
+    let mut e = Errors::default();
+    e.add(
+        "email",
+        "invalid",
+        "Enter a full email address, such as name@example.com.",
+    );
+    AppError::validation(e.into_vec())
+}
+
+fn lookup_busy() -> AppError {
+    AppError::Api {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        body: ApiError {
+            code: ErrorCode::RateLimited,
+            message: "A lookup or detection is already running. Wait for it to finish.".to_owned(),
+            fields: None,
+            retry_after_seconds: Some(5),
+        },
+    }
+}
+
+/// Checks the three lookup limits (setup session, client address,
+/// server-wide) and counts one lookup against each only when all three
+/// allow it.
+fn hit_lookup_limits(state: &AppState, session: &str, ip: std::net::IpAddr) -> ApiResult<()> {
+    let now = state.clock().now();
+    let t = state.throttle();
+    let p = t.policies;
+    t.check(
+        Scope::SetupLookupSession,
+        session,
+        p.setup_lookup_session,
+        now,
+    )
+    .and_then(|()| t.check_ip(Scope::SetupLookupIp, ip, p.setup_lookup_ip, now))
+    .and_then(|()| t.check(Scope::SetupLookupGlobal, "all", p.setup_lookup_global, now))
+    .map_err(|r| AppError::rate_limited(r.0))?;
+    t.count_n(
+        Scope::SetupLookupSession,
+        session,
+        p.setup_lookup_session,
+        1,
+        now,
+    );
+    t.count_ip(Scope::SetupLookupIp, ip, p.setup_lookup_ip, now);
+    t.count_n(
+        Scope::SetupLookupGlobal,
+        "all",
+        p.setup_lookup_global,
+        1,
+        now,
+    );
+    Ok(())
+}
+
+/// Writes the audit row of one lookup: the domain and the outcome, never
+/// the address.
+async fn record_lookup(
+    state: &AppState,
+    ip: std::net::IpAddr,
+    details: serde_json::Value,
+) -> ApiResult<()> {
+    let ip_text = ip.to_string();
+    let done = state.clock().now();
+    state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            store::audit(
+                &tx,
+                &NewAudit {
+                    actor_user_id: None,
+                    actor: "setup",
+                    action: "setup.mail_settings_looked_up",
+                    client_ip: Some(&ip_text),
+                    details,
+                },
+                done,
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+/// Look up the mail settings an email address's domain publishes (Look Up,
+/// in Use A Different Mail Server), without credentials.
+///
+/// The server, never the browser, asks
+/// `https://autoconfig.<domain>/mail/config-v1.1.xml?emailaddress=<address>`
+/// (the only request with the address), then, only when that host is not
+/// there, `https://<domain>/.well-known/autoconfig/mail/config-v1.1.xml`. It
+/// fetches only over `https` on port 443, from public addresses (never a
+/// private, loopback, link-local, cloud metadata or reserved one, nor one of
+/// `WEMAILIT_IMAGES_DENY`, also after each of at most three redirects),
+/// follows a redirect only within the address's domain, reads at most 64 KB
+/// in 10 seconds per source, and nothing else: no SRV records, no
+/// autodiscover, no guessed names. Only encrypted IMAP (993 TLS, 143
+/// STARTTLS) and SMTP (465 TLS, 587 STARTTLS) with a password sign-in are
+/// suggested, TLS preferred. A suggested server whose name resolves to any
+/// address that is not public is dropped (`server_not_public`); the
+/// administrator's private-network statement never applies to a looked-up
+/// server. Nothing is saved and nothing is signed in to.
+///
+/// One lookup or detection at a time per setup session, at most two
+/// server-wide; ten lookups per setup session, ten per client address and a
+/// hundred server-wide per 15 minutes, and ten per setup session in 10
+/// minutes in the mail engine (`429 rate_limited`). Takes at most about 27
+/// seconds. Each lookup that starts is recorded in the audit log
+/// (`setup.mail_settings_looked_up`) with the domain and the outcome, never
+/// the address.
+#[utoipa::path(
+    post,
+    path = "/setup/mail-server/look-up",
+    tag = "setup",
+    security(("setupSession" = [], "csrf" = [])),
+    request_body = LookUpMailSettingsRequest,
+    responses(
+        (status = 200, description = "What was found (also when nothing was)", body = LookUpMailSettingsResponse),
+        (status = 400, description = "`invalid_body`", body = ApiError),
+        (status = 401, description = "`setup_session_required`", body = ApiError),
+        (status = 403, description = "`csrf_rejected`", body = ApiError),
+        (status = 409, description = "`setup_completed`", body = ApiError),
+        (status = 422, description = "`validation_failed` (field `email`)", body = ApiError),
+        (status = 429, description = "`rate_limited`: a lookup or detection is already running for this setup session or on the server, or too many lookups (`Retry-After` says when to try again)", body = ApiError),
+    )
+)]
+pub async fn look_up_mail_settings(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    setup: SetupSession,
+    ApiJson(body): ApiJson<LookUpMailSettingsRequest>,
+) -> ApiResult<Json<LookUpMailSettingsResponse>> {
+    let email = body.email.trim().to_owned();
+    let domain = wemailit_core::lookup_domain(&email).ok_or_else(invalid_lookup_email)?;
+    // One network action per setup session at a time (shared with Detect
+    // Settings), and a small server-wide cap.
+    let Some(claim) = state.claim_setup_detection(setup.token_hash) else {
+        return Err(lookup_busy());
+    };
+    let session = session_key(&setup.token_hash);
+    hit_lookup_limits(&state, &session, ip)?;
+    // The engine's own limits are per owner: here the setup session.
+    let owner = wemailit_core::OwnerId::new(format!("setup-{}", &session[..32]))
+        .map_err(|_| AppError::Internal(anyhow::anyhow!("setup owner id")))?;
+
+    // As Detect Settings: a task of its own that always ends with its audit
+    // row; a client that goes away stops the lookup (recorded `cancelled`).
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let task_state = state.clone();
+    let task_domain = domain.clone();
+    tokio::spawn(async move {
+        let _claim = claim;
+        let handle = task_state.engine().for_owner(owner);
+        let run = handle.lookup_mail_settings(email);
+        let result = tokio::select! {
+            r = run => Some(r),
+            _ = stopped => None,
+        };
+        let details = match &result {
+            Some(Ok(found)) => Some(serde_json::json!({
+                "domain": task_domain,
+                "outcome": if found.found.is_some() { "found" } else { "not_found" },
+                "source": found.found.as_ref().map(|f| f.source.as_str()),
+                "tried": found.tried.iter().map(|t| t.problem.as_str()).collect::<Vec<_>>(),
+            })),
+            // Refused before anything was fetched (busy, not an address).
+            Some(Err(_)) => None,
+            None => Some(serde_json::json!({
+                "domain": task_domain,
+                "outcome": "cancelled",
+            })),
+        };
+        let recorded = match details {
+            Some(details) => record_lookup(&task_state, ip, details).await,
+            None => Ok(()),
+        };
+        let _ = answer.send((result, recorded));
+    });
+    let (result, recorded) = answered.await.map_err(|_| {
+        AppError::Internal(anyhow::anyhow!("the lookup task ended without an answer"))
+    })?;
+    drop(stop);
+    recorded?;
+    match result {
+        Some(Ok(found)) => Ok(Json(LookUpMailSettingsResponse::of(domain, found))),
+        Some(Err(e)) if e.code == wemailit_core::ErrorCode::Busy => Err(AppError::rate_limited(60)),
+        Some(Err(_)) => Err(invalid_lookup_email()),
+        None => Err(AppError::Internal(anyhow::anyhow!(
+            "the lookup was stopped"
+        ))),
+    }
+}
+
 /// An identity provider to test.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

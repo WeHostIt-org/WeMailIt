@@ -420,6 +420,14 @@ pub(crate) fn lookup_address(text: &str) -> Option<LookupAddress> {
     })
 }
 
+/// The domain a lookup of `email` asks, in its ASCII (punycode) form, or
+/// `None` when `email` is not an address that can be looked up (the same
+/// checks as [`crate::OwnerHandle::lookup_mail_settings`]): for a host's
+/// audit entry, which keeps the domain and never the address.
+pub fn lookup_domain(email: &str) -> Option<String> {
+    lookup_address(email).map(|a| a.domain)
+}
+
 /// The address `source` is read from for `address`, on `port` (tests: the
 /// local listener's; otherwise the default, 443).
 pub(crate) fn source_url(

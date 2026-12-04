@@ -46,6 +46,15 @@ async fn expected_setup_answers(c: &mut common::Client<'_>) {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["outcome"], "address_not_allowed");
+    // Look Up with an address it refuses before anything is fetched (no
+    // name is looked up): the address is never logged.
+    let r = c
+        .post(
+            "/api/v1/setup/mail-server/look-up",
+            &json!({ "email": "logged.never@intranet" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
 }
 
 #[tokio::test]
@@ -136,6 +145,10 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
     assert!(
         !logs.contains("169.254.169.254"),
         "a detected host is not logged"
+    );
+    assert!(
+        !logs.contains("logged.never"),
+        "an address typed for Look Up is not logged"
     );
     let errors: Vec<&str> = logs.lines().filter(|l| l.contains(" ERROR ")).collect();
     assert!(errors.is_empty(), "unexpected ERROR lines: {errors:#?}");

@@ -26,6 +26,14 @@ async fn login_before_setup_is_refused() {
     assert_eq!(r.code(), "setup_required");
 }
 
+/// The setup actions that need a setup session and end with setup.
+const SETUP_POSTS: [&str; 4] = [
+    "/api/v1/setup/complete",
+    "/api/v1/setup/mail-server/detect",
+    "/api/v1/setup/mail-server/look-up",
+    "/api/v1/setup/sso/test",
+];
+
 #[tokio::test]
 async fn happy_path_signs_in_administrator_and_closes_setup() {
     let s = TestServer::new();
@@ -110,11 +118,7 @@ async fn happy_path_signs_in_administrator_and_closes_setup() {
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.code(), "setup_completed");
-    for path in [
-        "/api/v1/setup/complete",
-        "/api/v1/setup/mail-server/detect",
-        "/api/v1/setup/sso/test",
-    ] {
+    for path in SETUP_POSTS {
         let r = other.post(path, &json!({})).await;
         assert_eq!(r.status, StatusCode::CONFLICT, "{path}");
         assert_eq!(r.code(), "setup_completed", "{path}");
@@ -315,6 +319,7 @@ async fn setup_endpoints_need_a_setup_session_and_csrf_token() {
         (Method::GET, "/api/v1/setup/session"),
         (Method::POST, "/api/v1/setup/complete"),
         (Method::POST, "/api/v1/setup/mail-server/detect"),
+        (Method::POST, "/api/v1/setup/mail-server/look-up"),
         (Method::POST, "/api/v1/setup/sso/test"),
     ] {
         let r = c.send(m, path, Some(&json!({})), &[]).await;

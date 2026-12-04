@@ -962,6 +962,12 @@ pub struct TestHooks {
     /// subscription): a test asks for more, faster, than a person would.
     #[cfg(feature = "test-support")]
     feed_budget: Option<(usize, i64)>,
+    /// Names the fetcher of subscribed calendars and of mail settings
+    /// resolves from this table instead of the system's resolver (a test's
+    /// names for its local listener and for suggested servers); names not
+    /// in it are not found.
+    #[cfg(feature = "test-support")]
+    feed_names: Option<Arc<std::collections::HashMap<String, Vec<std::net::IpAddr>>>>,
     /// The filter service (ManageSieve) is asked on this port of the
     /// account's mail host instead of 4190 (a test's local listener).
     #[cfg(feature = "test-support")]
@@ -1045,6 +1051,7 @@ impl TestHooks {
             picture_loopback_port: None,
             feed_loopback_port: None,
             feed_budget: None,
+            feed_names: None,
             sieve_port: None,
             dav_port: None,
             filters_time: None,
@@ -1107,6 +1114,24 @@ impl TestHooks {
     #[must_use]
     pub fn allow_feed_loopback_port(mut self, port: u16) -> Self {
         self.feed_loopback_port = Some(port);
+        self
+    }
+
+    /// Resolves the names of calendar fetches and mail settings lookups
+    /// (and the servers a lookup suggests) from `names` instead of the
+    /// system's resolver; any other name is not found. Every other check
+    /// still applies.
+    #[must_use]
+    pub fn with_feed_names(mut self, names: &[(&str, std::net::IpAddr)]) -> Self {
+        let mut table: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
+            std::collections::HashMap::new();
+        for (name, ip) in names {
+            table
+                .entry(name.trim_end_matches('.').to_ascii_lowercase())
+                .or_default()
+                .push(*ip);
+        }
+        self.feed_names = Some(Arc::new(table));
         self
     }
 
@@ -2619,7 +2644,11 @@ impl Engine {
         #[cfg(feature = "test-support")]
         let feeds = crate::calendar_feed::FeedFetcher::for_tests(
             options.test_hooks.tls.clone(),
-            crate::net::Resolver::default(),
+            options
+                .test_hooks
+                .feed_names
+                .clone()
+                .map_or_else(crate::net::Resolver::default, crate::net::Resolver::Table),
             options.test_hooks.feed_loopback_port,
         );
         #[cfg(feature = "test-support")]

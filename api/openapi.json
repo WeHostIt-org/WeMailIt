@@ -19445,6 +19445,104 @@
         ]
       }
     },
+    "/setup/mail-server/look-up": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Look up the mail settings an email address's domain publishes (Look Up,\nin Use A Different Mail Server), without credentials.",
+        "description": "The server, never the browser, asks\n`https://autoconfig.<domain>/mail/config-v1.1.xml?emailaddress=<address>`\n(the only request with the address), then, only when that host is not\nthere, `https://<domain>/.well-known/autoconfig/mail/config-v1.1.xml`. It\nfetches only over `https` on port 443, from public addresses (never a\nprivate, loopback, link-local, cloud metadata or reserved one, nor one of\n`WEMAILIT_IMAGES_DENY`, also after each of at most three redirects),\nfollows a redirect only within the address's domain, reads at most 64 KB\nin 10 seconds per source, and nothing else: no SRV records, no\nautodiscover, no guessed names. Only encrypted IMAP (993 TLS, 143\nSTARTTLS) and SMTP (465 TLS, 587 STARTTLS) with a password sign-in are\nsuggested, TLS preferred. A suggested server whose name resolves to any\naddress that is not public is dropped (`server_not_public`); the\nadministrator's private-network statement never applies to a looked-up\nserver. Nothing is saved and nothing is signed in to.\n\nOne lookup or detection at a time per setup session, at most two\nserver-wide; ten lookups per setup session, ten per client address and a\nhundred server-wide per 15 minutes, and ten per setup session in 10\nminutes in the mail engine (`429 rate_limited`). Takes at most about 27\nseconds. Each lookup that starts is recorded in the audit log\n(`setup.mail_settings_looked_up`) with the domain and the outcome, never\nthe address.",
+        "operationId": "look_up_mail_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookUpMailSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What was found (also when nothing was)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookUpMailSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`setup_session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_completed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (field `email`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: a lookup or detection is already running for this setup session or on the server, or too many lookups (`Retry-After` says when to try again)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "setupSession": []
+          }
+        ]
+      }
+    },
     "/setup/session": {
       "get": {
         "tags": [
@@ -26052,6 +26150,41 @@
           }
         }
       },
+      "FoundMailSettings": {
+        "type": "object",
+        "description": "Settings a domain publishes: a suggestion the administrator confirms.",
+        "required": [
+          "source",
+          "sourceAddress",
+          "imap",
+          "smtp",
+          "refused"
+        ],
+        "properties": {
+          "imap": {
+            "$ref": "#/components/schemas/SuggestedServer",
+            "description": "The incoming server."
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int32",
+            "description": "IMAP and SMTP entries of the file that were refused (unencrypted,\nanother port, a sign-in WeMailIt cannot do).",
+            "minimum": 0
+          },
+          "smtp": {
+            "$ref": "#/components/schemas/SuggestedServer",
+            "description": "The outgoing server."
+          },
+          "source": {
+            "$ref": "#/components/schemas/LookupSource",
+            "description": "Where they came from."
+          },
+          "sourceAddress": {
+            "type": "string",
+            "description": "The address that answered (after redirects within the domain),\nwithout its query: never the email address."
+          }
+        }
+      },
       "FreeBusyOutcomeName": {
         "type": "string",
         "description": "How the calendar service answered.",
@@ -27630,6 +27763,92 @@
           }
         },
         "additionalProperties": false
+      },
+      "LookUpMailSettingsRequest": {
+        "type": "object",
+        "description": "An email address whose domain's published mail settings are looked up.",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address. Only its domain decides where the server looks; the\nwhole address is sent once, to `autoconfig.<domain>`, and is never\nlogged or recorded.",
+            "example": "priya@example.com"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LookUpMailSettingsResponse": {
+        "type": "object",
+        "description": "What a lookup found.",
+        "required": [
+          "domain",
+          "tried"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "The domain that was asked, in ASCII."
+          },
+          "found": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FoundMailSettings",
+                "description": "The settings, if a source gave usable ones."
+              }
+            ]
+          },
+          "tried": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriedSource"
+            },
+            "description": "The sources asked that gave none, in order."
+          }
+        }
+      },
+      "LookupHostAddresses": {
+        "type": "string",
+        "description": "What a suggested server's addresses are (looked up, not connected to).",
+        "enum": [
+          "public",
+          "not_found"
+        ]
+      },
+      "LookupHostPlace": {
+        "type": "string",
+        "description": "Whether a suggested server is in the address's domain.",
+        "enum": [
+          "in_domain",
+          "elsewhere"
+        ]
+      },
+      "LookupProblem": {
+        "type": "string",
+        "description": "Why a source gave no settings. Never the site's own words.",
+        "enum": [
+          "not_published",
+          "unreachable",
+          "timed_out",
+          "refused",
+          "too_large",
+          "not_settings",
+          "no_secure_settings",
+          "redirected_elsewhere",
+          "server_not_public"
+        ]
+      },
+      "LookupSource": {
+        "type": "string",
+        "description": "Where suggested settings came from.",
+        "enum": [
+          "autoconfig_host",
+          "well_known"
+        ]
       },
       "MadeElsewhereView": {
         "type": "object",
@@ -33989,6 +34208,48 @@
           }
         }
       },
+      "SuggestedServer": {
+        "type": "object",
+        "description": "One suggested server.",
+        "required": [
+          "host",
+          "port",
+          "security",
+          "place",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "$ref": "#/components/schemas/LookupHostAddresses",
+            "description": "What its addresses are."
+          },
+          "host": {
+            "type": "string",
+            "description": "Host name, in ASCII (an international name in its `xn--` form)."
+          },
+          "place": {
+            "$ref": "#/components/schemas/LookupHostPlace",
+            "description": "In the address's domain or elsewhere."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "993 or 143 (IMAP), 465 or 587 (SMTP).",
+            "minimum": 0
+          },
+          "security": {
+            "$ref": "#/components/schemas/DetectSecurity",
+            "description": "`tls` (993, 465) or `starttls` (143, 587). Never unencrypted."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A login name other than the email address, if the file names one\n(printable ASCII only)."
+          }
+        }
+      },
       "SyncChoiceName": {
         "type": "string",
         "description": "How often a person's mail syncs by itself.",
@@ -34362,6 +34623,24 @@
               "null"
             ],
             "description": "The copy in Trash, when the mail server named it: move it back to\nDrafts for Undo. `null`: it is found at the next sync of Trash."
+          }
+        }
+      },
+      "TriedSource": {
+        "type": "object",
+        "description": "One source that gave no settings.",
+        "required": [
+          "source",
+          "problem"
+        ],
+        "properties": {
+          "problem": {
+            "$ref": "#/components/schemas/LookupProblem",
+            "description": "Why it gave nothing."
+          },
+          "source": {
+            "$ref": "#/components/schemas/LookupSource",
+            "description": "The source."
           }
         }
       },
