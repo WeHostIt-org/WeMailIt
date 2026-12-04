@@ -945,7 +945,9 @@ Archive inside Archive; conversations already there are left out, and if that is
 them it says "These messages are already in Archive."), Move To across two
 accounts and more messages than `limits().maxActionMessages` (`actionLimit()`) are
 refused before a request. Several chosen conversations (`chosenIds`, two or more) are
-sent as one request per folder (`Promise.allSettled`); a refused folder is taken back
+sent as one request per folder (`Promise.allSettled`), at most two at a time through
+`mail/actionQueue.ts` (the server's `ACTIONS_PER_PERSON` is 2 and answers a third at
+once with `429 mail_busy`; the automatic mark-read shares the queue); a refused folder is taken back
 alone, and the results name the folders copies stayed in per kind of outcome
 (`MoveSources`). A new filter, sort, search or search folder ends the choice and closes
 the menu and the picker; the menu and the picker also close when their conversations
