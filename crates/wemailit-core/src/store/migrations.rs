@@ -958,7 +958,22 @@ ALTER TABLE contact_index ADD COLUMN dup_changed TEXT;
 
 INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
 ",
+    // 27: one open move or split per event (`store/calendar_transfer.rs`).
+    //    `start_transfer` already refuses a second running or half-done row
+    //    for the item it starts from; this unique index makes the database
+    //    hold that rule too, whatever writes the row. Only an index: no row
+    //    changes (the check has refused such a pair since it was added).
+    r"
+CREATE UNIQUE INDEX calendar_transfers_one_open
+    ON calendar_transfers (account_id, from_calendar, from_href)
+    WHERE state IN ('running', 'half');
+",
 ];
+
+/// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):
+/// before it runs, a store with two open rows for one item is refused by
+/// name (`calendar_transfer::check_no_open_duplicates`).
+pub(super) const ONE_OPEN_TRANSFER_VERSION: usize = 27;
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).
 pub(super) const STORE_ID_KEY: &str = "store_id";
@@ -1026,6 +1041,9 @@ pub(super) fn migrate_to(conn: &Conn, target: usize) -> Result<()> {
 fn apply(conn: &Conn, current: usize, target: usize) -> Result<()> {
     for (index, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
         let tx = conn.write()?;
+        if index + 1 == ONE_OPEN_TRANSFER_VERSION {
+            super::calendar_transfer::check_no_open_duplicates(&tx)?;
+        }
         tx.batch(sql)?;
         let violations: i64 =
             tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {

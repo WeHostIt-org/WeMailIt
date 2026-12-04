@@ -85,6 +85,10 @@ fn store_config(config: &PgConfig) -> PgConfig {
         .with_idle_in_transaction_timeout(Some(MAIL_IDLE_IN_TRANSACTION_TIMEOUT))
 }
 
+/// The PostgreSQL migration that makes `calendar_transfers_one_open`
+/// (SQLite migration 27).
+const ONE_OPEN_TRANSFER_PG_VERSION: i64 = 6;
+
 pub(super) fn known_version() -> Result<i64> {
     i64::try_from(PG_MIGRATIONS.len()).map_err(|_| store_error("too many migrations"))
 }
@@ -227,8 +231,12 @@ fn migrate(conn: &Conn, schema: &str) -> Result<()> {
             .ok()
             .and_then(|v| PG_MIGRATIONS.get(v))
             .ok_or_else(|| store_error("no such migration"))?;
+        if version + 1 == ONE_OPEN_TRANSFER_PG_VERSION {
+            super::calendar_transfer::check_no_open_duplicates(&tx)?;
+        }
         // The same step as the import of an old mail.db runs
-        // (`import_desc::apply_later_migrations`).
+        // (`import_desc::apply_later_migrations`, before any row is loaded:
+        // the old file's copy passed SQLite migration 27's check first).
         wemailit_sql::apply_migration(&tx, parts, version + 1, now())?;
         tx.commit()?;
         tracing::info!(

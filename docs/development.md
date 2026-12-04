@@ -7300,7 +7300,18 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   `store/calendar_transfer.rs`, kept 30 days; beyond 50 per account the oldest finished
   rows go, never a running or half done one; one open move or split per event: a second
   is refused with `422 mail_action_refused` until the first is settled) with the
-  Recently Deleted copy's id; that copy is hidden from Recently Deleted while the row is
+  Recently Deleted copy's id. The one-open rule is checked by the store inside its
+  write transaction, for an item that an open move or split starts from (in the same
+  account) and for one that is the target of an open move (matched by the target's own
+  account, `to_account_id`, so a move between accounts counts). Only the first half is
+  also held by the database: the unique partial index `calendar_transfers_one_open` on
+  `(account_id, from_calendar, from_href)` for rows `running` or `half` (SQLite
+  migration 27, PostgreSQL step 6). An insert that meets that index is refused the same
+  way, never a database error; any other database error is passed on. Before the index
+  is made, a store that already holds two open rows for one item is refused by name
+  (the row ids, and to settle them under Half Done with the previous version), with
+  nothing changed; the server's import of an old `mail.db` refuses the same way. The
+  Recently Deleted copy is hidden from Recently Deleted while the row is
   `running` (`NOT_MOVING` in `store/calendar_write.rs`) and dropped as soon as the move is
   known to have happened. Put Back of a copy whose move arrived in the target answers
   `exists` and drops the copy (`moved_copy_arrived`), so a UID is never in two calendars.
