@@ -83,6 +83,12 @@ pub(crate) struct DeletedEventRow {
     pub all_day: bool,
     pub start_date: Option<String>,
     pub deleted_at: i64,
+    /// Who Put Back would invite (Meetings D6), worked out when the copy
+    /// was kept (migration 30).
+    pub meeting: Option<DeletedMeeting>,
+    /// The copy itself, only for a copy kept before migration 30 (its
+    /// meeting facts are then read from it).
+    pub raw: Option<Vec<u8>>,
 }
 
 /// What a deleted event's copy says of itself (kept with it).
@@ -92,6 +98,61 @@ pub(crate) struct DeletedEventFacts {
     pub start: i64,
     pub all_day: bool,
     pub start_date: Option<String>,
+}
+
+/// Where a kept copy came from when it is one day of a series: the series'
+/// item href, the day's event key and its frame time (a day the rule makes).
+pub(crate) type CopyOrigin<'a> = Option<(&'a str, &'a str, Option<i64>)>;
+
+/// What a copy under Recently Deleted is as a meeting, worked out once when
+/// it is kept (review: never by reading every copy when the list opens).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DeletedMeeting {
+    /// How many people putting it back invites again: the account's own
+    /// meeting, not cancelled; else 0.
+    #[serde(rename = "p", default)]
+    pub people: u32,
+    /// Someone else's meeting the account was invited to.
+    #[serde(rename = "i", default)]
+    pub invited: bool,
+    /// The account's answer (`invited`), upper case.
+    #[serde(rename = "a", default)]
+    pub answer: Option<String>,
+    /// WeMailIt answered for it (`SCHEDULE-AGENT=CLIENT`).
+    #[serde(rename = "c", default)]
+    pub client: bool,
+}
+
+impl DeletedMeeting {
+    /// The facts of item `raw` for the account with the addresses `own`
+    /// ([`crate::calendar::edit::item_meeting`]); `None` when it cannot be
+    /// read.
+    pub(crate) fn of(raw: &[u8], own: &[String]) -> Option<Self> {
+        let m = crate::calendar::edit::item_meeting(raw, own)?;
+        Some(Self {
+            people: if m.organizer && !m.cancelled {
+                u32::try_from(m.attendees).unwrap_or(u32::MAX)
+            } else {
+                0
+            },
+            invited: m.invited,
+            answer: m.answer.filter(|_| m.invited),
+            client: m.invited && m.client_replies,
+        })
+    }
+}
+
+/// The addresses that are the account itself: its address, and its user
+/// name when that is an address too (no alias data is known, Meetings D4).
+pub(crate) fn account_addresses(config: &crate::config::AccountConfig) -> Vec<String> {
+    let mut out = vec![config.email.trim().to_lowercase()];
+    if let Some(user) = config.username.as_deref().map(|u| u.trim().to_lowercase()) {
+        if user.contains('@') && !out.contains(&user) {
+            out.push(user);
+        }
+    }
+    out.retain(|a| !a.is_empty());
+    out
 }
 
 /// A reminder dismissed or snoozed.
@@ -275,18 +336,24 @@ impl Store {
     }
 
     /// Keeps `raw` under Recently Deleted of calendar `c` at `at`, to be put
-    /// back at `href` (an item's copy before it is deleted, or one changed
-    /// day of a series as an event of its own before that day is deleted;
-    /// then `origin` is the series' item href and the day's event key).
+    /// back at `href` (an item's copy before it is deleted, or one day of a
+    /// series as an event of its own before that day is deleted; then
+    /// `origin` is the series' item href and the day: its event key, and
+    /// its frame time when it is a day the series' rule makes). What the
+    /// copy is as a meeting is worked out now ([`DeletedMeeting`]).
     pub(crate) fn keep_deleted_event_copy(
         &mut self,
         owner: &OwnerId,
         c: &WritableCalendar,
-        (href, origin): (&str, Option<(&str, &str)>),
+        (href, origin): (&str, CopyOrigin<'_>),
         raw: &[u8],
         facts: &DeletedEventFacts,
         at: i64,
     ) -> Result<KeptCopy> {
+        let own = self
+            .account(owner, c.account)?
+            .map_or_else(Vec::new, |a| account_addresses(&a.config));
+        let meeting = DeletedMeeting::of(raw, &own).and_then(|m| serde_json::to_string(&m).ok());
         let tx = super::sql::write_tx(&self.conn)?;
         if !super::dav::collection_is_current(&tx, owner, c.account, c.id, &c.host)? {
             return Ok(KeptCopy::NotHere);
@@ -298,8 +365,9 @@ impl Store {
         let copy: i64 = tx.query_row(
             "INSERT INTO calendar_deleted (account_id, host, collection_id, calendar_name, href, \
                  summary, start, all_day, start_date, raw, size, deleted_at, origin_href, \
-                 origin_key) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) RETURNING id",
+                 origin_key, origin_frame, meeting) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+             RETURNING id",
             params![
                 c.account.0,
                 c.host,
@@ -314,7 +382,9 @@ impl Store {
                 size,
                 at,
                 origin.map(|o| o.0),
-                origin.map(|o| o.1)
+                origin.map(|o| o.1),
+                origin.and_then(|o| o.2),
+                meeting
             ],
             |r| r.get(0),
         )?;
@@ -334,26 +404,46 @@ impl Store {
         Ok(())
     }
 
-    /// The series item href and event key of copy `id` of account
-    /// `account` when it is one changed day of a series (`None` for a copy
-    /// of a whole item).
+    /// The series item href, the day's event key and (for a day the
+    /// series' rule makes) its frame time, of copy `id` of account
+    /// `account` when it is one day of a series (`None` for a copy of a
+    /// whole item).
     pub(crate) fn deleted_event_origin(
         &self,
         account: AccountId,
         id: i64,
-    ) -> Result<Option<(String, String)>> {
-        let origin: Option<(Option<String>, Option<String>)> = self
+    ) -> Result<Option<(String, String, Option<i64>)>> {
+        let origin: Option<(Option<String>, Option<String>, Option<i64>)> = self
             .conn
             .prepare_cached(
-                "SELECT origin_href, origin_key FROM calendar_deleted \
+                "SELECT origin_href, origin_key, origin_frame FROM calendar_deleted \
                  WHERE id = ?1 AND account_id = ?2",
             )?
-            .query_row(params![id, account.0], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(params![id, account.0], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?;
         Ok(match origin {
-            Some((Some(href), Some(key))) => Some((href, key)),
+            Some((Some(href), Some(key), frame)) => Some((href, key, frame)),
             _ => None,
         })
+    }
+
+    /// What copy `id` of account `account` is as a meeting, as worked out
+    /// when it was kept (`None`: kept before migration 30, or unreadable).
+    pub(crate) fn deleted_event_meeting(
+        &self,
+        account: AccountId,
+        id: i64,
+    ) -> Result<Option<DeletedMeeting>> {
+        let json: Option<Option<String>> = self
+            .conn
+            .prepare_cached(
+                "SELECT meeting FROM calendar_deleted WHERE id = ?1 AND account_id = ?2",
+            )?
+            .query_row(params![id, account.0], |r| r.get(0))
+            .optional()?;
+        Ok(json.flatten().and_then(|j| serde_json::from_str(&j).ok()))
     }
 
     /// The item kept as copy `id` of account `account` (`None`: not kept).
@@ -392,7 +482,8 @@ impl Store {
         let clause = visible_clause("d", visible, &mut values);
         let sql = format!(
             "SELECT d.id, d.account_id, d.collection_id, d.calendar_name, d.summary, d.start, \
-                 d.all_day, d.start_date, d.deleted_at \
+                 d.all_day, d.start_date, d.deleted_at, d.meeting, \
+                 CASE WHEN d.meeting IS NULL THEN d.raw END \
              FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
              WHERE a.owner = ? AND {clause} AND {NOT_MOVING} \
              ORDER BY d.deleted_at DESC, d.id DESC"
@@ -409,6 +500,10 @@ impl Store {
                 all_day: r.get(6)?,
                 start_date: r.get(7)?,
                 deleted_at: r.get(8)?,
+                meeting: r
+                    .get::<Option<String>>(9)?
+                    .and_then(|j| serde_json::from_str(&j).ok()),
+                raw: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<SqlResult<_>>()?)

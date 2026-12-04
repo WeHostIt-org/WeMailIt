@@ -423,6 +423,8 @@ pub const TABLES: &[Table] = &[
             c("deleted_at", Int),
             c("origin_href", Text),
             c("origin_key", Text),
+            c("meeting", Text),
+            c("origin_frame", Int),
         ],
         key: &["id"],
         identity: &["id"],

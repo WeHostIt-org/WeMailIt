@@ -1705,6 +1705,8 @@ export function CalendarView({
     answer: AnswerChoice,
     /** Undo of a decline: the event is read again first (the decline changed its version). */
     fresh = false,
+    /** Meetings D3: Answer As… was chosen (the event does not name your address). */
+    asSelf = false,
   ) => {
     if (!writer) return;
     const name = clean(event.summary) || "No Title";
@@ -1714,7 +1716,12 @@ export function CalendarView({
       const revision = fresh
         ? ((await client.event(event.id)).revision ?? "")
         : (event.revision ?? "");
-      const result = await writer.answerEvent(event.id, { answer, revision, sendReply: true });
+      const result = await writer.answerEvent(event.id, {
+        answer,
+        revision,
+        sendReply: true,
+        ...(asSelf ? { answerAsSelf: true } : {}),
+      });
       reload();
       if (result.outcome === "saved") {
         // A declined invitation leaves the calendar views (unless declined ones are shown).
@@ -1736,7 +1743,7 @@ export function CalendarView({
               ? {
                   label: "Undo",
                   run: () => {
-                    void answerEvent(occ, event, before, true);
+                    void answerEvent(occ, event, before, true, asSelf);
                   },
                 }
               : hidden
@@ -2662,8 +2669,14 @@ export function CalendarView({
               value: detEvent.myAnswer ?? null,
               busy: answering,
               disabled: online ? null : "Answering needs a connection.",
-              onAnswer: (a) => {
-                void answerEvent(openOcc, detEvent, a);
+              // Meetings D3: not named among the people, answered as you only by Answer As….
+              answerAs:
+                detEvent.myAnswer == null
+                  ? (accounts.find((a) => a.accountId === detEvent.accountId)?.email ?? null) ||
+                    null
+                  : null,
+              onAnswer: (a, asSelf) => {
+                void answerEvent(openOcc, detEvent, a, false, asSelf);
               },
             }
           : null

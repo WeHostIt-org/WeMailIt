@@ -884,6 +884,9 @@ async fn calendar_put_back_of_a_moved_copy_never_makes_the_event_twice() {
         .handle
         .restore_calendar_events(
             vec![deleted[0].id],
+            // A meeting with people: Put Back And Invite Again was
+            // chosen (Meetings D6), yet nothing is sent, as it is there.
+            true,
             crate::calendar::meeting::SendGate::unlimited(),
         )
         .await

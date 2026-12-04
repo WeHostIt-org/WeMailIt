@@ -91,6 +91,7 @@
     "allow-mail-message-invitation-answer",
     "allow-mail-message-invitation-update",
     "allow-mail-message-invitation-remove",
+    "allow-mail-message-invitation-add",
     "allow-mail-drafts-folder",
     "allow-mail-set-drafts-folder",
     "allow-mail-save-draft",

@@ -76,6 +76,10 @@ const LOOKUP_DEADLINE: Duration = Duration::from_secs(10);
 /// Most items under Recently Deleted looked at for one invitation.
 const MAX_DELETED_LOOKED_AT: usize = 4;
 
+/// The bytes of a `UID` looked for in removed copies: `UID:` and these fit
+/// a line of 75 octets, so folding never splits them (recheck N9).
+const UID_NEEDLE_BYTES: usize = 70;
+
 /// The account's copy of an invitation's event.
 struct Found {
     /// The stored event (`None`: found on the server in a hidden calendar).
@@ -93,6 +97,9 @@ struct Context {
     invite: Invitation,
     copy: Option<WritableEvent>,
     own: String,
+    /// About one day of a series held in the calendar (`copy` is the
+    /// series): that day.
+    day: Option<Day>,
 }
 
 /// The answers of everyone but the organizer, from an index reading.
@@ -123,6 +130,69 @@ fn not_actionable(why: &str) -> Error {
     Error::Refused(format!("{why}. Nothing was changed"))
 }
 
+/// The start of every [`added_uid`]: an invitation whose own `UID` starts so
+/// is never acted on (recheck N6: it could pose as a person's own copy).
+pub(crate) const ADDED_UID_PREFIX: &str = "wemailit-added-";
+
+/// The `UID` of the person's own copy of the invitation `uid` from
+/// `organizer`, added by the account with address `own` without answering
+/// (Add To My Calendar Only): never the organizer's (review L1), the same
+/// for every Add of that invitation (so the card finds it, and a second Add
+/// meets the first), also after the account is added again or on another
+/// WeMailIt (recheck N6: the address, not the row id). Another organizer's
+/// invitation with the same `UID` gets another one. Not keyed: the engine
+/// has no per-installation secret at hand to key it with, and it need not
+/// be secret (an invitation using such a `UID` is refused, and only an
+/// event without an organizer counts as the copy).
+pub(crate) fn added_uid(own: &str, organizer: &str, uid: &str) -> String {
+    use std::fmt::Write as _;
+    let text = format!(
+        "wemailit-added\0{}\0{}\0{}",
+        own.trim().to_lowercase(),
+        organizer.trim().to_lowercase(),
+        uid.trim()
+    );
+    let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    let mut out = String::from(ADDED_UID_PREFIX);
+    for b in digest.as_ref().iter().take(16) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// One Add To My Calendar Only of an invitation running (review L3): held
+/// while it runs, given back when dropped.
+struct AddTurn<'a> {
+    set:
+        &'a std::sync::Mutex<std::collections::HashSet<(crate::owner::OwnerId, AccountId, String)>>,
+    key: (crate::owner::OwnerId, AccountId, String),
+}
+
+impl<'a> AddTurn<'a> {
+    /// The turn for `key`, unless another Add of it runs now.
+    fn take(
+        set: &'a std::sync::Mutex<
+            std::collections::HashSet<(crate::owner::OwnerId, AccountId, String)>,
+        >,
+        key: (crate::owner::OwnerId, AccountId, String),
+    ) -> Option<Self> {
+        let fresh = set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone());
+        fresh.then_some(Self { set, key })
+    }
+}
+
+impl Drop for AddTurn<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
 /// The index reading of the event with key `key` of item `raw`.
 fn index_of(raw: &[u8], key: &str) -> Option<Indexed> {
     index_rows(raw).ok().and_then(|rows| {
@@ -130,6 +200,69 @@ fn index_of(raw: &[u8], key: &str) -> Option<Indexed> {
             .find(|r| r.key == key)
             .and_then(|row| serde_json::from_str(&row.data).ok())
     })
+}
+
+/// One day of a series held in the account's calendar, that an invitation
+/// or a cancellation is about (Meetings D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Day {
+    /// The day's frame time in the series.
+    frame: i64,
+    /// The day is one of the series': changed on its own already, or one
+    /// its rule makes and not left out. Else (or when it cannot be read)
+    /// nothing is done for it.
+    in_series: bool,
+}
+
+/// What the account's copy `raw` of a series (key `key`) has of the day
+/// the invitation `part` is about (its event with key `day_key`): that
+/// day's facts for `own` (the series' organizer and who answers for it;
+/// the day's own answer), its version (its changed copy's, else the
+/// series'), its index reading as it is in the calendar (`now` for a day
+/// not changed on its own), and the day. Run with [`blocking`].
+type DayRead = (
+    Option<edit::Meeting>,
+    Option<(i64, Option<i64>)>,
+    Option<Indexed>,
+    Option<Day>,
+);
+
+fn read_day(raw: &[u8], key: &str, part: &[u8], day_key: &str, own: &str, now: i64) -> DayRead {
+    let Some(frame) = edit::day_in_series(raw, key, part, day_key) else {
+        let day = Day {
+            frame: 0,
+            in_series: false,
+        };
+        return (edit::meeting_of(raw, key, own), None, None, Some(day));
+    };
+    if let Some(over) = edit::override_at(raw, key, frame) {
+        return (
+            edit::meeting_of(raw, &over, own),
+            itip::version_of(raw, &over),
+            index_of(raw, &over),
+            Some(Day {
+                frame,
+                in_series: true,
+            }),
+        );
+    }
+    let data = index_rows(raw)
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.key == key).map(|r| r.data));
+    let in_series = data.is_some_and(|d| super::calendar_write::open_occurrence(&d, frame));
+    let index = if in_series {
+        edit::with_override(raw, key, frame, now)
+            .ok()
+            .and_then(|(r, k)| index_of(&r, &k))
+    } else {
+        None
+    };
+    (
+        edit::meeting_of(raw, key, own),
+        itip::version_of(raw, key),
+        index,
+        Some(Day { frame, in_series }),
+    )
 }
 
 /// Midnight starting day `date` (`YYYY-MM-DD`) in `tz`, Unix seconds.
@@ -194,11 +327,14 @@ impl Scope {
             .and_then(|s| s.rsplit_once('@'))
             .map_or_else(String::new, |(_, d)| d.to_owned());
         let now = unix_now();
-        let Some((invite, sender_verified)) = blocking(move || {
+        let Some((invite, part, sender_verified, range)) = blocking(move || {
             let parts = itip::calendar_parts(&raw);
-            let invite = itip::first_invitation(&parts, now)?;
+            let (invite, part) = parts
+                .into_iter()
+                .find_map(|p| itip::read(&p, now).map(|i| (i, p)))?;
             let verified = crate::calendar::sender::sender_verified(&raw, &sender_domain, &hosts);
-            Some((invite, verified))
+            let range = invite.occurrence && edit::day_has_range(&part, &invite.key);
+            Some((invite, part, verified, range))
         })
         .await?
         else {
@@ -216,19 +352,29 @@ impl Scope {
                     .as_ref()
                     .is_some_and(|o| Some(&o.address) == sender.as_ref()),
             };
-        // The account's copy: the same key (the series, or the one day), in
-        // the account's own calendars.
-        let found = self.copy_of(&invite.uid, &invite.key, account).await?;
-        // One day of a series: whether the series is in the calendar.
-        let series_held = if invite.occurrence && found.is_none() {
-            let series = crate::calendar::event::event_key(Some(&invite.uid), None);
-            self.copy_of(&invite.uid, &series, account).await?.is_some()
+        // One day of a series (Meetings D2): the account's copy of the
+        // series, acted on for that day only.
+        let series = if invite.occurrence {
+            let key = crate::calendar::event::event_key(Some(&invite.uid), None);
+            self.copy_of(&invite.uid, &key, account).await?
         } else {
-            false
+            None
+        };
+        let series_held = series.is_some();
+        // The account's copy: the series for one day of it, else the same
+        // key (the series, or the one day), in the account's own calendars.
+        let found = match series {
+            Some(s) => Some(s),
+            None => self.copy_of(&invite.uid, &invite.key, account).await?,
         };
         let copy = found.as_ref().and_then(|f| f.event.clone());
         let hidden_in = found.as_ref().and_then(|f| f.hidden_in.clone());
         let copy_read = match &found {
+            Some(f) if series_held => {
+                let (raw, key, own_text) = (f.raw.clone(), f.key.clone(), own.clone());
+                let day_key = invite.key.clone();
+                blocking(move || read_day(&raw, &key, &part, &day_key, &own_text, now)).await?
+            }
             Some(f) => {
                 let (raw, key, own_text) = (f.raw.clone(), f.key.clone(), own.clone());
                 let data = f.event.as_ref().map(|e| e.data.clone());
@@ -240,18 +386,28 @@ impl Scope {
                         edit::meeting_of(&raw, &key, &own_text),
                         itip::version_of(&raw, &key),
                         index,
+                        None,
                     )
                 })
                 .await?
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
-        let (facts, copy_version, copy_index) = copy_read;
+        let (facts, copy_version, copy_index, day) = copy_read;
         let invite_version = (invite.sequence, invite.stamp);
         // Removed by the person (a copy under Recently Deleted that is not
         // older than this invitation): not new again.
         let removed = if found.is_none() && invite.method == Method::Request {
-            self.removed_earlier(account, &invite.uid, &invite.key, invite_version)
+            self.removed_earlier(account, &own, &invite.uid, &invite.key, invite_version)
+                .await?
+        } else {
+            false
+        };
+        // The person's own copy added without answering (Meetings D3,
+        // review L1): under a `UID` of its own, found again by it.
+        let added = if found.is_none() && invite.method != Method::Reply && !invite.occurrence {
+            let organizer = invite.organizer.as_ref().map_or("", |o| o.address.as_str());
+            self.added_copy(account, &own, organizer, &invite.uid)
                 .await?
         } else {
             false
@@ -269,6 +425,30 @@ impl Scope {
         let outdated = kind == InvitationKind::Current
             && copy_version.is_some_and(|v| itip::is_newer(v, invite_version));
         let addressed_to_you = invite.everyone.iter().any(|(a, _)| *a == own);
+        // The list it came through (shown only, never answered as).
+        // Recheck N3: only a checked address that is both in the mail's To
+        // or Cc and among the people invited (a group one first), never
+        // free text from the invitation.
+        let via = if addressed_to_you || invite.method == Method::Reply {
+            None
+        } else {
+            let sent_to: Vec<String> = msg
+                .to
+                .iter()
+                .chain(msg.cc.iter())
+                .map(|a| a.address.trim().to_lowercase())
+                .filter(|a| {
+                    *a != own
+                        && edit::attendee_address_ok(a)
+                        && invite.everyone.iter().any(|(x, _)| x == a)
+                })
+                .collect();
+            sent_to
+                .iter()
+                .find(|a| invite.groups.contains(a))
+                .or_else(|| sent_to.first())
+                .cloned()
+        };
         let your_answer = match &facts {
             Some(f) => f.answer.as_deref().map(partstat_of),
             None => invite
@@ -350,6 +530,18 @@ impl Scope {
             has_organizer: organizer.is_some(),
             occurrence: invite.occurrence,
             series_held,
+            day: day.map(|d| d.in_series),
+            addressed: addressed_to_you || facts.as_ref().is_some_and(|f| f.answer.is_some()),
+            own_copy: facts
+                .as_ref()
+                .is_some_and(|f| f.organizer_address.is_none() && !f.organizer),
+            range,
+            added,
+            added_name: invite
+                .uid
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with(ADDED_UID_PREFIX),
             item: invite.item.is_some(),
             hidden_in: hidden_in.clone(),
             removed,
@@ -404,8 +596,13 @@ impl Scope {
             outdated,
             times_known,
             attendee_count: u32::try_from(invite.attendee_count).unwrap_or(u32::MAX),
-            you_answer_as: (invite.method == Method::Request && !addressed_to_you)
-                .then(|| own.clone()),
+            // Meetings D3 and D4: only the account's own address, and only
+            // when neither the invitation nor the copy names it already.
+            you_answer_as: (invite.method == Method::Request
+                && !addressed_to_you
+                && facts.as_ref().is_none_or(|f| f.answer.is_none()))
+            .then(|| own.clone()),
+            via,
             addressed_to_you,
             your_answer,
             event: copy.as_ref().map(|c| InvitationEvent {
@@ -429,6 +626,7 @@ impl Scope {
             invite,
             copy,
             own,
+            day,
         }))
     }
 
@@ -554,28 +752,70 @@ impl Scope {
         }))
     }
 
+    /// Whether the account `account` (address `own`) has the person's own
+    /// copy of the invitation `uid` from `organizer` added without
+    /// answering (Add To My Calendar Only, [`added_uid`]) in one of its own
+    /// shown calendars. Only an event without an organizer counts (recheck
+    /// N6: an invitation that took that `UID` is not "your own copy").
+    async fn added_copy(
+        &self,
+        account: AccountId,
+        own: &str,
+        organizer: &str,
+        uid: &str,
+    ) -> Result<bool> {
+        let visible = self.visible().await?;
+        let owner = self.owner.clone();
+        let key = crate::calendar::event::event_key(Some(&added_uid(own, organizer, uid)), None);
+        let ids = self
+            .db()
+            .read(move |s| s.calendar_events_with_key(&owner, &visible, account, &key, 4))
+            .await?;
+        for id in ids {
+            let Ok(e) = self.writable_event(id).await else {
+                continue;
+            };
+            if blocking(move || !edit::has_organizer(&e.raw)).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether the person removed the event with `uid` and key `key` of
     /// account `account` (a copy under Recently Deleted) that is not older
-    /// than the invitation `version`.
+    /// than the invitation `version`. Only a copy of the meeting counts (one
+    /// with an organizer other than `own`): never the person's own copy
+    /// added without answering (review L1).
     async fn removed_earlier(
         &self,
         account: AccountId,
+        own: &str,
         uid: &str,
         key: &str,
         version: (i64, Option<i64>),
     ) -> Result<bool> {
         let owner = self.owner.clone();
-        let needle = format!("UID:{uid}").into_bytes();
+        // Only to narrow the search: the start of the UID that a line folded
+        // at 75 octets still holds whole (recheck N9). Every copy found is
+        // then matched on its parsed, unfolded UID and day (`version_of`).
+        let mut cut = uid.len().min(UID_NEEDLE_BYTES);
+        while !uid.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let needle = format!("UID:{}", &uid[..cut]).into_bytes();
         let raws = self
             .db()
             .read(move |s| {
                 s.deleted_events_holding(&owner, account, &needle, MAX_DELETED_LOOKED_AT)
             })
             .await?;
-        let key = key.to_owned();
+        let (key, own) = (key.to_owned(), own.to_owned());
         blocking(move || {
-            raws.iter()
-                .any(|raw| itip::version_of(raw, &key).is_some_and(|v| !itip::is_newer(version, v)))
+            raws.iter().any(|raw| {
+                itip::version_of(raw, &key).is_some_and(|v| !itip::is_newer(version, v))
+                    && edit::meeting_of(raw, &key, &own).is_some_and(|m| m.invited)
+            })
         })
         .await
     }
@@ -835,6 +1075,7 @@ impl Scope {
         answer: PartStat,
         revision: String,
         send_reply: bool,
+        answer_as_self: bool,
         gate: SendGate,
     ) -> Result<EventAnswer> {
         let e = self.writable_event(id).await?;
@@ -854,14 +1095,36 @@ impl Scope {
         };
         let own = self.own_address(e.calendar.account).await?;
         let (raw, key, own_text) = (e.raw.clone(), e.event_key.clone(), own.clone());
-        let facts = blocking(move || edit::meeting_of(&raw, &key, &own_text))
-            .await?
-            .ok_or_else(|| refused(NotEditable::Unreadable))?;
+        let (facts, main_names, one_organizer) = blocking(move || {
+            (
+                edit::meeting_of(&raw, &key, &own_text),
+                edit::main_names(&raw, &key, &own_text),
+                edit::one_organizer(&raw),
+            )
+        })
+        .await?;
+        let facts = facts.ok_or_else(|| refused(NotEditable::Unreadable))?;
         if !facts.invited {
             return Err(not_actionable("This event is not an invitation to you"));
         }
         if facts.cancelled {
             return Err(refused(NotEditable::Cancelled));
+        }
+        // Review L7, in the calendar too: two organizers, nothing is done.
+        if !one_organizer {
+            return Err(not_actionable(
+                "This event names more than one organizer, so WeMailIt does not answer it",
+            ));
+        }
+        // Meetings D3 (review M1, recheck N4): an event whose main event
+        // (the one the answer is about) does not name the account's address
+        // is answered as it only on the person's choice.
+        if (facts.answer.is_none() || !main_names) && !answer_as_self {
+            return Err(Error::invalid_config(
+                "answerAsSelf",
+                "your address is not among the people invited; answer as your own address only \
+                 by choosing Answer As",
+            ));
         }
         if etag != revision {
             return Ok(EventAnswer {
@@ -937,6 +1200,15 @@ impl Scope {
             }
         }
         let comment = (!comment.is_empty()).then_some(comment);
+        // Meetings D3: an invitation that does not name the account's
+        // address is answered as it only on the person's explicit choice.
+        if card.you_answer_as.is_some() && !req.answer_as_self {
+            return Err(Error::invalid_config(
+                "answerAsSelf",
+                "your address is not among the people invited; answer as your own address only \
+                 by choosing Answer As",
+            ));
+        }
         let account = card.account;
         match card.kind {
             InvitationKind::New => self.answer_new(id, &ctx, req, target, comment, &gate).await,
@@ -1089,6 +1361,146 @@ impl Scope {
         })
     }
 
+    /// [`OwnerHandle::add_invitation_to_calendar`](crate::OwnerHandle::add_invitation_to_calendar):
+    /// Add To My Calendar Only (Meetings D3). The new invitation of message
+    /// `id`, which does not name the account's address, is added to
+    /// `calendar` (a shown, writable calendar of the account's own, of the
+    /// account the mail arrived in) as the person's own event, without
+    /// organizer, people or `METHOD` (checked before it is written), so
+    /// nothing is ever sent for it, by WeMailIt or the calendar server.
+    /// Nothing is sent now either. The copy has a `UID` of its own (review
+    /// L1: the organizer's `UID` stays free for a real invitation), made
+    /// from the account and the invitation's `UID` ([`added_uid`]) so the
+    /// card finds it again, and named [`edit::ADDED_FROM`] that `UID`. One
+    /// Add at a time per invitation, written where a second one cannot be
+    /// (review L3).
+    #[allow(clippy::too_many_lines)] // one add, its checks in order
+    pub(crate) async fn add_invitation_to_calendar(
+        &self,
+        id: MessageId,
+        calendar: DavCollectionId,
+    ) -> Result<InvitationAction> {
+        // Ids first: the mail, then the calendar.
+        self.message(id).await?;
+        let cal = self.writable_cal(calendar).await?;
+        let ctx = self.action_context(id).await?;
+        if !ctx.card.actions.add_only {
+            return Err(not_actionable(ctx.card.reason.as_deref().unwrap_or(
+                "This invitation is addressed to you; answer it instead",
+            )));
+        }
+        if cal.shared || !ctx.card.calendars.iter().any(|(c, _)| *c == cal.id) {
+            return Err(not_actionable(
+                "Add it to one of your own calendars of the account the invitation came to",
+            ));
+        }
+        let account = ctx.card.account;
+        let _turn = AddTurn::take(
+            &self.inner().invitations_adding,
+            (self.owner.clone(), account, ctx.invite.uid.clone()),
+        )
+        .ok_or_else(|| {
+            Error::Busy("This invitation is being added already; wait a moment".into())
+        })?;
+        // Added meanwhile (a second request just before this one).
+        let organizer = ctx
+            .invite
+            .organizer
+            .as_ref()
+            .map_or_else(String::new, |o| o.address.clone());
+        if self
+            .added_copy(account, &ctx.own, &organizer, &ctx.invite.uid)
+            .await?
+        {
+            return Err(not_actionable(
+                "This event is in your calendar as your own copy, added without answering. \
+                 Nothing is sent for it",
+            ));
+        }
+        let item = ctx
+            .invite
+            .item
+            .clone()
+            .ok_or_else(|| refused(NotEditable::Unreadable))?;
+        let source = ctx.invite.uid.clone();
+        let uid = added_uid(&ctx.own, &organizer, &source);
+        let (copy_uid, now) = (uid.clone(), unix_now());
+        let body = blocking(move || {
+            let body = crate::calendar::transfer::copy_as_own(
+                &item,
+                &copy_uid,
+                now,
+                Some(
+                    "Added from an invitation without answering it. It does not follow the \
+                     organizer's changes.",
+                ),
+            )?;
+            let body = edit::mark_added_from(&body, &source)?;
+            if crate::calendar::file::safe_to_send(&body) {
+                Ok(body)
+            } else {
+                Err(NotEditable::Unreadable)
+            }
+        })
+        .await?
+        .map_err(refused)?;
+        let href = member_href(&cal.href, &uid);
+        let put = self
+            .put_item(&cal, &href, body.clone(), Condition::IfNoneMatchAny)
+            .await?;
+        let (fetched, etag) = match put {
+            Put::Done { fetched, etag } => (fetched, etag),
+            // Already there (an earlier Add whose answer was lost): one copy.
+            Put::Changed(fetched) => {
+                if let Some(item) = fetched {
+                    let _ = self.store_item(&cal, item).await;
+                }
+                return Ok(InvitationAction {
+                    outcome: InvitationOutcome::Changed,
+                    reply: ReplyStatus::NotSent,
+                    reply_error: None,
+                    added: false,
+                    event: None,
+                    deleted: None,
+                    card: self.card_now(id).await,
+                });
+            }
+            Put::Gone => {
+                return Err(Error::Busy(
+                    "Adding the event did not work; try again".into(),
+                ))
+            }
+        };
+        let item = fetched.unwrap_or_else(|| Fetched {
+            href: href.clone(),
+            key: path_key(&href),
+            etag,
+            body,
+        });
+        let kept = self.store_item(&cal, item).await.unwrap_or(false);
+        let event = if kept {
+            let owner = self.owner.clone();
+            let key = crate::calendar::event::event_key(Some(&uid), None);
+            let (cal_id, href_key) = (cal.id, path_key(&href));
+            self.db()
+                .read(move |s| s.calendar_event_by_key(&owner, cal_id, &href_key, &key))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        Ok(InvitationAction {
+            outcome: InvitationOutcome::Saved,
+            reply: ReplyStatus::NotSent,
+            reply_error: None,
+            added: true,
+            event,
+            deleted: None,
+            card: self.card_now(id).await,
+        })
+    }
+
     /// The account's event the action on message `id` is about, checked
     /// against `revision`: `Err(action)` when it changed meanwhile.
     fn checked_copy(
@@ -1155,9 +1567,29 @@ impl Scope {
             .ok_or_else(|| refused(NotEditable::Unreadable))?;
         let time_changed = ctx.card.changes.as_ref().is_some_and(|c| c.time_changed);
         let (raw, key, own) = (e.raw.clone(), e.event_key.clone(), ctx.own.clone());
-        let body = blocking(move || itip::updated_item(&raw, &item, &key, &own, time_changed))
-            .await?
-            .map_err(refused)?;
+        let body = match ctx.day {
+            // One day of the series (Meetings D2): only that day changes,
+            // with the earlier answer kept, also when its time changed (the
+            // organizer still holds the answer to the series, and one day
+            // cannot be answered on its own yet: review M2).
+            Some(day) => {
+                let answer = match ctx.card.your_answer {
+                    Some(a @ (PartStat::Accepted | PartStat::Tentative | PartStat::Declined)) => {
+                        partstat_text(a).unwrap_or("NEEDS-ACTION")
+                    }
+                    _ => "NEEDS-ACTION",
+                };
+                let day_key = ctx.invite.key.clone();
+                blocking(move || {
+                    edit::with_invited_day(&raw, &key, day.frame, &item, &day_key, &own, answer)
+                })
+                .await?
+            }
+            None => {
+                blocking(move || itip::updated_item(&raw, &item, &key, &own, time_changed)).await?
+            }
+        }
+        .map_err(refused)?;
         let outcome = self.write_over(&e, body, etag).await?;
         Ok(InvitationAction {
             outcome: match outcome {
@@ -1193,6 +1625,9 @@ impl Scope {
             Err(changed) => return Ok(changed),
         };
         let event = e.id;
+        if let Some(day) = ctx.day {
+            return self.remove_day(id, e, etag, day).await;
+        }
         let answer = self
             .delete_whole(e, etag, &ctx.own, WholeDelete::told(Some(false)))
             .await?;
@@ -1213,6 +1648,143 @@ impl Scope {
             card: self.card_now(id).await,
         })
     }
+
+    /// Remove This Day (Meetings D2): the day the organizer cancelled is
+    /// left out of the account's copy `e` of the series (version `etag`);
+    /// nothing is sent. That day is first kept under Recently Deleted for
+    /// 30 days as an event of its own (its time, place, notes and
+    /// reminders, without organizer or people, under a new `UID`, so
+    /// putting it back sends nothing): no copy, no change (as Delete This
+    /// Event Only). The copy is dropped again when the series changed
+    /// meanwhile, and kept when the server did not answer (Put Back then
+    /// sees whether the day is still there).
+    #[allow(clippy::too_many_lines)] // the copy first, then the write, in order
+    async fn remove_day(
+        &self,
+        id: MessageId,
+        e: WritableEvent,
+        etag: String,
+        day: Day,
+    ) -> Result<InvitationAction> {
+        let now = unix_now();
+        let copy_uid = crate::contacts::edit::new_uid()?;
+        let (raw, key, cal_href) = (e.raw.clone(), e.event_key.clone(), e.calendar.href.clone());
+        let (body, copy_href, item, facts, day_key) = blocking(move || {
+            let body = edit::remove_cancelled_day(&raw, &key, day.frame)?;
+            // The day as an event: its changed copy, else made first.
+            let (source, day_key) = match edit::override_at(&raw, &key, day.frame) {
+                Some(k) => (raw.clone(), k),
+                None => edit::with_override(&raw, &key, day.frame, now)?,
+            };
+            let detached = edit::detached_occurrence(&source, &day_key, &copy_uid, now)?;
+            let item = crate::calendar::transfer::copy_as_own(&detached, &copy_uid, now, None)?;
+            // Security recheck N1: the copy is written as it is by Put Back,
+            // so it must name nobody, also in lines WeMailIt does not read
+            // (a grouped `X.ATTENDEE`, a lone CR, a nested component). If it
+            // cannot be made safe, nothing is removed.
+            if !crate::calendar::file::safe_to_send(&item) {
+                return Err(NotEditable::Unreadable);
+            }
+            let (summary, start, all_day, start_date) = edit::summary_of(&item);
+            Ok::<_, NotEditable>((
+                body,
+                member_href(&cal_href, &copy_uid),
+                item,
+                crate::store::DeletedEventFacts {
+                    summary,
+                    start,
+                    all_day,
+                    start_date,
+                },
+                day_key,
+            ))
+        })
+        .await?
+        .map_err(refused)?;
+        if body.len() > MAX_EVENT_ITEM_BYTES {
+            return Err(refused(NotEditable::TooLarge));
+        }
+        let (owner, c, series_href) = (self.owner.clone(), e.calendar.clone(), e.href.clone());
+        let frame = day.frame;
+        let at = unix_now();
+        let kept = self
+            .db()
+            .call(move |s| {
+                s.keep_deleted_event_copy(
+                    &owner,
+                    &c,
+                    (&copy_href, Some((&series_href, &day_key, Some(frame)))),
+                    &item,
+                    &facts,
+                    at,
+                )
+            })
+            .await?;
+        let crate::store::KeptCopy::Kept(copy) = kept else {
+            return Ok(InvitationAction {
+                outcome: InvitationOutcome::CopyNotKept,
+                reply: ReplyStatus::NotSent,
+                reply_error: None,
+                added: false,
+                event: Some(e.id),
+                deleted: None,
+                card: self.card_now(id).await,
+            });
+        };
+        let account = e.calendar.account;
+        let outcome = match self.write_over(&e, body, etag).await {
+            Ok(outcome) => outcome,
+            // Nothing was tried: the copy goes again. (Not `TooMany`: it can
+            // come while reading the answer, after the server applied the
+            // change; recheck N2.)
+            Err(
+                err @ (Error::Refused(_)
+                | Error::InvalidConfig { .. }
+                | Error::Busy(_)
+                | Error::NotFound { .. }),
+            ) => {
+                self.db()
+                    .call(move |s| s.remove_deleted_event(account, copy))
+                    .await?;
+                return Err(err);
+            }
+            Err(err) => {
+                tracing::info!(
+                    owner = %self.owner,
+                    account = %account,
+                    error = %err,
+                    "removing a cancelled day got no answer; its copy is kept"
+                );
+                return Ok(InvitationAction {
+                    outcome: InvitationOutcome::Unavailable,
+                    reply: ReplyStatus::NotSent,
+                    reply_error: None,
+                    added: false,
+                    event: Some(e.id),
+                    deleted: Some(copy),
+                    card: self.card_now(id).await,
+                });
+            }
+        };
+        if outcome == AnswerOutcome::Changed {
+            self.db()
+                .call(move |s| s.remove_deleted_event(account, copy))
+                .await?;
+        }
+        Ok(InvitationAction {
+            outcome: match outcome {
+                AnswerOutcome::Saved => InvitationOutcome::Saved,
+                AnswerOutcome::Changed => InvitationOutcome::Changed,
+                AnswerOutcome::Gone => InvitationOutcome::Gone,
+            },
+            reply: ReplyStatus::NotSent,
+            reply_error: None,
+            added: false,
+            event: (outcome != AnswerOutcome::Gone).then_some(e.id),
+            deleted: (outcome != AnswerOutcome::Changed).then_some(copy),
+            card: self.card_now(id).await,
+        })
+    }
 }
 
 /// What decides the actions of a card.
@@ -1230,6 +1802,24 @@ struct Decide {
     occurrence: bool,
     /// One day of a series: the series is in the calendar.
     series_held: bool,
+    /// One day of a series held in the calendar: whether that day is one
+    /// of the series' (Meetings D2).
+    day: Option<bool>,
+    /// The invitation, or the copy, names the account's address (Meetings
+    /// D3: else Add To My Calendar Only is offered first).
+    addressed: bool,
+    /// The copy names no organizer: the person's own copy, added without
+    /// answering (Meetings D3).
+    own_copy: bool,
+    /// One day whose `RECURRENCE-ID` has a `RANGE` (that day and every
+    /// later one): never acted on (review M3).
+    range: bool,
+    /// The person added this invitation as their own copy without
+    /// answering (Add To My Calendar Only, under a `UID` of its own).
+    added: bool,
+    /// The invitation's `UID` starts with the name WeMailIt gives its own
+    /// copies (recheck N6): never acted on.
+    added_name: bool,
     item: bool,
     /// The copy is in this hidden calendar.
     hidden_in: Option<String>,
@@ -1265,18 +1855,47 @@ fn decide(d: &Decide) -> (InvitationActions, Option<String>) {
     }
     if !d.organizers_agree {
         return why(
-            "The days of this invitation name different organizers, so WeMailIt does not act \
-             on it",
+            "This invitation names more than one organizer, so WeMailIt does not act on it",
         );
     }
     if d.organizer_is_own {
         return why("You are the organizer of this event");
     }
-    if d.occurrence && (d.kind != InvitationKind::New || d.series_held) {
+    // An invitation that takes the name WeMailIt gives its own copies
+    // (recheck N6): never matched to such a copy.
+    if d.added_name {
         return why(
-            "This is about one day of a series. WeMailIt answers one day from an invitation \
-             only when that day is new to you; answer it in SOGo",
+            "This invitation uses a name WeMailIt gives its own copies, so WeMailIt does not act \
+             on it",
         );
+    }
+    if d.occurrence && d.range {
+        return why(
+            "This is about this day and every day after it. WeMailIt changes one day only, so \
+             nothing is offered here; answer it in SOGo",
+        );
+    }
+    if d.occurrence {
+        match d.day {
+            // A cancellation already applied (Remove This Day), or a day
+            // the series does not have (review L16).
+            Some(false) if d.kind == InvitationKind::Cancel => {
+                return why("This day is no longer in your calendar, so there is nothing to remove")
+            }
+            Some(false) => {
+                return why(
+                    "This is about a day that is not in the series in your calendar, so there \
+                     is nothing to change. A day removed earlier cannot be put back from here",
+                )
+            }
+            None if d.kind != InvitationKind::New || d.series_held => {
+                return why(
+                    "This is about one day of a series. WeMailIt answers one day from an \
+                     invitation only when that day is new to you; answer it in SOGo",
+                )
+            }
+            Some(true) | None => {}
+        }
     }
     if let Some(name) = &d.hidden_in {
         return (
@@ -1291,6 +1910,14 @@ fn decide(d: &Decide) -> (InvitationActions, Option<String>) {
         return why(
             "You removed this event from your calendar. Put it back from Recently Deleted to \
              answer it",
+        );
+    }
+    // Your own copy, added without answering: an invitation that names you
+    // stays answerable (review L1).
+    if (d.has_copy && d.own_copy) || (!d.has_copy && d.added && !d.addressed) {
+        return why(
+            "This event is in your calendar as your own copy, added without answering. Nothing \
+             is sent for it",
         );
     }
     if d.has_copy && !d.same_organizer {
@@ -1314,11 +1941,19 @@ fn decide_kind(d: &Decide) -> (InvitationActions, Option<String>) {
     match d.kind {
         InvitationKind::New => {
             if d.item {
-                (answer, None)
+                // Not addressed to the account (a list, another address):
+                // Add To My Calendar Only first; answering is a deliberate
+                // Answer As (Meetings D3). Not for one day alone.
+                let add_only = !d.addressed && !d.occurrence;
+                (InvitationActions { add_only, ..answer }, None)
             } else {
                 why("WeMailIt cannot read this invitation safely")
             }
         }
+        InvitationKind::Current if d.day.is_some() => why(
+            "This is about one day of a series. Answering one day is not offered here yet; \
+             answer it in SOGo",
+        ),
         InvitationKind::Current => {
             if d.cancelled {
                 why("This event was cancelled")
@@ -1352,6 +1987,13 @@ fn decide_kind(d: &Decide) -> (InvitationActions, Option<String>) {
         InvitationKind::Cancel => {
             if !d.has_copy {
                 why("This event is not in your calendar")
+            } else if d.day.is_some() && !d.client {
+                // A day the calendar server answers for: it removes it
+                // itself, and a change made here could have it answer.
+                why(
+                    "Your calendar server updates this event itself; it shows the change after \
+                     the next calendar sync",
+                )
             } else if !d.cancel_applies {
                 why("This cancellation is older than the event in your calendar")
             } else {
@@ -1384,6 +2026,12 @@ mod decide_tests {
             has_organizer: true,
             occurrence: false,
             series_held: false,
+            day: None,
+            addressed: true,
+            own_copy: false,
+            range: false,
+            added: false,
+            added_name: false,
             item: true,
             hidden_in: None,
             removed: false,
@@ -1397,6 +2045,7 @@ mod decide_tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one case after another
     fn hostile_invitations_get_no_actions() {
         for kind in [
             InvitationKind::New,
@@ -1440,6 +2089,11 @@ mod decide_tests {
                 },
                 Decide {
                     read_only: true,
+                    ..base(kind)
+                },
+                // Recheck N6: the name of WeMailIt's own copies.
+                Decide {
+                    added_name: true,
                     ..base(kind)
                 },
             ] {
@@ -1495,6 +2149,71 @@ mod decide_tests {
             });
             assert_eq!(a, InvitationActions::default(), "{kind:?}");
         }
+        // A day with a RANGE (this and every later day): nothing, whatever
+        // the kind, with its own reason (review M3).
+        for kind in [
+            InvitationKind::New,
+            InvitationKind::Update,
+            InvitationKind::Cancel,
+        ] {
+            let (a, reason) = decide(&Decide {
+                occurrence: true,
+                range: true,
+                series_held: kind != InvitationKind::New,
+                day: (kind != InvitationKind::New).then_some(true),
+                ..base(kind)
+            });
+            assert_eq!(a, InvitationActions::default(), "{kind:?}");
+            assert!(reason.unwrap().contains("every day after it"));
+        }
+    }
+
+    #[test]
+    fn the_added_copys_name_is_stable_and_tied_to_you_and_the_organizer() {
+        // Recheck N6: no account id in it (the same after adding the
+        // account again), another organizer or address another name.
+        let a = added_uid("Ada@Example.org", "boss@example.org", "review-7");
+        assert!(a.starts_with(ADDED_UID_PREFIX));
+        assert_eq!(
+            a,
+            added_uid("ada@example.org", "BOSS@example.org", " review-7 ")
+        );
+        assert_ne!(
+            a,
+            added_uid("ada@example.org", "eve@example.net", "review-7")
+        );
+        assert_ne!(
+            a,
+            added_uid("bea@example.org", "boss@example.org", "review-7")
+        );
+        assert_ne!(
+            a,
+            added_uid("ada@example.org", "boss@example.org", "review-8")
+        );
+    }
+
+    #[test]
+    fn an_added_copy_stops_only_what_does_not_name_you() {
+        // Not addressed to the account: the own copy stops every action.
+        for kind in [InvitationKind::New, InvitationKind::Cancel] {
+            let (a, reason) = decide(&Decide {
+                added: true,
+                addressed: false,
+                has_copy: false,
+                ..base(kind)
+            });
+            assert_eq!(a, InvitationActions::default(), "{kind:?}");
+            assert!(reason.unwrap().contains("your own copy"));
+        }
+        // A real invitation naming the account stays answerable.
+        let (a, reason) = decide(&Decide {
+            added: true,
+            addressed: true,
+            has_copy: false,
+            ..base(InvitationKind::New)
+        });
+        assert!(a.answer && !a.add_only);
+        assert_eq!(reason, None);
     }
 
     #[test]

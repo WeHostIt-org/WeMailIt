@@ -206,6 +206,29 @@ fn plain_breaks(text: &str) -> String {
 ///   `STANDARD` and `DAYLIGHT`, and nothing inside those: no event hides
 ///   inside a time zone or another event.
 pub(crate) fn safe_to_send(body: &[u8]) -> bool {
+    reads_plainly(body, false)
+}
+
+/// Whether the invitation item `body` (as [`super::itip::cleaned_item`]
+/// stores it) can only be read one way: the rules of [`safe_to_send`],
+/// except that its people are allowed and its lines may end with `LF`
+/// alone (as mail delivers them). Security recheck N1: no grouped name
+/// (`X.ATTENDEE`), no lone `CR` hiding a line, no component nested in an
+/// event but a reminder, so nothing WeMailIt does not read can come back
+/// in a copy made from it.
+pub(crate) fn reads_one_way(body: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let unix = text.replace("\r\n", "\n");
+    if unix.contains('\r') {
+        return false;
+    }
+    reads_plainly(unix.replace('\n', "\r\n").as_bytes(), true)
+}
+
+/// [`safe_to_send`], with `people`: `ORGANIZER` and `ATTENDEE` allowed.
+fn reads_plainly(body: &[u8], people: bool) -> bool {
     let Ok(text) = std::str::from_utf8(body) else {
         return false;
     };
@@ -256,6 +279,7 @@ pub(crate) fn safe_to_send(body: &[u8]) -> bool {
             .trim()
             .to_ascii_uppercase();
         match name.as_str() {
+            "ORGANIZER" | "ATTENDEE" if people => {}
             "ORGANIZER" | "ATTENDEE" | "METHOD" => return false,
             "BEGIN" => {
                 let allowed = match stack.last().map(String::as_str) {

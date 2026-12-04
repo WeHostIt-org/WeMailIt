@@ -333,6 +333,11 @@ pub struct SplitSeriesRequest {
 pub struct DeletedIdsRequest {
     /// 1 to 50 ids.
     pub ids: Vec<String>,
+    /// Put Back And Invite Again: required when any copy is your meeting
+    /// with people (`people` above 0), which the calendar server invites
+    /// again; else `422` on `inviteAgain` and nothing is put back.
+    #[serde(default)]
+    pub invite_again: bool,
 }
 
 /// What the person did with a reminder.
@@ -604,6 +609,15 @@ pub struct DeletedEventView {
     pub account: String,
     /// When it was deleted (Unix seconds); kept 30 days.
     pub deleted_at: i64,
+    /// Your meeting: how many people Put Back invites again (the calendar
+    /// server sends them the invitation; ask first). 0 otherwise.
+    pub people: u32,
+    /// Someone else's meeting you were invited to.
+    pub invited: bool,
+    /// `invited`: your answer in the copy.
+    pub your_answer: Option<super::calendar::PartStatName>,
+    /// `invited`: WeMailIt answers for it, so putting it back sends nothing.
+    pub answers_by_wemailit: bool,
 }
 
 /// Recently Deleted events.
@@ -823,6 +837,18 @@ pub(super) fn write_error(err: &MailError) -> AppError {
                     "The sender could not be verified. Confirm to go on.",
                 ),
                 Some("timeZone") => ("timeZone", "Give an IANA time zone, such as Europe/Berlin."),
+                // Meetings D3: answering an invitation not for your address.
+                Some("answerAsSelf") => (
+                    "answerAsSelf",
+                    "Your address is not among the people invited. Choose Answer As to answer as \
+                     your own address.",
+                ),
+                // Meetings D6: putting back a meeting with people.
+                Some("inviteAgain") => (
+                    "inviteAgain",
+                    "Putting back a meeting with people invites them again; confirm with Put \
+                     Back And Invite Again.",
+                ),
                 _ => ("request", "Check the request and try again."),
             };
             e.add(field, "invalid", message);
@@ -1728,6 +1754,10 @@ pub async fn deleted_events(mail: MailAccess) -> ApiResult<Json<DeletedEventsVie
                 calendar_name: d.calendar_name,
                 account: d.account.0.to_string(),
                 deleted_at: d.deleted_at,
+                people: d.people,
+                invited: d.invited,
+                your_answer: d.your_answer.map(super::calendar::part_stat_name),
+                answers_by_wemailit: d.answers_by_wemailit,
             })
             .collect(),
     }))
@@ -1749,7 +1779,7 @@ pub async fn deleted_events(mail: MailAccess) -> ApiResult<Json<DeletedEventsVie
         (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: a copy is not yours", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed`: no ids or more than 50 (`ids`)", body = ApiError),
+        (status = 422, description = "`validation_failed`: no ids or more than 50 (`ids`), or a meeting of yours with people without `inviteAgain` (`inviteAgain`)", body = ApiError),
         (status = 429, description = "`rate_limited` (60 calendar changes a minute, or the sending limits for the people the calendar server tells) or `mail_busy`", body = ApiError),
     )
 )]
@@ -1781,7 +1811,7 @@ pub async fn restore_events(mail: MailAccess, req: Request) -> ApiResult<Respons
     let (budget, gate) = super::calendar_meeting::send_gate(&mail);
     let results = mail
         .mail()
-        .restore_calendar_events(ids, gate)
+        .restore_calendar_events(ids, request.invite_again, gate)
         .await
         .map_err(|e| budget.error(&e))?;
     let mut restored: Vec<(wemailit_core::AccountId, DavCollectionId)> = Vec::new();

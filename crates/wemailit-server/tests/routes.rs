@@ -319,6 +319,9 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/messages/{messageId}/invitation/answer"),
     ("POST", "/mail/messages/{messageId}/invitation/update"),
     ("POST", "/mail/messages/{messageId}/invitation/remove"),
+    // Add To My Calendar Only (Meetings D3): an invitation not addressed to
+    // the person, added as their own event without people; nothing is sent.
+    ("POST", "/mail/messages/{messageId}/invitation/add"),
     // Searching events (calendar-next.html, view 3): only reads the person's
     // own stored copy of the calendars they show; a POST so the words are
     // never in an address or a log line. Nothing is fetched or changed.

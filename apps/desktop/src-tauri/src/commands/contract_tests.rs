@@ -465,6 +465,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     (
+        "mail_message_invitation_add",
+        "post",
+        "/mail/messages/{messageId}/invitation/add",
+        200,
+    ),
+    (
         "mail_drafts_folder",
         "get",
         "/mail/accounts/{accountId}/drafts-folder",
@@ -2619,6 +2625,10 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                         calendar_name: "Work".into(),
                         account: "1".into(),
                         deleted_at: 1_700_000_000,
+                        people: if full { 3 } else { 0 },
+                        invited: full,
+                        your_answer: full.then_some(cal::PartStatName::Declined),
+                        answers_by_wemailit: full,
                     }],
                 }),
                 full,
@@ -2754,7 +2764,10 @@ fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
         (
             "mail_calendar_restore",
             to_value(cwr::RequestArgs {
-                request: cwr::DeletedIdsRequest { ids: vec![3] },
+                request: cwr::DeletedIdsRequest {
+                    ids: vec![3],
+                    invite_again: true,
+                },
             }),
         ),
         ("mail_calendar_settings", to_value(NoArgs {})),
@@ -2879,6 +2892,7 @@ fn invitation(full: bool) -> mtg::InvitationView {
         times_known: full,
         attendee_count: 4,
         you_answer_as: full.then(|| "me@example.com".into()),
+        via: full.then(|| "team@example.com".into()),
         addressed_to_you: full,
         your_answer: full.then_some(cal::PartStatName::Accepted),
         event: full.then(|| mtg::InvitationEventView {
@@ -2929,6 +2943,7 @@ fn invitation(full: bool) -> mtg::InvitationView {
             answer: full,
             update: full,
             remove: full,
+            add_only: full,
         },
         reason: full.then(|| "In Junk.".into()),
     }
@@ -2978,7 +2993,8 @@ fn meeting_results() -> Vec<(&'static str, u16, Value, bool)> {
             ),
             ("mail_message_invitation_answer", 200, action.clone(), full),
             ("mail_message_invitation_update", 200, action.clone(), full),
-            ("mail_message_invitation_remove", 200, action, full),
+            ("mail_message_invitation_remove", 200, action.clone(), full),
+            ("mail_message_invitation_add", 200, action, full),
         ]);
     }
     all.extend(free_busy_results());
@@ -3059,6 +3075,7 @@ fn meeting_arguments() -> Vec<(&'static str, Value)> {
                     answer: "tentative".into(),
                     revision: "\"1\"".into(),
                     send_reply: false,
+                    answer_as_self: true,
                 },
             }),
         ),
@@ -3090,6 +3107,7 @@ fn meeting_arguments() -> Vec<(&'static str, Value)> {
                     comment: "See you".into(),
                     calendar_id: Some(mtg::BodyId::Number(3)),
                     revision: Some("\"etag\"".into()),
+                    answer_as_self: true,
                 },
             }),
         ),
@@ -3110,6 +3128,15 @@ fn meeting_arguments() -> Vec<(&'static str, Value)> {
                 request: mtg::InvitationChangeRequest {
                     revision: "\"etag\"".into(),
                     confirm_unverified: true,
+                },
+            }),
+        ),
+        (
+            "mail_message_invitation_add",
+            to_value(mtg::MessageRequestArgs {
+                message_id: 55,
+                request: mtg::InvitationAddRequest {
+                    calendar_id: mtg::BodyId::Number(3),
                 },
             }),
         ),

@@ -112,6 +112,7 @@ import {
   type PersonBusyWire,
   type InvitationActionWire,
   type InvitationAnswerRequestWire,
+  type InvitationAddRequestWire,
   type InvitationChangeRequestWire,
   type InvitationWire,
   type MyAnswer,
@@ -2511,7 +2512,7 @@ export interface MailExchange {
   openTransfers(): Promise<Reply>;
   resolveTransfer(transferId: string, request: { choice: TransferChoice }): Promise<Reply>;
   deletedEvents(): Promise<Reply>;
-  restoreEvents(request: { ids: string[] }): Promise<Reply>;
+  restoreEvents(request: { ids: string[]; inviteAgain?: boolean }): Promise<Reply>;
   calendarSettings(): Promise<Reply>;
   setCalendarSettings(request: CalendarSettingsWire): Promise<Reply>;
   reminders(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
@@ -2535,6 +2536,7 @@ export interface MailExchange {
   answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply>;
   updateInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply>;
   removeInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply>;
+  addInvitation(messageId: string, request: InvitationAddRequestWire): Promise<Reply>;
 }
 
 /** The body of a reminder dismissed or snoozed. */
@@ -3133,7 +3135,7 @@ class HttpMailExchange implements MailExchange {
     return this.http.request("GET", "/mail/calendars/deleted", "none");
   }
 
-  restoreEvents(request: { ids: string[] }): Promise<Reply> {
+  restoreEvents(request: { ids: string[]; inviteAgain?: boolean }): Promise<Reply> {
     return this.http.request("POST", "/mail/calendars/deleted/restore", "session", request);
   }
 
@@ -3305,6 +3307,15 @@ class HttpMailExchange implements MailExchange {
     return this.http.request(
       "POST",
       `/mail/messages/${encodeURIComponent(messageId)}/invitation/remove`,
+      "session",
+      request,
+    );
+  }
+
+  addInvitation(messageId: string, request: InvitationAddRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation/add`,
       "session",
       request,
     );
@@ -4857,12 +4868,28 @@ export class ReplyMailClient implements MailClient {
       )
     )
       throw new ApiError("Unexpected answer from the server", 200);
-    return list as unknown as DeletedEventWire[];
+    return list.map((d) => {
+      const people = typeof d.people === "number" && d.people > 0 ? d.people : 0;
+      const invited = d.invited === true;
+      return {
+        ...(d as unknown as DeletedEventWire),
+        people,
+        invited,
+        yourAnswer:
+          invited && MY_ANSWERS.includes(d.yourAnswer as string)
+            ? (d.yourAnswer as MyAnswer)
+            : null,
+        answersByWemailit: invited && d.answersByWemailit === true,
+      };
+    });
   }
 
-  /** POST /mail/calendars/deleted/restore `{ ids }` → 200 `{ results }`. */
-  async restoreEvents(ids: string[]): Promise<EventRestoreWire[]> {
-    const reply = await this.exchange.restoreEvents({ ids });
+  /**
+   * POST /mail/calendars/deleted/restore `{ ids, inviteAgain }` → 200 `{ results }`;
+   * `inviteAgain` only when the person chose Put Back And Invite Again (Meetings D6).
+   */
+  async restoreEvents(ids: string[], inviteAgain = false): Promise<EventRestoreWire[]> {
+    const reply = await this.exchange.restoreEvents(inviteAgain ? { ids, inviteAgain } : { ids });
     if (reply.status !== 200)
       throw eventWriteFailure(reply, "Restoring events", this.texts, "deleted");
     const list = objects(isObject(reply.body) ? reply.body.results : null);
@@ -5189,6 +5216,17 @@ export class ReplyMailClient implements MailClient {
       throw invitationFailure(reply, "Removing the event from your calendar", this.texts);
     return invitationActionOf(reply.body);
   }
+
+  /** POST /mail/messages/{id}/invitation/add `{ calendarId }` → 200 (Add To My Calendar Only). */
+  async addInvitation(
+    messageId: string,
+    request: InvitationAddRequestWire,
+  ): Promise<InvitationActionWire> {
+    const reply = await this.exchange.addInvitation(messageId, request);
+    if (reply.status !== 200)
+      throw invitationFailure(reply, "Adding the event to your calendar", this.texts);
+    return invitationActionOf(reply.body);
+  }
 }
 
 const INVITATION_KINDS = ["new", "current", "update", "cancel", "reply"];
@@ -5287,6 +5325,7 @@ export function invitationOf(body: unknown): InvitationWire {
     timesKnown: body.timesKnown !== false,
     attendeeCount: count(body.attendeeCount),
     youAnswerAs: strOrNull(body.youAnswerAs),
+    via: strOrNull(body.via),
     addressedToYou: body.addressedToYou !== false,
     yourAnswer: answer(body.yourAnswer),
     event:
@@ -5342,6 +5381,7 @@ export function invitationOf(body: unknown): InvitationWire {
       answer: body.actions.answer,
       update: body.actions.update,
       remove: body.actions.remove,
+      addOnly: body.actions.addOnly === true,
     },
     reason: strOrNull(body.reason),
   };

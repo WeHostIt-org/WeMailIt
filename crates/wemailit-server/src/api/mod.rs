@@ -1344,6 +1344,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/messages/{messageId}/invitation/remove",
             calendar_meeting::invitation_remove,
         )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/add",
+            calendar_meeting::invitation_add,
+        )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         // Drafts saved on the server (see `drafts`).
         .mail(
@@ -1901,6 +1906,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar_meeting::invitation_answer,
         calendar_meeting::invitation_update,
         calendar_meeting::invitation_remove,
+        calendar_meeting::invitation_add,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),

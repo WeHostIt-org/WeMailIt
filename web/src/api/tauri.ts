@@ -45,6 +45,7 @@ import {
   type SeriesSplitRequestWire,
   type TransferChoice,
   type InvitationAnswerRequestWire,
+  type InvitationAddRequestWire,
   type InvitationChangeRequestWire,
   type EventFieldsWire,
   type ContactFieldsWire,
@@ -800,6 +801,8 @@ export class TauriMailExchange implements MailExchange {
         answer: request.answer,
         revision: request.revision,
         sendReply: request.sendReply,
+        // Answer As (Meetings D3, review M1): only when the person chose it.
+        ...(request.answerAsSelf === true ? { answerAsSelf: true } : {}),
       },
     }));
   }
@@ -841,7 +844,15 @@ export class TauriMailExchange implements MailExchange {
         // Ids in a command's body are whole numbers too (as `restoreEvents`).
         calendarId: request.calendarId === null ? null : id(request.calendarId),
         revision: request.revision,
+        ...(request.answerAsSelf === true ? { answerAsSelf: true } : {}),
       },
+    }));
+  }
+
+  addInvitation(messageId: string, request: InvitationAddRequestWire): Promise<Reply> {
+    return this.call("mail_message_invitation_add", () => ({
+      messageId: id(messageId),
+      request: { calendarId: id(request.calendarId) },
     }));
   }
 
@@ -863,8 +874,13 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_calendar_deleted", () => ({}));
   }
 
-  restoreEvents(request: { ids: string[] }): Promise<Reply> {
-    return this.call("mail_calendar_restore", () => ({ request: { ids: request.ids.map(id) } }));
+  restoreEvents(request: { ids: string[]; inviteAgain?: boolean }): Promise<Reply> {
+    return this.call("mail_calendar_restore", () => ({
+      request: {
+        ids: request.ids.map(id),
+        ...(request.inviteAgain === true ? { inviteAgain: true } : {}),
+      },
+    }));
   }
 
   calendarSettings(): Promise<Reply> {

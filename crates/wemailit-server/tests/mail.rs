@@ -90,7 +90,9 @@ async fn contact_of(c: &mut Client<'_>, account: &str) -> String {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    for _ in 0..100 {
+    // Under load a sync can take a while: up to 30 s, and it must have finished.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
         let sync = c
             .get(&format!("/api/v1/mail/accounts/{account}/contacts/sync"))
             .await
@@ -99,6 +101,10 @@ async fn contact_of(c: &mut Client<'_>, account: &str) -> String {
             assert_eq!(sync["outcome"], "synced", "{sync}");
             break;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the contacts sync did not finish: {sync}"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let page = c.post("/api/v1/mail/contacts/query", &json!({})).await;
@@ -135,12 +141,18 @@ async fn calendar_of(c: &mut Client<'_>, account: &str) -> (String, String) {
     let path = format!("/api/v1/mail/accounts/{account}/calendars/sync");
     let r = c.send(Method::POST, &path, None, &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    for _ in 0..100 {
+    // Under load a sync can take a while: up to 30 s, and it must have finished.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
         let sync = c.get(&path).await.json();
         if sync["state"] == "finished" {
             assert_eq!(sync["outcome"], "synced", "{sync}");
             break;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the calendar sync did not finish: {sync}"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let list = c.get("/api/v1/mail/calendars").await.json();
@@ -548,9 +560,16 @@ END:VCARD
             // ids are found to be B's.
             Some(json!({ "calendarId": b_ids["calendarId"], "mode": "copy" }))
         } else if path == "/mail/calendars/events/{eventId}/answer" {
-            Some(json!({ "answer": "accepted", "revision": editor["revision"] }))
+            // Answer As chosen (review M1): still another person's event.
+            Some(
+                json!({ "answer": "accepted", "revision": editor["revision"],
+                "answerAsSelf": true }),
+            )
         } else if path == "/mail/messages/{messageId}/invitation/answer" {
             Some(json!({ "answer": "accepted" }))
+        } else if path == "/mail/messages/{messageId}/invitation/add" {
+            // B's own calendar: the message is looked up first.
+            Some(json!({ "calendarId": b_ids["calendarId"] }))
         } else if path.starts_with("/mail/messages/{messageId}/invitation/") {
             Some(json!({ "revision": "\"not-the-event's\"" }))
         } else if path.ends_with("/{bookId}/contacts") {
@@ -846,6 +865,16 @@ END:VCARD
         mail_routes.len() - without_ids,
         "every route with an id was checked"
     );
+
+    // Review L5: A's own message with B's calendar in the body is not found
+    // either, exactly as a calendar that does not exist.
+    let add = fill("/mail/messages/{messageId}/invitation/add", &a_ids);
+    let foreign = a
+        .post(&add, &json!({ "calendarId": b_ids["calendarId"] }))
+        .await;
+    let absent = a.post(&add, &json!({ "calendarId": "987654321" })).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
 
     // The list without ids shows only one's own.
     let list = a.get("/api/v1/mail/accounts").await.json();

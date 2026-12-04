@@ -61,7 +61,7 @@ use actions::{check, timed_out};
 mod calendar;
 mod calendar_freebusy;
 mod calendar_import;
-mod calendar_meeting;
+pub(crate) mod calendar_meeting;
 mod calendar_search;
 pub(crate) mod calendar_subscribe;
 mod calendar_transfer;
@@ -2083,6 +2083,10 @@ struct Inner {
     /// Calendar syncs, running or ended, per owner and account
     /// ([`crate::calendar`]). They take the owner's contacts turn.
     calendar_runs: Mutex<HashMap<(OwnerId, AccountId), calendar::CalendarRun>>,
+    /// Invitations being added as an own copy now (Add To My Calendar Only),
+    /// per owner, account and invitation `UID`: a second request at once is
+    /// refused, so one Add makes one copy (review L3).
+    invitations_adding: Mutex<HashSet<(OwnerId, AccountId, String)>>,
     /// Fetches calendars subscribed by address ([`crate::calendar_feed`]);
     /// replaced only by tests.
     feeds: std::sync::RwLock<Arc<crate::calendar_feed::FeedFetcher>>,
@@ -2849,6 +2853,7 @@ impl Engine {
                 contacts_runs: Mutex::new(HashMap::new()),
                 contacts_turns: Mutex::new(HashMap::new()),
                 calendar_runs: Mutex::new(HashMap::new()),
+                invitations_adding: Mutex::new(HashSet::new()),
                 feeds: std::sync::RwLock::default(),
                 feed_turns: Mutex::new(HashSet::new()),
                 feed_limits: calendar_subscribe::FeedLimits::default(),
@@ -7795,14 +7800,17 @@ owner_operations! {
     /// Answers `event`, someone else's meeting in the account's calendar
     /// (accepted, tentative or declined): written into the event, and told
     /// to the organizer when `send_reply` (by the calendar server, or by
-    /// WeMailIt for an event it answers for).
+    /// WeMailIt for an event it answers for). An event that does not name
+    /// the account's address among its people is answered as that address
+    /// only with `answer_as_self` (the person chose Answer As, Meetings D3).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::NotFound`] for an event not the owner's;
     /// [`ErrorCode::Refused`] for an event that is not an invitation, a
-    /// cancelled one or a read-only calendar.
-    AnswerCalendarEvent => fn answer_calendar_event(event: CalendarEventId, answer: crate::calendar::PartStat, revision: String, send_reply: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::EventAnswer;
+    /// cancelled one or a read-only calendar; a problem on `answerAsSelf`
+    /// for an event that does not name the account without it.
+    AnswerCalendarEvent => fn answer_calendar_event(event: CalendarEventId, answer: crate::calendar::PartStat, revision: String, send_reply: bool, answer_as_self: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::EventAnswer;
 
     /// The invitation in `message` (its first calendar part WeMailIt
     /// reads), with what the account has of it; `None` without one;
@@ -7824,6 +7832,16 @@ owner_operations! {
     /// [`ErrorCode::Refused`] when it cannot be answered (Junk, not sent by
     /// its organizer, …).
     AnswerInvitation => fn answer_invitation(message: MessageId, answer: crate::calendar::meeting::InvitationAnswer, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::InvitationAction;
+
+    /// Add To My Calendar Only: adds the new invitation in `message`, which
+    /// does not name the account's address, to `calendar` as the person's
+    /// own event, without organizer or people; nothing is sent, now or
+    /// later.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::answer_invitation`].
+    AddInvitationToCalendar => fn add_invitation_to_calendar(message: MessageId, calendar: DavCollectionId) -> crate::calendar::meeting::InvitationAction;
 
     /// Updates the account's event from the newer invitation in `message`
     /// (nothing is sent). An unverified sender needs `confirm_unverified`.
@@ -7850,12 +7868,15 @@ owner_operations! {
     DeletedCalendarEvents => fn deleted_calendar_events() -> Vec<crate::calendar::write::DeletedEvent>;
 
     /// Puts deleted events back on their calendars (`If-None-Match: *`).
+    /// A meeting of the account's with people is put back only with
+    /// `invite_again`: the calendar server then invites them again.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
-    /// when any copy is unknown (nothing is restored).
-    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
+    /// [`ErrorCode::InvalidInput`] for no or too many, or a meeting with
+    /// people without `invite_again`; [`ErrorCode::NotFound`] when any copy
+    /// is unknown (nothing is restored).
+    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, invite_again: bool, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
 
     /// Settings → Calendar of the person (defaults until saved).
     ///

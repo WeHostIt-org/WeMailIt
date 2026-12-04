@@ -1641,6 +1641,48 @@ export function NoticeDialog({
 
 // --------------------------------------------------------------------------- deleted
 
+const EARLIER_ANSWER: Record<MyAnswer, string> = {
+  accepted: "Accepted",
+  tentative: "Tentative",
+  declined: "Declined",
+  needs_action: "No Answer",
+};
+
+/**
+ * The question before putting back meetings (Meetings D6): a meeting you organize is saved
+ * with its people, so the mail server invites them again and their earlier answers are not
+ * kept; one you were invited to comes back with your earlier answer. "Nothing is sent" is
+ * said only when WeMailIt answers for that copy.
+ */
+function putBackText(
+  picked: readonly DeletedEventWire[],
+  withPeople: readonly DeletedEventWire[],
+  invitedTo: readonly DeletedEventWire[],
+): string {
+  const name = (d: DeletedEventWire) => clean(d.summary) || "No Title";
+  const people = withPeople.reduce((s, d) => s + (d.people ?? 0), 0);
+  const quiet = invitedTo.length > 0 && invitedTo.every((d) => d.answersByWemailit === true);
+  const one = picked[0];
+  if (picked.length === 1 && one) {
+    if (withPeople.length === 1)
+      return `It is saved in ${clean(one.calendarName) || "its calendar"} again, so your mail server sends the invitation again to the ${plural(people, "person", "people")} it had. Their earlier answers are not kept: everyone is asked again.`;
+    const answer = EARLIER_ANSWER[one.yourAnswer ?? "needs_action"];
+    return `You were invited to it. It comes back with your earlier answer (${answer})${quiet ? " and nothing is sent" : ""}; to change your answer, open it after putting it back.`;
+  }
+  const parts: string[] = [];
+  if (withPeople.length > 0)
+    parts.push(
+      `${withPeople.length === 1 ? "1 of them is a meeting you organize" : `${String(withPeople.length)} of them are meetings you organize`}: ${withPeople.map(name).join(", ")}. Putting ${withPeople.length === 1 ? "it" : "them"} back sends ${plural(people, "person", "people")} the invitation again; their earlier answers are not kept.`,
+    );
+  if (invitedTo.length > 0)
+    parts.push(
+      `${invitedTo.length === 1 ? "1 is a meeting you were invited to; it comes" : `${String(invitedTo.length)} are meetings you were invited to; they come`} back with your earlier answer${quiet ? `, and nothing is sent for ${invitedTo.length === 1 ? "it" : "them"}` : ""}.`,
+    );
+  const rest = picked.length - withPeople.length - invitedTo.length;
+  if (rest > 0) parts.push(`The other ${String(rest)} ${rest === 1 ? "has" : "have"} no people.`);
+  return parts.join(" ");
+}
+
 const RESTORE_TEXT: Record<EventRestoreWire["outcome"], string> = {
   restored: "Put back",
   exists: "Already in the calendar",
@@ -1676,6 +1718,14 @@ export function RecentlyDeletedDialog({
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Record<string, EventRestoreWire["outcome"]>>({});
   const [n, setN] = useState(0);
+  /** Meetings D6: Put Back of a meeting asks first (the confirmation shown in the dialog). */
+  const [asking, setAsking] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const askedOnce = useRef(false);
+  useEffect(() => {
+    if (asking || askedOnce.current) heading.current?.focus();
+    if (asking) askedOnce.current = true;
+  }, [asking]);
   useEffect(() => {
     let live = true;
     writer.deletedEvents().then(
@@ -1697,11 +1747,17 @@ export function RecentlyDeletedDialog({
     const timeZone = knownZone(zone) ? zone : undefined;
     return `${at.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone })}, ${at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12, timeZone })}`;
   };
+  const picked = (items ?? []).filter((d) => chosen.has(d.id));
+  const withPeople = picked.filter((d) => (d.people ?? 0) > 0);
+  const invitedTo = picked.filter((d) => (d.people ?? 0) === 0 && d.invited === true);
   const restore = async () => {
     setBusy(true);
     setError(null);
     try {
-      const done = await writer.restoreEvents([...chosen]);
+      // Invite Again only after it was asked: a meeting with people is saved with them, so
+      // the mail server invites them again (Meetings D6).
+      const done = await writer.restoreEvents([...chosen], withPeople.length > 0);
+      setAsking(false);
       const next: Record<string, EventRestoreWire["outcome"]> = {};
       for (const r of done) next[r.id] = r.outcome;
       setResults(next);
@@ -1716,9 +1772,65 @@ export function RecentlyDeletedDialog({
     }
   };
   const failed = Object.entries(results).filter(([, o]) => o !== "restored");
+  if (asking && picked.length > 0)
+    return (
+      <Modal
+        titleId={`${id}-t`}
+        onClose={() => {
+          if (!busy) setAsking(false);
+        }}
+        wide
+      >
+        <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1} ref={heading}>
+          {picked.length === 1 ? (
+            <>
+              Put Back “<bdi>{clean(picked[0]?.summary ?? "") || "No Title"}</bdi>”?
+            </>
+          ) : (
+            `Put Back ${String(picked.length)} Events?`
+          )}
+        </h2>
+        <p className="dlg-text">{putBackText(picked, withPeople, invitedTo)}</p>
+        {error && (
+          <div className="callout bad" role="alert">
+            <Icon name="alert" />
+            <div>{error}</div>
+          </div>
+        )}
+        <div className="acts">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy}
+            onClick={() => {
+              setAsking(false);
+            }}
+          >
+            {picked.length === 1 ? "Keep In Recently Deleted" : "Back"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || !online}
+            title={!online ? "Needs A Connection" : undefined}
+            onClick={() => {
+              void restore();
+            }}
+          >
+            {busy
+              ? "Putting Back…"
+              : withPeople.length > 0
+                ? "Put Back And Invite Again"
+                : picked.length > 1
+                  ? `Put Back ${String(picked.length)} Events`
+                  : "Put Back"}
+          </button>
+        </div>
+      </Modal>
+    );
   return (
     <Modal titleId={`${id}-t`} onClose={onClose} wide>
-      <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
+      <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1} ref={heading}>
         Recently Deleted Events
       </h2>
       <p className="dlg-text">
@@ -1785,7 +1897,10 @@ export function RecentlyDeletedDialog({
           disabled={busy || chosen.size === 0 || !online}
           title={!online ? "Needs A Connection" : undefined}
           onClick={() => {
-            void restore();
+            if (withPeople.length > 0 || invitedTo.length > 0) {
+              setError(null);
+              setAsking(true);
+            } else void restore();
           }}
         >
           {busy

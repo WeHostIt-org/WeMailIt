@@ -483,7 +483,15 @@ Deleting your meeting asks first, with **Tell The N Attendees It Is Cancelled** 
 the calendar server sends them a cancellation. Unticked, nobody is told. Deleting one
 day of your repeating meeting always tells them. A copy is kept under Recently Deleted
 as for any event; **Put Back** saves the meeting again, so the calendar server sends the
-invitations again.
+invitations again. That is why putting back a meeting of yours with people asks first
+(**Put Back "<title>"?**): it says how many people are invited again and that their
+earlier answers are not kept. **Put Back And Invite Again** puts it back; **Keep In
+Recently Deleted** changes nothing. Several events at once ask once, naming the meetings
+of yours among them. A meeting someone else organized asks too, and says it comes back
+with your earlier answer; "nothing is sent" is said only when WeMailIt answers for that
+meeting. The server refuses to put back a meeting with people unless the request says
+`inviteAgain`, so a stale screen or another program cannot invite anyone again by
+accident.
 
 ### Answering
 
@@ -534,18 +542,53 @@ arrives or when you open it: only the buttons do something.
   your answer there and the calendar server tells the organizer; a comment cannot go
   with it, so none is offered.
 - **Updated**: the old and new title, time and place are shown. **Update My Calendar**
-  changes your copy (nothing is sent). When the time changed, your earlier answer no
-  longer counts and you are asked again. Answering waits until you have updated.
+  changes your copy (nothing is sent). When the time of the whole meeting changed, your
+  earlier answer no longer counts and you are asked again. Answering waits until you
+  have updated.
 - **Outdated**: an invitation older than the copy in your calendar (the organizer changed
   the meeting again later) says so and offers no answer; open the meeting in the calendar
   to see the newer version and answer there.
 - **Cancelled**: **Remove From Calendar** (asks first, tells nobody).
+- **One Day Changed** or **One Day Cancelled** (a mail about one day of a series that is
+  in your calendar): **Update This Day In My Calendar** writes the organizer's version of
+  that day into your copy of the series (the other days stay, and so do your reminders
+  for that day; your answer is kept, also when that day's time changed: the organizer
+  still has your answer to the series, and the card says so); **Remove This Day From My
+  Calendar…** asks first, then leaves that day out of the series. Neither sends
+  anything. The removed day is kept for 30 days under Recently Deleted, as your own
+  event without the organizer or the people (as it was in your calendar, with its own
+  time, place, notes and reminders), so putting it back sends nothing; when no copy can
+  be kept, nothing is removed. Both are offered only when the series is in your own
+  calendar, WeMailIt answers for it (it came from a mail), the mail is newer than your
+  copy of that day and the day is one of the series; the same time written in another
+  time zone is the same day. When the calendar server keeps the series up to date
+  itself, the card says so and offers nothing. A mail about "this day and every day
+  after it" offers nothing and says so: WeMailIt changes one day only.
+- **Not your address** (an invitation that does not name your account's address, for
+  example one sent to a list or team address): the card says your address is not among
+  the people invited and leads with **Add To My Calendar Only**, which adds the event to
+  the calendar under **Add To** as your own event, without the organizer or the people
+  and with a note that it was added without answering. Nothing is sent for it, then or
+  later, and it does not follow the organizer's changes. Pressing it twice adds one
+  copy. When the mail came through a list, **Invited** names the list's address
+  ("via <address>"), only when it is a real address that the mail was sent to and the
+  invitation names. **Answer As…** offers your
+  account's address; choosing it shows **Accept**, **Tentative** and **Decline**, and the
+  organizer then gets an answer from a person they did not invite. The server refuses an
+  answer to such an invitation unless the request says `answerAsSelf`, so it is never
+  given by accident.
 - **An answer to your invitation**: who answered (name and address) what, and how
   everyone answered so far. Your calendar server records it; there is nothing to do.
 - **In Junk**: the details only, no answer buttons, and **Not Junk**, which moves the
   mail to the inbox; the card then offers the answers.
 
-"You Answer As <address>" shows when the invitation went to another of your addresses.
+"You Answer As <address>" shows under the answer buttons once **Answer As…** was chosen
+for an invitation that does not name your account's address. The same choice is asked
+in the calendar: **Your Answer** of a meeting that does not name your address shows
+**Answer As…** first, and the server refuses that answer too unless the request says
+`answerAsSelf`. WeMailIt knows no other addresses (aliases) of a mailbox,
+so it always answers as the account's own address and never offers another one; an
+invitation sent to an alias of yours is treated as not your address.
 
 Only mails with an invitation get a card, and WeMailIt asks the server for one only for
 those.
@@ -566,10 +609,22 @@ your calendar (**Update Anyway**, **Remove Anyway**).
 
 Everything in an invitation is shown as plain text: nothing in it is fetched from the
 internet, no attachment of it is opened, and links in it are not links. A mail with
-several invitations shows the first WeMailIt can read. An invitation, update or
-cancellation about just one day of a series is shown but offers nothing, a new one
-included: answer, change or remove that day in SOGo (Mailcow's web calendar) or another
-calendar program. Answers that suggest another time (counter proposals) are not shown.
+several invitations shows the first WeMailIt can read. An invitation with more than one
+organizer offers nothing, and so does one with lines WeMailIt does not read one way only
+(a grouped name such as `X.ATTENDEE`, a lone carriage return inside a line, or another
+part hidden inside the event): the card says "WeMailIt cannot read this invitation
+safely". An invitation whose identifier starts with `wemailit-added-` (the name
+WeMailIt gives its own copies) offers nothing either. In the calendar, a meeting with
+more than one organizer cannot be answered, and an answer is about the series: when
+the series does not name your address, **Answer As…** is asked even if the day you
+clicked does, and the answer is never added to a day that leaves you out. **Update My
+Calendar** never adds your address to a version that leaves it out, so **Answer As…** is
+still asked afterwards. When a day is written into your copy, a time zone WeMailIt knows
+by name gets WeMailIt's own definition, never the one in the invitation. Answering just one day of a series you have is not offered
+yet (an answer is for the whole series): answer that day in SOGo (Mailcow's web
+calendar) or another calendar program. An invitation to one day of a series you do not
+have is new to you and can be answered like any new invitation: accepting adds that
+day as one event. Answers that suggest another time (counter proposals) are not shown.
 
 ### Needs A Real SOGo Test
 
@@ -583,7 +638,21 @@ other way round). Until this is tested on a real server:
 - removing a cancelled meeting could still send the organizer a decline;
 - a colleague's invitation that arrives before your calendar has synced may show as new,
   and accepting it may add it a second time; let the calendar sync first (or open the
-  calendar) when you can.
+  calendar) when you can;
+- an event added with **Add To My Calendar Only** gets an identifier of its own, made
+  from your address, the organizer's address and the invitation's identifier (the same
+  after you add the account again, and on another computer), and notes the invitation's
+  (as `X-WEMAILIT-ADDED-FROM`), so a later invitation to your own address stays
+  answerable. Only such an event without an organizer counts as your own copy. SOGo has
+  to keep that note, accept the second event and refuse a second one under the same
+  name;
+- SOGo folds long lines; a meeting you removed is found again by the start of its
+  identifier and then read in full, so a very long identifier still counts as removed;
+- a day removed with **Remove This Day From My Calendar…** and put back is your own
+  event without people; SOGo must not send anything for it;
+- an answer from someone outside your mail server may not be recorded by SOGo at all;
+  then the card's "it shows after the next calendar sync" is wrong. Recording such an
+  answer yourself, and answering just one day of a series, wait for this test.
 
 Calendar files and subscribed calendars need the same real test. WeMailIt sends an
 imported event, or an event copied from a subscribed calendar with **Copy To**, to the
@@ -832,9 +901,16 @@ so it stays out of access logs.
 
 - Making a new event by dragging across empty time.
 - Changing the people of one day of a repeating meeting on its own; answering for one
-  day of a series only (an answer is for the whole series); invitations, updates and
-  cancellations in mail that are about one day of a series, new ones included (shown,
-  nothing to do here).
+  day of a series you have (an answer is for the whole series); a mail about "this day
+  and every day after it" (shown, nothing to do here); recording an answer from outside
+  your mail server yourself.
+- Answering as another address (alias) of your mailbox: WeMailIt knows none.
+- Known limits of meetings: **Add To My Calendar Only** can still add a second copy
+  when the first one is in another calendar, in a calendar hidden later, or was not
+  stored here (nothing is ever sent for either copy). Putting back a meeting of yours
+  whose main event you organize and whose changed day names another organizer counts
+  nobody and does not ask first; WeMailIt never writes such a meeting, only another
+  program or a delegate could.
 - Counter proposals (an answer suggesting another time), delegating, and room or
   resource booking.
 - In the Scheduling Assistant: optional people (everyone invited counts as required),

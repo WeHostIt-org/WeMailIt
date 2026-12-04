@@ -132,8 +132,13 @@ pub struct InvitationActions {
     pub answer: bool,
     /// Update My Calendar.
     pub update: bool,
-    /// Remove From Calendar.
+    /// Remove From Calendar. About one day of a series (`occurrence`):
+    /// Remove This Day From My Calendar.
     pub remove: bool,
+    /// Add To My Calendar Only: a new invitation that does not name the
+    /// account's address is added as the person's own event, without
+    /// people, and nothing is sent (Meetings D3).
+    pub add_only: bool,
 }
 
 /// The invitation card of a mail.
@@ -193,9 +198,18 @@ pub struct InvitationCard {
     pub times_known: bool,
     /// How many people are invited.
     pub attendee_count: u32,
-    /// The account answers as this address (not among the people invited
-    /// by the address the mail went to).
+    /// The account's address is not among the people invited (the mail
+    /// came through a list or another address): answering is only as this
+    /// address, the account's own, and only when the person chose so
+    /// explicitly ([`InvitationAnswer::answer_as_self`], Meetings D3).
+    /// WeMailIt knows no aliases of an account, so no other address is ever
+    /// offered (Meetings D4).
     pub you_answer_as: Option<String>,
+    /// Not addressed to the account: the list it most likely came through
+    /// (an address of the mail's `To` or `Cc` that is among the people
+    /// invited, else a group among them). Shown only; never answered as
+    /// (Meetings D4).
+    pub via: Option<String>,
     /// The account's address is among the people invited.
     pub addressed_to_you: bool,
     /// The account's answer.
@@ -233,6 +247,9 @@ pub struct InvitationAnswer {
     pub calendar: Option<DavCollectionId>,
     /// The version of the event in the calendar answered.
     pub revision: Option<String>,
+    /// The person chose Answer As their own address for an invitation that
+    /// does not name it (`you_answer_as`): required then, refused without.
+    pub answer_as_self: bool,
 }
 
 /// What became of the answer to the organizer.

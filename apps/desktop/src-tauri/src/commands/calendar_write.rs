@@ -308,6 +308,10 @@ pub struct TransferEventRequest {
 pub struct DeletedIdsRequest {
     /// 1 to 50 ids.
     pub ids: Vec<i64>,
+    /// Put Back And Invite Again: required when any copy is your meeting
+    /// with people (Meetings D6).
+    #[serde(default)]
+    pub invite_again: bool,
 }
 
 /// The server's `ReminderStateRequest`.
@@ -588,6 +592,14 @@ pub struct DeletedEventView {
     pub account: String,
     /// When it was deleted.
     pub deleted_at: i64,
+    /// Your meeting: how many people Put Back invites again.
+    pub people: u32,
+    /// Someone else's meeting you were invited to.
+    pub invited: bool,
+    /// `invited`: your answer in the copy.
+    pub your_answer: Option<super::calendar::PartStatName>,
+    /// `invited`: WeMailIt answers for it, so putting it back sends nothing.
+    pub answers_by_wemailit: bool,
 }
 
 /// The server's `DeletedEventsView`.
@@ -802,6 +814,18 @@ pub(super) fn write_error(err: &MailError) -> CommandError {
                     "The sender could not be verified. Confirm to go on.",
                 ),
                 Some("timeZone") => ("timeZone", "Give an IANA time zone, such as Europe/Berlin."),
+                // Meetings D3: answering an invitation not for your address.
+                Some("answerAsSelf") => (
+                    "answerAsSelf",
+                    "Your address is not among the people invited. Choose Answer As to answer as \
+                     your own address.",
+                ),
+                // Meetings D6: putting back a meeting with people.
+                Some("inviteAgain") => (
+                    "inviteAgain",
+                    "Putting back a meeting with people invites them again; confirm with Put \
+                     Back And Invite Again.",
+                ),
                 _ => ("request", "Check the request and try again."),
             };
             CommandError::problem(field, "invalid", message)
@@ -1256,6 +1280,10 @@ async fn deleted(host: &MailHost, args: Value) -> Result<DeletedEventsView, Comm
                 calendar_name: d.calendar_name,
                 account: d.account.0.to_string(),
                 deleted_at: d.deleted_at,
+                people: d.people,
+                invited: d.invited,
+                your_answer: d.your_answer.map(super::calendar::part_stat_name),
+                answers_by_wemailit: d.answers_by_wemailit,
             })
             .collect(),
     })
@@ -1266,6 +1294,7 @@ async fn restore(host: &MailHost, args: Value) -> Result<EventRestoresView, Comm
     let mail = host.mail()?;
     let args: RequestArgs<DeletedIdsRequest> = parse(args)?;
     let raw = args.request.ids;
+    let invite_again = args.request.invite_again;
     if raw.is_empty() || raw.len() > MAX_RESTORE_EVENTS {
         return Err(CommandError::problem(
             "ids",
@@ -1283,7 +1312,7 @@ async fn restore(host: &MailHost, args: Value) -> Result<EventRestoresView, Comm
         .collect::<Result<Vec<i64>, _>>()?;
     let (budget, gate) = super::calendar_meeting::send_gate(host);
     let results = mail
-        .restore_calendar_events(ids, gate)
+        .restore_calendar_events(ids, invite_again, gate)
         .await
         .map_err(|e| budget.error(&e))?;
     Ok(EventRestoresView {
@@ -1455,6 +1484,8 @@ mod tests {
             (Some("calendarId"), "calendarId"),
             (Some("confirmUnverified"), "confirmUnverified"),
             (Some("timeZone"), "timeZone"),
+            (Some("answerAsSelf"), "answerAsSelf"),
+            (Some("inviteAgain"), "inviteAgain"),
             (Some("folder"), "request"),
             (None, "request"),
         ] {
