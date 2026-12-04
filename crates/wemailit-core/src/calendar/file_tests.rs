@@ -259,9 +259,25 @@ fn a_lone_carriage_return_is_a_line_break_for_every_reader() {
 
 #[test]
 fn only_an_item_with_one_reading_and_nobody_in_it_is_sent() {
-    let ok = b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:x\r\n y\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    assert!(safe_to_send(ok));
-    let refused: [&[u8]; 9] = [
+    let cal = |inner: &[u8]| {
+        let mut out = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n".to_vec();
+        out.extend_from_slice(inner);
+        out.extend_from_slice(b"END:VCALENDAR\r\n");
+        out
+    };
+    let oks: [&[u8]; 3] = [
+        b"BEGIN:VEVENT\r\nUID:a\r\nSUMMARY:x\r\n y\r\nEND:VEVENT\r\n",
+        b"BEGIN:VTIMEZONE\r\nTZID:Z\r\nBEGIN:STANDARD\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\n\
+          BEGIN:DAYLIGHT\r\nTZOFFSETTO:+0200\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n\
+          BEGIN:VEVENT\r\nUID:a\r\nX-WR-THING;X-P=\"a.b\":c.d\r\n\
+          BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+        b"BEGIN:VEVENT\r\nUID:a\r\nDESCRIPTION:ORGANIZER:mailto:a@b\r\nEND:VEVENT\r\n",
+    ];
+    for inner in oks {
+        let body = cal(inner);
+        assert!(safe_to_send(&body), "{}", String::from_utf8_lossy(&body));
+    }
+    let refused: [&[u8]; 17] = [
         b"BEGIN:VEVENT\r\nSUMMARY:x\rATTENDEE:mailto:a@b\r\nEND:VEVENT\r\n",
         b"BEGIN:VEVENT\r\nSUMMARY:x\nEND:VEVENT\r\n",
         b"BEGIN:VEVENT\r\nATTENDEE:mailto:a@b\r\nEND:VEVENT\r\n",
@@ -271,9 +287,34 @@ fn only_an_item_with_one_reading_and_nobody_in_it_is_sent() {
         b"BEGIN:VEVENT\r\nSUMMARY:a\x0bb\r\nEND:VEVENT\r\n",
         "BEGIN:VEVENT\r\nSUMMARY:a\u{2028}b\r\nEND:VEVENT\r\n".as_bytes(),
         b"BEGIN:VEVENT\r\nSUMMARY:\xff\r\nEND:VEVENT\r\n",
+        // Recheck N1: a folded name.
+        b"BEGIN:VEVENT\r\nORGA\r\n NIZER:mailto:a@b\r\nATTE\r\n\tNDEE:mailto:c@d\r\nEND:VEVENT\r\n",
+        // A grouped (dotted) name.
+        b"BEGIN:VEVENT\r\nX.ORGANIZER:mailto:a@b\r\nEND:VEVENT\r\n",
+        b"BEGIN:VEVENT\r\nX.ATTENDEE:mailto:a@b\r\nEND:VEVENT\r\n",
+        // An event inside a time zone, with folded names.
+        b"BEGIN:VTIMEZONE\r\nTZID:Z\r\nBEGIN:VEVENT\r\nUID:hidden\r\nORGA\r\n NIZER:mailto:a@b\r\n\
+          END:VEVENT\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:a\r\nEND:VEVENT\r\n",
+        // An event inside an event behind a folded BEGIN.
+        b"BEGIN:VEVENT\r\nUID:a\r\nBEGIN:VEV\r\n ENT\r\nUID:hidden\r\nEND:VEVENT\r\nEND:VEVENT\r\n",
+        // Another component in an event, or one the calendar does not hold.
+        b"BEGIN:VEVENT\r\nBEGIN:VTODO\r\nEND:VTODO\r\nEND:VEVENT\r\n",
+        b"BEGIN:VTODO\r\nEND:VTODO\r\n",
+        // Unbalanced.
+        b"BEGIN:VEVENT\r\nUID:a\r\n",
     ];
-    for body in refused {
-        assert!(!safe_to_send(body), "{}", String::from_utf8_lossy(body));
+    for inner in refused {
+        let body = cal(inner);
+        assert!(!safe_to_send(&body), "{}", String::from_utf8_lossy(&body));
+    }
+    // Nothing outside one calendar.
+    for body in [
+        b"BEGIN:VEVENT\r\nEND:VEVENT\r\n".to_vec(),
+        [cal(b""), cal(b"")].concat(),
+        [b"ATTENDEE:mailto:a@b\r\n".to_vec(), cal(b"")].concat(),
+        [b" folded first\r\n".to_vec(), cal(b"")].concat(),
+    ] {
+        assert!(!safe_to_send(&body), "{}", String::from_utf8_lossy(&body));
     }
 }
 

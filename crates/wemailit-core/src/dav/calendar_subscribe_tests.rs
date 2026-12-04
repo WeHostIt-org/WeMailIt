@@ -9,6 +9,7 @@ use super::*;
 use crate::calendar::subscribe::{
     FeedProblem, ImportResult, ImportState, Refresh, SubscribeOutcome,
 };
+use crate::calendar::transfer::{EventTransfer, TransferMode};
 use crate::calendar_feed::tests::{dns, fetcher, plain, Reply, Site};
 
 /// Two all-day holidays, the calendar's own name, and a link and an
@@ -702,6 +703,19 @@ async fn the_background_pass_refreshes_what_is_due_and_waits_after_a_failure() {
     assert_eq!((pass.refreshed, pass.failed), (0, 1));
     assert_eq!(env.handle.refresh_due_subscriptions().await.unwrap(), none);
     assert_eq!(site.heads().len(), asked + 1);
+    // Remove then Put Back keeps the wait after the failure (recheck N2).
+    for _ in 0..3 {
+        env.handle
+            .remove_calendar_subscription(cal.id)
+            .await
+            .unwrap();
+        env.handle
+            .restore_calendar_subscription(cal.id)
+            .await
+            .unwrap();
+        assert_eq!(env.handle.refresh_due_subscriptions().await.unwrap(), none);
+    }
+    assert_eq!(site.heads().len(), asked + 1);
     // Due again and working: refreshed.
     env.scope
         .make_subscription_due_for_tests(cal.id)
@@ -1107,6 +1121,86 @@ async fn an_import_stops_at_a_failure_and_a_retry_finds_what_was_added() {
         [("yoga-3".to_owned(), ImportResult::AlreadyThere)]
     );
     assert_eq!(on_server(&env, &c.work_path, "yoga-3"), 1);
+}
+
+/// Events whose people hide behind a folded name, a grouped name or inside
+/// another component (security recheck N1), each `UID:hide-<n>`.
+const HIDDEN: [&[u8]; 3] = [
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:hide-1\r\n\
+      DTSTART:20261119T120000Z\r\nSUMMARY:Hidden One\r\n\
+      X.ORGANIZER:mailto:boss@example.org\r\nX.ATTENDEE:mailto:victim@example.org\r\n\
+      END:VEVENT\r\nEND:VCALENDAR\r\n",
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Z\r\n\
+      BEGIN:VEVENT\r\nUID:inner\r\nORGA\r\n NIZER:mailto:boss@example.org\r\n\
+      ATTE\r\n NDEE:mailto:victim@example.org\r\nEND:VEVENT\r\nEND:VTIMEZONE\r\n\
+      BEGIN:VEVENT\r\nUID:hide-2\r\nDTSTART;TZID=Z:20261119T120000\r\n\
+      SUMMARY:Hidden Two\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:hide-3\r\n\
+      DTSTART:20261119T120000Z\r\nSUMMARY:Hidden Three\r\nBEGIN:VEV\r\n ENT\r\n\
+      UID:inner\r\nATTE\r\n NDEE:mailto:victim@example.org\r\nEND:VEVENT\r\n\
+      END:VEVENT\r\nEND:VCALENDAR\r\n",
+];
+
+#[tokio::test]
+async fn people_hidden_by_folding_grouping_or_nesting_are_never_imported() {
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[]).await;
+    for (i, file) in HIDDEN.iter().enumerate() {
+        let uid = format!("hide-{}", i + 1);
+        let preview = env
+            .handle
+            .read_calendar_file("hidden.ics".into(), file.to_vec(), c.work)
+            .await
+            .unwrap();
+        let added = env
+            .handle
+            .import_calendar_events(preview.token, c.work, vec![uid.clone()])
+            .await
+            .unwrap();
+        assert_eq!(added.results, [(uid.clone(), ImportResult::Unreadable)]);
+        assert_eq!(on_server(&env, &c.work_path, &uid), 0);
+    }
+    assert!(writes(&env).is_empty());
+}
+
+#[tokio::test]
+async fn copy_to_from_a_subscription_never_sends_hidden_people() {
+    let env = env(DavState::default()).await;
+    let c = cals(&env, &[]).await;
+    let mut feed = FEED[..FEED.len() - b"END:VCALENDAR\r\n".len()].to_vec();
+    for file in HIDDEN {
+        // The events (and zones) of each file, inside the one calendar.
+        let inner = file
+            .strip_prefix(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n".as_slice())
+            .and_then(|f| f.strip_suffix(b"END:VCALENDAR\r\n".as_slice()))
+            .unwrap();
+        feed.extend_from_slice(inner);
+    }
+    feed.extend_from_slice(b"END:VCALENDAR\r\n");
+    let site = Site::start(vec![("/uk.ics", plain(&feed))]).await;
+    feeds(&env, &site);
+    let _sub = subscribed(&env, &site).await;
+    for summary in ["Hidden One", "Hidden Two", "Hidden Three"] {
+        let (id, _) = find(&env, summary).await[0];
+        let err = env
+            .handle
+            .transfer_calendar_event(id, c.work, TransferMode::Copy, None)
+            .await
+            .unwrap_err();
+        assert!(
+            err.code == ErrorCode::Refused && err.message.contains("invitations"),
+            "{summary}: {err:?}"
+        );
+    }
+    assert!(writes(&env).is_empty());
+    // A plain event of the same calendar copies.
+    let (id, _) = find(&env, "St Andrew's Day").await[0];
+    let copied = env
+        .handle
+        .transfer_calendar_event(id, c.work, TransferMode::Copy, None)
+        .await
+        .unwrap();
+    assert!(matches!(copied, EventTransfer::Copied { .. }), "{copied:?}");
 }
 
 #[tokio::test]

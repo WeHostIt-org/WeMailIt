@@ -386,8 +386,10 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Puts removed subscription `id` of `owner` back as it was (due for a
-    /// refresh now).
+    /// Puts removed subscription `id` of `owner` back as it was, its
+    /// schedule included: when it is next due stays as it was, so Remove
+    /// then Put Back never makes a read come sooner, nor cuts the wait after
+    /// a failure (security recheck N2).
     pub(crate) fn restore_subscription(
         &mut self,
         owner: &OwnerId,
@@ -403,9 +405,8 @@ impl Store {
         )?;
         if n > 0 {
             tx.execute(
-                "UPDATE calendar_subscriptions SET removed_at = NULL, next_due_at = ?2 \
-                 WHERE collection_id = ?1",
-                params![id.0, now()],
+                "UPDATE calendar_subscriptions SET removed_at = NULL WHERE collection_id = ?1",
+                params![id.0],
             )?;
         }
         tx.commit()?;

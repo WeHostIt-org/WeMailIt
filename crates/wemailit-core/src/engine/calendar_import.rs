@@ -223,19 +223,25 @@ impl Scope {
             mine.remove(0);
         }
         mine.push(pending);
-        // Engine-wide: the oldest files of anyone go first.
+        // Engine-wide: the oldest file of whoever keeps the most bytes goes
+        // first, so one person's large files push out their own before
+        // anyone else's (security recheck N4).
         loop {
             let total: usize = all.values().map(Vec::len).sum();
             let bytes: usize = all.values().flatten().map(PendingImport::bytes).sum();
             if total <= MAX_PENDING_ENGINE_WIDE && (bytes <= MAX_PENDING_BYTES || total <= 1) {
                 break;
             }
-            let oldest = all
+            let largest = all
                 .iter()
-                .filter_map(|(o, l)| l.first().map(|p| (o.clone(), p.made)))
-                .min_by_key(|(_, made)| *made)
-                .map(|(o, _)| o);
-            match oldest {
+                .filter_map(|(o, l)| {
+                    let first = l.first()?;
+                    let held: usize = l.iter().map(PendingImport::bytes).sum();
+                    Some((o.clone(), held, first.made))
+                })
+                .max_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
+                .map(|(o, ..)| o);
+            match largest {
                 Some(o) => {
                     if let Some(l) = all.get_mut(&o) {
                         l.remove(0);

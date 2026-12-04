@@ -101,6 +101,8 @@ pub(crate) struct FeedLimits {
     reads: Arc<Semaphore>,
     /// Owners with a file being read for an import.
     import_turns: Mutex<HashSet<OwnerId>>,
+    /// Owners with a file being read (one of [`READS_AT_ONCE`] each).
+    read_turns: Mutex<HashSet<OwnerId>>,
     /// When each owner started the fetches of the last
     /// [`PERSON_FETCH_WINDOW`].
     asked: Mutex<HashMap<OwnerId, VecDeque<Instant>>>,
@@ -118,6 +120,7 @@ impl Default for FeedLimits {
         Self {
             reads: Arc::new(Semaphore::new(READS_AT_ONCE)),
             import_turns: Mutex::new(HashSet::new()),
+            read_turns: Mutex::new(HashSet::new()),
             asked: Mutex::new(HashMap::new()),
             key_lock: tokio::sync::Mutex::new(()),
             person_fetches: AtomicUsize::new(PERSON_FETCHES),
@@ -209,6 +212,10 @@ fn import_turns(inner: &Inner) -> &Mutex<HashSet<OwnerId>> {
     &inner.feed_limits.import_turns
 }
 
+fn read_turns(inner: &Inner) -> &Mutex<HashSet<OwnerId>> {
+    &inner.feed_limits.read_turns
+}
+
 /// 32 hex digits of the SHA-256 of `uid`.
 pub(super) fn uid_digest(uid: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, uid.as_bytes());
@@ -294,18 +301,24 @@ enum Read {
 impl Scope {
     /// Runs `f` (reading a calendar file) on the blocking pool once one of
     /// the engine's [`READS_AT_ONCE`] is free (waiting at most
-    /// [`READ_WAIT`]); `None` when none came free. The permit goes with the
-    /// read, so it is held until the read really ends.
+    /// [`READ_WAIT`]); `None` when none came free, or when this person
+    /// already has a file being read (one of the engine's reads each, so
+    /// one person never holds them all: security recheck N3). The permit
+    /// and the turn go with the read, so they are held until the read
+    /// really ends.
     pub(super) async fn read_file<T: Send + 'static>(
         &self,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Option<T>> {
+        let Some(turn) = Turn::take(&self.engine.inner, &self.owner, read_turns) else {
+            return Ok(None);
+        };
         let reads = Arc::clone(&self.inner().feed_limits.reads);
         let Ok(Ok(permit)) = tokio::time::timeout(READ_WAIT, reads.acquire_owned()).await else {
             return Ok(None);
         };
         blocking(move || {
-            let _permit = permit;
+            let _held = (permit, turn);
             f()
         })
         .await
@@ -417,20 +430,27 @@ impl Scope {
         file: CalendarFile,
     ) -> Result<Option<FeedProblem>> {
         let caps = self.dav_caps();
+        // Indexing is reading too: within its own deadline (recheck N3).
         let Some(items) = self
             .read_file(move || {
-                file.items
-                    .into_iter()
-                    .map(|item| {
-                        let key = item_key(&item.uid);
-                        let index = ItemIndex::of(DavKind::Calendar, &item.raw);
-                        (key, item.raw, index)
-                    })
-                    .collect::<Vec<_>>()
+                let deadline = Instant::now() + file::READ_TIME_LIMIT;
+                let mut out = Vec::with_capacity(file.items.len());
+                for item in file.items {
+                    if Instant::now() > deadline {
+                        return None;
+                    }
+                    let key = item_key(&item.uid);
+                    let index = ItemIndex::of(DavKind::Calendar, &item.raw);
+                    out.push((key, item.raw, index));
+                }
+                Some(out)
             })
             .await?
         else {
             return Ok(Some(FeedProblem::Busy));
+        };
+        let Some(items) = items else {
+            return Ok(Some(FeedProblem::of_file(file::FileProblem::TooComplex)));
         };
         let owner = self.owner.clone();
         let host = host.to_owned();

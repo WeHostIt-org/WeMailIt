@@ -190,11 +190,17 @@ fn plain_breaks(text: &str) -> String {
 }
 
 /// Whether `body`, an item about to be written to the calendar server, can
-/// only be read one way and names nobody: every line ends with `CRLF` (no
-/// lone `\r` or `\n`), no other control character but tab, no U+0085,
-/// U+2028 or U+2029, no `ORGANIZER`, `ATTENDEE` or `METHOD` line, and no
-/// event inside an event (security review M2). Lines are read here by
-/// breaking at both `\r` and `\n`, the strictest reading there is.
+/// only be read one way and names nobody (security review M2, recheck N1):
+///
+/// - every line ends with `CRLF` (no lone `\r` or `\n`), no other control
+///   character but tab, no U+0085, U+2028 or U+2029;
+/// - read after unfolding, every line has a plain name (letters, digits and
+///   `-`; a grouped name such as `X.ATTENDEE` is refused, whatever a reader
+///   would make of it), and none is `ORGANIZER`, `ATTENDEE` or `METHOD`;
+/// - the components are one `VCALENDAR` holding only `VEVENT`s and
+///   `VTIMEZONE`s, a `VEVENT` holding only `VALARM`s, a `VTIMEZONE` only
+///   `STANDARD` and `DAYLIGHT`, and nothing inside those: no event hides
+///   inside a time zone or another event.
 pub(crate) fn safe_to_send(body: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(body) else {
         return false;
@@ -215,17 +221,31 @@ pub(crate) fn safe_to_send(body: &[u8]) -> bool {
     if text.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
         return false;
     }
-    let mut in_event = false;
-    for line in text.split(['\r', '\n']) {
-        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') {
-            continue;
+    // Logical lines: a line starting with a space or tab continues the one
+    // before it (the byte checks above made every break a CRLF).
+    let mut lines: Vec<String> = Vec::new();
+    for physical in text.split("\r\n") {
+        if let Some(cont) = physical
+            .strip_prefix(' ')
+            .or_else(|| physical.strip_prefix('\t'))
+        {
+            match lines.last_mut() {
+                Some(last) => last.push_str(cont),
+                None => return false,
+            }
+        } else if !physical.is_empty() {
+            lines.push(physical.to_owned());
         }
-        let name = line
-            .split([':', ';'])
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_uppercase();
+    }
+    let mut stack: Vec<String> = Vec::new();
+    let mut calendar_seen = false;
+    for line in &lines {
+        let end = line.find([':', ';']).unwrap_or(line.len());
+        let name = line.get(..end).unwrap_or("");
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return false;
+        }
+        let name = name.to_ascii_uppercase();
         let value = line
             .split_once(':')
             .map_or("", |(_, v)| v)
@@ -233,17 +253,31 @@ pub(crate) fn safe_to_send(body: &[u8]) -> bool {
             .to_ascii_uppercase();
         match name.as_str() {
             "ORGANIZER" | "ATTENDEE" | "METHOD" => return false,
-            "BEGIN" if value == "VEVENT" => {
-                if in_event {
+            "BEGIN" => {
+                let allowed = match stack.last().map(String::as_str) {
+                    // One calendar only.
+                    None => value == "VCALENDAR" && !calendar_seen,
+                    Some("VCALENDAR") => value == "VEVENT" || value == "VTIMEZONE",
+                    Some("VEVENT") => value == "VALARM",
+                    Some("VTIMEZONE") => value == "STANDARD" || value == "DAYLIGHT",
+                    Some(_) => false,
+                };
+                if !allowed {
                     return false;
                 }
-                in_event = true;
+                calendar_seen = true;
+                stack.push(value);
             }
-            "END" if value == "VEVENT" => in_event = false,
+            "END" => {
+                if stack.pop().as_deref() != Some(value.as_str()) {
+                    return false;
+                }
+            }
+            _ if stack.is_empty() => return false,
             _ => {}
         }
     }
-    true
+    stack.is_empty()
 }
 
 /// The logical lines of `text`, within the limits.
