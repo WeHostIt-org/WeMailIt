@@ -725,7 +725,9 @@ once; while it is read the dialog says so (up to 5 MB and 20 seconds).
   Apple Calendar publish it), times its events give without a zone are read in that zone,
   as the publisher meant: a 09:00 meeting of a New York calendar shows at 15:00 in
   Berlin. A zone WeMailIt does not know is ignored, and such times are then shown at the
-  same clock time wherever you are, as before. All-day events stay all-day.
+  same clock time wherever you are, as before. All-day events stay all-day. A meeting
+  whose start names its own zone keeps it, and so do its cancelled and moved dates. Times
+  before 1900 or after 2200 are kept as written.
 - It is read again by itself when its time comes (in the web client after the account's
   background sync; in the desktop app after the calendar sync), and at once with
   **Refresh Now** in its **…** menu. A refresh shows the site's changes, removals included
@@ -736,9 +738,16 @@ once; while it is read the dialog says so (up to 5 MB and 20 seconds).
   while it keeps failing (each wait a little longer at random, so many calendars of one
   site are not all tried at once); one good read starts the waits over. A site that asks
   WeMailIt to come back later (with `Retry-After`) is not asked before then, at most a
-  week, not even by **Try Now**, which then shows the site's last answer. An unchanged
+  week, not even by **Try Now**, which then shows the site's last answer; one that asks
+  without saying how long is not asked by **Try Now** for 5 minutes. An unchanged
   calendar is not sent again: WeMailIt asks the site whether it changed since the last
   read.
+- When there is no room to keep all of a calendar's events, the note says so, what fits
+  is shown, and the calendar is still read as often as you chose.
+- WeMailIt asks one site only so often, for everyone together. When a site has had its
+  share for now, it is not asked (**Refresh Now** says WeMailIt is busy), and the
+  calendar is tried again by itself within 15 minutes, which is not counted as a failure;
+  your calendars on other sites are read meanwhile.
 - **…** → **Change Subscription…** renames it or changes how often it is read; to read
   another address, remove it and subscribe again. **Remove Subscription…** takes it and its
   events out of WeMailIt; nothing on the mail server changes. It is kept for 30 days under

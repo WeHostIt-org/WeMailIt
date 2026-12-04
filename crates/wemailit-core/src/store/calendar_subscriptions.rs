@@ -93,13 +93,18 @@ pub(crate) struct SubscriptionRow {
 /// What a fetch of a subscription ended with ([`Store::record_subscription_fetch`]).
 #[derive(Debug, Clone)]
 pub(crate) enum FetchRecord<'a> {
-    /// Read cleanly (or unchanged): its validators, and the events left out.
+    /// Read and stored: its validators, the events left out, and a note for
+    /// the person when not every event could be kept (a read that worked
+    /// all the same: no failure counted, due after its refresh; the note is
+    /// shown as the subscription's problem).
     Fetched {
         etag: Option<&'a str>,
         last_modified: Option<&'a str>,
         left_out: u32,
+        note: Option<FeedProblem>,
     },
-    /// The site said the calendar has not changed since the last fetch.
+    /// The site said the calendar has not changed since the last fetch (a
+    /// note of that read stays).
     Unchanged,
     /// Failed: nothing stored changed but the schedule. One more failure in
     /// a row; due again in `wait_secs` (the engine's back-off), and not
@@ -112,6 +117,10 @@ pub(crate) enum FetchRecord<'a> {
     /// Fetched, but there was no time to read it now (WeMailIt's own
     /// limits): due again in `wait_secs`; neither a failure nor a read.
     Deferred { wait_secs: i64 },
+    /// Not fetched: the site's budget was used up. Due again within
+    /// `wait_secs` (never later than it was due already); neither a failure
+    /// nor a try, so nothing else changes.
+    Postponed { wait_secs: i64 },
 }
 
 /// A new subscription ([`Store::create_subscription`]).
@@ -282,6 +291,7 @@ impl Store {
     /// row and the site's `Retry-After` forgotten), after the wait the
     /// engine chose when not (the events stored stay as they are either
     /// way).
+    #[allow(clippy::too_many_lines)] // one statement per way a fetch ends
     pub(crate) fn record_subscription_fetch(
         &mut self,
         owner: &OwnerId,
@@ -295,33 +305,67 @@ impl Store {
                 etag,
                 last_modified,
                 left_out,
-            } => tx.execute(
+                note,
+            } => {
+                // A note shows as the problem, since when it first applied;
+                // without one the problem is over.
+                if let Some(note) = note {
+                    tx.execute(
+                        &format!(
+                            "UPDATE calendar_subscriptions SET \
+                                 failing_since = COALESCE(failing_since, ?), problem = ? \
+                             WHERE collection_id = ? AND {OF_OWNER}"
+                        ),
+                        params![at, note.as_str(), id.0, owner.as_str()],
+                    )?;
+                }
+                let clear = if note.is_some() {
+                    ""
+                } else {
+                    "failing_since = NULL, problem = NULL,"
+                };
+                tx.execute(
+                    &format!(
+                        "UPDATE calendar_subscriptions SET last_attempt_at = ?, fetched_at = ?, \
+                             {clear} failures = 0, not_before = NULL, \
+                             etag = ?, last_modified = ?, left_out = ?, \
+                             next_due_at = ? + refresh_secs \
+                         WHERE collection_id = ? AND {OF_OWNER}"
+                    ),
+                    params![
+                        at,
+                        at,
+                        etag,
+                        last_modified,
+                        i64::from(*left_out),
+                        at,
+                        id.0,
+                        owner.as_str()
+                    ],
+                )?
+            }
+            // The same answer as the last read: a note of that read (no room
+            // to keep every event) still holds; a failure is over.
+            FetchRecord::Unchanged => tx.execute(
                 &format!(
                     "UPDATE calendar_subscriptions SET last_attempt_at = ?, fetched_at = ?, \
-                         failing_since = NULL, problem = NULL, failures = 0, not_before = NULL, \
-                         etag = ?, last_modified = ?, left_out = ?, \
+                         failing_since = CASE WHEN failures = 0 AND problem = ? \
+                             THEN failing_since ELSE NULL END, \
+                         problem = CASE WHEN failures = 0 AND problem = ? \
+                             THEN problem ELSE NULL END, \
+                         failures = 0, not_before = NULL, \
                          next_due_at = ? + refresh_secs \
                      WHERE collection_id = ? AND {OF_OWNER}"
                 ),
                 params![
                     at,
                     at,
-                    etag,
-                    last_modified,
-                    i64::from(*left_out),
+                    FeedProblem::TooLargeToKeep.as_str(),
+                    FeedProblem::TooLargeToKeep.as_str(),
                     at,
                     id.0,
                     owner.as_str()
                 ],
-            )?,
-            FetchRecord::Unchanged => tx.execute(
-                &format!(
-                    "UPDATE calendar_subscriptions SET last_attempt_at = ?, fetched_at = ?, \
-                         failing_since = NULL, problem = NULL, failures = 0, not_before = NULL, \
-                         next_due_at = ? + refresh_secs \
-                     WHERE collection_id = ? AND {OF_OWNER}"
-                ),
-                params![at, at, at, id.0, owner.as_str()],
             )?,
             FetchRecord::Failed {
                 problem,
@@ -356,6 +400,17 @@ impl Store {
                     owner.as_str()
                 ],
             )?,
+            FetchRecord::Postponed { wait_secs } => {
+                let until = at.saturating_add((*wait_secs).max(0));
+                tx.execute(
+                    &format!(
+                        "UPDATE calendar_subscriptions SET next_due_at = \
+                             CASE WHEN next_due_at < ? THEN ? ELSE next_due_at END \
+                         WHERE collection_id = ? AND {OF_OWNER}"
+                    ),
+                    params![until, until, id.0, owner.as_str()],
+                )?
+            }
         };
         if changed > 0 && matches!(record, FetchRecord::Fetched { .. } | FetchRecord::Unchanged) {
             tx.execute(
@@ -390,7 +445,7 @@ impl Store {
             tx.execute(
                 &format!(
                     "UPDATE calendar_subscriptions SET refresh_secs = ?, \
-                         next_due_at = CASE WHEN failing_since IS NULL \
+                         next_due_at = CASE WHEN failures = 0 \
                              THEN COALESCE(fetched_at, created_at) + ? ELSE next_due_at END \
                      WHERE collection_id = ? AND {OF_OWNER}"
                 ),
@@ -534,6 +589,45 @@ impl Store {
         }
         tx.commit()?;
         Ok(u32::try_from(old.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Undoes subscription `id` of `owner` made by a Subscribe that then
+    /// failed to store its events (security review F2: never an empty
+    /// subscription left behind). Only one never read (`fetched_at` empty)
+    /// and still shown: nothing the person had is removed, so this is not
+    /// a second place where subscriptions are forgotten.
+    pub(crate) fn undo_new_subscription(
+        &mut self,
+        owner: &OwnerId,
+        id: DavCollectionId,
+    ) -> Result<()> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        let new: Option<i64> = tx
+            .query_row(
+                "SELECT c.id FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+                 JOIN calendar_subscriptions s ON s.collection_id = c.id \
+                 WHERE c.id = ?1 AND a.owner = ?2 AND c.subscribed = ?3 \
+                     AND s.fetched_at IS NULL",
+                params![id.0, owner.as_str(), ACTIVE],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = new {
+            tx.execute(
+                "DELETE FROM calendar_reminders WHERE event_id IN \
+                     (SELECT id FROM calendar_events WHERE collection_id = ?1)",
+                [id],
+            )?;
+            tx.execute("DELETE FROM calendar_events WHERE collection_id = ?1", [id])?;
+            tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [id])?;
+            tx.execute(
+                "DELETE FROM calendar_subscriptions WHERE collection_id = ?1",
+                [id],
+            )?;
+            tx.execute("DELETE FROM dav_collections WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Makes subscription `id` removed `days` days before now (tests: its

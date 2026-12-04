@@ -7693,9 +7693,18 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   often than a working one), doubled for each failure in a row (`calendar_subscriptions.
   failures`) up to `RETRY_MAX_SECS` (a week), plus up to `RETRY_JITTER_PERCENT` (10 %)
   at random. A clean read or a `304` resets it. A `429` or `503` is `refused` to the
-  person; its `Retry-After` (seconds or an HTTP date, at most `RETRY_AFTER_MAX`, a week)
-  is a floor for the wait and is stored as `not_before`, which Refresh Now honours too
-  (it answers the stored problem and asks nothing). Conditional requests: the stored
+  person; its `Retry-After` (seconds or an HTTP date in any of its three forms, at most
+  `RETRY_AFTER_MAX`, a week) is a floor for the wait and is stored as `not_before`,
+  which Refresh Now honours too (it answers the stored problem and asks nothing); without
+  one, `not_before` is `SITE_HOLD_DEFAULT` (5 minutes) on, so Refresh Now cannot ask the
+  site again and again. Any error of a refresh (a fault caught while reading included) is
+  recorded as a failure (`not_calendar`), so it backs off too. "No room to keep every
+  event" (`too_large_to_keep` from the store caps) is a read that worked: recorded as
+  `Fetched` with a note (new validators, `failures` 0, due after its refresh, the note
+  shown as the problem; a `304` keeps the note). Subscribe indexes the answer before it
+  makes the subscription, and undoes a new one whose events could not be stored
+  (`Store::undo_new_subscription`, only a row never read), so no empty subscription is
+  left behind. Conditional requests: the stored
   `ETag` / `Last-Modified` go out as `If-None-Match` / `If-Modified-Since`, to the first
   host only (never to another host a redirect leads to). A fetch that came back but found
   no free read is recorded as `Deferred` (due again in `READ_BUSY_WAIT_SECS`, 15
@@ -7703,28 +7712,45 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   and PostgreSQL migration 8 add `failures` and `not_before` (also in `import_desc.rs`).
 - **Budget per site** (`calendar_feed.rs`, `SiteBudget`, one per engine: one per server
   process, one per desktop app): every request, each redirect hop too, is counted
-  against its host name before the lookup and against every address the name resolved
-  to after it, all or nothing, without waiting. Host: `HOST_FETCHES_AT_ONCE` (2) and
+  against its host name (without a trailing dot) and the first `ADDRESSES_TRIED` (4)
+  addresses it resolved to (the ones connected to, in canonical form, so an IPv4-mapped
+  IPv6 address is its IPv4 one), all or nothing, without waiting. The host is checked
+  before the lookup but counted only after it, together with the addresses, so a lookup
+  that fails or is refused spends nothing. Host: `HOST_FETCHES_AT_ONCE` (2) and
   `HOST_FETCHES_PER_WINDOW` (120 in `SITE_WINDOW`, 10 minutes: one every 5 s on average,
   enough for about 4,300 six-hourly or 17,000 daily subscriptions on one host).
   Address: `ADDRESS_FETCHES_AT_ONCE` (4) and `ADDRESS_FETCHES_PER_WINDOW` (240), looser
   because one address can carry many sites. Fairness: one person takes at most
-  `PERSON_SITE_SHARE` (12) of a site's window. A `429`/`503` holds the host for everyone
-  for its `Retry-After` within `SITE_HOLD_MIN`..`SITE_HOLD_MAX` (1 to 15 minutes;
-  `SITE_HOLD_DEFAULT`, 5, without one). At most `SITES_TRACKED` (4,096) sites are kept;
-  a new one past that is busy until an old one is idle. Over budget is `busy` to the
-  person, never recorded as a failure; the background pass skips that subscription (it
-  stays due) and goes on with the person's others, while the engine's own limits (the
-  person's turn, the fetch slots, the reads) still end the pass.
+  `PERSON_SITE_SHARE` (12) of a site's window. A `429`/`503` holds the host for that
+  person for its `Retry-After` within `SITE_HOLD_MIN`..`SITE_HOLD_MAX` (1 to 15 minutes;
+  `SITE_HOLD_DEFAULT`, 5, without one), and for everyone once it answered so to
+  `THROTTLED_PEOPLE_FOR_ALL` (2) people or `THROTTLED_ANSWERS_FOR_ALL` (3) times in the
+  window, so one person cannot keep a shared host held for others. At most
+  `SITES_TRACKED` (4,096) sites are kept; past that the one used least recently that is
+  neither running nor held is forgotten (its count starts over), found from a queue by
+  last use, never by a scan of the table under its lock; one person adds at most
+  `PERSON_NEW_SITES` (64) new sites in a window, so nobody can fill the table. Over
+  budget is `busy` to the person, never a failure: it is recorded as `Postponed`, due
+  again within 5 to 15 minutes at random (`SITE_BUSY_WAIT_*`, never later than it was
+  due), without touching `failures` or the last try, so the background pass reaches the
+  person's other sites next time; the engine's own limits (the person's turn, the fetch
+  slots, the reads) still end the pass.
 - **`X-WR-TIMEZONE`**: `file::split` keeps the calendar's own zone when `known_zone`
-  accepts it (a plain IANA name the zone database has). `mirror` then rewrites each
-  item with `edit::with_calendar_zone`: in each top-level `VEVENT`, `DTSTART`, `DTEND`,
-  `RECURRENCE-ID`, `EXDATE` and `RDATE` written as floating date-times (no `TZID`, no
-  `Z`, no other `VALUE`) get `TZID=<zone>`, and the item gets that zone's `VTIMEZONE` (as
-  a new event does); dates, UTC and zoned times and every other line are kept (a
-  floating `UNTIL` is read in the start's frame already). An item that would pass
-  `MAX_ITEM_BYTES` is kept as written. Imported files are not changed (their events are
-  written to the mail server as they are).
+  accepts it (a plain IANA name the zone database has), written as the database writes
+  it. `index_feed` then rewrites each item with `edit::with_calendar_zone`: in each
+  top-level `VEVENT` whose own `DTSTART` is a floating date-time (no `TZID`, no `Z`, no
+  other `VALUE`), that `DTSTART` and the floating `DTEND`, `EXDATE` and `RDATE` get
+  `TZID=<zone>`; a floating `RECURRENCE-ID` gets it only when the series' start (the
+  event without `RECURRENCE-ID`, or the override's own when the item has none) was
+  floating. Next to a zoned start, floating values are read in the start's zone and stay
+  so. The item gets that zone's `VTIMEZONE` (as a new event does); dates, UTC and zoned
+  times and every other line are kept. A floating `UNTIL` next to a start that gets a
+  zone stays floating: WeMailIt reads it in the start's frame, but RFC 5545 wants UTC
+  there (a known limit; Copy To another server has not minded). An item with a floating
+  time outside 1900..2200 is kept as written (`vtimezone` never builds a date past 9999
+  either), and an item that would pass `MAX_ITEM_BYTES`, or the items together past
+  `MAX_TOTAL_ITEM_BYTES`, too. Imported files are not changed (their events are written
+  to the mail server as they are).
 - **Import** (`engine/calendar_import.rs`): reading a file stores nothing on the mail
   server and returns a token (128 random bits) kept in memory for 30 minutes, at most 2
   per person and 32 engine-wide. The preview says per event `new`, `already_there` (the
@@ -7804,12 +7830,22 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   calendar.
 - **Known limits**: the budget per site is per engine; two WeMailIt servers (or many
   desktop apps) each have their own. The site budget is kept in memory, so a restart
-  starts it over (the back-off and `not_before` are stored and survive). Tests:
-  `calendar_feed_tests.rs` (host, address and per-person budgets, `429`/`503` holds,
-  `Retry-After` reading, validators to the first host only) and
-  `dav/calendar_subscribe_tests.rs` (back-off and reset, `Retry-After` honoured by the
-  pass and Refresh Now, an over-budget site not recorded, `X-WR-TIMEZONE`), all against
-  fake sites on 127.0.0.1.
+  starts it over (the back-off and `not_before` are stored and survive). `not_before`
+  and `failures` belong to the subscription: removing it and subscribing to the same
+  address again asks the site at once (bounded by the in-memory hold, the person's 10
+  fetches in 10 minutes and 20 subscriptions an account). `busy` can tell a person that
+  someone on this server uses a host (its window is used up or it is held for
+  everyone), never who or which address, and each try costs one of their fetches.
+  Existing subscriptions get their calendar's zone when the feed changes next (a `304`
+  keeps the stored items). Tests: `calendar_feed_tests.rs` (host, address and
+  per-person budgets, trailing dots and IPv4-mapped addresses, a full table forgetting
+  idle sites, holds per person then for everyone, all three `Retry-After` date forms,
+  validators to the first host only), `calendar/file_tests.rs` (zoned series keep their
+  exceptions, moved occurrences, far years) and `dav/calendar_subscribe_tests.rs`
+  (back-off and reset, `Retry-After` honoured by the pass and Refresh Now, a hold
+  without `Retry-After`, an over-budget site postponed and the pass reaching other
+  sites, no room for every event, a year near 9999, `X-WR-TIMEZONE`), all against fake
+  sites on 127.0.0.1.
 
 ### Calendar: Scheduling Assistant
 

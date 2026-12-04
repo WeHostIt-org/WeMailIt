@@ -2396,11 +2396,18 @@ fn new_form(all_day: bool, zone: Option<&str>, stored: Option<(&Form, Option<&st
 ///   observance).
 #[allow(clippy::too_many_lines)] // the observances, written out in order
 pub(crate) fn vtimezone(name: &str, year: i32) -> Option<Vec<String>> {
-    use jiff::civil::date;
     let tz = TimeZone::get(name).ok()?;
     let y = i16::try_from(year).ok()?;
+    // Never `jiff::civil::date`, which panics past 9999 (security review
+    // F2): a year near the end of the range gives `None`.
     let jan1 = |y: i16| -> Option<jiff::Timestamp> {
-        Some(date(y, 1, 1).to_zoned(TimeZone::UTC).ok()?.timestamp())
+        Some(
+            jiff::civil::Date::new(y, 1, 1)
+                .ok()?
+                .to_zoned(TimeZone::UTC)
+                .ok()?
+                .timestamp(),
+        )
     };
     let from = jan1(y)?;
     let to = jan1(y.checked_add(1)?)?;
@@ -2571,55 +2578,101 @@ fn floating_value(value: &str) -> bool {
     matches!(super::time::parse_date_time(value.trim()), Some((_, false)))
 }
 
+/// The years a floating time of a subscribed calendar is placed in the
+/// calendar's zone: an item with a floating time outside them is kept as
+/// written (security review F2).
+const CALENDAR_ZONE_YEARS: std::ops::RangeInclusive<i32> = 1900..=2200;
+
+/// The years of property `i` of `doc` when it is a floating date and time
+/// (or a list of them): no `TZID`, no other `VALUE`, every value without
+/// `Z`; `None` otherwise.
+fn floating_years(doc: &Doc<'_>, i: usize) -> Option<Vec<i32>> {
+    let p = doc.prop(i)?;
+    let plain_value = p
+        .param("VALUE")
+        .is_none_or(|v| v.eq_ignore_ascii_case("DATE-TIME"));
+    let values: Vec<&str> = ical::split_list(&p.value).collect();
+    if p.param("TZID").is_some()
+        || !plain_value
+        || values.is_empty()
+        || !values.iter().all(|v| floating_value(v))
+    {
+        return None;
+    }
+    values
+        .iter()
+        .map(|v| v.trim().get(..4).and_then(|y| y.parse().ok()))
+        .collect()
+}
+
 /// Item `raw` of a subscribed calendar with its floating times placed in
 /// `zone`, the calendar's own (`X-WR-TIMEZONE`, an IANA zone WeMailIt
-/// knows): in each event directly in the `VCALENDAR`, every `DTSTART`,
-/// `DTEND`, `RECURRENCE-ID`, `EXDATE` and `RDATE` written as a date and
-/// time without a `TZID` (nor `Z`, nor another `VALUE`) gets `TZID=zone`,
-/// and the item gets that zone's `VTIMEZONE` (as a new event does). Dates
-/// (all-day), UTC and zoned times are kept as written, and so is every
-/// other line. `None` when nothing is floating, the zone is not known, or
-/// the item cannot be read: it is then kept as it is (floating).
+/// knows), and the item gets that zone's `VTIMEZONE` (as a new event does).
+/// A time is floating when written as a date and time without a `TZID` (nor
+/// `Z`, nor another `VALUE`). In each event directly in the `VCALENDAR`:
+///
+/// - a floating `DTSTART` gets `TZID=zone`, and so do the event's floating
+///   `DTEND`, `EXDATE` and `RDATE`, but only then: next to a zoned start
+///   they are read in the start's zone, and stay so (code review F2);
+/// - a floating `RECURRENCE-ID` gets it only when the series' start (the
+///   event without `RECURRENCE-ID`; the override's own when the item has
+///   none) was floating, so a changed occurrence keeps its link.
+///
+/// Dates (all-day), UTC and zoned times are kept as written, and so is
+/// every other line (a floating `UNTIL` of a rule too: WeMailIt reads it in
+/// the start's zone). `None` when nothing is floating, the zone is not
+/// known, a floating time is outside [`CALENDAR_ZONE_YEARS`], or the item
+/// cannot be read: it is then kept as it is (floating).
 pub fn with_calendar_zone(raw: &[u8], zone: &str) -> Option<Vec<u8>> {
     if !known_zone(zone) {
         return None;
     }
     let mut doc = Doc::parse(raw).ok()?;
     let param = format!("TZID={}", tzid_param(zone));
-    let mut year: Option<i32> = None;
-    let mut changed = false;
-    for c in doc.events() {
+    let events = doc.events();
+    let floating_start =
+        |doc: &Doc<'_>, c: usize| doc.first(c, "DTSTART").and_then(|i| floating_years(doc, i));
+    let master = events
+        .iter()
+        .copied()
+        .find(|c| doc.first(*c, "RECURRENCE-ID").is_none());
+    let series_floating = master.map(|m| floating_start(&doc, m).is_some());
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut years: Vec<i32> = Vec::new();
+    for &c in &events {
+        let own_floating = floating_start(&doc, c).is_some();
         for name in ZONED_TIMES {
+            let follows = if name == "RECURRENCE-ID" {
+                series_floating.unwrap_or(own_floating)
+            } else {
+                own_floating
+            };
+            if !follows {
+                continue;
+            }
             for i in doc.props(c, name) {
-                let Some(p) = doc.prop(i) else {
-                    continue;
-                };
-                let plain_value = p
-                    .param("VALUE")
-                    .is_none_or(|v| v.eq_ignore_ascii_case("DATE-TIME"));
-                let values: Vec<&str> = ical::split_list(&p.value).collect();
-                if p.param("TZID").is_some()
-                    || !plain_value
-                    || values.is_empty()
-                    || !values.iter().all(|v| floating_value(v))
-                {
-                    continue;
-                }
-                if year.is_none() {
-                    year = p.value.trim().get(..4).and_then(|y| y.parse().ok());
-                }
-                if let Some(text) = doc.with_param(i, &param) {
-                    doc.set(i, Edit::Replace(text));
-                    changed = true;
+                if let Some(ys) = floating_years(&doc, i) {
+                    years.extend(ys);
+                    chosen.push(i);
                 }
             }
+        }
+    }
+    if chosen.is_empty() || !years.iter().all(|y| CALENDAR_ZONE_YEARS.contains(y)) {
+        return None;
+    }
+    let mut changed = false;
+    for i in chosen {
+        if let Some(text) = doc.with_param(i, &param) {
+            doc.set(i, Edit::Replace(text));
+            changed = true;
         }
     }
     if !changed {
         return None;
     }
     let form = Form::Zoned(zone.to_owned());
-    let year = year.unwrap_or_else(|| i32::from(jiff::Zoned::now().year()));
+    let year = years.first().copied()?;
     add_zones(&mut doc, &[&form], year);
     Some(doc.render())
 }

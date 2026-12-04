@@ -595,6 +595,48 @@ async fn an_event_too_large_to_keep_is_left_out_and_counted() {
 }
 
 #[tokio::test]
+async fn no_room_for_every_event_is_a_read_that_worked_with_a_note() {
+    // Code review F4: what fits is kept, the new version is remembered,
+    // and the subscription is read at its own pace, not backed off.
+    let limits = crate::EngineLimits {
+        max_dav_items_per_account: 1,
+        ..crate::EngineLimits::default()
+    };
+    let env = env_limits(DavState::default(), limits).await;
+    let _ = cals(&env, &[]).await;
+    let site = Site::start(vec![("/uk.ics", versioned(FEED, "\"v1\""))]).await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    // What fits (the account's other calendars count towards its cap too).
+    assert!(cal.events < 2, "{}", cal.events);
+    assert_eq!(
+        cal.subscription.unwrap().problem,
+        Some(FeedProblem::TooLargeToKeep)
+    );
+    let (due, failures, _) = schedule(&env, cal.id).await;
+    assert_eq!(failures, 0);
+    assert!((86_400 - SLACK..=86_400).contains(&due), "{due}");
+    // Due again: the version was kept, so the site answers "unchanged",
+    // and the note still holds.
+    env.scope
+        .make_subscription_due_for_tests(cal.id)
+        .await
+        .unwrap();
+    let pass = env.handle.refresh_due_subscriptions().await.unwrap();
+    assert_eq!((pass.refreshed, pass.failed), (1, 0));
+    let last = site.heads().last().unwrap().to_ascii_lowercase();
+    assert!(last.contains("if-none-match: \"v1\""), "{last}");
+    let (due, failures, _) = schedule(&env, cal.id).await;
+    assert_eq!(failures, 0);
+    assert!((86_400 - SLACK..=86_400).contains(&due), "{due}");
+    let shown = listed(&env, cal.id).await.unwrap();
+    assert_eq!(
+        shown.subscription.unwrap().problem,
+        Some(FeedProblem::TooLargeToKeep)
+    );
+}
+
+#[tokio::test]
 async fn fetches_a_person_asks_for_are_limited_before_anything_is_fetched() {
     let env = env(DavState::default()).await;
     let _ = cals(&env, &[]).await;
@@ -738,11 +780,18 @@ async fn schedule(env: &Env, id: DavCollectionId) -> (i64, u32, Option<i64>) {
     env.scope.subscription_schedule_for_tests(id).await.unwrap()
 }
 
-/// Whether `secs` is `base` lengthened by at most the jitter (a second of
-/// slack for the clock moving on).
+/// Slack (seconds) for the clock moving on between recording a schedule and
+/// reading it back: the test compares wall-clock seconds, and a loaded
+/// machine (builds in parallel, a virus scanner) can pause a test for
+/// several seconds (code review F6). A minute is far below every wait
+/// checked (5 minutes at least), so it cannot hide a wrong wait.
+const SLACK: i64 = 60;
+
+/// Whether `secs` is `base` lengthened by at most the jitter, read back
+/// within [`SLACK`].
 fn about(secs: i64, base: i64) -> bool {
     use crate::engine::calendar_subscribe::RETRY_JITTER_PERCENT;
-    secs >= base - 2 && secs <= base + base * RETRY_JITTER_PERCENT / 100 + 1
+    secs >= base - SLACK && secs <= base + base * RETRY_JITTER_PERCENT / 100 + 1
 }
 
 #[tokio::test]
@@ -792,7 +841,7 @@ async fn a_failing_subscription_backs_off_and_a_clean_read_starts_again() {
     assert_eq!((pass.refreshed, pass.failed), (1, 0));
     let (due, failures, not_before) = schedule(&env, cal.id).await;
     assert_eq!((failures, not_before), (0, None));
-    assert!((86_398..=86_400).contains(&due), "{due}");
+    assert!((86_400 - SLACK..=86_400).contains(&due), "{due}");
     // A failure after that waits the first wait again.
     site.set(
         "/uk.ics",
@@ -837,9 +886,9 @@ async fn a_site_that_asks_to_wait_is_not_asked_again_before_then() {
     assert_eq!(out.calendar.events, 2);
     let (due, failures, not_before) = schedule(&env, cal.id).await;
     assert_eq!(failures, 1);
-    assert!(due >= 172_798, "{due}");
+    assert!(due >= 172_800 - SLACK, "{due}");
     assert!(
-        not_before.is_some_and(|t| (172_798..=172_800).contains(&t)),
+        not_before.is_some_and(|t| (172_800 - SLACK..=172_800).contains(&t)),
         "{not_before:?}"
     );
     // The site works again, but asked to wait: Refresh Now says what it
@@ -861,7 +910,74 @@ async fn a_site_that_asks_to_wait_is_not_asked_again_before_then() {
 }
 
 #[tokio::test]
-async fn a_site_over_its_budget_is_not_asked_and_nothing_is_recorded() {
+async fn a_site_that_asks_to_wait_without_saying_how_long_is_not_asked_again_at_once() {
+    // Security review F3: Refresh Now cannot ask it again and again.
+    use crate::calendar_feed::SITE_HOLD_DEFAULT;
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    site.set(
+        "/uk.ics",
+        Reply::Raw(
+            "503 Service Unavailable",
+            vec![("Content-Length", "0".into())],
+            Vec::new(),
+        ),
+    );
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, Some(FeedProblem::Refused));
+    let hold = i64::try_from(SITE_HOLD_DEFAULT.as_secs()).unwrap();
+    let (_, failures, not_before) = schedule(&env, cal.id).await;
+    assert_eq!(failures, 1);
+    assert!(
+        not_before.is_some_and(|t| (hold - SLACK..=hold).contains(&t)),
+        "{not_before:?}"
+    );
+    site.set("/uk.ics", plain(FEED));
+    let asked = site.heads().len();
+    for _ in 0..3 {
+        let out = env
+            .handle
+            .refresh_calendar_subscription(cal.id)
+            .await
+            .unwrap();
+        assert_eq!(out.problem, Some(FeedProblem::Refused));
+    }
+    assert_eq!(site.heads().len(), asked);
+}
+
+#[tokio::test]
+async fn a_calendar_far_in_the_future_is_read_and_never_stops_the_reader() {
+    // Security review F2: a year near 9999 in a calendar with its own zone.
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let feed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-TIMEZONE:Europe/Berlin\r\n\
+                BEGIN:VEVENT\r\nUID:far@office.test\r\nDTSTART:99990101T090000\r\n\
+                SUMMARY:Far\r\nEND:VEVENT\r\n\
+                BEGIN:VEVENT\r\nUID:near@office.test\r\nDTSTART:20261201T090000\r\n\
+                SUMMARY:Near\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let site = Site::start(vec![("/uk.ics", plain(feed.as_bytes()))]).await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    assert_eq!(cal.events, 2);
+    let out = env
+        .handle
+        .refresh_calendar_subscription(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(out.problem, None);
+    assert_eq!(schedule(&env, cal.id).await.1, 0);
+}
+
+#[tokio::test]
+async fn a_site_over_its_budget_is_not_asked_and_waits_a_few_minutes_without_failing() {
+    use crate::engine::calendar_subscribe::{SITE_BUSY_WAIT_MIN_SECS, SITE_BUSY_WAIT_SECS};
     let env = env(DavState::default()).await;
     let _ = cals(&env, &[]).await;
     let site = site().await;
@@ -881,8 +997,12 @@ async fn a_site_over_its_budget_is_not_asked_and_nothing_is_recorded() {
         .unwrap();
     assert_eq!(out.problem, Some(FeedProblem::Busy));
     assert_eq!(out.calendar.subscription.unwrap().problem, None);
-    assert_eq!(schedule(&env, cal.id).await.1, 0);
-    // The background pass leaves it due and goes on (nothing failed).
+    // Not a failure, and never due later than it was (a day on).
+    let (due, failures, _) = schedule(&env, cal.id).await;
+    assert_eq!(failures, 0);
+    assert!(due > 86_400 - SLACK, "{due}");
+    // The background pass moves it a few minutes on (code review F1), and
+    // nothing failed.
     env.scope
         .make_subscription_due_for_tests(cal.id)
         .await
@@ -892,9 +1012,62 @@ async fn a_site_over_its_budget_is_not_asked_and_nothing_is_recorded() {
         crate::calendar::subscribe::SubscriptionsRefreshed::default()
     );
     let (due, failures, _) = schedule(&env, cal.id).await;
-    assert!(due <= 0, "still due: {due}");
+    assert!(
+        (SITE_BUSY_WAIT_MIN_SECS - SLACK..=SITE_BUSY_WAIT_SECS).contains(&due),
+        "due in {due}s"
+    );
     assert_eq!(failures, 0);
     assert_eq!(site.heads().len(), asked);
+}
+
+#[tokio::test]
+async fn a_busy_site_never_keeps_the_pass_from_the_persons_other_sites() {
+    // Code review F1: five subscriptions on a site over its budget, one on
+    // another site; the pass reads four at a time.
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    env.scope.set_feeds(fetcher(&dns(), &site).with_site_limits(
+        crate::calendar_feed::SiteLimits {
+            host_per_window: 5,
+            ..crate::calendar_feed::SiteLimits::default()
+        },
+    ));
+    env.scope.set_feed_budget_for_tests(1_000, 0);
+    let mut busy = Vec::new();
+    for n in 0..5 {
+        let path = format!("/busy-{n}.ics");
+        site.set(&path, plain(FEED));
+        let at = format!("https://feed.test:{}{path}", site.port);
+        busy.push(subscribe_to(&env, at).await.id);
+    }
+    let other = subscribe_to(&env, address(&site, "other.test")).await.id;
+    for id in busy.iter().chain([&other]) {
+        env.scope
+            .make_subscription_due_for_tests(*id)
+            .await
+            .unwrap();
+    }
+    let asked = site.heads().len();
+    let first = env.handle.refresh_due_subscriptions().await.unwrap();
+    let second = env.handle.refresh_due_subscriptions().await.unwrap();
+    assert_eq!(
+        (
+            first.refreshed + second.refreshed,
+            first.failed + second.failed
+        ),
+        (1, 0),
+        "{first:?} {second:?}"
+    );
+    // Only the other site was asked.
+    let heads = site.heads();
+    assert_eq!(heads.len(), asked + 1);
+    assert!(heads.last().unwrap().contains("GET /uk.ics"), "{heads:?}");
+    for id in busy {
+        let (due, failures, _) = schedule(&env, id).await;
+        assert_eq!(failures, 0);
+        assert!(due > 0, "{due}");
+    }
 }
 
 #[tokio::test]

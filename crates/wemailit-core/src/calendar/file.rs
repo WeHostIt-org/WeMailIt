@@ -480,7 +480,12 @@ pub fn split_before(raw: &[u8], deadline: Instant) -> Result<CalendarFile, FileP
                     if prop.name == "X-WR-TIMEZONE" && zone.is_none() {
                         let value = prop.value.trim();
                         if super::known_zone(value) {
-                            zone = Some(value.to_owned());
+                            // As the zone database writes it (code review
+                            // F9: `america/new_york` is `America/New_York`).
+                            let canonical = jiff::tz::TimeZone::get(value)
+                                .ok()
+                                .and_then(|tz| tz.iana_name().map(str::to_owned));
+                            zone = Some(canonical.unwrap_or_else(|| value.to_owned()));
                         }
                     }
                 }
