@@ -1827,7 +1827,8 @@ Mail](#pictures-in-mail).
 ### Pictures In Mail
 
 The reading half of `design/mockups/pictures-in-mail.html` (decisions 1–6; pictures in
-what the person writes are not built yet). The frame stays sandboxed with no script:
+what the person writes are under
+[Pictures In The Text (Writing)](#pictures-in-the-text-writing)). The frame stays sandboxed with no script:
 every picture action is in the app's own page.
 
 **Engine** (`wemailit-core/src/pictures.rs`, `engine/pictures.rs`):
@@ -5494,8 +5495,9 @@ in [desktop-link.md](desktop-link.md).
   Web: `web/src/settings/MailAccountsPage.tsx`, `SignInMethodsPage.tsx` and
   `AccountNav.tsx`; the fake is `api/fakeLinks.ts`. Tests: `tests/link_mailbox.rs`,
   the self-link section of `tests/sso.rs`, the two page tests and the contract test.
-- **Not done yet**: Administration · Mailcow (setting up the connection), more than
-  one linked mailbox per person, and the desktop screens.
+- **Not done yet**: more than one linked mailbox per person. (Administration · Mailcow
+  is described under Mailcow Control; the desktop side of linking under Desktop Server
+  Link.)
 
 Tests: `tests/people.rs` and `tests/devices.rs` (against PostgreSQL) check every
 route as anonymous, an ordinary person, an administrator, a blocked person and
