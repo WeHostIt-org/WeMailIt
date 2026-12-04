@@ -43,10 +43,13 @@ function becomeVisible() {
 
 /**
  * Signs in with Mailbox Login, syncs once, and shows that person's mail. The fake server's
- * clock follows the real one, so a next sync it plans is in the future.
+ * clock starts at the real time, so a next sync it plans is in the future, and then stands
+ * still until a test moves it: a clock that ran on could pass a minute between the sync and
+ * the check, and the "10:20" the test expects would no longer match.
  */
 async function serverMail(setup?: (fake: FakeServer) => void) {
-  const fake = new FakeServer({ start: "signedOut", clock: () => Date.now() / 1000 });
+  const start = Math.floor(Date.now() / 1000);
+  const fake = new FakeServer({ start: "signedOut", clock: () => start });
   await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
   await fake.mail.syncAccount("a1");
   setup?.(fake);

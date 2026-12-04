@@ -1,0 +1,936 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Account Setup From An Email Address Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as desktop-accounts.html and first-time-setup.html
+   (web/src/styles/tokens.css, WeManageIt "Graphite"), trimmed to what this
+   mockup uses. "Mockup-only" ones belong to the review strip, the notes and
+   the drawn frames, not to the product. This mockup adds no product token.
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --control-h: 30px;
+  --reader-max: 860px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --dot-size: 8px;
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+  --spin-duration: 900ms;
+  /* First Time Setup (as first-time-setup.html) */
+  --wizard-w: 720px;
+  /* Phone (as phone-layout.html) */
+  --phone-w: 375px;
+  --phone-h: 760px;
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-new-mark: var(--color-brand);
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+
+/* ---------- Buttons ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* ---------- Form fields (as desktop-accounts.html) ---------- */
+.stack { display: grid; gap: var(--space-7); }
+.fields { display: grid; gap: var(--space-7); }
+.fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.span-all { grid-column: 1 / -1; }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field.narrow { max-width: var(--field-max); }
+.field > label { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input, .select { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input:disabled, .select:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); }
+.input.mono { font-family: var(--font-mono); }
+.input[aria-invalid="true"], .select[aria-invalid="true"] { border-color: var(--color-danger); }
+.input-row { display: flex; gap: var(--space-4); align-items: center; max-width: calc(var(--field-max) + var(--field-sm) + var(--space-9)); }
+.input-row .input { flex: 1; min-width: 0; }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.sub-head.in-grid { margin-bottom: calc(-1 * var(--space-3)); }
+.card { background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); padding: var(--space-7); }
+.server-block { padding: var(--space-7); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.form-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.form-foot .meta { flex: 1; min-width: 0; display: inline-flex; align-items: flex-start; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.form-foot .meta .icon { margin-top: var(--space-1); }
+.form-foot .meta.bad { color: var(--color-danger); font-weight: var(--font-weight-medium); }
+
+/* Callouts and results (as desktop-accounts.html) */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.result { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); padding: var(--space-4) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.result .icon { margin-top: var(--space-1); }
+.result.bad { background: var(--color-danger-soft); }
+.result.bad .icon, .result.bad strong { color: var(--color-danger); }
+.result.busy { background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.result .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
+
+/* Found settings table (as the Detected table of desktop-accounts.html) */
+.detected { border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); overflow: hidden; }
+.detected-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-5) var(--space-6); background: var(--color-success-soft); font-size: var(--font-size-sm); }
+.detected-head .icon { color: var(--color-success); }
+.detected-head strong { color: var(--color-success); font-weight: var(--font-weight-semibold); }
+.detected-head .spacer { flex: 1; }
+.detected-src { padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.detected-src b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.detected-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.detected-foot .spacer { flex: 1; }
+table.endpoints { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.endpoints th, .endpoints td { text-align: left; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.endpoints th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); }
+.endpoints td.svc { font-weight: var(--font-weight-medium); white-space: nowrap; }
+.endpoints td.addr { font-family: var(--font-mono); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.endpoints td.sec { color: var(--color-text-muted); white-space: nowrap; }
+.endpoints .ok-dot { display: inline-block; width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); margin-right: var(--space-3); }
+.tried { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.tried li { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+.tried .mono { overflow-wrap: anywhere; }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as desktop-open-in-browser.html)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); }
+.decisions li::before { content: "D" counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); margin-top: var(--space-5); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   DESKTOP APP SHELL (as desktop-open-in-browser.html)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; overflow: hidden; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.win-cap { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* =====================================================================
+   WEB: FIRST TIME SETUP, MAIL SERVER STEP (as first-time-setup.html)
+   ===================================================================== */
+.wizard-wrap { min-height: 100%; padding: var(--space-10) var(--space-9); display: grid; justify-items: center; align-content: start; }
+.wizard { width: var(--wizard-w); max-width: 100%; }
+.wizard-steps { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); font-size: var(--font-size-xs); color: var(--color-text-faint); margin-bottom: var(--space-6); }
+.wizard-steps [aria-current="step"] { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+/* Phone frame (mockup-only; as phone-layout.html) */
+.phone-wrap { padding: var(--space-9); display: flex; flex-wrap: wrap; gap: var(--space-9); align-items: flex-start; }
+.phone-cap { display: grid; gap: var(--space-4); justify-items: start; }
+.phone { width: var(--phone-w); height: var(--phone-h); overflow-y: auto; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-bg-app); }
+.phone .wizard-wrap { padding: var(--space-7) var(--space-6); }
+.phone .card { padding: var(--space-6); }
+.phone .fields.two { grid-template-columns: minmax(0, 1fr); }
+.phone .input-row { flex-wrap: wrap; }
+.phone .input-row .btn { width: 100%; }
+.phone .endpoints th:nth-child(3), .phone .endpoints td.sec { display: none; }
+.phone .endpoints td.addr::after { content: attr(data-sec); display: block; font-family: var(--font-sans); color: var(--color-text-muted); }
+.phone .form-foot { flex-direction: column-reverse; align-items: stretch; }
+.phone .form-foot .btn { width: 100%; }
+
+/* REFERENCE PAGE (last view) */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .decisions li { font-size: var(--font-size-sm); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
+    <symbol id="i-wand" viewBox="0 0 24 24"><path d="m4 20 11-11M13 7l4 4"/><path d="M18 3v3M16.5 4.5h3M20 9v2M19 10h2M10 3v2M9 4h2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.5h2"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="address" aria-pressed="true">1 Address</button>
+    <button type="button" data-view="looking" aria-pressed="false">2 Looking Up</button>
+    <button type="button" data-view="found" aria-pressed="false">3 Settings Found</button>
+    <button type="button" data-view="none" aria-pressed="false">4 Nothing Found</button>
+    <button type="button" data-view="refused" aria-pressed="false">5 Servers Refuse</button>
+    <button type="button" data-view="web" aria-pressed="false">6 Web</button>
+    <button type="button" data-view="phone" aria-pressed="false">7 Phone Width</button>
+    <button type="button" data-view="decisions" aria-pressed="false">8 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is looked up and nothing is sent; all names are fictional.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Address ===================== -->
+  <section class="view fill" data-view="address" aria-label="The Address Field" hidden>
+    <div class="view-main" data-host="address"></div>
+    <aside class="notes" aria-labelledby="n-ad-h">
+      <h2 class="notes-h" id="n-ad-h">About This View</h2>
+      <p class="notes-p">Desktop app, Settings → Accounts → Add Account (the same form is step 2 of the desktop's First Time Setup). Today's form is kept as it is: Your Name, Email Address with <b>Detect Settings</b>, Password, <b>Enter Settings Manually</b>. Only what Detect Settings does, and what it shows, changes.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>One button, two steps</b> (D1): Detect Settings first asks the settings the address's domain publishes (views 2 and 3); only if it publishes none does it try today's Mailcow layout at <code>mail.&lt;domain&gt;</code>.</li>
+          <li><b>A help line under the field</b> says what pressing it sends, and to whom (D3): the address goes to the person's own mail domain, nowhere else; no password is sent.</li>
+          <li>Pressing Detect Settings with an address that is not one (no <code>@</code>, a name without a dot, an IP address) shows today's field error and asks nothing.</li>
+          <li>Typing a password first is fine: nothing is checked until Add Account.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The help line is the field's description (<code>aria-describedby</code>), read with the field.</li>
+          <li>Enter in the Email Address field does not submit the form; it runs Detect Settings (as today's form).</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 8: <b>D1</b>, <b>D3</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Looking Up ===================== -->
+  <section class="view fill" data-view="looking" aria-label="Looking Up" hidden>
+    <div class="view-main" data-host="looking"></div>
+    <aside class="notes" aria-labelledby="n-lk-h">
+      <h2 class="notes-h" id="n-lk-h">About This View</h2>
+      <p class="notes-p">While the lookup runs. It takes at most about 20 seconds (two addresses, 10 seconds each), usually under one.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-lk">Step</span>
+        <div class="segmented" role="group" aria-labelledby="c-lk" data-ctl="looking">
+          <button type="button" data-v="first">Asking Autoconfig</button>
+          <button type="button" data-v="second">Asking The Web Site</button>
+          <button type="button" data-v="layout">Trying Mailcow Layout</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li>The status line names the host being asked, never the address with its query.</li>
+          <li><b>Stop</b> ends the lookup; nothing is filled in (D10). Changing the address also stops it, and its answer is not shown (as the web setup's Detect Settings).</li>
+          <li>The other fields stay usable: the person can go on typing the password.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The status line is <code>role="status"</code>: "Looking up settings for example.com" is read once, not every step.</li>
+          <li>Focus stays where it was; Detect Settings is disabled while it runs, Stop follows it in the tab order.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 8: <b>D10</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Settings Found ===================== -->
+  <section class="view fill" data-view="found" aria-label="Settings Found" hidden>
+    <div class="view-main" data-host="found"></div>
+    <aside class="notes" aria-labelledby="n-fd-h">
+      <h2 class="notes-h" id="n-fd-h">About This View</h2>
+      <p class="notes-p">The domain published its settings. They are a suggestion: shown with where they came from, and checked only when Add Account is pressed.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-fd">Found</span>
+        <div class="segmented" role="group" aria-labelledby="c-fd" data-ctl="found">
+          <button type="button" data-v="auto">From Autoconfig</button>
+          <button type="button" data-v="wellknown">From The Web Site</button>
+          <button type="button" data-v="other">Servers Elsewhere</button>
+          <button type="button" data-v="login">With A Login Name</button>
+          <button type="button" data-v="edit">Changed By You</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The table</b> is today's Detected table: service, address, security. The line under it names the source address (without the email address) (D4).</li>
+          <li><b>Change Settings</b> opens the Server Settings block (today's Enter Settings Manually, filled in); every value can be changed (D5). <b>Changed By You</b> shows the table gone and "Settings changed by you" in its place.</li>
+          <li><b>Only encrypted settings</b> are ever shown: IMAP 993 (TLS) or 143 (STARTTLS), SMTP 465 (TLS) or 587 (STARTTLS). When the file listed others, one quiet line says how many were left out (D7).</li>
+          <li><b>Servers Elsewhere</b>: the servers are on another domain than the address. Shown plainly, without alarm (D6).</li>
+          <li><b>With A Login Name</b>: the file names a login other than the address; it is shown and goes into the Login Name field of Server Settings (D8).</li>
+          <li>Nothing is saved and nothing is signed in to until <b>Add Account</b>, which then checks both servers exactly as today.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The found box is inside the status region: "Settings found, published by autoconfig.example.com" is read once.</li>
+          <li>Change Settings is a disclosure button (<code>aria-expanded</code>, <code>aria-controls</code> the Server Settings block); focus stays on it.</li>
+          <li>The table has column headers; the source is plain text that can be selected.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 8: <b>D4</b> to <b>D9</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Nothing Found ===================== -->
+  <section class="view fill" data-view="none" aria-label="Nothing Found" hidden>
+    <div class="view-main" data-host="none"></div>
+    <aside class="notes" aria-labelledby="n-nf-h">
+      <h2 class="notes-h" id="n-nf-h">About This View</h2>
+      <p class="notes-p">The domain publishes no settings WeMailIt accepts. The form falls back to today's ways: the Mailcow layout, or typing the settings.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-nf">Nothing Found</span>
+        <div class="segmented" role="group" aria-labelledby="c-nf" data-ctl="none">
+          <button type="button" data-v="layout">Mailcow Layout Found</button>
+          <button type="button" data-v="nothing">Nothing At All</button>
+          <button type="button" data-v="insecure">Only Unencrypted Settings</button>
+          <button type="button" data-v="busy">Too Many Lookups</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Mailcow Layout Found</b> is today's "Mailcow Server Detected" table, with its source "Not published; found at mail.example.com".</li>
+          <li><b>Nothing At All</b> opens Server Settings, empty, and puts the focus on IMAP Host; the result says plainly what was asked, in <b>What WeMailIt Tried</b> (D11).</li>
+          <li><b>Only Unencrypted Settings</b>: the domain publishes settings, but none with TLS or STARTTLS. WeMailIt says so and offers nothing from the file (D7).</li>
+          <li><b>Too Many Lookups</b>: after 10 lookups in 10 minutes. Nothing is asked; typing the settings still works (D13).</li>
+          <li>Whether a host was not found, did not answer, or is on a private network is not told apart: all read "did not answer" (D14).</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 8: <b>D7</b>, <b>D11</b>, <b>D13</b>, <b>D14</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Servers Refuse ===================== -->
+  <section class="view fill" data-view="refused" aria-label="Found But The Servers Refuse" hidden>
+    <div class="view-main" data-host="refused"></div>
+    <aside class="notes" aria-labelledby="n-rf-h">
+      <h2 class="notes-h" id="n-rf-h">About This View</h2>
+      <p class="notes-p">Settings were found and Add Account was pressed, but a server refused. The checks and their messages are today's; only the line about where the settings came from is new.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-rf">Refusal</span>
+        <div class="segmented" role="group" aria-labelledby="c-rf" data-ctl="refused">
+          <button type="button" data-v="connect">Cannot Connect</button>
+          <button type="button" data-v="cert">Certificate</button>
+          <button type="button" data-v="password">Password Refused</button>
+          <button type="button" data-v="smtp">Sending Refused</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>A server problem</b> (Cannot Connect, Certificate) opens Server Settings with the found values in place and marks the failing field, as today; one extra line says the settings came from the domain and may be out of date (D12).</li>
+          <li><b>Password Refused</b> and <b>Sending Refused</b> are not about the settings: they show today's messages only, and the found table stays as it is.</li>
+          <li>Nothing was saved in any of them.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 8: <b>D12</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Web ===================== -->
+  <section class="view fill" data-view="web" aria-label="Web: First Time Setup" hidden>
+    <div class="view-main" data-host="web"></div>
+    <aside class="notes" aria-labelledby="n-wb-h">
+      <h2 class="notes-h" id="n-wb-h">About This View</h2>
+      <p class="notes-p">On the web, people do not type mail servers: Link Mailbox (Settings → Mail Accounts) always uses the administrator's Mail Server, never one taken from the address. The only place servers are typed is the administrator's <b>Mail Server</b> step of First Time Setup, under <b>Use A Different Mail Server</b>. This view adds the lookup there (D2).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-wb">Web</span>
+        <div class="segmented" role="group" aria-labelledby="c-wb" data-ctl="web">
+          <button type="button" data-v="address">Address</button>
+          <button type="button" data-v="looking">Looking Up</button>
+          <button type="button" data-v="found">Found</button>
+          <button type="button" data-v="none">Nothing Found</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Look Up</b> fills IMAP and SMTP below from what the domain publishes; the administrator confirms, as on the desktop. The server fetches it, never the browser, under the same rules and limits (D13, D14).</li>
+          <li>Saving still does not connect; Mailbox Login checks the server when someone signs in, as today.</li>
+          <li>Recorded in the audit log as <code>setup.mail_settings_looked_up</code> with the domain and the outcome; never the full address (D13).</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 8: <b>D2</b>, <b>D13</b>, <b>D14</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Phone Width ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone Width" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The web step at 375 px. (The desktop app's smallest window is 800 × 560, where the form fits as in views 1 to 5.)</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li>Look Up moves under the field and takes the full width.</li>
+          <li>The table drops its Security column; the security is written under each address instead.</li>
+          <li>Long host names and the source address wrap anywhere; nothing scrolls sideways.</li>
+          <li>Server Settings fields stack one per row.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">No decisions of its own.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with a one-line reason. Approve by number ("all as recommended", or "all except D7: follow the file's order"). Items marked Security change what WeMailIt fetches or sends. The lookup itself is built in the engine (<code>crates/wemailit-core/src/autoconfig.rs</code>) with no screen and no route yet; these decisions are about putting it on screen.</p>
+
+        <div class="ref-block">
+          <h2>Where It Appears</h2>
+          <ol class="decisions">
+            <li><b>The desktop button.</b><span class="opts">Options: keep one Detect Settings button that asks the published settings first and falls back to the Mailcow layout at <code>mail.&lt;domain&gt;</code>; two buttons (Look Up Settings, Detect Mailcow); or look up automatically when the address field is left.</span><span class="rec">One button, published settings first. One action for the person, today's fallback kept, and nothing is fetched before they press it.</span></li>
+            <li><b>Where it appears on the web.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: only in First Time Setup's Use A Different Mail Server (and the same form under Administration → Mail Server); also on Settings → Mail Accounts; or nowhere on the web.</span><span class="rec">Only where an administrator types a mail server. Link Mailbox deliberately never uses a server taken from the address, so offering a lookup there would undo an approved rule; the route would take the setup session or an administrator session.</span></li>
+            <li><b>Sending the address.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: send it in the query to <code>autoconfig.&lt;domain&gt;</code> (the Mailcow format asks for it) and say so under the field; send only the domain (some Mailcow answers then lack the login); or ask before each lookup.</span><span class="rec">Send it, and say so: "WeMailIt asks example.com for its mail settings. Your address is sent to example.com only, never your password." It goes to the person's own mail domain, which already has it.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Settings Found</h2>
+          <ol class="decisions" start="4" style="counter-reset: d 3">
+            <li><b>How the source is shown.</b><span class="opts">Options: "Published by autoconfig.example.com" with the full source address under the table; the host only; or no source.</span><span class="rec">The host in the head and the full address (without the email address) under the table. The person can see exactly where the suggestion came from, as the task asks.</span></li>
+            <li><b>How settings are changed.</b><span class="opts">Options: Change Settings opens today's server block filled in (Enter Settings Manually); the table's cells become fields; or no change until after a failed check.</span><span class="rec">The filled-in server block. It is the form people already know, and changing anything clears the table so it never shows values that are no longer used.</span></li>
+            <li><b>Servers on another domain.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: a neutral line ("The servers are at provider.net, not example.com. Mail providers often do this."); a warning that asks to confirm; or nothing.</span><span class="rec">The neutral line. Hosting mail elsewhere is common; the person confirms the whole suggestion anyway, and the password check happens over verified TLS only.</span></li>
+            <li><b>What is accepted, and the order of preference.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: only IMAP 993/TLS or 143/STARTTLS and SMTP 465/TLS or 587/STARTTLS, with a password sign-in, preferring TLS from the first byte; the same but following the file's order; or anything encrypted on any port.</span><span class="rec">The four pairs, TLS preferred (RFC 8314). Note: for a Mailcow that lists both, the lookup then suggests SMTP 465 where today's Mailcow layout uses 587; both are encrypted and both work with Mailcow.</span></li>
+            <li><b>A login name other than the address.</b><span class="opts">Options: show it ("Sign In As: priya") and put it in Server Settings' Login Name; ignore it and always use the address; or ask.</span><span class="rec">Show it and use it. Some providers sign in with the local part only; it is checked to be one plain line of at most 256 characters, so it is safe to show.</span><span class="unsure">Today's desktop form has no Login Name field; this would add one to Server Settings (the engine already has <code>username</code>).</span></li>
+            <li><b>Servers the file listed that WeMailIt left out.</b><span class="opts">Options: one quiet line with the count; a list of them marked "not used"; or nothing.</span><span class="rec">One quiet line. Listing unencrypted servers invites choosing them; the count is enough to explain why a known setting is missing.</span></li>
+            <li><b>Stopping a lookup.</b><span class="opts">Options: a Stop button beside the status, and changing the address stops it; changing the address only; or no stopping.</span><span class="rec">Stop, and the address change. It can take up to 20 seconds on a slow domain; the person should not have to wait to type the settings.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Nothing Found And Refusals</h2>
+          <ol class="decisions" start="11" style="counter-reset: d 10">
+            <li><b>What nothing found shows.</b><span class="opts">Options: "No Settings Found", Server Settings opened with the focus on IMAP Host, and a short What WeMailIt Tried list (each address and "not published" or "did not answer"); the message only; or a full technical log.</span><span class="rec">The message, the open form and the short list. It tells the person what to ask their provider, without any of the site's own words.</span></li>
+            <li><b>Found, but a server refuses.</b><span class="opts">Options: today's messages plus one line "These settings were published by autoconfig.example.com and may be out of date. Check them with your mail provider."; today's messages only; or drop the found settings and empty the fields.</span><span class="rec">Today's messages plus the line, the found values kept in the fields. The person sees where the values came from and can correct one value instead of retyping all.</span></li>
+            <li><b>Limits and logging.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: as built in the engine (one lookup per person at a time, 10 in 10 minutes, the engine's shared fetch slots, 64 KB and 10 seconds per address, 3 redirects) plus, on the server, the setup route's limits per setup session, per client address and server-wide, and an audit entry with the domain and outcome; fewer limits; or the address in the audit log.</span><span class="rec">As built, plus the server limits and the audit entry without the address. The server must never become a way to fetch arbitrary addresses, and the audit log keeps no more than it needs.</span></li>
+            <li><b>Private networks.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the lookup never fetches from a private, local, link-local, metadata or reserved address, on the server and on the desktop alike, and says "did not answer"; allow private addresses on the desktop (as its Detect Settings does); or ask.</span><span class="rec">Never, on both. It is the calendar fetcher's rule, reused as it is; a Mailcow on a home network is still found by the Mailcow-layout fallback on the desktop.</span></li>
+            <li><b>Sources that are not asked.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: as built: no DNS SRV records, no Microsoft autodiscover, no guessed host names, never the public Thunderbird database; add SRV records later with a DNS library; or add the Thunderbird database.</span><span class="rec">As built. SRV needs a new DNS dependency for little gain with Mailcow (which serves autoconfig), and the Thunderbird database would tell a third party which domain the person uses.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>No real Mailcow was asked: the exact servers a Mailcow's own autoconfig lists (and their order) are taken from its published format, not from a live answer. The engine's tests use a fake site on 127.0.0.1.</li>
+            <li>Whether people's Mailcow installs have the <code>autoconfig.&lt;domain&gt;</code> DNS name and certificate (Mailcow's documentation recommends both; without them the lookup reads "did not answer" and the Mailcow-layout fallback runs).</li>
+            <li>No real desktop window or phone was opened; sizes follow the existing mockups' tokens.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>The lookup is a suggestion: nothing is saved or signed in to until the person presses Add Account, which checks both servers as today.</li>
+          <li>No password is ever sent by the lookup; no unencrypted setting is ever offered.</li>
+          <li>No secret on any screen; the address is shown only to its owner.</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var ME = { name: 'Priya Natarajan', email: 'priya@example.com' };
+  var DOMAIN = 'example.com';
+  var AUTO = 'https://autoconfig.example.com/mail/config-v1.1.xml';
+  var WELL = 'https://example.com/.well-known/autoconfig/mail/config-v1.1.xml';
+  var HOST = 'mail.example.com';
+  var MASK = '••••••••••••';
+
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="btn ' + cls + '"' + (attrs || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  var NOOP = ' data-act="noop"';
+
+  /* =====================================================================
+     SHARED PIECES
+     ===================================================================== */
+  function railHtml() {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m) { return '<li><button type="button" class="rail-btn" aria-label="' + m[0] + '" title="' + m[0] + '"' + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-current="page" aria-label="Settings" title="Settings"' + NOOP + '>' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  function shell(content) {
+    return '<div class="shell">' + railHtml() +
+      '<header class="topbar">' + btn('Back To Mail', 'btn-ghost', NOOP, 'i-chevron-left') +
+        '<span class="sep" aria-hidden="true"></span><span class="title">Settings</span>' +
+        '<span class="win-cap">' + icon('i-laptop', 'sm') + 'Desktop App</span></header>' +
+      '<div class="page"><div class="page-inner">' + content + '</div></div></div>';
+  }
+
+  /* The found table. o: { src, srcUrl, imap, imapSec, smtp, smtpSec, login, leftOut, elsewhere, layout, tone } */
+  function foundBox(pre, o) {
+    var rows = [['IMAP', o.imap, o.imapSec], ['SMTP', o.smtp, o.smtpSec]];
+    var head = o.layout ? 'Mailcow Server Detected' : 'Settings Found';
+    var srcHead = o.layout ? 'Found at ' + o.imap.split(':')[0] + '. Checked when you add the account.' : 'Published by ' + o.src + '. Checked when you add the account.';
+    return '<div class="detected' + (o.layout ? '' : ' is-new') + '">' +
+      '<div class="detected-head">' + icon('i-check-circle') + '<strong>' + head + '</strong><span class="spacer"></span><span class="help">' + srcHead + '</span></div>' +
+      '<table class="endpoints"><thead><tr><th scope="col">Service</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr><td class="svc"><span class="ok-dot"></span>' + r[0] + '</td><td class="addr" data-sec="' + r[2] + '">' + esc(r[1]) + '</td><td class="sec">' + r[2] + '</td></tr>'; }).join('') +
+      (o.login ? '<tr><td class="svc"><span class="ok-dot"></span>Sign In As</td><td class="addr" data-sec="">' + esc(o.login) + '</td><td class="sec">Not your email address</td></tr>' : '') +
+      '</tbody></table>' +
+      (o.layout ? '<p class="detected-src is-new">' + DOMAIN + ' publishes no mail settings, so WeMailIt tried the usual Mailcow layout at <b>' + HOST + '</b>.</p>' :
+        '<p class="detected-src">Source: <span class="mono">' + esc(o.srcUrl) + '</span>' + (o.wellknown ? '<br>Published on ' + DOMAIN + '’s web site, not by a mail server of its own.' : '') + '</p>') +
+      (o.elsewhere ? '<p class="detected-src">' + icon('i-info', 'sm') + ' The servers are at <b>provider.net</b>, not ' + DOMAIN + '. Mail providers often do this.</p>' : '') +
+      '<div class="detected-foot">' + (o.leftOut ? '<span>' + o.leftOut + ' other settings in this file were left out (unencrypted or unusual).</span>' : '') +
+        '<span class="spacer"></span><button type="button" class="link-btn is-new" data-act="change" aria-expanded="false" aria-controls="' + pre + '-manual">' + icon('i-pencil', 'sm') + 'Change Settings</button></div>' +
+      '</div>';
+  }
+
+  function triedList(items) {
+    return '<p style="margin-top: var(--space-3)"><b>What WeMailIt Tried</b></p><ul class="tried">' +
+      items.map(function (t) { return '<li><span class="mono">' + t[0] + '</span><span>' + t[1] + '</span></li>'; }).join('') + '</ul>';
+  }
+
+  var IMAP_OPTS = ['993 · TLS', '143 · STARTTLS'];
+  var SMTP_OPTS = ['587 · STARTTLS', '465 · TLS'];
+  function opts(list, sel) { return list.map(function (o) { return '<option' + (o === sel ? ' selected' : '') + '>' + o + '</option>'; }).join(''); }
+
+  /* The server block. s: { open, imap, imapSec, smtp, smtpSec, login, fail, focus } */
+  function serverBlock(pre, s) {
+    var inv = function (where) { return s.fail && s.fail.where === where ? ' aria-invalid="true" aria-describedby="' + pre + '-srv-err"' : ''; };
+    var failHtml = s.fail ? '<div class="callout bad span-all" id="' + pre + '-srv-err" role="alert">' + icon(s.fail.ic) + '<div><p><strong>' + s.fail.title + '</strong> ' + s.fail.text + '</p>' +
+      (s.fail.from ? '<p class="is-new">These settings were published by ' + s.fail.from + ' and may be out of date. Check them with your mail provider.</p>' : '') + '</div></div>' : '';
+    return '<div class="server-block" id="' + pre + '-manual"' + (s.open ? '' : ' hidden') + '><div class="fields two">' +
+      '<p class="sub-head in-grid span-all">Incoming Mail</p>' +
+      '<div class="field"><label for="' + pre + '-imap">IMAP Host</label><input class="input mono" id="' + pre + '-imap" type="text" spellcheck="false" placeholder="imap.example.org" value="' + esc(s.imap || '') + '"' + inv('imap') + (s.focus ? ' data-autofocus' : '') + '></div>' +
+      '<div class="field"><label for="' + pre + '-imapsec">IMAP Port And Security</label><select class="select" id="' + pre + '-imapsec">' + opts(IMAP_OPTS, s.imapSec || IMAP_OPTS[0]) + '</select></div>' +
+      (s.fail && s.fail.where === 'imap' ? failHtml : '') +
+      '<p class="sub-head in-grid span-all">Outgoing Mail</p>' +
+      '<div class="field"><label for="' + pre + '-smtp">SMTP Host</label><input class="input mono" id="' + pre + '-smtp" type="text" spellcheck="false" placeholder="smtp.example.org" value="' + esc(s.smtp || '') + '"' + inv('smtp') + '></div>' +
+      '<div class="field"><label for="' + pre + '-smtpsec">SMTP Port And Security</label><select class="select" id="' + pre + '-smtpsec">' + opts(SMTP_OPTS, s.smtpSec || SMTP_OPTS[0]) + '</select></div>' +
+      (s.fail && s.fail.where === 'smtp' ? failHtml : '') +
+      '<div class="field span-all is-new"><label for="' + pre + '-login">Login Name</label><input class="input mono" id="' + pre + '-login" type="text" spellcheck="false" placeholder="' + ME.email + '" value="' + esc(s.login || '') + '" aria-describedby="' + pre + '-login-h"><p class="help" id="' + pre + '-login-h">Leave empty to sign in with your email address.</p></div>' +
+      '<p class="help span-all">Connections without TLS or STARTTLS are not offered. The server\'s certificate is always checked.</p>' +
+      '</div></div>';
+  }
+
+  /* =====================================================================
+     DESKTOP: ADD ACCOUNT
+     st: { email, status (html), server (serverBlock opts), busyLookup, foot, pw, emailErr }
+     ===================================================================== */
+  function addAccount(pre, st) {
+    var srv = st.server || {};
+    var foot = st.foot || '<span class="meta">Nothing is saved until the mail server accepts the password.</span>';
+    return '<p class="crumbs">Settings · Accounts</p>' +
+      '<div><h1 class="page-title" id="' + pre + '-h" tabindex="-1">Add Account</h1>' +
+      '<p class="lede">Enter your email address and WeMailIt looks up the server settings for you.</p></div>' +
+      '<form class="card" style="margin-top: var(--space-8)" novalidate aria-labelledby="' + pre + '-h"><div class="stack">' +
+        '<div class="field narrow"><label for="' + pre + '-name">Your Name</label><input class="input" id="' + pre + '-name" type="text" autocomplete="name" value="' + ME.name + '" aria-describedby="' + pre + '-name-h"><p class="help" id="' + pre + '-name-h">Shown to people who receive your mail.</p></div>' +
+        '<div class="field"><label for="' + pre + '-email">Email Address</label>' +
+          '<div class="input-row"><input class="input" id="' + pre + '-email" type="email" autocomplete="username" spellcheck="false" placeholder="name@example.com" value="' + esc(st.email) + '" aria-describedby="' + pre + '-email-h">' +
+          '<button type="button" class="btn btn-secondary" data-act="noop"' + (st.busyLookup ? ' disabled' : '') + '>' + icon('i-wand', 'sm') + 'Detect Settings</button>' +
+          (st.busyLookup ? btn('Stop', 'btn-ghost is-new', NOOP, 'i-x') : '') + '</div>' +
+          '<p class="help is-new" id="' + pre + '-email-h">Detect Settings asks your mail domain for its settings. Your address is sent to that domain only, never your password.</p></div>' +
+        '<div role="status" aria-live="polite"' + (st.status ? '' : ' hidden') + '>' + (st.status || '') + '</div>' +
+        '<div class="field narrow"><label for="' + pre + '-pw">Password</label><input class="input" id="' + pre + '-pw" type="password" autocomplete="current-password" value="' + (st.pw ? MASK : '') + '"' + (st.pwErr ? ' aria-invalid="true" aria-describedby="' + pre + '-pw-err"' : '') + '>' +
+          (st.pwErr ? '<p class="help" id="' + pre + '-pw-err" style="color: var(--color-danger)">' + st.pwErr + '</p>' : '') +
+          '<p class="help">Your mailbox password or an app password. Stored in Windows Credential Manager.</p></div>' +
+        '<div><button type="button" class="link-btn" data-act="manual" aria-expanded="' + !!srv.open + '" aria-controls="' + pre + '-manual">' + (st.found ? 'Server Settings' : 'Enter Settings Manually') + '</button></div>' +
+        serverBlock(pre, srv) +
+      '</div>' +
+      '<div class="form-foot">' + foot + btn('Cancel', 'btn-secondary', NOOP) +
+        '<button type="button" class="btn btn-primary" data-act="noop">' + icon('i-plus', 'sm') + 'Add Account</button></div>' +
+      '<p class="mock-note" data-note></p></form>';
+  }
+
+  var FOUND = {
+    auto: { src: 'autoconfig.example.com', srcUrl: AUTO, imap: HOST + ':993', imapSec: 'TLS', smtp: HOST + ':465', smtpSec: 'TLS', leftOut: 2 },
+    wellknown: { src: 'example.com', srcUrl: WELL, wellknown: true, imap: HOST + ':993', imapSec: 'TLS', smtp: HOST + ':587', smtpSec: 'STARTTLS', leftOut: 0 },
+    other: { src: 'autoconfig.example.com', srcUrl: AUTO, imap: 'imap.provider.net:993', imapSec: 'TLS', smtp: 'smtp.provider.net:465', smtpSec: 'TLS', leftOut: 1, elsewhere: true },
+    login: { src: 'autoconfig.example.com', srcUrl: AUTO, imap: HOST + ':993', imapSec: 'TLS', smtp: HOST + ':465', smtpSec: 'TLS', login: 'priya', leftOut: 0 }
+  };
+  function serverFrom(o, open) {
+    return { open: open, imap: o.imap.split(':')[0], imapSec: o.imapSec === 'TLS' ? '993 · TLS' : '143 · STARTTLS', smtp: o.smtp.split(':')[0], smtpSec: /465/.test(o.smtp) ? '465 · TLS' : '587 · STARTTLS', login: o.login || '' };
+  }
+
+  var REFUSALS = {
+    connect: { where: 'imap', ic: 'i-alert', title: 'Could Not Connect To ' + HOST + '.', text: 'Nothing answered on port 993. Check the server name and port, or that this computer is connected to the internet.', from: 'autoconfig.example.com' },
+    cert: { where: 'imap', ic: 'i-lock', title: 'WeMailIt Will Not Connect To ' + HOST + '.', text: 'The server\'s certificate could not be verified. There is no way to skip this check. Check the server name.', from: 'autoconfig.example.com' }
+  };
+
+  var RENDER = {
+    address: function () { return shell(addAccount('ad', { email: ME.email, pw: true })); },
+    looking: function (s) {
+      var line = { first: 'Asking autoconfig.example.com for the mail settings of example.com…', second: 'autoconfig.example.com did not answer. Asking example.com…', layout: 'example.com publishes no mail settings. Trying the usual Mailcow layout at ' + HOST + '…' }[s];
+      return shell(addAccount('lk', { email: ME.email, pw: true, busyLookup: true, status: '<div class="result busy is-new">' + icon('i-loader', 'sm spin') + '<div>' + line + '</div></div>' }));
+    },
+    found: function (s) {
+      if (s === 'edit') return shell(addAccount('fd', { email: ME.email, pw: true, found: true, status: '<div class="result busy is-new">' + icon('i-pencil', 'sm') + '<div>Settings changed by you. They were found at autoconfig.example.com; WeMailIt checks them when you add the account.</div></div>', server: { open: true, imap: 'imap.example.com', imapSec: '993 · TLS', smtp: HOST, smtpSec: '587 · STARTTLS' } }));
+      var o = FOUND[s];
+      return shell(addAccount('fd', { email: ME.email, pw: true, found: true, status: foundBox('fd', o), server: serverFrom(o, false) }));
+    },
+    none: function (s) {
+      var status, server = { open: false };
+      if (s === 'layout') status = foundBox('nf', { layout: true, imap: HOST + ':993', imapSec: 'TLS', smtp: HOST + ':587', smtpSec: 'STARTTLS' });
+      if (s === 'nothing') {
+        status = '<div class="result bad">' + icon('i-alert', 'sm') + '<div><strong>No Settings Found.</strong> ' + DOMAIN + ' publishes no mail settings, and no Mailcow server answered at ' + HOST + '. Enter the settings below; your mail provider can tell you what they are.' +
+          '<div class="is-new">' + triedList([['autoconfig.example.com', 'did not answer'], ['example.com/.well-known/autoconfig', 'not published'], [HOST, 'no mail server answered']]) + '</div></div></div>';
+        server = { open: true, focus: true };
+      }
+      if (s === 'insecure') {
+        status = '<div class="result bad is-new">' + icon('i-lock', 'sm') + '<div><strong>No Encrypted Settings Found.</strong> ' + DOMAIN + ' publishes mail settings, but none with TLS or STARTTLS, so WeMailIt does not use them. Ask your mail provider for encrypted settings, or enter them below.' +
+          triedList([['autoconfig.example.com', '3 settings, none encrypted'], ['example.com/.well-known/autoconfig', 'not published'], [HOST, 'no mail server answered']]) + '</div></div>';
+        server = { open: true, focus: true };
+      }
+      if (s === 'busy') {
+        status = '<div class="result bad is-new">' + icon('i-alert', 'sm') + '<div><strong>Too Many Lookups.</strong> WeMailIt looked up settings 10 times in the last few minutes. Try again in a few minutes, or enter the settings below.</div></div>';
+        server = { open: true };
+      }
+      return shell(addAccount('nf', { email: ME.email, pw: true, status: status, server: server }));
+    },
+    refused: function (s) {
+      var o = FOUND.auto;
+      var failFoot = '<span class="meta bad" role="status">' + icon('i-alert', 'sm') + '<span>Nothing was saved.</span></span>';
+      if (s === 'password') return shell(addAccount('rf', { email: ME.email, pw: true, found: true, status: foundBox('rf', o), server: serverFrom(o, false), foot: failFoot, pwErr: 'The mail server did not accept this email address and password. Check both, or use an app password if your mail provider gives you one.' }));
+      if (s === 'smtp') return shell(addAccount('rf', { email: ME.email, pw: true, found: true, status: foundBox('rf', o), server: serverFrom(o, false), foot: failFoot, pwErr: 'Reading mail works with your password, but the outgoing server (SMTP) did not accept it. If your mail server uses a separate password for sending, enter it in Outgoing Password.' }));
+      var server = serverFrom(o, true); server.fail = REFUSALS[s];
+      return shell(addAccount('rf', { email: ME.email, pw: true, found: true, status: '', server: server, foot: failFoot }));
+    },
+    web: function (s) { return webStep('wb', s, false); },
+    phone: function () {
+      return '<div class="phone-wrap">' +
+        '<div class="phone-cap"><span class="win-cap">' + icon('i-phone', 'sm') + 'Web at 375 px: Found</span><div class="phone">' + webStep('ph1', 'found', true) + '</div></div>' +
+        '<div class="phone-cap"><span class="win-cap">' + icon('i-phone', 'sm') + 'Web at 375 px: Nothing Found</span><div class="phone">' + webStep('ph2', 'none', true) + '</div></div></div>';
+    }
+  };
+
+  /* WEB: First Time Setup, step 3 Mail Server, Use A Different Mail Server */
+  function webStep(pre, s, phone) {
+    var status = '', server = { open: true };
+    if (s === 'looking') status = '<div class="result busy is-new">' + icon('i-loader', 'sm spin') + '<div>Asking autoconfig.example.com for the mail settings of example.com…</div></div>';
+    if (s === 'found') { status = foundBox(pre, FOUND.auto); server = serverFrom(FOUND.auto, true); }
+    if (s === 'none') status = '<div class="result bad is-new">' + icon('i-alert', 'sm') + '<div><strong>No Settings Found.</strong> ' + DOMAIN + ' publishes no mail settings. Enter the servers below.' + triedList([['autoconfig.example.com', 'did not answer'], ['example.com/.well-known/autoconfig', 'not published']]) + '</div></div>';
+    return '<div class="wizard-wrap"><div class="wizard">' +
+      '<p class="wizard-steps"><span>1 Welcome</span><span>2 Administrator</span><span aria-current="step">3 Mail Server</span><span>4 Sign-In Methods</span><span>5 Review</span></p>' +
+      '<form class="card" novalidate aria-labelledby="' + pre + '-h"><div class="stack">' +
+        '<div><h1 class="page-title" id="' + pre + '-h" tabindex="-1">Mail Server</h1><p class="lede">Use A Different Mail Server: an IMAP and SMTP server that is not a Mailcow.</p></div>' +
+        '<div class="field is-new"><label for="' + pre + '-email">Find The Settings From An Email Address (Optional)</label>' +
+          '<div class="input-row"><input class="input" id="' + pre + '-email" type="email" spellcheck="false" placeholder="name@example.com" value="' + (s === 'address' ? '' : 'priya@example.com') + '" aria-describedby="' + pre + '-email-h">' +
+          '<button type="button" class="btn btn-secondary" data-act="noop"' + (s === 'looking' ? ' disabled' : '') + '>' + icon('i-wand', 'sm') + 'Look Up</button></div>' +
+          '<p class="help" id="' + pre + '-email-h">An address on this mail server. The WeMailIt server asks its domain for the settings; the address is sent to that domain only. No password is needed.</p></div>' +
+        '<div role="status" aria-live="polite"' + (status ? '' : ' hidden') + '>' + status + '</div>' +
+        serverBlock(pre, server) +
+      '</div><div class="form-foot"><span class="meta">Saving does not connect to the mail server.</span>' + btn('Back', 'btn-secondary', NOOP) + btn('Continue', 'btn-primary', NOOP) + '</div>' +
+      '<p class="mock-note" data-note></p></form></div></div>';
+  }
+
+  /* =====================================================================
+     VIEWS AND STATE
+     ===================================================================== */
+  var CTL = { looking: 'first', found: 'auto', none: 'layout', refused: 'connect', web: 'address' };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) {
+    var host = hostOf(v); if (!host || !RENDER[v]) return;
+    host.innerHTML = RENDER[v](CTL[v]);
+    var f = $('[data-autofocus]', host); if (f) f.focus({ preventScroll: true });
+  }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+
+  stage.addEventListener('click', function (e) {
+    var h = e.target.closest('[data-host]'); if (!h) return;
+    var v = h.getAttribute('data-host');
+    var t = e.target.closest('[data-act]'); if (!t) return;
+    var act = t.getAttribute('data-act');
+    if (act === 'change' || act === 'manual') {
+      var form = t.closest('form'); var block = $('.server-block', form); if (!block) return;
+      var open = block.hidden; block.hidden = !open;
+      $$('[data-act="change"], [data-act="manual"]', form).forEach(function (b) { b.setAttribute('aria-expanded', String(open)); });
+      return;
+    }
+    if (act === 'noop') note(v, 'Not part of this mockup: use the states in the notes.');
+  });
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (!b) return; var name = g.getAttribute('data-ctl'); CTL[name] = b.getAttribute('data-v'); pressCtl(name); render(name); });
+  });
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    pressCtl(v); render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'address');
+})();
+</script>
+</body>
+</html>

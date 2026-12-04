@@ -39,6 +39,14 @@ async function openComposer() {
   await waitFor(() => {
     expect(fake.exchanges.some((e) => e.path === "/mail/limits" && e.status === 200)).toBe(true);
   });
+  // The answer has reached the composer too (Attach states the limits): Send pressed
+  // before that is refused with "Try again in a moment".
+  await waitFor(() => {
+    expect(within(composer).getByRole("button", { name: "Attach" })).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Attach Files: up to /),
+    );
+  });
   return { fake, composer };
 }
 

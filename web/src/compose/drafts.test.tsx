@@ -70,6 +70,20 @@ function write(composer: HTMLElement, { to, subject, body }: Record<string, stri
   }
 }
 
+/**
+ * Waits until the composer has the server's message limits (Attach then states them). Send
+ * pressed before they come is refused with "Try again in a moment", so every Send here
+ * waits for them first; on a busy machine they can come after the composer is shown.
+ */
+async function limitsLoaded(composer: HTMLElement) {
+  await waitFor(() => {
+    expect(within(composer).getByRole("button", { name: "Attach" })).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Attach Files: up to /),
+    );
+  });
+}
+
 const ctrlS = (composer: HTMLElement) => {
   fireEvent.keyDown(composer, { key: "s", code: "KeyS", ctrlKey: true });
 };
@@ -195,6 +209,7 @@ describe("saving a draft", () => {
     ctrlS(composer);
     await within(composer).findByRole("button", { name: /^Saved To Drafts/ });
     const { messageId, draftId } = savedCopy(fake);
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     const toast = (await screen.findByText("Message Sent")).closest(".toast") as HTMLElement;
     expect(toast).toHaveTextContent("Its draft was removed from Drafts.");
@@ -212,6 +227,7 @@ describe("saving a draft", () => {
       to: ["bea@example.net"],
     });
     const composer = await editStoredDraft("Budget");
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     await screen.findByText("Message Sent");
     const [request] = fake.sent("/mail/accounts/a1/send") as SendRequestWire[];
@@ -482,6 +498,7 @@ describe("round one fixes", () => {
     expect(within(composer).getByText("plan.pdf")).toBeInTheDocument();
     expect(within(composer).getByText(/Not In Drafts Any More/)).toBeInTheDocument();
     // Send does not go out without it.
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     expect(await within(composer).findByText(/^Nothing was sent\. plan\.pdf/)).toBeInTheDocument();
     expect(fake.sent("/mail/accounts/a1/send")).toHaveLength(0);
@@ -711,6 +728,7 @@ describe("a draft that was sent", () => {
     write(composer, { to: "bea@example.net", subject: "Plans", body: "Text" });
     ctrlS(composer);
     await within(composer).findByRole("button", { name: /^Saved To Drafts/ });
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
   }
 
