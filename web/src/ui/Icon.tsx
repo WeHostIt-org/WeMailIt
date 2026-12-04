@@ -213,6 +213,12 @@ const PATHS = {
       <path d="M4.5 12H14a6 6 0 0 1 6 6v1" />
     </>
   ),
+  undo: (
+    <>
+      <path d="M9 6 4.5 10.5 9 15" />
+      <path d="M5 10.5h9a5.5 5.5 0 0 1 0 11h-2" />
+    </>
+  ),
   replyAll: (
     <>
       <path d="M8 7 3 12l5 5" />

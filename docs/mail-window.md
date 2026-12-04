@@ -22,15 +22,15 @@
 
 From left to right:
 
-| Area            | What it shows                                                                                                                                                                                                                                                                                                                                |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Mail, Calendar and Contacts are built; Tasks and Notes show a "Not Available Yet" page.                                                                                                                                                                                                        |
-| Top bar         | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                             |
-| Folder pane     | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders.                                                                 |
-| Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
-| Reading pane    | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation.                                                                                                      |
-| Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                    |
-| Status bar      | Connection and storage, how many conversations are listed, the engine version, and the vacation reply when it is on, has ended or could not be checked.                                                                                                                                                                                      |
+| Area            | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Mail, Calendar and Contacts are built; Tasks and Notes show a "Not Available Yet" page.                                                                                                                                                                                                                                                                                                                                        |
+| Top bar         | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                                                                                                                                                                                    |
+| Folder pane     | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. Folders inside folders are indented one step per level (up to four), named by their own part of the path; screen readers hear the level ("Renewals, level 4"). A folder that only holds other folders is shown greyed. |
+| Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button.                                                                                                                                                        |
+| Reading pane    | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation.                                                                                                                                                                                                                                                             |
+| Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                                                                                                                                                                           |
+| Status bar      | Connection and storage, how many conversations are listed, the engine version, and the vacation reply when it is on, has ended or could not be checked.                                                                                                                                                                                                                                                                                                                                             |
 
 ### The Vacation Reply Bar
 
@@ -624,10 +624,59 @@ when you have chosen several (see
   [Filters](filters.md#create-rule-from-this-message)). It is also the last item of a
   conversation's right-click menu, greyed (**Works On One Message**) with several
   conversations chosen. With sample data More is not available yet.
-- **Not available yet:** Tag, **Open in New Window**, Reply, Reply All
-  and Forward on several conversations at once, and undoing a change (move the
-  conversation back by hand instead). See [Mail Sync](mail-sync.md#changing-mail) for how
+- **Not available yet:** Tag, **Open in New Window**, and Reply, Reply All and Forward
+  on several conversations at once. See [Mail Sync](mail-sync.md#changing-mail) for how
   changes are made on the mail server.
+
+### Undo
+
+Every change you make by hand can be taken back: Archive, Delete, Junk, Not Junk, Move
+To, Mark Read, Mark Unread, Flag and Remove Flag, for one conversation or several
+(design/mockups/mail-actions-more.html).
+
+- **The note.** While a move is under way a note at the bottom of the reading pane says
+  "Moving 3 Conversations To Archive…". Once the mail server has answered it says what
+  happened, where to ("3 Conversations Moved To Archive.", "1 Conversation Moved To
+  Projects / Harbor Migration.", "3 Conversations Marked Unread."), never "deleted", and
+  has **Undo**. After Junk it adds that the spam filter is told, where the mail server
+  allows that. The note stays 10 seconds, longer while the pointer or the keyboard focus
+  is on it, and **Dismiss** (×) closes it and gives the focus back to where it was. Only
+  the last change can be undone: a new change replaces the note. Leaving the folder,
+  searching or a sync does not remove it. The note never takes the focus by itself.
+- **Z** or **Ctrl+Z** undoes while the note (or the strip's Undo, below) shows, from
+  anywhere in the window except a text field (where Ctrl+Z keeps undoing typing), and not
+  while the composer, a menu, Move To or a dialog is open.
+- **Undo of a move** moves the messages back from where they went to the folder each came
+  from, by the ids the mail server reported for them there. Undo of Delete takes them
+  out of Trash; nothing is ever deleted permanently. Undo of Junk takes them out of Junk,
+  and the mail server is then told they are not junk (the same as Not Junk). If the mail
+  server did not say where the messages went, there is no Undo: the note says "Undo is
+  not possible: the mail server did not say where they went. Open Archive to move them
+  back." with **Open Archive**.
+- **Undo of Mark Read, Mark Unread, Flag and Remove Flag** puts each message back as it
+  was on the mail server just before the change, so a conversation that was half read is
+  half read again, and a flag set in another mail program meanwhile stays. A message
+  whose earlier state the server did not report is left alone, and if that is all of
+  them (or none changed at all) the note has no Undo.
+- **After Undo** the rows come back in their places, are chosen again if you had chosen
+  several, and the first of them gets the keyboard focus (while Undo is under way, the
+  focus stays on the note); the open conversation stays as it is and nothing is marked
+  read, also when Undo makes it unread again. This happens only in the list Undo was
+  pressed in: in another folder, or if they do not come back in that list, nothing is
+  chosen. The note says "3 Conversations Moved Back To Inbox."
+  (or "… Put Back As They Were.") for 4 seconds, without Undo: there is no Undo of an
+  Undo.
+- **If Undo fails** the note says why and where the mail is, for example "Cannot move
+  these 3 conversations back to Inbox: The mail server cannot be reached right now. They
+  are in Archive." with **Open Archive**. If only some went back, the red strip says, for
+  example, "2 of 5 messages could not be moved back to Inbox. They are still in
+  Projects. The list shows them as they are now."
+- **When not everything changed** (see below), Undo is in the red strip instead of a
+  second note: **Undo The 5 That Moved** moves back only what moved; copies left in both
+  folders stay where they are. A change the mail server refused as a whole changed
+  nothing, so it has no Undo.
+- Marking read by opening a conversation (the one-second rule) gets no note: Mark Unread
+  undoes it.
 
 ### Choosing Several Conversations
 
@@ -649,13 +698,35 @@ when you have chosen several (see
   Selection** button. The toolbar above it and the right-click menu change all of them.
   Reply, Reply All and Forward are greyed: they work on one conversation.
 - **After a move** of the chosen conversations, the choice ends and the conversation
-  below the last one moved opens.
+  below the last one moved opens. **Undo** brings them back chosen again (see
+  [Undo](#undo)).
 
 ### Move To
 
 **Move To** (or **V**) opens a list of the folders of the conversation's account under
-the button, with a filter box. Type part of a folder's name (or of the folder it is in)
-to narrow the list; **Up** and **Down** choose, **Enter** moves, **Escape** closes it
+the button, with a filter box.
+
+- **Recent Folders** come first: the last three folders you moved to with Move To in
+  this account, newest first, each with its path. They show only while the filter is
+  empty; Archive, Trash, Junk and the Inbox are left out (they have their own buttons),
+  and so is the current folder. They are kept in this browser (or the desktop app) only,
+  as folder ids, never names; a folder that no longer exists drops out, an account that
+  is removed or unlinked takes its recent folders with it, and signing out forgets them
+  all. If the browser blocks site storage there are no recent folders and nothing else
+  changes.
+- **All Folders** follows the folder pane's order, each folder inside another indented
+  one step deeper (up to four steps). A folder that only holds other folders (one that
+  cannot hold mail) is shown greyed with **Cannot Hold Mail** and cannot be chosen.
+- **The filter** matches any part of a folder's whole path, so "vendor" finds Vendor
+  Contracts and every folder inside it; a path can be typed with "/" too
+  ("projects/vendor"). Matches show their path ("Projects / Vendor Contracts / 2026"), so
+  two folders with the same name can be told apart. Sent, Drafts, Archive, Junk and Trash
+  always stay at the top level, also on mail servers that keep every folder inside the
+  Inbox.
+
+Screen readers hear each folder with its path ("Cutover Weekend, in Projects, Harbor
+Migration") and the two groups by name. **Up** and **Down** go through Recent Folders
+and All Folders as one list, skipping greyed folders; **Enter** moves, **Escape** closes it
 and the keyboard focus goes to the toolbar's **Move To** button (also when you opened
 it with **V**); opened from the right-click menu, the focus goes back to the row. A
 click elsewhere closes it too. It also closes when its conversations leave the list
@@ -829,7 +900,12 @@ On a phone:
   has Back, Archive, Delete, Mark Read or Unread and **More** (Flag, Move To, Junk,
   Contact Details, Tag, and Create Rule From This Message for server mail). Reply, Reply All and Forward are at the bottom. Formatted mail
   uses the full width and is never taller than the screen; wide mail scrolls sideways.
-  After Archive, Delete, Junk or Move To you are back in the list.
+  After Archive, Delete, Junk or Move To you are back in the list. The note with
+  **Undo** then sits across the bottom of the list, and New Message moves up above it
+  while it shows; on a phone it stays 10 seconds (a touch does not keep it), and its time
+  starts again when the screen comes back from the background. The phone's Back does not
+  undo. The **Move To** sheet has Recent Folders first, then every folder at its depth,
+  as on the desktop.
 - **Choosing several conversations**: press and hold a conversation, or tap its avatar.
   Tap more conversations to add or remove them. The bar at the top then shows how many
   are chosen, with Archive, Delete, Mark Read or Unread and More; X ends choosing.
@@ -887,7 +963,8 @@ storage (for example in a private window), the choice applies until you close th
 | Escape in the list                       | End the choice (back to the conversation clicked last)                                                                                                                              |
 | Ctrl+Click, Shift+Click                  | Add or remove one row; choose a range of rows                                                                                                                                       |
 | Menu, Shift+F10                          | Open the right-click menu for the focused conversation; Up and Down move, Enter chooses, Escape closes                                                                              |
-| Up, Down, Enter, Escape in Move To       | Choose a folder, move there, close the list                                                                                                                                         |
+| Up, Down, Enter, Escape in Move To       | Choose a folder (Recent Folders, then All Folders; greyed ones are skipped), move there, close the list                                                                             |
+| Z, Ctrl+Z                                | Undo the last change while its note (or the red strip's Undo) shows; not in a text field                                                                                            |
 | Ctrl+1 to Ctrl+5                         | Switch to Mail, Calendar, Contacts, Tasks or Notes                                                                                                                                  |
 | Ctrl+K                                   | Go to the search box; in the composer's message text, Insert Link                                                                                                                   |
 | Enter in the search box                  | Search now, without waiting                                                                                                                                                         |

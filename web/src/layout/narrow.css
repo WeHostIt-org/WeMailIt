@@ -547,8 +547,60 @@ h2.appbar-title {
   color: var(--color-text-faint);
 }
 
-.sheet-item.indent {
-  padding-left: calc(var(--gutter-touch) + var(--space-9));
+/* Move To: folders inside folders, one step per level (`--depth`, up to four). */
+.sheet-item.lvl {
+  padding-left: calc(var(--gutter-touch) + var(--depth) * var(--folder-indent-step));
+}
+
+.sheet-item .parent {
+  color: var(--color-text-muted);
+}
+
+/* Move To: Recent Folders, All Folders (D14). */
+.sheet-group {
+  margin: var(--space-0);
+  padding: var(--space-5) var(--gutter-touch) var(--space-2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-caps);
+}
+
+/*
+ * The note after a change on a phone (D13): across the bottom, with New Message moved
+ * up above it while it shows.
+ */
+.phone-dock {
+  position: absolute;
+  left: max(var(--gutter-touch), env(safe-area-inset-left, var(--space-0)));
+  right: max(var(--gutter-touch), env(safe-area-inset-right, var(--space-0)));
+  bottom: calc(var(--gutter-touch) + env(safe-area-inset-bottom, var(--space-0)));
+  z-index: var(--z-fab);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-5);
+  pointer-events: none;
+}
+
+.phone-dock > * {
+  pointer-events: auto;
+}
+
+.phone-dock .fab {
+  position: static;
+}
+
+.phone-dock .toast.mail-note {
+  position: static;
+  width: 100%;
+  max-width: none;
+  margin: var(--space-0);
+}
+
+.phone-dock .mail-note .btn {
+  min-height: var(--touch-min);
 }
 
 /* Move To: the first match, which Enter (the keyboard's Go) moves to. */

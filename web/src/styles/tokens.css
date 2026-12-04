@@ -142,6 +142,8 @@
   --row-pad-x: 14px;
   --row-gap: 3px;
   --folder-pad-y: 5px;
+  /* One level of folders inside folders (folder pane, Move To; mail-actions-more.html D10) */
+  --folder-indent-step: var(--space-7);
   --toolbar-pad-y: 8px;
   --msg-card-pad: 16px;
   --new-pill-top: 6px; /* the "New Messages" hint: its gap below the top of the list (background-sync.html) */
