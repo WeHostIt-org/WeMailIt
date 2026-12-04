@@ -326,6 +326,53 @@ describe("TauriMailClient", () => {
     await expect(mail.messageInvitation("not-a-number")).rejects.toMatchObject({ status: 404 });
     expect(calls).toHaveLength(7);
   });
+  it("asks for busy times with an integer calendar id, keeping only when and how busy", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_free_busy: {
+        outcome: "answered",
+        from: 0,
+        to: 86_400,
+        people: [
+          {
+            address: "ada@example.org",
+            you: true,
+            state: "known",
+            // Anything more a server might send is dropped.
+            busy: [{ start: 3600, end: 7200, kind: "busy", summary: "Secret" }],
+            truncated: false,
+            title: "Secret",
+          },
+        ],
+      },
+    });
+    const mail = new TauriMailClient(invoke);
+    const found = await mail.freeBusy("3", { people: ["lee@example.org"], from: 0, to: 86_400 });
+    expect(found).toEqual({
+      outcome: "answered",
+      from: 0,
+      to: 86_400,
+      people: [
+        {
+          address: "ada@example.org",
+          you: true,
+          state: "known",
+          busy: [{ start: 3600, end: 7200, kind: "busy" }],
+          truncated: false,
+        },
+      ],
+    });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_free_busy",
+        args: { calendarId: 3, request: { people: ["lee@example.org"], from: 0, to: 86_400 } },
+      },
+    ]);
+    // A calendar id that is not one is a 404 without a call.
+    await expect(mail.freeBusy("x", { people: [], from: 0, to: 1 })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(calls).toHaveLength(1);
+  });
   it("moves and copies events with integer ids, the revision only when given", async () => {
     const { invoke, calls } = fakeInvoke({
       mail_calendar_event_transfer: {

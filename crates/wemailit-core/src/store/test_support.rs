@@ -285,6 +285,14 @@ mod pool {
         pub(super) fn new(db: TestDb) -> Self {
             Self(Some(db))
         }
+
+        /// Another connection to the schema (a second writer in a test).
+        pub(super) fn connect(&self) -> wemailit_sql::Result<Conn> {
+            self.0
+                .as_ref()
+                .expect("a test schema is held until it drops")
+                .connect()
+        }
     }
 
     impl Drop for TestSchema {
@@ -327,6 +335,16 @@ impl Store {
         let mut store = wemailit_sql::testing::off_runtime(|| Self::open_postgres(&config))?;
         store.test_db = Some(TestSchema::new(db));
         Ok(store)
+    }
+
+    /// A second connection to this test store's PostgreSQL schema, which
+    /// takes none of the store's locks (another writer in a test).
+    pub(crate) fn test_other_connection(&self) -> wemailit_sql::Conn {
+        self.test_db
+            .as_ref()
+            .expect("a PostgreSQL test store")
+            .connect()
+            .unwrap()
     }
 }
 

@@ -35,6 +35,10 @@ on_postgres!(
     postgres_schema_matches_the_sqlite_schema,
     list_members_go_with_their_list,
     list_undo_is_kept_briefly_for_its_owner_only,
+    one_open_transfer_per_item,
+    a_transfer_racing_another_writer_is_refused,
+    only_the_one_open_index_is_the_refusal,
+    the_target_of_an_open_move_from_another_account_is_busy,
 );
 
 /// Columns (name, NOT NULL), foreign keys (column, parent table and
@@ -2153,4 +2157,372 @@ fn list_undo_is_kept_briefly_for_its_owner_only() {
     // The account removed: its rows go.
     assert!(store.delete_account(&l(), account).unwrap());
     assert_eq!(count(&store), 0);
+}
+
+/// A move or split of event `href` in calendar 4 of `account`, as
+/// `start_transfer` takes it.
+fn transfer_of(account: AccountId, href: &str) -> calendar_transfer::NewTransfer<'_> {
+    use crate::model::DavCollectionId;
+    calendar_transfer::NewTransfer {
+        account,
+        host: "mail.example.org",
+        from_calendar: DavCollectionId(4),
+        from_href: href,
+        from_etag: "\"1\"",
+        event_key: "k",
+        summary: "Team",
+        to_account: account,
+        to_host: "mail.example.org",
+        to_calendar: DavCollectionId(4),
+        to_href: "/cal/new.ics",
+        sent: b"BEGIN:VCALENDAR",
+        way: "split",
+        boot: "boot-1",
+    }
+}
+
+/// The rows of `calendar_transfers` in `state`.
+fn transfers_in(store: &Store, state: &str) -> i64 {
+    store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM calendar_transfers WHERE state = ?1",
+            [state],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// One open (running or half done) move or split per event: a second one
+/// is refused with nothing written, by the store's check and by the unique
+/// index (migration 27, PostgreSQL 6) for a row written any other way; a
+/// finished one, or another event, does not count.
+#[test]
+fn one_open_transfer_per_item() {
+    let (mut store, account, _, _) = store_with_folders();
+    let first = store
+        .start_transfer(&l(), &transfer_of(account, "/cal/a.ics"), 1_000)
+        .unwrap()
+        .unwrap();
+    let refused = store
+        .start_transfer(&l(), &transfer_of(account, "/cal/a.ics"), 1_001)
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Refused(m) if m == calendar_transfer::TRANSFER_OPEN),
+        "{refused:?}"
+    );
+    store.set_transfer_half(account, first, "unknown").unwrap();
+    let refused = store
+        .start_transfer(&l(), &transfer_of(account, "/cal/a.ics"), 1_002)
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Refused(m) if m == calendar_transfer::TRANSFER_OPEN),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (
+            transfers_in(&store, "running"),
+            transfers_in(&store, "half")
+        ),
+        (0, 1)
+    );
+    // Another event of the same calendar may start.
+    assert!(store
+        .start_transfer(&l(), &transfer_of(account, "/cal/b.ics"), 1_003)
+        .unwrap()
+        .is_some());
+    // The database refuses a second open row written past the check.
+    let insert = |state: &str| {
+        store.conn.execute(
+            "INSERT INTO calendar_transfers (account_id, host, from_calendar, from_href, \
+                 from_etag, event_key, summary, to_account_id, to_host, to_calendar, to_href, \
+                 sent, way, state, reason, boot, started_at) \
+             VALUES (?1, 'h', 4, '/cal/a.ics', '', '', '', ?1, 'h', 4, '/cal/c.ics', ?2, \
+                 'split', ?3, '', 'boot-2', 1004)",
+            params![account.0, b"x".to_vec(), state],
+        )
+    };
+    for state in ["running", "half"] {
+        let e = insert(state).unwrap_err();
+        assert!(calendar_transfer::is_one_open_violation(&e), "{e:?}");
+    }
+    // A finished (kept) row is no longer open.
+    insert("kept").unwrap();
+    store.set_transfer_kept(account, first).unwrap();
+    assert!(store
+        .start_transfer(&l(), &transfer_of(account, "/cal/a.ics"), 1_005)
+        .unwrap()
+        .is_some());
+    assert_eq!(transfers_in(&store, "kept"), 2);
+}
+
+/// PostgreSQL: a split whose check ran before another writer's open row for
+/// the same event committed is refused cleanly by the unique index, not
+/// written twice and not a database error. (The store's write lock already
+/// orders its own writers; this writer takes no lock.)
+fn a_transfer_racing_another_writer_is_refused() {
+    assert!(testing_postgres());
+    #[cfg(feature = "postgres")]
+    racing_writer_is_refused();
+}
+
+#[cfg(feature = "postgres")]
+fn racing_writer_is_refused() {
+    let (mut store, account, _, _) = store_with_folders();
+    let other = store.test_other_connection();
+    let (inserted_tx, inserted_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let tx = other.write().unwrap();
+        tx.execute(
+            "INSERT INTO calendar_transfers (account_id, host, from_calendar, from_href, \
+                 from_etag, event_key, summary, to_account_id, to_host, to_calendar, to_href, \
+                 sent, way, state, reason, boot, started_at) \
+             VALUES (?1, 'h', 4, '/cal/a.ics', '', '', '', ?1, 'h', 4, '/cal/c.ics', ?2, \
+                 'split', 'running', '', 'boot-2', 1000)",
+            params![account.0, b"x".to_vec()],
+        )
+        .unwrap();
+        inserted_tx.send(()).unwrap();
+        // Commits only once the store's insert waits on this row's index
+        // entry: its check ran and saw nothing (the row is not committed).
+        let mut waited = false;
+        // Up to 60 s: on a starved machine the store may take long to reach
+        // its insert. The loop ends as soon as the insert waits.
+        for _ in 0..1_200 {
+            let waiting: i64 = tx
+                .query_row(
+                    // Someone waits on this transaction (an insert waits
+                    // on the transaction holding the same unique key).
+                    "SELECT COUNT(*) FROM pg_locks w JOIN pg_locks h \
+                         ON h.locktype = 'transactionid' \
+                         AND h.transactionid = w.transactionid \
+                         AND h.granted AND h.pid = pg_backend_pid() \
+                     WHERE w.locktype = 'transactionid' AND NOT w.granted",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if waiting > 0 {
+                waited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        tx.commit().unwrap();
+        waited
+    });
+    inserted_rx.recv().unwrap();
+    let refused = store
+        .start_transfer(&l(), &transfer_of(account, "/cal/a.ics"), 1_001)
+        .unwrap_err();
+    assert!(
+        writer.join().unwrap(),
+        "the store's insert never waited on the other writer's row"
+    );
+    assert!(
+        matches!(&refused, Error::Refused(m) if m == calendar_transfer::TRANSFER_OPEN),
+        "{refused:?}"
+    );
+    assert_eq!(transfers_in(&store, "running"), 1);
+    // The store's connection is usable after the refusal.
+    assert!(store
+        .start_transfer(&l(), &transfer_of(account, "/cal/b.ics"), 1_002)
+        .unwrap()
+        .is_some());
+}
+
+/// SQLite migration 27 only adds the index: the rows of a store at 26,
+/// open and finished, are all there after it.
+/// A temporary directory of a test, removed when the test ends (also when it
+/// fails).
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A SQLite store at version 26 in `dir` with an account and the
+/// `calendar_transfers` rows `(from_href, to_href, state)`.
+fn store_at_26(dir: &TempDir, rows: &[(&str, &str, &str)]) -> std::path::PathBuf {
+    let path = dir.0.join("v26.sqlite3");
+    let conn = Conn::open_sqlite(&path).unwrap();
+    conn.batch("PRAGMA foreign_keys = ON").unwrap();
+    migrations::migrate_to(&conn, 26).unwrap();
+    conn.batch(
+        "INSERT INTO accounts (id, config_json, created_at, owner) VALUES (1, '{}', 0, 'local')",
+    )
+    .unwrap();
+    for (at, (from, to, state)) in (1i64..).zip(rows) {
+        conn.execute(
+            "INSERT INTO calendar_transfers (account_id, host, from_calendar, from_href, \
+                 from_etag, event_key, summary, to_account_id, to_host, to_calendar, to_href, \
+                 sent, way, state, reason, boot, started_at) \
+             VALUES (1, 'h', 4, ?1, '', '', '', 1, 'h', 4, ?2, x'00', 'split', ?3, '', 'b', ?4)",
+            params![from, to, state, at],
+        )
+        .unwrap();
+    }
+    path
+}
+
+#[test]
+fn migration_27_keeps_every_transfer_row() {
+    let dir = TempDir::new("wemailit-migrate27");
+    let path = store_at_26(
+        &dir,
+        &[
+            ("/cal/a.ics", "/c/1", "half"),
+            ("/cal/a.ics", "/c/2", "kept"),
+            ("/cal/b.ics", "/c/3", "running"),
+        ],
+    );
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        i64::try_from(migrations::MIGRATIONS.len()).unwrap()
+    );
+    assert_eq!(
+        (
+            transfers_in(&store, "half"),
+            transfers_in(&store, "kept"),
+            transfers_in(&store, "running")
+        ),
+        (1, 1, 1)
+    );
+    let unique: i64 = store
+        .conn
+        .query_row(
+            "SELECT \"unique\" FROM pragma_index_list('calendar_transfers') \
+             WHERE name = 'calendar_transfers_one_open'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unique, 1);
+}
+
+/// A store that already holds two open rows for one event (a development
+/// build could have written them) is refused before migration 27, by name
+/// and with what to do; it stays at 26 with every row kept.
+#[test]
+fn migration_27_refuses_two_open_rows_for_one_event() {
+    let dir = TempDir::new("wemailit-migrate27-twice");
+    let path = store_at_26(
+        &dir,
+        &[
+            ("/cal/a.ics", "/c/1", "half"),
+            ("/cal/b.ics", "/c/2", "running"),
+            ("/cal/a.ics", "/c/3", "running"),
+        ],
+    );
+    let e = Store::open(&path).map(|_| ()).unwrap_err().to_string();
+    assert!(
+        e.contains("unfinished moves or splits of the same calendar event")
+            && e.contains("rows 1, 3)")
+            && e.contains("Nothing was changed"),
+        "{e}"
+    );
+    let conn = Conn::open_sqlite(&path).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM calendar_transfers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!((version, rows), (26, 3));
+}
+
+/// Only a row breaking `calendar_transfers_one_open` is the "not finished
+/// yet" refusal: another constraint failure of the same table (its key, a
+/// NOT NULL) is passed on as it is, on both back ends.
+#[test]
+fn only_the_one_open_index_is_the_refusal() {
+    let (store, account, _, _) = store_with_folders();
+    let insert = |id: i64, from: &str, state: Option<&str>| {
+        store.conn.execute(
+            "INSERT INTO calendar_transfers (id, account_id, host, from_calendar, from_href, \
+                 from_etag, event_key, summary, to_account_id, to_host, to_calendar, to_href, \
+                 sent, way, state, reason, boot, started_at) \
+             VALUES (?1, ?2, 'h', 4, ?3, '', '', '', ?2, 'h', 4, '/c', ?4, 'split', ?5, '', \
+                 'b', 1)",
+            params![id, account.0, from, b"x".to_vec(), state],
+        )
+    };
+    insert(1, "/cal/a.ics", Some("running")).unwrap();
+    let open = insert(2, "/cal/a.ics", Some("half")).unwrap_err();
+    assert!(calendar_transfer::is_one_open_violation(&open), "{open:?}");
+    for other in [
+        // The primary key taken.
+        insert(1, "/cal/b.ics", Some("kept")).unwrap_err(),
+        // A NOT NULL column left empty.
+        insert(3, "/cal/b.ics", None).unwrap_err(),
+    ] {
+        assert!(other.is_constraint(), "{other:?}");
+        assert!(
+            !calendar_transfer::is_one_open_violation(&other),
+            "{other:?}"
+        );
+    }
+}
+
+/// The target of an open move is busy too, also when the move came from
+/// another account (the row is the source account's; the target is matched
+/// by its own account): moving or splitting the arrived copy is refused
+/// until the first move is settled.
+#[test]
+fn the_target_of_an_open_move_from_another_account_is_busy() {
+    let (mut store, a, _, _) = store_with_folders();
+    let b = store
+        .add_account(&AccountConfig::mailcow(
+            "Bea",
+            "bea@example.org",
+            "mail.example.org",
+        ))
+        .unwrap();
+    let to_b = calendar_transfer::NewTransfer {
+        to_account: b,
+        to_calendar: crate::model::DavCollectionId(9),
+        to_href: "/b/x.ics",
+        way: "move",
+        ..transfer_of(a, "/cal/a.ics")
+    };
+    let first = store.start_transfer(&l(), &to_b, 1_000).unwrap().unwrap();
+    store
+        .set_transfer_half(a, first, "removal_unanswered")
+        .unwrap();
+    let from_target = calendar_transfer::NewTransfer {
+        from_calendar: crate::model::DavCollectionId(9),
+        ..transfer_of(b, "/b/x.ics")
+    };
+    let refused = store.start_transfer(&l(), &from_target, 1_001).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Refused(m) if m == calendar_transfer::TRANSFER_OPEN),
+        "{refused:?}"
+    );
+    // The same href in another calendar of B is another item.
+    let elsewhere = calendar_transfer::NewTransfer {
+        from_calendar: crate::model::DavCollectionId(10),
+        ..transfer_of(b, "/b/x.ics")
+    };
+    assert!(store
+        .start_transfer(&l(), &elsewhere, 1_002)
+        .unwrap()
+        .is_some());
+    // Settled: the copy may move.
+    store.set_transfer_kept(a, first).unwrap();
+    assert!(store
+        .start_transfer(&l(), &from_target, 1_003)
+        .unwrap()
+        .is_some());
 }

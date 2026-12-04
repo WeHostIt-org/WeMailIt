@@ -107,6 +107,7 @@ const COMMANDS: &[&str] = &[
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
     "mail_calendar_event_answer",
+    "mail_calendar_free_busy",
     "mail_message_invitation",
     "mail_message_invitation_answer",
     "mail_message_invitation_update",

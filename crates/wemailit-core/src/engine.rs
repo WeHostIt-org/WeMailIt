@@ -59,6 +59,7 @@ use crate::mime::{
 mod actions;
 use actions::{check, timed_out};
 mod calendar;
+mod calendar_freebusy;
 mod calendar_meeting;
 mod calendar_search;
 mod calendar_transfer;
@@ -7366,6 +7367,24 @@ owner_operations! {
     /// zone; [`ErrorCode::Busy`] when the owner's or the engine's events
     /// queries are all taken; [`ErrorCode::Internal`] if the store fails.
     SearchCalendarEvents => fn search_calendar_events(search: crate::calendar::search::EventSearch) -> crate::calendar::search::SearchResults;
+
+    /// The busy times of the people of a meeting (the Scheduling Assistant,
+    /// [`crate::calendar::freebusy`]): asked of the mail server of the
+    /// account of `query.calendar` (the person's own), through that account,
+    /// about the account itself and the people on that mail server only;
+    /// people outside it are never named. Busy, tentative and away times
+    /// only, never a title or anything else of anyone's events. Nothing is
+    /// stored. How the calendar service answered is the outcome, not an
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar,
+    /// [`ErrorCode::InvalidInput`] for a range that is empty or longer than
+    /// [`crate::calendar::freebusy::MAX_FREE_BUSY_SECONDS`], more than
+    /// [`crate::calendar::freebusy::MAX_FREE_BUSY_PEOPLE`] people or one that
+    /// is not an email address.
+    CalendarFreeBusy => fn calendar_free_busy(query: crate::calendar::freebusy::FreeBusyQuery) -> crate::calendar::freebusy::FreeBusy;
 
     /// Checks that `calendar` is one of the owner's shown event calendars
     /// in the accounts this handle sees (before a request's body is read),

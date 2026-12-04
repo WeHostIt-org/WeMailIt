@@ -532,6 +532,17 @@ ALTER TABLE contact_index ADD COLUMN dup_phones TEXT COLLATE "C";
 ALTER TABLE contact_index ADD COLUMN dup_changed TEXT COLLATE "C";
 "#;
 
+/// Migration 6: one open move or split per event (SQLite migration 27). The
+/// write lock of [`super::sql::write_tx`] already makes `start_transfer`'s
+/// check and insert run alone; this unique partial index makes the database
+/// hold the rule too, whatever writes the row (see
+/// `store/calendar_transfer.rs`).
+pub(super) const ONE_OPEN_TRANSFER: &str = r"
+CREATE UNIQUE INDEX calendar_transfers_one_open
+    ON calendar_transfers (account_id, from_calendar, from_href)
+    WHERE state IN ('running', 'half');
+";
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -541,4 +552,5 @@ pub(super) const PG_MIGRATIONS: &[&[&str]] = &[
     &[CONTACT_LISTS],
     &[CALENDAR_TRANSFERS],
     &[CONTACT_MERGE],
+    &[ONE_OPEN_TRANSFER],
 ];

@@ -476,6 +476,12 @@ END:VCARD
                 json!({ "occurrence": board_at, "revision": editor["revision"],
                 "base": editor["fields"], "fields": event_fields }),
             )
+        } else if path == "/mail/calendars/{calendarId}/free-busy" {
+            // B's busy times, asked through B's own calendar.
+            Some(
+                json!({ "people": ["lee@example.org"], "from": 1_736_121_600,
+                "to": 1_736_208_000 }),
+            )
         } else if path == "/mail/calendars/transfers/{transferId}" {
             // B's open split is left as it is (forgotten).
             Some(json!({ "choice": "keep_both" }))
@@ -699,6 +705,12 @@ END:VCARD
         // nothing (B's change went over the revision B read before them).
         let contacts_change =
             r.path.starts_with("/mail/address-books/") || r.path.starts_with("/mail/contacts/");
+        // B's busy times are answered (nothing is changed).
+        if r.path.ends_with("/free-busy") {
+            assert_eq!(own.json()["outcome"], "answered", "{}", own.body);
+            checked += 1;
+            continue;
+        }
         let calendar_change = r.path.starts_with("/mail/calendars/") && !r.path.ends_with("/shown");
         if (contacts_change || calendar_change) && r.method != Method::GET {
             let expected = if r.path.ends_with("/delete") {
