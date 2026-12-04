@@ -1800,3 +1800,61 @@ async fn undo_of_delete_leaves_one_copy_after_a_sync() {
     assert_eq!(count(in_trash), 0);
     assert_eq!(fake.uids("Trash").len(), 0);
 }
+
+/// A flag change reports each message's read and flag state just before it, as
+/// the mail server had it (for Undo), also when another mail program changed
+/// it and WeMailIt has not synced since. Moves leave both out.
+#[tokio::test]
+async fn flag_changes_report_the_servers_earlier_state() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut a).await;
+    let inbox = &ids["folderId"];
+    let flags = format!("/api/v1/mail/folders/{inbox}/flags");
+    let r = a
+        .post(
+            &flags,
+            &json!({ "messageIds": [ids["messageId"]], "seen": false, "flagged": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let r = a
+        .post(
+            &flags,
+            &json!({ "messageIds": [ids["messageId"]], "seen": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let result = &r.json()["results"][0];
+    assert_eq!(result["outcome"], "done", "{result}");
+    assert_eq!(result["wasSeen"], false, "{result}");
+    assert_eq!(result["wasFlagged"], false, "{result}");
+
+    // Flagged in another mail program; no sync since.
+    for uid in fake.uids("INBOX") {
+        fake.set_flags("INBOX", uid, &["\\Seen", "\\Flagged"]);
+    }
+    let r = a
+        .post(
+            &flags,
+            &json!({ "messageIds": [ids["messageId"]], "flagged": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let result = &r.json()["results"][0];
+    // So Undo leaves the other program's flag alone.
+    assert_eq!(result["wasFlagged"], true, "{result}");
+    assert_eq!(result["wasSeen"], true, "{result}");
+
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{inbox}/move"),
+            &json!({ "conversationIds": [ids["conversationId"]], "target": "trash" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let result = &r.json()["results"][0];
+    assert!(result.get("wasSeen").is_none(), "{result}");
+    assert!(result.get("wasFlagged").is_none(), "{result}");
+}

@@ -45,7 +45,9 @@ use tokio::sync::oneshot;
 use super::{folder_not_found, Access, AccountAccess, Scope};
 use crate::error::{Error, Result};
 use crate::imap::conn::{CopyUid, Tagged, TaggedStatus};
-use crate::imap::session::{uid_batches, Changed, Selected, Session, StoreFlag, MAX_UID_SET_LEN};
+use crate::imap::session::{
+    uid_batches, uid_set, Changed, Selected, Session, StoreFlag, MAX_UID_SET_LEN,
+};
 use crate::model::{
     Account, AccountId, ActionOutcome, ActionReport, ActionResult, ActionSelection, ConversationId,
     FlagChange, FlagState, Folder, FolderId, FolderRole, MessageFlags, MessageId, MoveTarget,
@@ -456,10 +458,30 @@ impl Scope {
         let timeout = self.inner().limits.flag_action_timeout;
         // Flags the server reported, kept whatever happens next.
         let mut reported: HashMap<u32, (MessageFlags, Option<u64>)> = HashMap::new();
+        // What the server had just before the change, for Undo: read in the same
+        // session right before each batch's STORE, never from the local copy, which
+        // may not have seen a change made in another program yet. A message the
+        // server sent no flags for has no earlier state, and Undo leaves it alone.
+        let mut before: HashMap<u32, FlagState> = HashMap::new();
         let server = tokio::time::timeout(timeout, async {
             let (mut session, _) = self.open_source(account, source).await?;
             let mut failure = None;
             'batches: for batch in uid_batches(&uids, MAX_UID_SET_LEN) {
+                for f in session
+                    .uid_fetch(&uid_set(batch), "UID FLAGS", None)
+                    .await?
+                {
+                    if let Some(list) = &f.flags {
+                        let flags = MessageFlags::from_imap(list.iter().map(String::as_str));
+                        before.insert(
+                            f.uid,
+                            FlagState {
+                                seen: flags.seen,
+                                flagged: flags.flagged,
+                            },
+                        );
+                    }
+                }
                 for (add, flags) in &stores {
                     let Changed { done, fetched, .. } =
                         session.uid_store(batch, *add, flags, false).await?;
@@ -534,10 +556,7 @@ impl Scope {
                 message: t.id,
                 outcome,
                 moved_to: None,
-                before: Some(FlagState {
-                    seen: t.flags.seen,
-                    flagged: t.flags.flagged,
-                }),
+                before: before.get(&t.uid).copied(),
             });
         }
         self.db()

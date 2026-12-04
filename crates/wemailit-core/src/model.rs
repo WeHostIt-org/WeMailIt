@@ -848,9 +848,12 @@ pub struct ActionResult {
     /// server reported where it went (`COPYUID`). `None` means the target's next
     /// sync brings it in.
     pub moved_to: Option<MessageId>,
-    /// After a flag change: the message's read and flagged state as stored
-    /// before the change, so the change can be undone exactly. `None` for
-    /// moves.
+    /// After a flag change: the message's read and flagged state as the mail
+    /// server reported it (`UID FETCH (FLAGS)` in the same session, right before
+    /// the `UID STORE`), so the change can be undone exactly. Not the local
+    /// copy, which may not have seen a change made in another program yet.
+    /// `None` for moves, and when the server sent no flags for the message (then
+    /// the earlier state is unknown and Undo leaves the message alone).
     #[serde(default)]
     pub before: Option<FlagState>,
 }

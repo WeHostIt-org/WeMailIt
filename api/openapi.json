@@ -19889,14 +19889,14 @@
               "boolean",
               "null"
             ],
-            "description": "After a flag change: whether the message was flagged before it (for\nUndo). Left out for moves."
+            "description": "After a flag change: whether the message was flagged just before it, as\nthe mail server reported it in the same session (for Undo). Left out for\nmoves and when the server did not say."
           },
           "wasSeen": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "After a flag change: whether the message was read before it (for Undo).\nLeft out for moves."
+            "description": "After a flag change: whether the message was read just before it, as the\nmail server reported it in the same session (for Undo). Left out for moves\nand when the server did not say; then the earlier state is unknown and\nUndo leaves the message alone."
           }
         }
       },
