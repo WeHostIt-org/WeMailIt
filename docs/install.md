@@ -438,7 +438,7 @@ For example:
 untrusted role can connect to: advisory locks are shared by every role of the
 database, and a role holding WeMailIt's lock keys makes its writes fail as busy), and a
 login role of its own that is **not** a superuser. The role must own its schemas
-(`server`, and `mail` once the mail engine has moved) and everything in them. Either
+(`server` and `mail`) and everything in them. Either
 let it create them at first start, which needs `CREATE` on the database:
 
 ```sql
@@ -462,7 +462,7 @@ Or create the schemas for it and grant nothing on the database beyond `CONNECT`:
 -- In an existing database:
 GRANT CONNECT ON DATABASE maildb TO wemailit;
 CREATE SCHEMA server AUTHORIZATION wemailit;
-CREATE SCHEMA mail AUTHORIZATION wemailit;   -- for the mail engine's move
+CREATE SCHEMA mail AUTHORIZATION wemailit;   -- for the mail engine's data
 ```
 
 The server creates a schema only when it is missing. It refuses to start on a schema
@@ -502,9 +502,7 @@ accepted.
 or through a pooler in session mode only (for example PgBouncer with
 `pool_mode = session`). WeMailIt keeps settings of its own session and holds session
 advisory locks (one WeMailIt server per database); a pooler in transaction or statement
-mode hands the session to other clients between transactions and breaks both. (The
-single-server lock arrives with the mail engine's move; the session settings apply
-now.)
+mode hands the session to other clients between transactions and breaks both.
 
 **Backups** of an external database are yours to make: `pg_dump -Fc` of the whole
 database, together with the master key (see [Data And Backups](#data-and-backups)).
@@ -802,6 +800,8 @@ If the old installation really had no such file, say so with
 Once a store is in use (imported, or set up by an earlier start), the check no longer
 applies, and the variable can be removed. A second start after a failed `mail.db`
 import, with `server.db` already imported, is not refused.
+
+#### Mail Limits
 
 The server syncs each person's mail with the mail server (see [Mail sync](mail-sync.md)).
 These limits protect the server from heavy use and from misbehaving mail servers; the
@@ -1371,11 +1371,13 @@ Open WeMailIt in the browser, then:
 
 The installed app is the same web client and needs the server: it does not keep mail for
 reading offline (without a connection it shows **WeMailIt Cannot Reach The Server**),
-it does not show new-mail notifications yet, and the layout is not yet made for phone
-screens.
+and it does not show new-mail notifications yet. On a phone it uses the same layout as
+the web client in a phone's browser (see
+[On A Phone Or In A Narrow Window](mail-window.md#on-a-phone-or-in-a-narrow-window)).
 
 ## Desktop App
 
-There are no installers yet. To build and run the desktop app from source, follow
+There are no installers yet. A release carries the Windows app as a zip to unpack and
+run (see [Releases](releases.md#using-a-release)). To build and run the desktop app from source, follow
 [Development](development.md#desktop-app). Planned installer formats: NSIS (`.exe`) on
 Windows, `.deb` and AppImage on Linux.

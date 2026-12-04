@@ -7,9 +7,9 @@ The web client and the desktop app ask different questions:
   everyone: the first administrator, the mail server, and how people sign in.
 - **Desktop app**: you add your own mail account and pick how the app looks.
 
-> **Early development.** Server setup works end to end, but of the sign-in methods only
-> Local Accounts can sign people in today, and the mail window still shows sample mail.
-> The desktop app adds your mail account and shows its mail after you press Sync. See
+> **Early development.** Server setup works end to end, and Local Accounts, Mailbox Login
+> and Single Sign-On can sign people in; the web client then shows each person's own
+> mail. The desktop app adds your mail account and shows its mail once it has synced. See
 > [What Works Today](#what-works-today).
 
 ## Web Client: Setting Up The Server
@@ -312,8 +312,9 @@ The first time the desktop app starts it shows five steps:
 The app remembers that the first run is finished and goes straight to the mail window
 next time.
 
-After setup the mail window shows the account's mail once you press **Sync**: mail is
-downloaded only when you press Sync, there is no background sync. You can add more
+After setup the mail window shows the account's mail once you press **Sync**, or after
+its first sync in the background, which follows within a minute and then every few
+minutes (see [Background Sync](mail-sync.md#background-sync)). You can add more
 accounts, change a password or remove an account later in **Settings → Accounts** (see
 [Desktop App: Accounts](#desktop-app-accounts)).
 
@@ -390,12 +391,12 @@ WeMailIt never shows a saved password.
 | Local Accounts sign-in, sign-out, Recovery Sign-In | Works |
 | Two-step verification (authenticator app, recovery codes) | Works; asked at the end of setup when chosen |
 | Mailbox Login | Works (see [Sign-In](sign-in.md#mailbox-login)) |
-| Single Sign-On | Works (see [Sign-In](sign-in.md#single-sign-on)); its sessions cannot open mail yet |
+| Single Sign-On | Works (see [Sign-In](sign-in.md#single-sign-on)); its sessions open mail once the person has linked a mailbox (see [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)) |
 | Self-registration | Saved during setup; not available yet |
 | Mailcow Detect Settings (web setup) | Works: checks IMAP, SMTP, Sieve and CalDAV/CardDAV on the Mailcow host without signing in |
 | Single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
-| Connecting to the mail server | Not available yet; the mail window shows sample mail |
-| Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync |
+| Connecting to the mail server | Works: the server syncs and sends each person's own mail (see [Mail Sync](mail-sync.md)) |
+| Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync and in the background |
 | Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |
 | Desktop Detect Settings | Works (looks for the Mailcow layout; shows IMAP and SMTP only, Sieve and CalDAV/CardDAV are not shown yet) |
 | Desktop first run: Link To A WeMailIt Server (step 3) | Works, the same link as Settings → WeMailIt Server |
