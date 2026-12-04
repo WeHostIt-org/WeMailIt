@@ -521,6 +521,22 @@ fn migrate_copy(src: &mut rusqlite::Connection, from: usize) -> Result<()> {
         .map_err(sqlite)?;
     for (i, sql) in migrations.iter().enumerate().skip(from) {
         let tx = src.transaction().map_err(sqlite)?;
+        if i + 1 == mail_import::ONE_OPEN_TRANSFER_VERSION {
+            // Two open moves of one event cannot take the unique index:
+            // refused by name, as the engine's own migration does.
+            let ids: Vec<i64> = tx
+                .prepare(mail_import::OPEN_TRANSFER_DUPLICATES)
+                .and_then(|mut s| {
+                    s.query_map([], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()
+                })
+                .map_err(sqlite)?;
+            anyhow::ensure!(
+                ids.is_empty(),
+                "the old mail store cannot be imported: {}",
+                mail_import::open_transfer_duplicates_message(&ids)
+            );
+        }
         tx.execute_batch(sql)
             .map_err(sqlite)
             .with_context(|| format!("migration {} of the old mail store failed", i + 1))?;
