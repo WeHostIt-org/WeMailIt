@@ -57,10 +57,14 @@
 //!   copy ([`OwnerHandle::discover_dav`], [`OwnerHandle::sync_dav_collection`]).
 //! - [`detect`]: Detect Settings for a Mailcow server, without credentials
 //!   ([`Engine::detect_mailcow`]).
+//! - [`autoconfig`]: account setup from an email address: the settings the
+//!   mail domain publishes, as a suggestion
+//!   ([`OwnerHandle::lookup_mail_settings`]).
 //! - [`link_http`]: the HTTPS client a linked desktop app uses to talk to its
 //!   WeMailIt server (`docs/desktop-link.md`), over the same verified TLS and
 //!   connect policy.
 
+pub mod autoconfig;
 pub mod background;
 pub mod calendar;
 pub mod calendar_feed;
@@ -100,6 +104,10 @@ mod tls;
 pub mod vacation;
 pub mod watch;
 
+pub use autoconfig::{
+    HostAddresses, HostCheck, HostPlace, MailSettingsLookup, SettingsSource, SourceProblem,
+    SourceTried, SuggestedSettings,
+};
 pub use compose::pictures::{
     new_content_id_ok, picture_answer, picture_refusal, read_picture_inputs, KeptPicture,
     OutgoingPicture, PictureInput, PictureInputs, PictureProblem, MAX_PICTURES_IN_TEXT,
