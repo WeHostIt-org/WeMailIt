@@ -285,7 +285,6 @@ pub(crate) struct DetectSetup {
 struct DetectTest {
     tls: Option<crate::tls::TlsSource>,
     ports: Ports,
-    #[cfg(test)]
     resolver: Option<Resolver>,
     times: Option<DetectTimes>,
 }
@@ -301,11 +300,20 @@ impl DetectSetup {
             test: Some(DetectTest {
                 tls: tls.map(crate::tls::TlsSource::Fixed),
                 ports,
-                #[cfg(test)]
                 resolver: None,
                 times: None,
             }),
         }
+    }
+
+    /// This setup resolving names with `resolver` (a test's table), if any.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub(crate) fn with_resolver(mut self, resolver: Option<Resolver>) -> Self {
+        if let (Some(t), Some(r)) = (self.test.as_mut(), resolver) {
+            t.resolver = Some(r);
+        }
+        self
     }
 
     /// This setup with a fixed resolver and other times (unit tests).
@@ -344,9 +352,9 @@ impl DetectSetup {
         DetectTimes::default()
     }
 
-    #[cfg_attr(not(test), allow(clippy::unused_self))] // a fixed resolver in unit tests only
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(clippy::unused_self))] // a fixed resolver in tests only
     fn resolver(&self) -> Resolver {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(r) = self.test.as_ref().and_then(|t| t.resolver.clone()) {
             return r;
         }

@@ -125,12 +125,13 @@ pub use dav::{
 };
 pub use detect::{Detection, Finding, MailcowServices, MAX_RUNNING_DETECTIONS};
 pub use engine::{
-    same_host, ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval,
-    DraftRemovalHandle, DraftSaved, DraftsFolder, DraftsFolderChoice, Engine, EngineInfo,
-    EngineLimits, EngineOptions, IdempotencyKey, MailServer, OldCopy, OpenedDraft, OpenedLink,
-    OpenedLinkKind, OwnerHandle, SavedToSent, SendOutcome, SentCopyHandle, ServerCheckFailure,
-    ServerUpdate, StoreLocation, TestHooks, TrashedCopy, VerifyFailure, VerifyFailureKind,
-    LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+    is_lookup_limit, same_host, ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote,
+    DraftRemoval, DraftRemovalHandle, DraftSaved, DraftsFolder, DraftsFolderChoice, Engine,
+    EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer, OldCopy, OpenedDraft,
+    OpenedLink, OpenedLinkKind, OwnerHandle, SavedToSent, SendOutcome, SentCopyHandle,
+    ServerCheckFailure, ServerUpdate, StoreLocation, TestHooks, TrashedCopy, VerifyFailure,
+    VerifyFailureKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+    PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled

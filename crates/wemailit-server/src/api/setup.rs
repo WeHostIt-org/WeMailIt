@@ -990,6 +990,25 @@ fn lookup_busy() -> AppError {
     }
 }
 
+/// The engine owner of every setup lookup: a fixed label, never derived from
+/// the setup token.
+const SETUP_LOOKUP_OWNER: &str = "setup-lookup";
+
+/// `429 rate_limited`: too many lookups; `retry_after` seconds.
+fn too_many_lookups(retry_after: i64) -> AppError {
+    AppError::Api {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        body: ApiError {
+            code: ErrorCode::RateLimited,
+            message: "Too many lookups in a short time. Try again later, or enter the servers \
+                      yourself."
+                .to_owned(),
+            fields: None,
+            retry_after_seconds: Some(retry_after.max(1)),
+        },
+    }
+}
+
 /// Checks the three lookup limits (setup session, client address,
 /// server-wide) and counts one lookup against each only when all three
 /// allow it.
@@ -1005,7 +1024,7 @@ fn hit_lookup_limits(state: &AppState, session: &str, ip: std::net::IpAddr) -> A
     )
     .and_then(|()| t.check_ip(Scope::SetupLookupIp, ip, p.setup_lookup_ip, now))
     .and_then(|()| t.check(Scope::SetupLookupGlobal, "all", p.setup_lookup_global, now))
-    .map_err(|r| AppError::rate_limited(r.0))?;
+    .map_err(|r| too_many_lookups(r.0))?;
     t.count_n(
         Scope::SetupLookupSession,
         session,
@@ -1076,8 +1095,9 @@ async fn record_lookup(
 ///
 /// One lookup or detection at a time per setup session, at most two
 /// server-wide; ten lookups per setup session, ten per client address and a
-/// hundred server-wide per 15 minutes, and ten per setup session in 10
-/// minutes in the mail engine (`429 rate_limited`). Takes at most about 27
+/// hundred server-wide per 15 minutes, and ten in 10 minutes in the mail
+/// engine, shared by every setup session (`429 rate_limited`; a short
+/// `Retry-After` while one runs). Takes at most about 27
 /// seconds. Each lookup that starts is recorded in the audit log
 /// (`setup.mail_settings_looked_up`) with the domain and the outcome, never
 /// the address.
@@ -1112,8 +1132,11 @@ pub async fn look_up_mail_settings(
     };
     let session = session_key(&setup.token_hash);
     hit_lookup_limits(&state, &session, ip)?;
-    // The engine's own limits are per owner: here the setup session.
-    let owner = wemailit_core::OwnerId::new(format!("setup-{}", &session[..32]))
+    // The engine's own limits are per owner: one fixed owner for setup, so
+    // nothing derived from the setup token reaches the engine or its log.
+    // Its budget is then shared by every setup session, which the route's
+    // limits above bound anyway.
+    let owner = wemailit_core::OwnerId::new(SETUP_LOOKUP_OWNER)
         .map_err(|_| AppError::Internal(anyhow::anyhow!("setup owner id")))?;
 
     // As Detect Settings: a task of its own that always ends with its audit
@@ -1157,8 +1180,19 @@ pub async fn look_up_mail_settings(
     recorded?;
     match result {
         Some(Ok(found)) => Ok(Json(LookUpMailSettingsResponse::of(domain, found))),
-        Some(Err(e)) if e.code == wemailit_core::ErrorCode::Busy => Err(AppError::rate_limited(60)),
-        Some(Err(_)) => Err(invalid_lookup_email()),
+        // The engine's budget: try again when its window has passed.
+        Some(Err(e)) if wemailit_core::is_lookup_limit(&e) => Err(too_many_lookups(
+            i64::try_from(wemailit_core::PERSON_LOOKUP_WINDOW.as_secs()).unwrap_or(600),
+        )),
+        // A lookup running already, or every place taken: a moment.
+        Some(Err(e)) if e.code == wemailit_core::ErrorCode::Busy => Err(lookup_busy()),
+        Some(Err(e)) if e.code == wemailit_core::ErrorCode::InvalidInput => {
+            Err(invalid_lookup_email())
+        }
+        Some(Err(e)) => Err(AppError::Internal(anyhow::anyhow!(
+            "the lookup failed: {}",
+            e.code.as_str()
+        ))),
         None => Err(AppError::Internal(anyhow::anyhow!(
             "the lookup was stopped"
         ))),

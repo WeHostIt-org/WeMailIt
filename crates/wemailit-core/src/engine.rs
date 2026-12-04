@@ -74,6 +74,7 @@ mod dav;
 mod drafts;
 mod inbox_watch;
 mod mail_settings;
+pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
@@ -968,6 +969,11 @@ pub struct TestHooks {
     /// in it are not found.
     #[cfg(feature = "test-support")]
     feed_names: Option<Arc<std::collections::HashMap<String, Vec<std::net::IpAddr>>>>,
+    /// Names the mail connections (IMAP, SMTP, filters) and Detect Settings
+    /// resolve from this table instead of the system's resolver; names not in
+    /// it are not found.
+    #[cfg(feature = "test-support")]
+    mail_names: Option<Arc<std::collections::HashMap<String, Vec<std::net::IpAddr>>>>,
     /// The filter service (ManageSieve) is asked on this port of the
     /// account's mail host instead of 4190 (a test's local listener).
     #[cfg(feature = "test-support")]
@@ -1033,6 +1039,22 @@ impl TestHooks {
     }
 }
 
+/// A test's table of names: lower case, without a trailing dot.
+#[cfg(feature = "test-support")]
+fn names_table(
+    names: &[(&str, std::net::IpAddr)],
+) -> std::collections::HashMap<String, Vec<std::net::IpAddr>> {
+    let mut table: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
+        std::collections::HashMap::new();
+    for (name, ip) in names {
+        table
+            .entry(name.trim_end_matches('.').to_ascii_lowercase())
+            .or_default()
+            .push(*ip);
+    }
+    table
+}
+
 #[cfg(feature = "test-support")]
 impl TestHooks {
     /// Trust only these DER-encoded root certificates instead of the platform
@@ -1052,6 +1074,7 @@ impl TestHooks {
             feed_loopback_port: None,
             feed_budget: None,
             feed_names: None,
+            mail_names: None,
             sieve_port: None,
             dav_port: None,
             filters_time: None,
@@ -1123,15 +1146,18 @@ impl TestHooks {
     /// still applies.
     #[must_use]
     pub fn with_feed_names(mut self, names: &[(&str, std::net::IpAddr)]) -> Self {
-        let mut table: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
-            std::collections::HashMap::new();
-        for (name, ip) in names {
-            table
-                .entry(name.trim_end_matches('.').to_ascii_lowercase())
-                .or_default()
-                .push(*ip);
-        }
-        self.feed_names = Some(Arc::new(table));
+        self.feed_names = Some(Arc::new(names_table(names)));
+        self
+    }
+
+    /// Resolves the names of mail connections (IMAP, SMTP, filters) and of
+    /// Detect Settings from `names` instead of the system's resolver; any
+    /// other name is not found. Apart from [`TestHooks::with_feed_names`],
+    /// so a test can give a name one answer for a lookup and another when it
+    /// is connected to. Every other check still applies.
+    #[must_use]
+    pub fn with_mail_names(mut self, names: &[(&str, std::net::IpAddr)]) -> Self {
+        self.mail_names = Some(Arc::new(names_table(names)));
         self
     }
 
@@ -2626,6 +2652,14 @@ impl Engine {
         let db = Db::new(options.store);
         db.open_now()?;
         // One dialer shared by IMAP and SMTP, so `set_policy` changes both.
+        #[cfg(feature = "test-support")]
+        let dialer = match options.test_hooks.mail_names.clone() {
+            Some(names) => {
+                Dialer::with_resolver(options.policy, crate::net::Resolver::Table(names))
+            }
+            None => Dialer::new(options.policy),
+        };
+        #[cfg(not(feature = "test-support"))]
         let dialer = Dialer::new(options.policy);
         let connector = Connector::default().with_dialer(dialer.clone());
         let sieve = crate::managesieve::ManageSieveConnector::with_dialer(dialer.clone());
@@ -2660,6 +2694,8 @@ impl Engine {
         #[cfg(feature = "test-support")]
         let mailcow_accounts = options.test_hooks.mailcow_accounts;
         #[cfg(feature = "test-support")]
+        let detect_names = options.test_hooks.mail_names.clone();
+        #[cfg(feature = "test-support")]
         let detect_setup = options.test_hooks.detect_ports.map(|(imap, smtp)| {
             crate::detect::DetectSetup::for_tests(
                 options.test_hooks.tls.clone(),
@@ -2676,6 +2712,7 @@ impl Engine {
                         .unwrap_or(crate::detect::Ports::MAILCOW.dav),
                 },
             )
+            .with_resolver(detect_names.map(crate::net::Resolver::Table))
         });
         #[cfg(feature = "test-support")]
         let (connector, smtp, sieve) = match options.test_hooks.tls {

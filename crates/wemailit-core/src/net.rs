@@ -436,6 +436,10 @@ enum Mode {
 ///   [`ConnectPolicy::allow_host`] and [`ConnectPolicy::allow_port`], for example a
 ///   Mailcow server on the private network next to WeMailIt.
 ///
+/// Both presets can also require named hosts to resolve to public addresses
+/// only ([`ConnectPolicy::require_public`]): mail servers a person took from a
+/// lookup without saying they are on a private network.
+///
 /// Changing the policy affects new connections only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConnectPolicy {
@@ -444,6 +448,9 @@ pub struct ConnectPolicy {
     allowed_hosts: BTreeSet<String>,
     allowed_networks: Vec<Network>,
     endpoints: BTreeSet<AllowedEndpoint>,
+    /// Host names that must resolve to public addresses only, whatever else
+    /// allows ([`ConnectPolicy::require_public`]).
+    public_only: BTreeSet<String>,
 }
 
 /// One entry of [`ConnectPolicy::allow_endpoint`].
@@ -476,6 +483,7 @@ impl fmt::Debug for ConnectPolicy {
             .field("extra_ports", &self.extra_ports)
             .field("allowed_hosts", &self.allowed_hosts)
             .field("endpoints", &self.endpoints)
+            .field("public_only", &self.public_only)
             .field(
                 "allowed_networks",
                 &self
@@ -509,7 +517,36 @@ impl ConnectPolicy {
             allowed_hosts: BTreeSet::new(),
             allowed_networks: Vec::new(),
             endpoints: BTreeSet::new(),
+            public_only: BTreeSet::new(),
         }
+    }
+
+    /// Requires `host` to resolve to public addresses only, on either preset
+    /// and whatever else allows it: every address is checked at each
+    /// connection (all or nothing) and only checked addresses are connected
+    /// to. For mail servers taken from a lookup of published settings without
+    /// the person saying they are on a private network, so a name that answers
+    /// with a private address later (DNS rebinding) is never connected to.
+    /// An IP address or an empty name adds nothing.
+    #[must_use]
+    pub fn require_public(mut self, host: &str) -> Self {
+        let host = endpoint_host(host);
+        if !host.is_empty() && host.parse::<IpAddr>().is_err() {
+            self.public_only.insert(host);
+        }
+        self
+    }
+
+    /// Takes back [`ConnectPolicy::require_public`] for `host`.
+    #[must_use]
+    pub fn without_required_public(mut self, host: &str) -> Self {
+        self.public_only.remove(&endpoint_host(host));
+        self
+    }
+
+    /// Whether [`ConnectPolicy::require_public`] holds for `host`.
+    pub fn requires_public(&self, host: &str) -> bool {
+        self.public_only.contains(&endpoint_host(host))
     }
 
     /// The restrictive preset for a server shared by many users. See
@@ -654,6 +691,14 @@ impl ConnectPolicy {
     /// host and port.
     pub(crate) fn check_endpoint_address(&self, host: &str, port: u16, ip: IpAddr) -> Result<()> {
         let class = classify(ip);
+        // A host that must be public: nothing else can allow another address.
+        if class != AddressClass::Public && self.requires_public(host) {
+            return Err(Error::PolicyDenied(format!(
+                "{host} resolves to {ip}, a {} address, and was not confirmed as a server on a \
+                 private network",
+                class.describe()
+            )));
+        }
         // An endpoint entry never allows a cloud metadata address, whether the
         // administrator named it as an address or as a host name that resolves to
         // it: a mail server or identity provider is never the metadata service.

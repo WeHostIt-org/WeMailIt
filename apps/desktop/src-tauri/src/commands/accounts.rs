@@ -436,6 +436,24 @@ pub struct AddArgs {
     /// empty: the email address. Used for both servers.
     #[serde(default)]
     pub username: Option<String>,
+    /// The servers came from `account_lookup` (Use These Settings): the
+    /// looked-up host names and whether the person ticked that a server is
+    /// on a private network. Without that tick, an `imap` or `smtp` host
+    /// named here must resolve to public addresses only when it is connected
+    /// to, whatever it resolved to during the lookup.
+    #[serde(default)]
+    pub looked_up: Option<LookedUpArgs>,
+}
+
+/// [`AddArgs::looked_up`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LookedUpArgs {
+    /// The host names the lookup suggested (at most two).
+    pub hosts: Vec<String>,
+    /// The person ticked "Use A Server On A Private Network".
+    #[serde(default)]
+    pub private_network: bool,
 }
 
 /// `account_update_servers` (Server Settings): both servers, always.
@@ -768,6 +786,95 @@ fn add_config(args: &AddArgs) -> Result<AccountConfig, CommandError> {
     Ok(config)
 }
 
+/// The hosts of `config` that must resolve to public addresses only while
+/// `account_add` connects ([`AddArgs::looked_up`] without the private-network
+/// tick): the looked-up names that are still the IMAP or SMTP host.
+fn public_only_hosts(
+    looked_up: Option<&LookedUpArgs>,
+    config: &AccountConfig,
+) -> Result<Vec<String>, CommandError> {
+    let Some(looked_up) = looked_up else {
+        return Ok(Vec::new());
+    };
+    if looked_up.hosts.len() > 2 {
+        return Err(CommandError::invalid_body());
+    }
+    let mut hosts = Vec::new();
+    for host in &looked_up.hosts {
+        let host = parse_host(host).ok_or_else(CommandError::invalid_body)?;
+        if !looked_up.private_network
+            && [&config.imap.host, &config.smtp.host]
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(&host))
+            && !hosts.contains(&host)
+        {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
+}
+
+/// A looked-up server refused because its name now points to a private
+/// network or this computer: said plainly on its host field.
+fn not_public_now(err: CommandError) -> CommandError {
+    let Some(field) = err
+        .fields
+        .as_ref()
+        .and_then(|f| f.first())
+        .filter(|f| f.code == ConnectProblem::NotAllowed.as_str())
+        .map(|f| f.field.clone())
+    else {
+        return err;
+    };
+    let message = "WeMailIt did not connect: this server's name now points to a private network \
+                   or to this computer, and the settings found did not say so. Press Detect \
+                   Settings again, or enter the settings yourself.";
+    with_field(
+        CommandError::new(502, ErrorCode::MailServerUnavailable, message),
+        &field,
+        ConnectProblem::NotAllowed.as_str(),
+        message,
+    )
+}
+
+/// Requires hosts to resolve to public addresses only, in the engine's
+/// connect policy, while held; taken back when dropped.
+struct PublicOnly {
+    engine: wemailit_core::Engine,
+    hosts: Vec<String>,
+}
+
+impl PublicOnly {
+    fn require(engine: &wemailit_core::Engine, hosts: Vec<String>) -> Self {
+        if !hosts.is_empty() {
+            let policy = hosts
+                .iter()
+                .fold((*engine.policy()).clone(), |p, h| p.require_public(h));
+            // The desktop policy stays the desktop policy: this cannot fail.
+            let _ = engine.set_policy(policy);
+        }
+        Self {
+            engine: engine.clone(),
+            hosts,
+        }
+    }
+}
+
+impl Drop for PublicOnly {
+    fn drop(&mut self) {
+        if self.hosts.is_empty() {
+            return;
+        }
+        let policy = self
+            .hosts
+            .iter()
+            .fold((*self.engine.policy()).clone(), |p, h| {
+                p.without_required_public(h)
+            });
+        let _ = self.engine.set_policy(policy);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Errors of a check
 // ---------------------------------------------------------------------------
@@ -919,6 +1026,9 @@ fn unreachable(err: &MailError, server: Server) -> CommandError {
         Some(ConnectProblem::NotEncrypted) => "The server offers no encrypted connection.",
         Some(ConnectProblem::NoAnswer) => "The mail server did not answer in time.",
         Some(ConnectProblem::NotMailServer) => "The server did not answer like a mail server.",
+        Some(ConnectProblem::NotAllowed) => {
+            "WeMailIt does not connect to the address this server's name points to."
+        }
         _ => "The mail server could not be reached.",
     };
     with_field(
@@ -1079,17 +1189,21 @@ async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, Command
         .ok_or_else(|| CommandError::problem("email", "invalid", EMAIL_MESSAGE))?;
     let config = mailcow("-", &email);
     let engine = host.engine()?.clone();
-    let (slot, _cancel) = host.check_slot()?;
+    let (slot, cancel) = host.check_slot()?;
     // The engine's one Detect Settings (as the server's setup): one lookup,
     // every address vetted, the connections pinned to them, no credentials.
     // On this computer a private address is the person's own network, so
     // private addresses are allowed; loopback, link-local, cloud metadata
     // and reserved ones never are. The view shows whether IMAP answered.
-    let detection = tokio::time::timeout(
-        host.policy().check_timeout,
-        engine.detect_mailcow(&config.imap.host, true),
-    )
-    .await;
+    // Stop (`account_add_cancel`) ends it at once, as a lookup.
+    let detection = tokio::select! {
+        Ok(()) = cancel => return Err(lookup_stopped()),
+        d = tokio::time::timeout(
+            host.policy().check_timeout,
+            engine.detect_mailcow(&config.imap.host, true),
+        ) => d,
+    };
+    host.keep_check(&slot);
     drop(slot);
     let found = match detection {
         Ok(Ok(detection)) => detection.services().imap == wemailit_core::Finding::Found,
@@ -1129,10 +1243,34 @@ async fn lookup(host: &MailHost, args: LookupArgs) -> Result<LookupView, Command
         Ok(()) = cancel => return Err(lookup_stopped()),
         found = mail.lookup_mail_settings(email) => found,
     };
-    host.keep_check();
+    host.keep_check(&slot);
     drop(slot);
-    let found = found.map_err(|e| field_or_mail_error(&e))?;
+    let found = found.map_err(|e| lookup_error(&e))?;
     Ok(LookupView::of(domain, found))
+}
+
+/// A lookup the engine refused: its own limit (minutes), or one running or
+/// every place taken (a moment), each said as it is.
+fn lookup_error(err: &MailError) -> CommandError {
+    if wemailit_core::is_lookup_limit(err) {
+        return CommandError {
+            retry_after_seconds: Some(
+                i64::try_from(wemailit_core::PERSON_LOOKUP_WINDOW.as_secs()).unwrap_or(600),
+            ),
+            ..CommandError::new(
+                429,
+                ErrorCode::RateLimited,
+                "Too many lookups in a short time. Try again in a few minutes, or enter the \
+                 settings yourself.",
+            )
+        };
+    }
+    if err.code == MailCode::Busy {
+        return CommandError::mail_busy(
+            "WeMailIt is busy looking up mail settings. Try again in a moment.",
+        );
+    }
+    field_or_mail_error(err)
 }
 
 /// Checks the password with the incoming server, then the sending password with
@@ -1143,6 +1281,7 @@ async fn lookup(host: &MailHost, args: LookupArgs) -> Result<LookupView, Command
 async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError> {
     host.hit_check()?;
     let config = add_config(&args)?;
+    let public_only = public_only_hosts(args.looked_up.as_ref(), &config)?;
     let Password(password) = args.password;
     let smtp_password = args.smtp_password.map(|Password(p)| p);
     let mail = host.mail()?;
@@ -1160,6 +1299,11 @@ async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError
     let engine = host.engine()?.clone();
     let (slot, cancel) = host.check_slot()?;
     let limit = host.policy().check_timeout;
+    // Looked-up servers without the private-network tick: every connection
+    // of this add (both checks and the save) resolves the name once, checks
+    // every address is public and connects only to a checked one.
+    let refused_private = !public_only.is_empty();
+    let public_only = PublicOnly::require(&engine, public_only);
     let checks = async {
         engine
             .verify_login_within(&config.imap, config.login_name(), &password, Some(limit))
@@ -1171,18 +1315,25 @@ async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError
             .await
             .map_err(|f| smtp_verify_error(&f, Purpose::Add, smtp_password.is_some()))
     };
+    let not_public = move |e: CommandError| {
+        if refused_private {
+            not_public_now(e)
+        } else {
+            e
+        }
+    };
     tokio::select! {
         Ok(()) = cancel => return Err(check_stopped()),
-        checked = checks => checked?,
+        checked = checks => checked.map_err(not_public)?,
     }
-    host.keep_check();
+    host.keep_check(&slot);
     let guard = host.in_flight().start();
     let task = tokio::spawn(async move {
-        let _held = (slot, guard);
+        let _held = (slot, guard, public_only);
         let account = mail
             .add_account(config, password)
             .await
-            .map_err(|e| save_error(&e))?;
+            .map_err(|e| not_public(save_error(&e)))?;
         if let Some(sending) = smtp_password {
             if let Err(e) = mail.set_smtp_password(account.id, Some(sending)).await {
                 // Do not leave an account without its sending password behind.
@@ -1242,7 +1393,7 @@ async fn change_password(
         .verify_smtp_login_within(&account.config.smtp, login, sending, Some(limit))
         .await
         .map_err(|f| smtp_verify_error(&f, Purpose::ChangePassword, smtp_password.is_some()))?;
-    host.keep_check();
+    host.keep_check(&slot);
     let guard = host.in_flight().start();
     let task_host = host.clone();
     let task = tokio::spawn(async move {
@@ -1526,7 +1677,7 @@ async fn update_servers(
     let mail = host.mail()?;
     let (slot, _cancel) = host.check_slot()?;
     // Not stoppable: the dialog's Cancel is off while it checks.
-    host.keep_check();
+    host.keep_check(&slot);
     if let Some(change) = HostChange::between(&account.config, &imap, &smtp) {
         change.check_lengths()?;
         let confirm = host.server_confirm()?;
@@ -1616,8 +1767,8 @@ async fn set_filter_server(
     let account = own_account(host, account_id).await?;
     // One check or confirmation at a time, as in `update_servers`: no second
     // native dialog over a first one.
-    let (_slot, _cancel) = host.check_slot()?;
-    host.keep_check();
+    let (slot, _cancel) = host.check_slot()?;
+    host.keep_check(&slot);
     let new_host = server
         .as_ref()
         .map_or_else(|| account.config.imap.host.clone(), |s| s.host.clone());

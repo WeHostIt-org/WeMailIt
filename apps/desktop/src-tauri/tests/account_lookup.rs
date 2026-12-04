@@ -19,6 +19,7 @@ use wemailit_core::{HtmlWorker, MemorySecretStore, SecretStore, TestHooks};
 use wemailit_desktop_lib::commands::accounts;
 use wemailit_desktop_lib::commands::error::CommandError;
 use wemailit_desktop_lib::commands::limits::Policy;
+use wemailit_desktop_lib::commands::mail;
 use wemailit_desktop_lib::commands::MailHost;
 use wemailit_desktop_lib::engine_host::{self, EngineHost, HostSecrets};
 use wemailit_desktop_lib::paths;
@@ -55,6 +56,8 @@ struct Fixture {
     mail: MailHost,
     host: Option<EngineHost>,
     dir: PathBuf,
+    store: Arc<dyn SecretStore>,
+    hooks: TestHooks,
 }
 
 impl Drop for Fixture {
@@ -71,30 +74,61 @@ fn ip(s: &str) -> IpAddr {
 /// A desktop engine that may fetch from the site, with `names` for every name
 /// and `extra` certificates trusted (the fake mail servers').
 async fn fixture(names: &[(&str, &str)], extra: &[Vec<u8>]) -> Fixture {
+    fixture_with(names, extra, None, None).await
+}
+
+/// [`fixture`], where the mail connections and Detect Settings resolve names
+/// with `mail_names` instead (a name that answers one thing to the lookup and
+/// another at connection time), and Detect Settings uses `detect_ports`.
+async fn fixture_with(
+    names: &[(&str, &str)],
+    extra: &[Vec<u8>],
+    mail_names: Option<&[(&str, &str)]>,
+    detect_ports: Option<(u16, u16)>,
+) -> Fixture {
     let site = FakeSettingsSite::start(&["autoconfig.example.test", "example.test"]).await;
     let names: Vec<(&str, IpAddr)> = names.iter().map(|(n, a)| (*n, ip(a))).collect();
     let mut roots = vec![site.certificate_der().to_vec()];
     roots.extend(extra.iter().cloned());
-    let hooks = TestHooks::trust_roots(&roots)
+    let mut hooks = TestHooks::trust_roots(&roots)
         .unwrap()
         .allow_feed_loopback_port(site.port())
         .with_feed_names(&names);
+    if let Some(mail_names) = mail_names {
+        let mail_names: Vec<(&str, IpAddr)> = mail_names.iter().map(|(n, a)| (*n, ip(a))).collect();
+        hooks = hooks.with_mail_names(&mail_names);
+    }
+    if let Some((imap, smtp)) = detect_ports {
+        hooks = hooks.with_detect_ports(imap, smtp);
+    }
     let dir = test_dir("account-lookup");
     let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
-    let host = engine_host::open_with_hooks(
-        paths::prepare(dir.clone()).unwrap(),
-        HostSecrets::Other(store),
-        HtmlWorker::InProcess,
-        hooks,
-    )
-    .unwrap();
-    let mail = MailHost::with_policy(Some(host.engine().clone()), Policy::desktop());
+    let (host, mail) = open(&dir, &store, hooks.clone());
     Fixture {
         site,
         mail,
         host: Some(host),
         dir,
+        store,
+        hooks,
     }
+}
+
+/// Opens the desktop engine kept in `dir` (again, after a restart).
+fn open(
+    dir: &std::path::Path,
+    store: &Arc<dyn SecretStore>,
+    hooks: TestHooks,
+) -> (EngineHost, MailHost) {
+    let host = engine_host::open_with_hooks(
+        paths::prepare(dir.to_path_buf()).unwrap(),
+        HostSecrets::Other(store.clone()),
+        HtmlWorker::InProcess,
+        hooks,
+    )
+    .unwrap();
+    let mail = MailHost::with_policy(Some(host.engine().clone()), Policy::desktop());
+    (host, mail)
 }
 
 const NAMES: &[(&str, &str)] = &[
@@ -287,7 +321,7 @@ async fn the_login_name_signs_in_to_both_servers() {
         ..FakeSmtpOptions::default()
     })
     .await;
-    let f = fixture(
+    let mut f = fixture(
         NAMES,
         &[
             imap.certificate_der().to_vec(),
@@ -326,4 +360,219 @@ async fn the_login_name_signs_in_to_both_servers() {
         .unwrap();
     assert_eq!(added["email"], "priya@example.test");
     assert_eq!(added["state"]["status"], "connected");
+
+    // Kept: after a restart the account still signs in with it (these servers
+    // refuse the address), here by a sync.
+    let id = added["id"]
+        .as_str()
+        .map_or_else(|| added["id"].as_i64().unwrap(), |s| s.parse().unwrap());
+    let old = f.host.take();
+    f.mail = MailHost::with_policy(None, Policy::desktop());
+    drop(old);
+    let (host, mail) = open(&f.dir, &f.store, f.hooks.clone());
+    f.host = Some(host);
+    f.mail = mail;
+    let logins = imap.logins();
+    let sync = mail::dispatch(&f.mail, "mail_sync_account", json!({ "accountId": id }))
+        .await
+        .unwrap();
+    assert_eq!(sync["status"], "completed", "{sync}");
+    assert!(imap.logins() > logins);
+}
+
+/// A looked-up name that answered a public address to the lookup and a
+/// private one when it is connected to (sec L2).
+const REBOUND: &[(&str, &str)] = &[
+    ("autoconfig.example.test", "127.0.0.1"),
+    ("example.test", "127.0.0.1"),
+    ("imap.example.test", "93.184.216.35"),
+];
+const REBOUND_AT_CONNECT: &[(&str, &str)] = &[("imap.example.test", "127.0.0.1")];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_looked_up_server_now_on_a_private_address_needs_the_tick() {
+    const PASSWORD: &str = "Priya-Mailbox-Secret-2";
+    let imap = FakeImap::start_for(&["imap.example.test"]).await;
+    imap.add_user("priya@example.test", PASSWORD);
+    let smtp = FakeSmtp::start(FakeSmtpOptions {
+        users: vec![("priya@example.test".to_owned(), PASSWORD.to_owned())],
+        ..FakeSmtpOptions::default()
+    })
+    .await;
+    let f = fixture_with(
+        REBOUND,
+        &[
+            imap.certificate_der().to_vec(),
+            smtp.certificate_der().to_vec(),
+        ],
+        Some(REBOUND_AT_CONNECT),
+        None,
+    )
+    .await;
+    // The lookup saw a public address.
+    f.site.serve(
+        FIRST,
+        &file("imap.example.test", "imap.example.test", "%EMAILADDRESS%"),
+    );
+    let view = call(
+        &f.mail,
+        "account_lookup",
+        json!({ "email": "priya@example.test" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(view["found"]["imap"]["addresses"], "public");
+    let args = |private_network: bool| {
+        json!({
+            "displayName": "Priya",
+            "email": "priya@example.test",
+            "password": PASSWORD,
+            "imap": { "host": "imap.example.test", "port": imap.port(), "security": "tls" },
+            "smtp": { "host": "127.0.0.1", "port": smtp.port(), "security": "tls" },
+            "lookedUp": { "hosts": ["imap.example.test", "imap.example.test"], "privateNetwork": private_network },
+        })
+    };
+    // Now it points to this computer: refused at the connection, without the tick.
+    let e = call(&f.mail, "account_add", args(false)).await.unwrap_err();
+    assert_eq!(
+        field(&e),
+        ("imap.host".to_owned(), "not_allowed".to_owned())
+    );
+    assert!(
+        e.message.contains("now points to a private network"),
+        "{}",
+        e.message
+    );
+    assert_eq!(imap.connections(), 0, "nothing was connected to");
+    assert_eq!(
+        call(&f.mail, "account_list", json!({})).await.unwrap(),
+        json!([])
+    );
+    // The rule held for that add only: with the tick, the same server is used.
+    let added = call(&f.mail, "account_add", args(true)).await.unwrap();
+    assert_eq!(added["state"]["status"], "connected");
+    // More than two hosts, or one that is not a host name, is not an answer.
+    let mut bad = args(false);
+    bad["lookedUp"]["hosts"] = json!(["a.example.test", "b.example.test", "c.example.test"]);
+    let e = call(&f.mail, "account_add", bad).await.unwrap_err();
+    assert_eq!(e.code.as_str(), "invalid_body");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_ends_the_mailcow_layout_step_and_frees_the_check_at_once() {
+    // A mail server that accepts the connection and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let reached_in = reached.clone();
+    let accepting = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            held.push(socket);
+            reached_in.notify_one();
+        }
+    });
+    let f = fixture_with(
+        NAMES,
+        &[],
+        Some(&[("mail.example.test", "127.0.0.1")]),
+        Some((port, port)),
+    )
+    .await;
+    let mail = f.mail.clone();
+    let running = tokio::spawn(async move {
+        call(
+            &mail,
+            "account_detect",
+            json!({ "email": "priya@example.test" }),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .expect("the Mailcow layout was tried");
+    assert_eq!(
+        call(&f.mail, "account_add_cancel", json!({}))
+            .await
+            .unwrap(),
+        Value::Null
+    );
+    let e = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("stopped at once")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!((e.code.as_str(), e.status), ("conflict", 409));
+    // The check's place was given back: the next Detect Settings runs.
+    let view = call(
+        &f.mail,
+        "account_lookup",
+        json!({ "email": "priya@example.test" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(view["found"], Value::Null);
+    accepting.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_check_and_too_many_lookups_are_told_apart() {
+    let f = fixture(NAMES, &[]).await;
+    // One at a time: while a lookup runs, another is busy (a moment).
+    f.site.hold(true);
+    let mail = f.mail.clone();
+    let running = tokio::spawn(async move {
+        call(
+            &mail,
+            "account_lookup",
+            json!({ "email": "priya@example.test" }),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while f.site.requests() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the site was asked");
+    let e = call(
+        &f.mail,
+        "account_lookup",
+        json!({ "email": "priya@example.test" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!((e.code.as_str(), e.status), ("mail_busy", 429));
+    assert!(e.retry_after_seconds.unwrap() < 60);
+    call(&f.mail, "account_add_cancel", json!({}))
+        .await
+        .unwrap();
+    let _ = running.await;
+    f.site.hold(false);
+    // The engine's own limit: minutes, said as such.
+    // (The stopped lookup may still be winding down: busy is waited out.)
+    let mut limited = None;
+    for _ in 0..500 {
+        match call(
+            &f.mail,
+            "account_lookup",
+            json!({ "email": "priya@example.test" }),
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(e) if e.code.as_str() == "mail_busy" => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(e) => {
+                limited = Some(e);
+                break;
+            }
+        }
+    }
+    let e = limited.expect("the engine limits lookups");
+    assert_eq!((e.code.as_str(), e.status), ("rate_limited", 429));
+    assert_eq!(e.retry_after_seconds, Some(600));
+    assert!(e.message.contains("Too many lookups"), "{}", e.message);
 }

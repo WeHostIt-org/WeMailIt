@@ -61,6 +61,14 @@ const BUSY_MANY: &str = "Too many lookups of mail settings in a short time. Try 
 const BUSY_ENGINE: &str = "Many addresses are being looked up at once. Try again in a moment";
 const NOT_AN_ADDRESS: &str = "not an email address whose domain can be looked up";
 
+/// Whether `err`, from [`crate::OwnerHandle::lookup_mail_settings`], is the
+/// person's limit of [`PERSON_LOOKUPS`] in [`PERSON_LOOKUP_WINDOW`] (try again
+/// in minutes), rather than a lookup already running or every place taken
+/// (try again in a moment). Both are [`crate::ErrorCode::Busy`].
+pub fn is_lookup_limit(err: &crate::MailError) -> bool {
+    err.code == crate::ErrorCode::Busy && err.message == format!("{BUSY_MANY}.")
+}
+
 /// The engine's limits on lookups ([`super::Inner::lookup_limits`]).
 #[derive(Debug)]
 pub(crate) struct LookupLimits {
@@ -244,6 +252,7 @@ mod tests {
         };
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.message.contains("running already"), "{}", e.message);
+        assert!(!is_lookup_limit(&e), "running is not the limit");
         assert_eq!(site.heads().len(), 1, "the second asked nothing");
         // The first was dropped: its turn is given back.
         site.set(FIRST, plain(FILE));
@@ -273,6 +282,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.message.contains("at once"), "{}", e.message);
+        assert!(!is_lookup_limit(&e), "every place taken is not the limit");
         drop(held);
         // Lookups alone can never take every fetch slot: calendar fetches
         // still get the rest while LOOKUPS_AT_ONCE run.
@@ -346,6 +356,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::Busy);
+        assert!(is_lookup_limit(&e), "{}", e.message);
         assert_eq!(site.heads().len(), asked, "nothing fetched when busy");
         // Another person has a budget of their own.
         let ben = engine.for_owner(OwnerId::new("ben").unwrap());

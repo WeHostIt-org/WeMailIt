@@ -12,7 +12,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
@@ -45,6 +45,8 @@ struct Site {
     files: Arc<Mutex<HashMap<String, String>>>,
     asked: Arc<AtomicUsize>,
     heads: Arc<Mutex<Vec<String>>>,
+    /// While set, a request is read and counted, then not answered.
+    paused: Arc<AtomicBool>,
 }
 
 impl Site {
@@ -77,13 +79,16 @@ impl Site {
         ));
         let asked = Arc::new(AtomicUsize::new(0));
         let heads = Arc::new(Mutex::new(Vec::new()));
+        let paused = Arc::new(AtomicBool::new(false));
         let (served, counted, seen) = (Arc::clone(&files), Arc::clone(&asked), Arc::clone(&heads));
+        let waiting = Arc::clone(&paused);
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
                 let served = Arc::clone(&served);
                 let counted = Arc::clone(&counted);
                 let seen = Arc::clone(&seen);
+                let waiting = Arc::clone(&waiting);
                 tokio::spawn(async move {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         return;
@@ -100,6 +105,9 @@ impl Site {
                     let head = String::from_utf8_lossy(&head).into_owned();
                     let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
                     seen.lock().unwrap().push(head);
+                    while waiting.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
                     let body = served.lock().unwrap().get(&path).cloned();
                     let out = match body {
                         Some(body) => format!(
@@ -121,11 +129,28 @@ impl Site {
             files,
             asked,
             heads,
+            paused,
         }
     }
 
     fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
+    }
+
+    /// Requests are read and counted, then not answered until `false`.
+    fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::SeqCst);
+    }
+
+    /// Waits until the site was asked `n` times in all.
+    async fn wait_asked(&self, n: usize) {
+        for _ in 0..500 {
+            if self.asked() >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the site was not asked {n} times");
     }
 
     fn heads(&self) -> Vec<String> {
@@ -477,7 +502,128 @@ async fn lookups_are_limited_per_setup_session_per_address_and_one_at_a_time() {
 }
 
 #[tokio::test]
-async fn the_engine_limit_of_the_setup_session_holds_too() {
+async fn detect_and_look_up_of_one_setup_session_run_one_at_a_time() {
+    // The same setup session: while its Look Up runs, its Detect Settings
+    // (and a second Look Up) wait their turn, and nothing more is fetched.
+    let site = Site::start(&[(FIRST, MAILCOW)]).await;
+    let s = server(&site, GOOD_NAMES, None);
+    let mut c = s.client();
+    c.start_setup(&s.code()).await;
+    site.pause(true);
+    let before = site.asked();
+    let mut twin = s.client();
+    twin.cookies = c.cookies.clone();
+    twin.csrf = c.csrf.clone();
+    {
+        let body = json!({ "email": "priya@example.test" });
+        let running = c.post(LOOK_UP, &body);
+        tokio::pin!(running);
+        tokio::select! {
+            _ = &mut running => panic!("answered while the site holds"),
+            () = site.wait_asked(before + 1) => {}
+        }
+        let r = twin
+            .post(
+                "/api/v1/setup/mail-server/detect",
+                &json!({ "host": "mail.example.test" }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+        assert_eq!(r.code(), "rate_limited");
+        let r = twin
+            .post(LOOK_UP, &json!({ "email": "priya@example.test" }))
+            .await;
+        assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+        assert!(
+            r.json()["retryAfterSeconds"].as_i64().unwrap() < 60,
+            "{}",
+            r.body
+        );
+        assert!(r.body.contains("already running"), "{}", r.body);
+        site.pause(false);
+        let r = running.await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    assert_eq!(site.asked(), before + 1, "the refused ones fetched nothing");
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_stops_its_lookup_and_frees_the_session() {
+    let site = Site::start(&[(FIRST, MAILCOW)]).await;
+    let s = server(&site, GOOD_NAMES, None);
+    let mut c = s.client();
+    c.start_setup(&s.code()).await;
+    site.pause(true);
+    {
+        let body = json!({ "email": "priya@example.test" });
+        let running = c.post(LOOK_UP, &body);
+        tokio::pin!(running);
+        tokio::select! {
+            _ = &mut running => panic!("answered while the site holds"),
+            () = site.wait_asked(1) => {}
+        }
+        // The request is dropped here, as when the browser goes away.
+    }
+    site.pause(false);
+    // The setup session's turn was given back: the next lookup runs.
+    let mut answered = None;
+    for _ in 0..100 {
+        let r = c
+            .post(LOOK_UP, &json!({ "email": "priya@example.test" }))
+            .await;
+        if r.status == StatusCode::OK {
+            answered = Some(r);
+            break;
+        }
+        assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(answered.is_some(), "the session stayed busy");
+    // Recorded as cancelled, without the address.
+    let rows = lookup_rows(&mut c).await;
+    let outcomes: Vec<&str> = rows
+        .iter()
+        .map(|r| r["details"]["outcome"].as_str().unwrap())
+        .collect();
+    assert!(outcomes.contains(&"cancelled"), "{outcomes:?}");
+    assert!(outcomes.contains(&"found"), "{outcomes:?}");
+    for row in &rows {
+        assert!(
+            !row.to_string().to_ascii_lowercase().contains("priya"),
+            "{row}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn servers_in_another_domain_are_marked_elsewhere() {
+    let elsewhere = MAILCOW.replace("mail.example.test", "imap.provider.test");
+    let site = Site::start(&[(FIRST, &elsewhere)]).await;
+    let s = server(
+        &site,
+        &[
+            ("autoconfig.example.test", "127.0.0.1"),
+            ("example.test", "127.0.0.1"),
+            ("imap.provider.test", "93.184.216.35"),
+        ],
+        None,
+    );
+    let mut c = s.client();
+    c.start_setup(&s.code()).await;
+    let r = c
+        .post(LOOK_UP, &json!({ "email": "priya@example.test" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let found = &r.json()["found"];
+    for server in ["imap", "smtp"] {
+        assert_eq!(found[server]["host"], "imap.provider.test");
+        assert_eq!(found[server]["place"], "elsewhere", "{server}");
+        assert_eq!(found[server]["addresses"], "public", "{server}");
+    }
+}
+
+#[tokio::test]
+async fn the_engine_limit_holds_too_for_every_setup_session_together() {
     let site = Site::start(&[(FIRST, MAILCOW)]).await;
     let roomy = WindowLimit {
         max: 100,
@@ -499,6 +645,19 @@ async fn the_engine_limit_of_the_setup_session_holds_too() {
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     }
     let r = c
+        .post(LOOK_UP, &json!({ "email": "priya@example.test" }))
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.code(), "rate_limited");
+    // The engine's window, said truthfully: minutes, not a moment.
+    assert_eq!(r.json()["retryAfterSeconds"], 600, "{}", r.body);
+    assert!(r.body.contains("Too many lookups"), "{}", r.body);
+    // One fixed engine owner for setup (nothing derived from the setup
+    // token): a second setup session shares the budget.
+    let mut other = s.client();
+    other.start_setup(&s.code()).await;
+    other.ip = "198.51.100.7:40000".parse().unwrap();
+    let r = other
         .post(LOOK_UP, &json!({ "email": "priya@example.test" }))
         .await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);

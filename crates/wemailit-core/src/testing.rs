@@ -45,7 +45,18 @@ impl FakeImap {
     ///
     /// If the listener cannot be bound or the certificate cannot be made.
     pub async fn start() -> Self {
-        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
+        Self::start_for(&["127.0.0.1", "localhost"]).await
+    }
+
+    /// [`FakeImap::start`] with a certificate for `names` (host names or IP
+    /// addresses): a test that connects to it by a name of its own (see
+    /// `TestHooks::with_mail_names`).
+    ///
+    /// # Panics
+    ///
+    /// As [`FakeImap::start`].
+    pub async fn start_for(names: &[&str]) -> Self {
+        let cert = TestCert::new(names);
         let config = FakeConfig {
             tls: FakeTls::Implicit(cert.server_config.clone()),
             // The configured pair is unusable; users come from `add_user`.

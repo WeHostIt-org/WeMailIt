@@ -399,6 +399,57 @@ async fn a_host_with_mixed_public_and_private_addresses_is_refused_whole() {
 }
 
 #[tokio::test]
+async fn a_host_required_public_is_vetted_at_each_connection_on_the_desktop_too() {
+    // A looked-up server without the private-network tick: public at the
+    // lookup, private (or this computer) when connected to.
+    let dns = FixedDns::new();
+    dns.set("imap.example.test", &[ip("8.8.8.8")]);
+    let policy = ConnectPolicy::desktop().require_public("IMAP.example.test.");
+    assert!(policy.requires_public("imap.example.test"));
+    let dialer = dialer(policy.clone(), &dns);
+    let vetted = dialer
+        .vet("imap.example.test", 993, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(vetted.len(), 1);
+    for private in ["10.0.0.5", "192.168.1.1", "127.0.0.1", "::1", "fd12::5"] {
+        dns.set("imap.example.test", &[ip("8.8.8.8"), ip(private)]);
+        let err = dialer
+            .vet("imap.example.test", 993, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::PolicyDenied(_)), "{private}: {err:?}");
+    }
+    // Other hosts keep the desktop's rules; the rule can be taken back.
+    dns.set("home.example.test", &[ip("192.168.1.1")]);
+    assert!(dialer
+        .vet("home.example.test", 993, Duration::from_secs(5))
+        .await
+        .is_ok());
+    dialer.set_policy(policy.without_required_public("imap.example.test"));
+    assert!(dialer
+        .vet("imap.example.test", 993, Duration::from_secs(5))
+        .await
+        .is_ok());
+    // On the server preset an endpoint entry allowing private addresses
+    // does not lift it either.
+    let server = ConnectPolicy::server()
+        .allow_endpoint("imap.example.test", 993, true)
+        .unwrap()
+        .require_public("imap.example.test");
+    let err = dialer_check(&server, "imap.example.test", ip("10.0.0.5"));
+    assert!(matches!(err, Some(Error::PolicyDenied(_))), "{err:?}");
+    // IP addresses are not names: nothing is added.
+    assert!(!ConnectPolicy::desktop()
+        .require_public("10.0.0.5")
+        .requires_public("10.0.0.5"));
+}
+
+fn dialer_check(policy: &ConnectPolicy, host: &str, addr: IpAddr) -> Option<Error> {
+    policy.check_connect(host, 993, addr).err()
+}
+
+#[tokio::test]
 async fn a_refused_port_needs_no_lookup() {
     let dns = FixedDns::new();
     dns.set("mail.example", &[ip("8.8.8.8")]);

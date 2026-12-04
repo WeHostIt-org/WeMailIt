@@ -257,6 +257,9 @@ struct State {
     downloading: usize,
     /// Stops the account check that is running (`account_add_cancel`).
     cancel_check: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Which account check holds `checking`: a stopped check gives its place
+    /// back at once, and its slot then frees nothing when it ends.
+    check_turn: u64,
     /// Per account, bumped whenever its passwords or servers change (and when it
     /// is removed): a sync that started before answers about the old ones, so
     /// its outcome is not recorded and its refusal removes nothing.
@@ -294,6 +297,8 @@ enum SlotKind {
 pub(super) struct Slot {
     inner: Arc<Inner>,
     kind: SlotKind,
+    /// For an account check: its turn ([`State::check_turn`]).
+    turn: u64,
 }
 
 impl Drop for Slot {
@@ -304,10 +309,13 @@ impl Drop for Slot {
             SlotKind::Search => state.searching = state.searching.saturating_sub(1),
             SlotKind::Action => state.acting = state.acting.saturating_sub(1),
             SlotKind::Download => state.downloading = state.downloading.saturating_sub(1),
-            SlotKind::Check => {
+            // Only while it still holds the place: a stopped check gave it
+            // back already, maybe to the next one.
+            SlotKind::Check if state.check_turn == self.turn => {
                 state.checking = false;
                 state.cancel_check = None;
             }
+            SlotKind::Check => {}
         }
     }
 }
@@ -513,11 +521,13 @@ impl MailHost {
                     ));
                 }
                 state.checking = true;
+                state.check_turn += 1;
             }
         }
         Ok(Slot {
             inner: self.inner.clone(),
             kind,
+            turn: state.check_turn,
         })
     }
 }
@@ -707,14 +717,23 @@ impl MailHost {
     }
 
     /// From here the running check can no longer be stopped.
-    pub(super) fn keep_check(&self) {
-        self.inner.lock_state().cancel_check = None;
+    pub(super) fn keep_check(&self, slot: &Slot) {
+        let mut state = self.inner.lock_state();
+        // A check that was stopped meanwhile leaves the next one's Stop alone.
+        if state.check_turn == slot.turn {
+            state.cancel_check = None;
+        }
     }
 
-    /// Stops the running account check, if it can still be stopped.
+    /// Stops the running account check, if it can still be stopped, and gives
+    /// its place back at once: the next Detect Settings or Add Account does
+    /// not have to wait for the stopped one to wind down.
     pub(super) fn cancel_check(&self) {
-        if let Some(tx) = self.inner.lock_state().cancel_check.take() {
+        let mut state = self.inner.lock_state();
+        if let Some(tx) = state.cancel_check.take() {
             let _ = tx.send(());
+            state.checking = false;
+            state.check_turn += 1;
         }
     }
 
