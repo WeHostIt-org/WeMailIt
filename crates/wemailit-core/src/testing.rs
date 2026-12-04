@@ -186,6 +186,16 @@ impl FakeImap {
         self.server.flags(mailbox, uid)
     }
 
+    /// Replaces the flags of message `uid` in `mailbox`, as another mail program
+    /// would (WeMailIt sees it at its next sync).
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox or the message does not exist.
+    pub fn set_flags(&self, mailbox: &str, uid: u32, flags: &[&str]) {
+        self.server.set_flags(mailbox, uid, flags);
+    }
+
     /// Adds an empty mailbox, with a SPECIAL-USE attribute such as `\Archive`.
     pub fn add_mailbox(&self, name: &str, special_use: Option<&'static str>) {
         self.server.add_mailbox(name, special_use);

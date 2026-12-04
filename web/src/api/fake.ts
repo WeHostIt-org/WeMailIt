@@ -5304,7 +5304,13 @@ export class FakeServer implements ApiClients {
       });
     }
 
-    const results: { messageId: string; outcome: string; movedToMessageId?: string }[] = [];
+    const results: {
+      messageId: string;
+      outcome: string;
+      movedToMessageId?: string;
+      wasSeen?: boolean;
+      wasFlagged?: boolean;
+    }[] = [];
     for (const conv of inFolder) {
       const moving: typeof conv.messages = [];
       const copying: typeof conv.messages = [];
@@ -5323,9 +5329,15 @@ export class FakeServer implements ApiClients {
         }
         if (kind === "flags") {
           const f = m.meta.flags as { seen: boolean; flagged: boolean };
+          // What each was before, for Undo (as the server reports it).
+          results.push({
+            messageId: m.meta.id,
+            outcome: "done",
+            wasSeen: f.seen,
+            wasFlagged: f.flagged,
+          });
           if (seen !== null) f.seen = seen;
           if (flagged !== null) f.flagged = flagged;
-          results.push({ messageId: m.meta.id, outcome: "done" });
         } else moving.push(m);
       }
       if ((moving.length === 0 && copying.length === 0) || !target) continue;

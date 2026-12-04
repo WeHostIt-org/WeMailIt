@@ -44,42 +44,46 @@ describe("mail actions with sample data", () => {
     const archive = action("Archive");
     expect(archive).not.toHaveAttribute("aria-disabled");
     expect(archive).toHaveAttribute("aria-keyshortcuts", "E");
+    // The sample source answers with promises only: the fake clock's turns settle the
+    // whole chain (the move, the list, the next conversation's body), however busy the
+    // machine is, so everything after is checked at once.
+    holdTime();
     fireEvent.click(archive);
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    expect(options()).toHaveLength(13);
     expect(options()[0]).toHaveAttribute("aria-selected", "true");
     expect(options()[0]).toHaveAccessibleName(/Invoice #4471/);
     expect(options()[0]).toHaveFocus();
-    await waitFor(() => {
-      expect(readerTitle()).toHaveTextContent("Invoice #4471");
-    });
+    expect(readerTitle()).toHaveTextContent("Invoice #4471");
     expect(within(reader()).queryByRole("alert")).toBeNull();
     // It is in the work account's Archive folder now.
     fireEvent.click(within(folders()).getByRole("button", { name: /^Archive/ }));
-    expect(
-      await screen.findByRole("option", { name: /Mailcow Cutover Weekend/ }),
-    ).toBeInTheDocument();
+    await dwell(0);
+    expect(screen.getByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeInTheDocument();
+    vi.useRealTimers();
   });
 
   it("moves to Trash with the Delete key, and never deletes from Trash", async () => {
     await renderApp();
     const first = options()[0];
     if (!first) throw new Error("no rows");
+    holdTime();
     fireEvent.click(first);
     first.focus();
     fireEvent.keyDown(first, { key: "Delete" });
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    expect(options()).toHaveLength(13);
     expect(screen.queryByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeNull();
     // In Trash, Delete is refused with a reason; nothing is removed.
     const trash = within(folders()).getAllByRole("button", { name: /^Trash/ })[0];
     if (!trash) throw new Error("no Trash folder");
     fireEvent.click(trash);
-    await screen.findByRole("option", { name: /Mailcow Cutover Weekend/ });
+    await dwell(0);
+    expect(screen.getByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeInTheDocument();
     fireEvent.click(action("Delete"));
-    expect(await within(reader()).findByRole("alert")).toHaveTextContent(
+    await dwell(0);
+    vi.useRealTimers();
+    expect(within(reader()).getByRole("alert")).toHaveTextContent(
       "These messages are already in Trash. WeMailIt does not delete mail permanently.",
     );
     expect(screen.getByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeInTheDocument();
@@ -112,10 +116,11 @@ describe("mail actions with sample data", () => {
     // The focus moves on to another row; Delete still changes the open conversation.
     const build = screen.getByRole("option", { name: /Nightly Build/ });
     build.focus();
+    holdTime();
     fireEvent.keyDown(build, { key: "Delete" });
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    vi.useRealTimers();
+    expect(options()).toHaveLength(13);
     expect(screen.queryByRole("option", { name: /Invoice #4471/ })).toBeNull();
     expect(screen.getByRole("option", { name: /Nightly Build/ })).toBeInTheDocument();
     // The conversation below it opened, with the focus on it.
@@ -151,21 +156,21 @@ describe("mail actions with sample data", () => {
     dialog.remove();
 
     // Chosen, the reading pane's shortcut works.
+    holdTime();
     fireEvent.click(first);
     fireEvent.keyDown(reader(), { key: "Delete" });
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    vi.useRealTimers();
+    expect(options()).toHaveLength(13);
     expect(screen.queryByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeNull();
   });
 
   it("does not mark the conversation opened after Archive read until it is chosen", async () => {
     await renderApp();
-    fireEvent.click(action("Archive"));
-    await waitFor(() => {
-      expect(readerTitle()).toHaveTextContent("Invoice #4471");
-    });
     holdTime();
+    fireEvent.click(action("Archive"));
+    await dwell(0);
+    expect(readerTitle()).toHaveTextContent("Invoice #4471");
     await dwell(READ_DWELL_MS * 1.5);
     const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
     expect(invoice).toHaveAccessibleName(/Unread/);

@@ -1117,6 +1117,10 @@ export interface ActionResultWire {
   outcome: ActionOutcomeWire;
   /** After a move: the message's id in the target folder, when the server said it. */
   movedToMessageId?: string | null;
+  /** After a flag change: read before it (for Undo). Absent from older servers and moves. */
+  wasSeen?: boolean | null;
+  /** After a flag change: flagged before it (for Undo). Absent from older servers and moves. */
+  wasFlagged?: boolean | null;
 }
 
 /** Wire: `ActionReportView`. */

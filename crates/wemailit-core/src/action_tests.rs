@@ -329,6 +329,16 @@ async fn flags_change_on_the_server_then_locally_for_every_server_kind() {
             .await
             .unwrap();
         assert_eq!(outcomes(&report), [ActionOutcome::Done], "{name}");
+        // What it was before, for Undo.
+        assert_eq!(
+            report.results[0].before,
+            Some(crate::FlagState {
+                seen: plan.flags.seen,
+                flagged: plan.flags.flagged,
+            }),
+            "{name}"
+        );
+        assert!(!plan.flags.seen, "{name}");
         assert!(f.message("INBOX", "Plan").await.flags.seen, "{name}");
         assert_eq!(f.folder("INBOX").await.unread_count, 1, "{name}");
 
@@ -338,6 +348,11 @@ async fn flags_change_on_the_server_then_locally_for_every_server_kind() {
             .await
             .unwrap();
         assert_eq!(outcomes(&report), [ActionOutcome::Done], "{name}");
+        assert_eq!(
+            report.results[0].before.map(|b| b.seen),
+            Some(true),
+            "{name}"
+        );
         let plan = f.message("INBOX", "Plan").await;
         assert!(plan.flags.flagged && plan.flags.seen, "{name}");
 
@@ -363,6 +378,63 @@ async fn flags_change_on_the_server_then_locally_for_every_server_kind() {
             "{name}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_earlier_state_is_the_servers_not_a_stale_local_copy() {
+    let f = setup(FakeConfig::default()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    assert!(!plan.flags.flagged && !plan.flags.seen);
+    // Flagged and read in another program; WeMailIt has not synced since.
+    f.server
+        .set_flags("INBOX", plan.uid, &["\\Flagged", "\\Seen"]);
+    assert!(!f.message("INBOX", "Plan").await.flags.flagged);
+    f.clear_commands();
+
+    let report = f
+        .engine
+        .set_flags(messages(inbox.id, &[plan.id]), flagged(true))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&report), [ActionOutcome::Done]);
+    // Undo must not remove the other program's flag, so the earlier state is
+    // what the server had, not what the local copy showed.
+    assert_eq!(
+        report.results[0].before,
+        Some(crate::FlagState {
+            seen: true,
+            flagged: true,
+        })
+    );
+    // Read in the same session, right before the change.
+    let commands = f.commands();
+    let fetch = commands
+        .iter()
+        .position(|c| c.starts_with("UID FETCH") && c.contains("FLAGS"))
+        .expect("a FETCH of the flags");
+    let store = commands
+        .iter()
+        .position(|c| c.starts_with("UID STORE"))
+        .expect("the STORE");
+    assert!(fetch < store, "{commands:?}");
+}
+
+#[tokio::test]
+async fn a_message_the_server_sends_no_flags_for_has_no_earlier_state() {
+    let f = setup(FakeConfig::default()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    // Gone on the server before the change: no flags come back, so nothing is
+    // claimed about what it was.
+    f.server.expunge("INBOX", plan.uid);
+    let report = f
+        .engine
+        .set_flags(messages(inbox.id, &[plan.id]), seen(true))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&report), [ActionOutcome::Gone]);
+    assert_eq!(report.results[0].before, None);
 }
 
 #[tokio::test]
@@ -547,6 +619,10 @@ async fn moves_work_for_every_server_kind_and_never_expunge_everything() {
         }
         let report = result.unwrap();
         assert_eq!(outcomes(&report), [ActionOutcome::Done], "{name}");
+        assert_eq!(
+            report.results[0].before, None,
+            "{name}: moves report no flags"
+        );
         let commands = changing(&f.commands());
         assert!(
             !commands.iter().any(|c| c.starts_with("EXPUNGE")),

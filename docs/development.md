@@ -382,7 +382,12 @@ Security rules for this code, which reviews should check:
   so a caller without the folder always gets the same `404`. A conversation stands for
   its messages in the path's folder only. The answer is `ActionReportView { folderId,
   targetFolderId?, done, failed, unknown, results: [{ messageId, outcome: done|gone|
-  failed|copied_not_removed|copied_marked_deleted|unknown, movedToMessageId? }] }`;
+  failed|copied_not_removed|copied_marked_deleted|unknown, movedToMessageId?, wasSeen?,
+  wasFlagged? }] }` (`wasSeen`/`wasFlagged` are a flag change's earlier state per message,
+  for Undo, read from the mail server with `UID FETCH (FLAGS)` in the same session right
+  before the `UID STORE`, never from the local copy; left out for moves, for a message the
+  server sent no flags for, and by older servers, so clients treat them as optional and
+  Undo leaves such a message alone);
   `failed` counts `failed`, `copied_not_removed` and `copied_marked_deleted`, `unknown`
   the moves cut off part-way, and `gone` (moved or deleted elsewhere meanwhile) counts
   in none. Every request is counted against the rate limit first, before the folder or
@@ -962,7 +967,33 @@ Letter keys (here and X, J, K, Ctrl+A in `MessageList`) are matched by `Keyboard
 so they work on every layout; Ctrl+Alt+J is ignored while `getModifierState("AltGraph")`
 (AltGr typing a character). Folder counts are loaded again with `getOverview()` after each
 change (`ServerMailSource` drops its folder cache). Tag, More Actions and Open in New Window
-stay inert; there is no undo toast. The fake implements both routes like
+stay inert.
+
+**Undo.** `web/src/mail/undo.ts` plans the change back from the answer's results
+(`planMoveUndo` needs a `movedToMessageId` for every moved message and moves back from
+the answer's `targetFolderId`, the overview's folder of that purpose only as a fallback;
+`planFlagUndo` groups messages by their `wasSeen`/`wasFlagged` value, leaves out messages
+without one or already as the change made them, and returns null when nothing is left)
+and holds the wording. `UndoNote.tsx` is the note with the Undo button; it stays mounted
+from one note to the next, is held only for the note it was held for, takes the focus
+on its own box while an Undo pressed on its button is under way, and reads its words out
+through a `role="status"` span filled after it is in the page. `MailView` keeps one
+`undoable` change, and a `changeSeq` counter makes any newer change replace it. The note
+sits in the reading pane through `ReaderActions.note`, and on the phone in `.phone-dock`
+above the compose button; after a partly done change the strip offers Undo through
+`ActionNotice.undo`. After Undo, `restoreChoice` (armed with the list's `listId` and the
+load count) chooses the conversations again once they are back in that list; another
+folder, another change or a first listing without them drops it. An Undo that makes the
+open conversation unread sets `autoOpenedId`, as Mark Unread does. Z and Ctrl+Z run Undo.
+`recentFolders.ts` keeps the last three Move To folders per account in local storage;
+`keepRecentFoldersOf` drops accounts the overview no longer has and `forgetRecentFolders`
+runs at sign-out. `folderTree.ts` nests folders by their delimiter (Drafts, Sent, Archive,
+Junk and Trash stay at the top level); the indent is `--depth` times
+`--folder-indent-step`. `findMatch` (folderFilter.ts) finds the filter in the original
+text, so letters whose lower case is longer do not shift the highlight, and accepts "/"
+for " / ".
+
+The fake implements both routes like
 the server (Archive `f3`, Trash `f4` and Junk `f5` folders, new message ids after a
 move) and `FakeServer.nextActions` (`refused`, `busy`, `unavailable`, `partial`, `cut`,
 `copied`, `marked`, `mixed`).
