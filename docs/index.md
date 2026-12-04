@@ -80,7 +80,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Desktop accounts: add (both servers checked, nothing sent), change password, Server Settings, remove; Password Needed kept across restarts and shown on the sync chip | Available |
 | Sending mail over SMTP, with a copy in Sent (see [Sending mail](sending.md)) | Available in the web server |
 | Writing, replying and forwarding in the web client (see [The Mail Window](mail-window.md#writing-and-sending)) | Available |
-| Archive, Delete (move to Trash; nothing is deleted permanently), Flag and marking read in the web client (see [The Mail Window](mail-window.md#changing-mail)) | Available; Move To, Mark Unread, Junk and choosing several conversations planned (the server API can already move to any folder, mark unread and mark as junk) |
+| Archive, Delete (move to Trash; nothing is deleted permanently), Junk and Not Junk, Move To, Mark Read and Mark Unread, and Flag, for one or several chosen conversations, from the toolbar, the right-click menu or the keyboard (see [The Mail Window](mail-window.md#changing-mail)) | Available; Undo and Tag planned |
 | Drafts saved on the server, forwarding the original's attachments | Planned |
 | Writing and sending in the desktop app | Available |
 | Filters: rules kept on the mail server over ManageSieve, in Settings → Filters (see [Filters](filters.md)) | Available when the mail server offers ManageSieve on port 4190; rules made elsewhere are shown read only |
