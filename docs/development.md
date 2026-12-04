@@ -3244,6 +3244,92 @@ Dovecot's ManageSieve on 4190), behaviour behind a reverse proxy or with
 `SKIP_SOGO=y` (DAV `not_offered`), a real public certificate chain, IPv6-only hosts,
 and timings over a slow network. See [Tests Against a Real Server](#tests-against-a-real-server).
 
+### Account Setup From An Email Address
+
+`OwnerHandle::lookup_mail_settings(email)` (`crates/wemailit-core/src/autoconfig.rs`,
+limits in `engine/mail_settings.rs`) finds the IMAP and SMTP settings the domain of an
+email address publishes. It is built in the engine only: **no screen, no server route
+and no desktop command use it yet.** Where it appears waits for the mockup
+`design/mockups/account-setup-from-address.html` (its decisions D1 to D15): on the
+desktop it would run inside Detect Settings, and on the web only where an
+administrator types a mail server (Link Mailbox never uses a server taken from the
+address), so a route or command now would have to guess the session it takes and the
+shape of its answer.
+
+**Where it looks, in this order** (the first source with usable settings wins):
+
+1. `https://autoconfig.<domain>/mail/config-v1.1.xml?emailaddress=<address>`: the
+   Mailcow (and Thunderbird) autoconfig host. First because it is the mail provider's
+   own answer for exactly this address. **The whole address is sent here**, in the
+   query, because the format asks for it: it goes to the person's own mail domain, and
+   to wherever that host redirects.
+2. `https://<domain>/.well-known/autoconfig/mail/config-v1.1.xml`, **without the
+   address**: the domain's web site, which is often run by someone else than the mail
+   server, so it comes second.
+
+Not asked: DNS SRV records (RFC 6186; WeMailIt has only the system's address lookup,
+and reading SRV records would need a new DNS library), Microsoft autodiscover, guessed
+host names (`mail.`, `imap.` …), and never the public Thunderbird database (it would
+tell a third party the person's domain).
+
+**How it fetches.** With the subscribed-calendar fetcher (`FeedFetcher::fetch_document`,
+`calendar_feed.rs`), so every rule of that fetcher holds: `https` on port 443 only, no
+user name in the address, the name looked up once and refused when any address is
+private, loopback, link-local, shared, cloud metadata or reserved (on the server also
+the operator's `WEMAILIT_IMAGES_DENY` list), the connection pinned to the checked
+address, the certificate verified, at most 3 redirects each checked again (an `http`
+one is refused), a plain `GET` with `User-Agent: WeMailIt` and nothing that names the
+person (no cookie, no `Authorization`, never a password). Per address: at most 64 KB
+(`MAX_BYTES`) and 10 seconds (`FETCH_TIME`). A refused or private address reads as
+`unreachable`, as for calendars, so what a name resolves to is never told.
+
+**What it accepts.** The answer is read by the DAV XML reader (`dav::xml::parse`: no
+`DOCTYPE`, only the five predefined entities, UTF-8 only, depth and element limits).
+Only `clientConfig/emailProvider` is read, and only these servers, with a password
+sign-in (`password-cleartext`, `password-encrypted` or none named):
+
+| Server | Port | `socketType` | Security |
+|---|---|---|---|
+| IMAP (`incomingServer type="imap"`) | 993 | `SSL` | TLS |
+| IMAP | 143 | `STARTTLS` | STARTTLS |
+| SMTP (`outgoingServer type="smtp"`) | 465 | `SSL` | TLS |
+| SMTP | 587 | `STARTTLS` | STARTTLS |
+
+Everything else (`plain`, other ports, OAuth2, POP3, more than 16 entries) is left out
+and only counted (`left_out`). TLS from the first byte is preferred over STARTTLS;
+otherwise the file's order counts. Both an IMAP and an SMTP server are needed, or the
+source gives nothing (`no_secure_settings`). Host names are data, not trusted: each
+must be a plain DNS name (the `detect::normalise` rules, at most 253 characters) with
+a dot, not an IP address and not `localhost`; `%EMAILDOMAIN%` is filled in. A login
+name other than the address (`%EMAILLOCALPART%`, for example) is kept only when it is
+one plain line of at most 256 characters with no placeholder left. The provider's
+display name is never read.
+
+**The answer** (`MailSettingsLookup`) is `found` (the source, the source address
+without its query, IMAP, SMTP, the login name if any, `left_out`) or none, and `tried`:
+each source that gave nothing, with `not_published` (404, 410), `unreachable`,
+`timed_out`, `refused`, `too_large`, `not_settings` or `no_secure_settings`. It is a
+suggestion: nothing is stored and nothing is signed in to; the person confirms, then
+adding the account checks both servers exactly as for settings typed in.
+
+**Limits.** Checked in this order, before anything is fetched: the address
+(`invalid_input` for no `@`, a domain that is an IP address or has no dot,
+`localhost`, a `%`, or more than 254 characters); one lookup per person at a time;
+10 per person in 10 minutes (`PERSON_LOOKUPS`, a refused attempt counts too); one of
+the engine's 8 shared fetch slots (with subscribed calendars). Each limit answers
+`busy` and fetches nothing. The log has the outcome and the source at info level, the
+domain at debug level, never the address.
+
+**Tests** (`autoconfig_tests.rs`, `engine/mail_settings.rs`) run against a fake HTTPS
+site on 127.0.0.1 with a test certificate (`calendar_feed_tests::Site`): the order of
+the sources, that only source 1 gets the address and no request carries a cookie or
+`Authorization`, every refusal of a server entry, entities and `DOCTYPE` refused,
+private, metadata and shared addresses never contacted (also after a redirect, and a
+name with one bad address among good ones), an `http` redirect refused, answers over
+64 KB stopped, and the per-person limit. **Needs a real Mailcow:** what a real
+Mailcow's `autoconfig.<domain>` answers (its server list and order) and whether
+installs have that DNS name and certificate.
+
 ### Client Errors
 
 `OwnerHandle` operations return `MailError { code, message, field, rejected }`. The

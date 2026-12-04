@@ -73,6 +73,7 @@ mod contacts_write;
 mod dav;
 mod drafts;
 mod inbox_watch;
+mod mail_settings;
 mod pictures;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
@@ -2040,6 +2041,9 @@ struct Inner {
     /// Limits on the fetches a person asks for and on reading calendar
     /// files ([`calendar_subscribe::FeedLimits`]).
     feed_limits: calendar_subscribe::FeedLimits,
+    /// Limits on looking up mail settings from an address
+    /// ([`mail_settings::LookupLimits`]).
+    lookup_limits: mail_settings::LookupLimits,
     /// Calendar files read for an import, per owner, until imported or
     /// [`crate::calendar::subscribe::IMPORT_KEEP_SECS`] old
     /// ([`calendar_import`]).
@@ -2701,7 +2705,7 @@ impl Engine {
         Ok(engine)
     }
 
-    #[allow(clippy::too_many_arguments)] // the parts of an engine, each named
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the parts of an engine, each named; one field each
     fn build(
         db: Db,
         secrets: Arc<dyn SecretStore>,
@@ -2768,6 +2772,7 @@ impl Engine {
                 feeds: std::sync::RwLock::default(),
                 feed_turns: Mutex::new(HashSet::new()),
                 feed_limits: calendar_subscribe::FeedLimits::default(),
+                lookup_limits: mail_settings::LookupLimits::default(),
                 imports: Mutex::new(HashMap::new()),
                 range_turns: Mutex::new(HashMap::new()),
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
@@ -6486,6 +6491,25 @@ owner_operations! {
     /// [`ErrorCode::AuthenticationFailed`], [`ErrorCode::ServerRejected`] (also
     /// for a folder list without INBOX), [`ErrorCode::Timeout`].
     AddAccount => fn add_account(config: AccountConfig, password: Secret) -> Account;
+
+    /// Looks up the IMAP and SMTP settings the domain of `email` publishes
+    /// ([`crate::autoconfig`]): `https://autoconfig.<domain>/…` (Mailcow's,
+    /// with the address in its query), then the domain's
+    /// `/.well-known/autoconfig/…`; no SRV records, no autodiscover, no
+    /// guessed host names, no third party. Only TLS and STARTTLS on the
+    /// usual ports with a password sign-in are accepted. **No password is
+    /// sent and nothing is stored**: the answer is a suggestion with its
+    /// source, for the person to confirm before the servers are checked as
+    /// for settings typed in. Fetched like a subscribed calendar (`https`,
+    /// port 443, no private or local address, also after redirects).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] when `email` is not an address with a
+    /// domain name; [`ErrorCode::Busy`] while this person has a lookup
+    /// running, after 10 lookups in 10 minutes, or when the engine's fetches
+    /// are all taken (nothing is fetched then).
+    LookupMailSettings => fn lookup_mail_settings(email: String) -> crate::autoconfig::MailSettingsLookup;
 
     /// Removes an account, its passwords and its locally stored mail. Nothing is
     /// deleted on the server. Operations of the account that are in progress or

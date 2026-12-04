@@ -155,6 +155,7 @@ async fn attempt(
         // No id: covered by checking the listings below.
         Operation::Accounts
         | Operation::AddAccount
+        | Operation::LookupMailSettings
         | Operation::AddressBooks
         | Operation::Calendars
         | Operation::CalendarEvents
