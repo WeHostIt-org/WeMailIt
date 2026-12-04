@@ -1,9 +1,10 @@
 //! Calendars, round three: meetings. `mail_calendar_event_answer`,
 //! `mail_message_invitation`, `mail_message_invitation_answer`,
-//! `mail_message_invitation_update` and `mail_message_invitation_remove`,
-//! the server's `POST /mail/calendars/events/{eventId}/answer`,
+//! `mail_message_invitation_update`, `mail_message_invitation_remove` and
+//! `mail_message_invitation_add`, the server's
+//! `POST /mail/calendars/events/{eventId}/answer`,
 //! `GET /mail/messages/{messageId}/invitation` and
-//! `POST /mail/messages/{messageId}/invitation/{answer,update,remove}`
+//! `POST /mail/messages/{messageId}/invitation/{answer,update,remove,add}`
 //! (`crates/wemailit-server/src/api/calendar_meeting.rs`), with the same wire
 //! shapes, order of checks and error mapping.
 //!
@@ -42,6 +43,7 @@ pub const CALENDAR_MEETING_COMMANDS: &[&str] = &[
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
     "mail_message_invitation_remove",
+    "mail_message_invitation_add",
 ];
 
 // ---------------------------------------------------------------------------
@@ -175,6 +177,19 @@ pub struct InvitationAnswerRequest {
     /// The `event.revision` of the card.
     #[serde(default)]
     pub revision: Option<String>,
+    /// Answer As your own address: required when the card has
+    /// `youAnswerAs` (Meetings D3).
+    #[serde(default)]
+    pub answer_as_self: bool,
+}
+
+/// The server's `InvitationAddRequest` (Add To My Calendar Only).
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InvitationAddRequest {
+    /// The calendar to add it to.
+    pub calendar_id: BodyId,
 }
 
 /// The server's `InvitationChangeRequest`.
@@ -352,8 +367,11 @@ pub struct InvitationActionsView {
     pub answer: bool,
     /// Update My Calendar.
     pub update: bool,
-    /// Remove From Calendar.
+    /// Remove From Calendar (one day of a series: Remove This Day From My
+    /// Calendar).
     pub remove: bool,
+    /// Add To My Calendar Only.
+    pub add_only: bool,
 }
 
 /// The server's `InvitationView`. All text is the sender's.
@@ -405,7 +423,8 @@ pub struct InvitationView {
     pub times_known: bool,
     /// How many people are invited.
     pub attendee_count: u32,
-    /// You answer as this address.
+    /// Your address is not among the people invited: answering is only as
+    /// this address, your account's, and only with `answerAsSelf`.
     pub you_answer_as: Option<String>,
     /// Your address is among the people invited.
     pub addressed_to_you: bool,
@@ -516,6 +535,7 @@ pub fn invitation_view(c: InvitationCard) -> InvitationView {
             answer: c.actions.answer,
             update: c.actions.update,
             remove: c.actions.remove,
+            add_only: c.actions.add_only,
         },
         reason: c.reason,
     }
@@ -581,6 +601,7 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
         "mail_message_invitation_answer" => to_json(invitation_answer(host, args).await),
         "mail_message_invitation_update" => to_json(invitation_update(host, args).await),
         "mail_message_invitation_remove" => to_json(invitation_remove(host, args).await),
+        "mail_message_invitation_add" => to_json(invitation_add(host, args).await),
         _ => Err(CommandError::not_found()),
     }
 }
@@ -690,6 +711,7 @@ async fn invitation_answer(
                 comment: request.comment,
                 calendar,
                 revision: request.revision,
+                answer_as_self: request.answer_as_self,
             },
             gate,
         )
@@ -738,6 +760,26 @@ async fn invitation_remove(
     Ok(action_view(result))
 }
 
+/// Add To My Calendar Only (Meetings D3): the server's `invitation_add`.
+async fn invitation_add(
+    host: &MailHost,
+    args: Value,
+) -> Result<InvitationActionView, CommandError> {
+    host.hit_calendar_write()?;
+    let mail = host.mail()?;
+    let message = checked_message(&mail, &args).await?;
+    let args: MessageRequestArgs<InvitationAddRequest> = parse(args)?;
+    let calendar = DavCollectionId(args.request.calendar_id.value()?);
+    mail.check_calendar(calendar)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let result = mail
+        .add_invitation_to_calendar(message, calendar)
+        .await
+        .map_err(|e| write_error(&e))?;
+    Ok(action_view(result))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -773,6 +815,20 @@ mod tests {
             assert_eq!(r.calendar_id.unwrap().value().unwrap(), 3);
             assert!(r.send_reply);
             assert!(r.comment.is_empty() && r.revision.is_none());
+            assert!(!r.answer_as_self, "Answer As is never assumed");
+        }
+        let r: InvitationAnswerRequest =
+            serde_json::from_value(json!({ "answer": "accepted", "answerAsSelf": true })).unwrap();
+        assert!(r.answer_as_self);
+        // Add To My Calendar Only names a calendar and nothing else: no
+        // address can be given.
+        let r: InvitationAddRequest = serde_json::from_value(json!({ "calendarId": "3" })).unwrap();
+        assert_eq!(r.calendar_id.value().unwrap(), 3);
+        for bad in [
+            json!({}),
+            json!({ "calendarId": 3, "answerAs": "boss@example.com" }),
+        ] {
+            assert!(serde_json::from_value::<InvitationAddRequest>(bad).is_err());
         }
         // Not an id at all, or an unknown field, is not a request.
         for bad in [
@@ -873,6 +929,7 @@ mod tests {
             "mail_calendar_event_answer",
             "mail_message_invitation_answer",
             "mail_message_invitation_update",
+            "mail_message_invitation_add",
         ] {
             let e = dispatch(&host, name, json!({ "messageId": 1, "eventId": 1 }))
                 .await

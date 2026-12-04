@@ -178,6 +178,9 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/messages/{messageId}/invitation/answer" {
         return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));
     }
+    if path == "/mail/messages/{messageId}/invitation/add" {
+        return Some(json!({ "calendarId": ids["calendarId"] }));
+    }
     if path.starts_with("/mail/messages/{messageId}/invitation/") {
         return Some(json!({ "revision": "\"1\"" }));
     }
@@ -553,6 +556,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/messages/{messageId}/invitation/answer",
         "/mail/messages/{messageId}/invitation/update",
         "/mail/messages/{messageId}/invitation/remove",
+        "/mail/messages/{messageId}/invitation/add",
         "/mail/accounts/{accountId}/drafts-folder",
         "/mail/accounts/{accountId}/drafts",
         "/mail/messages/{messageId}/draft",

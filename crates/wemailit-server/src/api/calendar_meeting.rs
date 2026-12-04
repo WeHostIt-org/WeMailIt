@@ -22,7 +22,8 @@
 //! - **Updates and cancellations** apply only to the same event in the
 //!   person's own calendar, only from its organizer, and only when newer.
 //! - **Audit.** `mail.calendar_event_answered`, `mail.invitation_answered`,
-//!   `mail.invitation_updated` and `mail.invitation_removed` record the
+//!   `mail.invitation_added`, `mail.invitation_updated` and
+//!   `mail.invitation_removed` record the
 //!   person, the account, the answer and the outcome, never a title, an
 //!   address or a comment.
 
@@ -160,6 +161,21 @@ pub struct InvitationAnswerRequest {
     /// The `event.revision` of the card (an invitation in your calendar).
     #[serde(default)]
     pub revision: Option<String>,
+    /// Answer As your own address: required when the card has
+    /// `youAnswerAs` (your address is not among the people invited), else
+    /// `422` on `answerAsSelf`. The address is always your account's; no
+    /// other can be chosen.
+    #[serde(default)]
+    pub answer_as_self: bool,
+}
+
+/// Add To My Calendar Only: a new invitation not addressed to you, added
+/// as your own event.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InvitationAddRequest {
+    /// The calendar to add it to (one of `calendars`).
+    pub calendar_id: String,
 }
 
 /// Update My Calendar or Remove From Calendar.
@@ -353,8 +369,13 @@ pub struct InvitationActionsView {
     pub answer: bool,
     /// Update My Calendar.
     pub update: bool,
-    /// Remove From Calendar.
+    /// Remove From Calendar; about one day of a series (`occurrence`):
+    /// Remove This Day From My Calendar.
     pub remove: bool,
+    /// Add To My Calendar Only (your address is not among the people
+    /// invited): adds it as your own event, without people; nothing is
+    /// ever sent for it. Lead with this; answering is Answer As.
+    pub add_only: bool,
 }
 
 /// The invitation card of a mail. All text is the sender's: show it as
@@ -393,7 +414,9 @@ pub struct InvitationView {
     pub time_zone: Option<String>,
     /// A series.
     pub repeats: bool,
-    /// About one day of a series only (shown; no actions unless `new`).
+    /// About one day of a series only. With the series in your calendar:
+    /// Update This Day In My Calendar (`update`) or Remove This Day From My
+    /// Calendar (`remove`); a day new to you can be answered.
     pub occurrence: bool,
     /// The organizer.
     pub organizer: InvitationOrganizerView,
@@ -415,7 +438,9 @@ pub struct InvitationView {
     pub times_known: bool,
     /// How many people are invited.
     pub attendee_count: u32,
-    /// You answer as this address ("You Answer As").
+    /// Your address is not among the people invited (a list, or another
+    /// address of yours): answering is only as this address, your
+    /// account's, and only with `answerAsSelf`. WeMailIt knows no aliases.
     pub you_answer_as: Option<String>,
     /// Your address is among the people invited.
     pub addressed_to_you: bool,
@@ -526,6 +551,7 @@ fn invitation_view(c: InvitationCard) -> InvitationView {
             answer: c.actions.answer,
             update: c.actions.update,
             remove: c.actions.remove,
+            add_only: c.actions.add_only,
         },
         reason: c.reason,
     }
@@ -792,7 +818,7 @@ async fn message_account(mail: &MailAccess, id: MessageId) -> ApiResult<AccountI
         (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such message, or no such calendar, of yours", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (`answer`, `comment`, `calendarId`, `revision`); or `mail_action_refused`: in Junk, no invitation, not sent by the organizer, read-only, or not answerable now", body = ApiError),
+        (status = 422, description = "`validation_failed` (`answer`, `comment`, `calendarId`, `revision`, `answerAsSelf`); or `mail_action_refused`: in Junk, no invitation, not sent by the organizer, read-only, or not answerable now", body = ApiError),
         (status = 429, description = "`rate_limited` (60 calendar changes a minute, or the sending limits) or `mail_busy`", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
@@ -838,6 +864,7 @@ pub async fn invitation_answer(
                 comment: request.comment,
                 calendar,
                 revision: request.revision,
+                answer_as_self: request.answer_as_self,
             },
             gate,
         )
@@ -943,5 +970,56 @@ pub async fn invitation_remove(
         .await
         .map_err(|e| write_error(&e))?;
     audit_action(&mail, "mail.invitation_removed", account, None, &result).await;
+    Ok(Json(action_view(result)).into_response())
+}
+
+/// Add To My Calendar Only: adds a new invitation that does not name your
+/// address to `calendarId` as your own event, without organizer or people,
+/// so nothing is ever sent for it (by WeMailIt or the calendar server).
+/// Nothing is sent now.
+#[utoipa::path(
+    post,
+    path = "/mail/messages/{messageId}/invitation/add",
+    operation_id = "add_invitation_to_calendar",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("messageId" = String, Path, description = "Message id")),
+    request_body = InvitationAddRequest,
+    responses(
+        (status = 200, description = "How it ended", body = InvitationActionView),
+        (status = 400, description = "`invalid_body` (also for unknown fields)", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such message, or no such calendar, of yours", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`", body = ApiError),
+        (status = 422, description = "`validation_failed` (`calendarId`); or `mail_action_refused`: in Junk, no invitation, addressed to you, not sent by the organizer, in your calendar already, or not one of your calendars for it", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy`", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn invitation_add(
+    mail: MailAccess,
+    Path(message): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    mail.count_calendar_write()?;
+    let id = MessageId(parse_id(&message)?);
+    let account = message_account(&mail, id).await?;
+    let request: InvitationAddRequest = match read_json(req, MAX_SMALL_BODY_BYTES).await? {
+        Ok(r) => r,
+        Err(res) => return Ok(res),
+    };
+    let calendar = DavCollectionId(parse_id(&request.calendar_id)?);
+    mail.mail()
+        .check_calendar(calendar)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let result = mail
+        .mail()
+        .add_invitation_to_calendar(id, calendar)
+        .await
+        .map_err(|e| write_error(&e))?;
+    audit_action(&mail, "mail.invitation_added", account, None, &result).await;
     Ok(Json(action_view(result)).into_response())
 }

@@ -322,6 +322,7 @@ pub fn run() -> ExitCode {
             commands::mail_message_invitation_answer,
             commands::mail_message_invitation_update,
             commands::mail_message_invitation_remove,
+            commands::mail_message_invitation_add,
             commands::mail_drafts_folder,
             commands::mail_set_drafts_folder,
             commands::mail_save_draft,

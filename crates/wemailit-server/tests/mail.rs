@@ -551,6 +551,9 @@ END:VCARD
             Some(json!({ "answer": "accepted", "revision": editor["revision"] }))
         } else if path == "/mail/messages/{messageId}/invitation/answer" {
             Some(json!({ "answer": "accepted" }))
+        } else if path == "/mail/messages/{messageId}/invitation/add" {
+            // B's own calendar: the message is looked up first.
+            Some(json!({ "calendarId": b_ids["calendarId"] }))
         } else if path.starts_with("/mail/messages/{messageId}/invitation/") {
             Some(json!({ "revision": "\"not-the-event's\"" }))
         } else if path.ends_with("/{bookId}/contacts") {

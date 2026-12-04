@@ -10708,7 +10708,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: no ids or more than 50 (`ids`)",
+            "description": "`validation_failed`: no ids or more than 50 (`ids`), or a meeting of yours with people without `inviteAgain` (`inviteAgain`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17685,6 +17685,144 @@
         ]
       }
     },
+    "/mail/messages/{messageId}/invitation/add": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Add To My Calendar Only: adds a new invitation that does not name your\naddress to `calendarId` as your own event, without organizer or people,\nso nothing is ever sent for it (by WeMailIt or the calendar server).\nNothing is sent now.",
+        "operationId": "add_invitation_to_calendar",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationAddRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationActionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message, or no such calendar, of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`calendarId`); or `mail_action_refused`: in Junk, no invitation, addressed to you, not sent by the organizer, in your calendar already, or not one of your calendars for it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/messages/{messageId}/invitation/answer": {
       "post": {
         "tags": [
@@ -17775,7 +17913,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (`answer`, `comment`, `calendarId`, `revision`); or `mail_action_refused`: in Junk, no invitation, not sent by the organizer, read-only, or not answerable now",
+            "description": "`validation_failed` (`answer`, `comment`, `calendarId`, `revision`, `answerAsSelf`); or `mail_action_refused`: in Junk, no invitation, not sent by the organizer, read-only, or not answerable now",
             "content": {
               "application/json": {
                 "schema": {
@@ -23261,7 +23399,10 @@
           "calendarId",
           "calendarName",
           "account",
-          "deletedAt"
+          "deletedAt",
+          "people",
+          "invited",
+          "answersByWemailit"
         ],
         "properties": {
           "account": {
@@ -23271,6 +23412,10 @@
           "allDay": {
             "type": "boolean",
             "description": "All day (`startDate` the day)."
+          },
+          "answersByWemailit": {
+            "type": "boolean",
+            "description": "`invited`: WeMailIt answers for it, so putting it back sends nothing."
           },
           "calendarId": {
             "type": "string",
@@ -23289,6 +23434,16 @@
             "type": "string",
             "description": "The copy's id."
           },
+          "invited": {
+            "type": "boolean",
+            "description": "Someone else's meeting you were invited to."
+          },
+          "people": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Your meeting: how many people Put Back invites again (the calendar\nserver sends them the invitation; ask first). 0 otherwise.",
+            "minimum": 0
+          },
           "start": {
             "type": "integer",
             "format": "int64",
@@ -23304,6 +23459,17 @@
           "summary": {
             "type": "string",
             "description": "Its title."
+          },
+          "yourAnswer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PartStatName",
+                "description": "`invited`: your answer in the copy."
+              }
+            ]
           }
         }
       },
@@ -23336,6 +23502,10 @@
               "type": "string"
             },
             "description": "1 to 50 ids."
+          },
+          "inviteAgain": {
+            "type": "boolean",
+            "description": "Put Back And Invite Again: required when any copy is your meeting\nwith people (`people` above 0), which the calendar server invites\nagain; else `422` on `inviteAgain` and nothing is put back."
           }
         },
         "additionalProperties": false
@@ -26467,22 +26637,41 @@
         "required": [
           "answer",
           "update",
-          "remove"
+          "remove",
+          "addOnly"
         ],
         "properties": {
+          "addOnly": {
+            "type": "boolean",
+            "description": "Add To My Calendar Only (your address is not among the people\ninvited): adds it as your own event, without people; nothing is\never sent for it. Lead with this; answering is Answer As."
+          },
           "answer": {
             "type": "boolean",
             "description": "Accept / Tentative / Decline."
           },
           "remove": {
             "type": "boolean",
-            "description": "Remove From Calendar."
+            "description": "Remove From Calendar; about one day of a series (`occurrence`):\nRemove This Day From My Calendar."
           },
           "update": {
             "type": "boolean",
             "description": "Update My Calendar."
           }
         }
+      },
+      "InvitationAddRequest": {
+        "type": "object",
+        "description": "Add To My Calendar Only: a new invitation not addressed to you, added\nas your own event.",
+        "required": [
+          "calendarId"
+        ],
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "The calendar to add it to (one of `calendars`)."
+          }
+        },
+        "additionalProperties": false
       },
       "InvitationAnswerRequest": {
         "type": "object",
@@ -26494,6 +26683,10 @@
           "answer": {
             "type": "string",
             "description": "Your answer: `accepted`, `tentative` or `declined` (another value\nis `422`)."
+          },
+          "answerAsSelf": {
+            "type": "boolean",
+            "description": "Answer As your own address: required when the card has\n`youAnswerAs` (your address is not among the people invited), else\n`422` on `answerAsSelf`. The address is always your account's; no\nother can be chosen."
           },
           "calendarId": {
             "type": [
@@ -26825,7 +27018,7 @@
           },
           "occurrence": {
             "type": "boolean",
-            "description": "About one day of a series only (shown; no actions unless `new`)."
+            "description": "About one day of a series only. With the series in your calendar:\nUpdate This Day In My Calendar (`update`) or Remove This Day From My\nCalendar (`remove`); a day new to you can be answered."
           },
           "organizer": {
             "$ref": "#/components/schemas/InvitationOrganizerView",
@@ -26915,7 +27108,7 @@
               "string",
               "null"
             ],
-            "description": "You answer as this address (\"You Answer As\")."
+            "description": "Your address is not among the people invited (a list, or another\naddress of yours): answering is only as this address, your\naccount's, and only with `answerAsSelf`. WeMailIt knows no aliases."
           },
           "yourAnswer": {
             "oneOf": [

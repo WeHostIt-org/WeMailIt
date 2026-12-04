@@ -122,6 +122,7 @@ const COMMANDS: &[&str] = &[
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
     "mail_message_invitation_remove",
+    "mail_message_invitation_add",
     "mail_drafts_folder",
     "mail_set_drafts_folder",
     "mail_save_draft",

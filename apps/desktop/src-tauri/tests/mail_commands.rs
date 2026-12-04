@@ -740,6 +740,7 @@ async fn an_invitation_is_read_and_answered_through_the_commands() {
         "mail_message_invitation_answer",
         "mail_message_invitation_update",
         "mail_message_invitation_remove",
+        "mail_message_invitation_add",
     ] {
         for missing in [json!(987_654_321), json!(0), json!("1")] {
             let e = f
