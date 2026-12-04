@@ -13,6 +13,7 @@ import {
 } from "../api/tauriAccounts.ts";
 import {
   confirmed,
+  confirmsNeeded,
   emailDomain,
   imapChoice,
   mayTryMailcowLayout,
@@ -27,6 +28,7 @@ import type { DetectControls } from "./AccountFields.tsx";
 import { isEmail } from "../setup/web/model.ts";
 import {
   addRequest,
+  changesServers,
   emptyDraft,
   EMAIL_MESSAGE,
   hasProblems,
@@ -34,6 +36,8 @@ import {
   problemsFromError,
   validateDraft,
   withDetected,
+  withLookedUp,
+  withoutFilled,
   withoutPassword,
   type AccountDraft,
   type DetectState,
@@ -115,21 +119,26 @@ export function useAccountForm(
   const change = useCallback(
     (patch: Partial<AccountDraft>) => {
       // A found result belongs to the address it was found for; a running lookup for the
-      // old address is stopped (D10).
-      if (patch.email !== undefined) {
+      // old address is stopped (D10), and what it filled in is cleared (sec L1): this
+      // address's password never goes to another address's servers or login name.
+      if (patch.email !== undefined && patch.email !== draft.email) {
         if (detect.kind === "busy") void client.cancelAdd().catch(() => undefined);
         detectRun.current += 1;
         setDetect({ kind: "idle" });
-        setDraft((d) => ({
-          ...d,
-          ...patch,
-          ...(d.lookedUpFrom !== null ? { lookedUpFrom: null, manual: true } : {}),
-        }));
+        setDraft((d) => ({ ...withoutFilled(d), ...patch }));
+        return;
+      }
+      // D5: after Use These Settings, changing a server setting makes them the person's
+      // own: the found box, its ticks and its "published by" go.
+      if (draft.lookedUp !== null && changesServers(draft, patch)) {
+        const from = draft.lookedUp.from;
+        setDetect((s) => (s.kind === "lookedUp" && s.used ? { kind: "changed", from } : s));
+        setDraft((d) => ({ ...d, ...patch, lookedUp: null, manual: true }));
         return;
       }
       setDraft((d) => ({ ...d, ...patch }));
     },
-    [client, detect.kind],
+    [client, detect.kind, draft],
   );
 
   const failedDetect = useCallback((err: unknown) => {
@@ -143,17 +152,29 @@ export function useAccountForm(
       setProblems((p) => ({ ...p, email: err.field("email")?.message }));
       return;
     }
-    if (err instanceof AccountError && err.status === 429) {
+    if (err instanceof AccountError && err.status === 429 && err.code === "rate_limited") {
       setDetect({
         kind: "failed",
+        title: "Too Many Lookups.",
         message:
-          "Too Many Lookups. WeMailIt looked up settings many times in the last few minutes. Try again in a few minutes, or enter the settings below.",
+          "WeMailIt looked up settings many times in the last few minutes. Try again in a few minutes, or enter the settings below.",
       });
       setDraft((d) => ({ ...d, manual: true }));
       return;
     }
+    if (err instanceof AccountError && err.status === 429) {
+      // One lookup or account check at a time: another is still running.
+      setDetect({
+        kind: "failed",
+        title: "WeMailIt Is Busy.",
+        message:
+          "Another lookup or account check is still running. Try again in a moment, or enter the settings below.",
+      });
+      return;
+    }
     setDetect({
       kind: "failed",
+      title: "Detect Settings Did Not Finish.",
       message: err instanceof Error ? err.message : "The desktop app did not answer.",
     });
   }, []);
@@ -170,8 +191,8 @@ export function useAccountForm(
     const run = detectRun.current;
     const current = () => alive.current && detectRun.current === run;
     const domain = emailDomain(email);
-    // A new run forgets settings used from an earlier one.
-    setDraft((d) => (d.lookedUpFrom !== null ? { ...d, lookedUpFrom: null, username: "" } : d));
+    // A new run forgets what an earlier one filled in (sec L1).
+    setDraft(withoutFilled);
     void (async () => {
       let lookup: MailSettingsLookup | null = null;
       if (client.lookup) {
@@ -179,11 +200,17 @@ export function useAccountForm(
         try {
           lookup = await client.lookup(email);
         } catch (err) {
-          if (current()) failedDetect(err);
-          return;
+          if (!current()) return;
+          // CR M4: an address the lookup does not take (a domain without a dot, for
+          // example) still gets the Mailcow layout, as before the lookup existed.
+          if (!(err instanceof AccountError && err.field("email"))) {
+            failedDetect(err);
+            return;
+          }
+          lookup = null;
         }
         if (!current()) return;
-        if (lookup.found) {
+        if (lookup?.found) {
           setDetect({
             kind: "lookedUp",
             lookup: { ...lookup, found: lookup.found },
@@ -192,7 +219,7 @@ export function useAccountForm(
           });
           return;
         }
-        if (!mayTryMailcowLayout(lookup)) {
+        if (lookup !== null && !mayTryMailcowLayout(lookup)) {
           setDetect({ kind: "notUsable", lookup });
           setDraft((d) => ({ ...d, manual: true }));
           focusNext.current = `${idPrefix}-imap`;
@@ -218,12 +245,16 @@ export function useAccountForm(
     })();
   }, [client, draft.email, failedDetect, idPrefix]);
 
-  /** Stop (D10): ends the running lookup; nothing is filled in. */
+  /**
+   * Stop (D10): ends the running lookup or Mailcow-layout check; nothing is filled in. The
+   * focus goes back to Detect Settings (the Stop button is gone).
+   */
   const stopDetect = useCallback(() => {
     detectRun.current += 1;
     setDetect({ kind: "idle" });
+    focusNext.current = `${idPrefix}-detect`;
     void client.cancelAdd().catch(() => undefined);
-  }, [client]);
+  }, [client, idPrefix]);
 
   const confirmLookup = useCallback((patch: Partial<LookupConfirm>) => {
     setDetect((s) => (s.kind === "lookedUp" ? { ...s, confirm: { ...s.confirm, ...patch } } : s));
@@ -235,17 +266,40 @@ export function useAccountForm(
     const { found, domain } = detect.lookup;
     setDetect({ ...detect, used: true });
     setProblems((p) => ({ ...p, lookup: undefined }));
-    setDraft((d) => ({
-      ...d,
-      imapHost: found.imap.host,
-      imapSecurity: imapChoice(found.imap),
-      smtpHost: found.smtp.host,
-      smtpSecurity: smtpChoice(found.smtp),
-      username: suggestedLogin(found) ?? "",
-      lookedUpFrom: sourceHost(found.source, domain),
-    }));
+    const privateNetwork = confirmsNeeded(found).notPublic && detect.confirm.notPublic;
+    setDraft((d) =>
+      withLookedUp(
+        d,
+        {
+          imapHost: found.imap.host,
+          imapSecurity: imapChoice(found.imap),
+          smtpHost: found.smtp.host,
+          smtpSecurity: smtpChoice(found.smtp),
+          username: suggestedLogin(found) ?? "",
+        },
+        {
+          from: sourceHost(found.source, domain),
+          hosts: [found.imap.host, found.smtp.host],
+          privateNetwork,
+        },
+      ),
+    );
     focusNext.current = `${idPrefix}-password`;
   }, [detect, idPrefix]);
+
+  /**
+   * Shows `found` and moves the focus to the first one. A problem inside closed Server
+   * Settings (used from a lookup, so sent while closed) opens them first (CR L1).
+   */
+  const showProblems = useCallback(
+    (found: FormProblems) => {
+      setProblems(found);
+      if (found.imapHost ?? found.smtpHost ?? found.username)
+        setDraft((d) => (d.manual ? d : { ...d, manual: true }));
+      focusNext.current = firstProblemField(idPrefix, found);
+    },
+    [idPrefix],
+  );
 
   const submit = useCallback(async () => {
     const found = validateDraft(draft);
@@ -256,8 +310,7 @@ export function useAccountForm(
         "Check the server names WeMailIt found and press Use These Settings, or enter the settings yourself.";
     if (detect.kind === "busy") found.lookup = "Wait for Detect Settings to finish, or press Stop.";
     if (hasProblems(found)) {
-      setProblems(found);
-      focusNext.current = firstProblemField(idPrefix, found);
+      showProblems(found);
       return { account: null, stopped: false };
     }
     setProblems({});
@@ -283,7 +336,7 @@ export function useAccountForm(
     } finally {
       if (alive.current) setBusy(false);
     }
-  }, [client, detect, draft, idPrefix]);
+  }, [client, detect, draft, idPrefix, showProblems]);
 
   const cancel = useCallback(() => {
     void client.cancelAdd().catch(() => undefined);
@@ -291,10 +344,9 @@ export function useAccountForm(
 
   const check = useCallback(() => {
     const found = validateDraft(draft);
-    setProblems(found);
-    focusNext.current = firstProblemField(idPrefix, found);
+    showProblems(found);
     return !hasProblems(found);
-  }, [draft, idPrefix]);
+  }, [draft, showProblems]);
 
   const reset = useCallback(() => {
     detectRun.current += 1;

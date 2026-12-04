@@ -4,8 +4,8 @@
  * the web setup's Use A Different Mail Server.
  *
  * Settings found are a suggestion. Nothing signs in to them (nor are they filled in) until
- * the person has seen both host names in full, in ASCII with the registrable domain in
- * bold, and pressed Use These Settings. Servers outside the address's domain, and on the
+ * the person has seen both host names in full, in ASCII (no part emphasised: who owns a
+ * name is not guessed), and pressed Use These Settings. Servers outside the address's domain, and on the
  * desktop servers on a private network, each need a separate, deliberate tick first; the
  * wording is stronger when the settings came from the domain's web site rather than from
  * `autoconfig.<domain>`.
@@ -17,7 +17,6 @@ import {
   loginsDiffer,
   problemText,
   sourceHost,
-  splitRegistrable,
   suggestedLogin,
   triedAddress,
   type LookupConfirm,
@@ -35,27 +34,44 @@ function servers(found: FoundMailSettings): SuggestedServer[] {
   return [found.imap, found.smtp];
 }
 
-/** A host name in full, its registrable domain in bold (an approximation; see `lookup.ts`). */
+/**
+ * A host name in full, in ASCII, as it will be used. No part is emphasised: who owns a
+ * name cannot be told without the public suffix list, so nothing guesses it.
+ */
 export function HostName({ host }: { host: string }) {
-  const { rest, domain } = splitRegistrable(host);
-  return (
-    <span className="mono host-name">
-      {rest}
-      <strong>{domain}</strong>
-    </span>
-  );
+  return <span className="mono host-name">{host}</span>;
 }
 
 const SECURITY: Record<SuggestedServer["security"], string> = { tls: "TLS", starttls: "STARTTLS" };
 
-/** The registrable domains of the servers outside the address's domain. */
-function elsewhereDomains(found: FoundMailSettings): string {
-  const names = new Set(
-    servers(found)
-      .filter((s) => s.place === "elsewhere")
-      .map((s) => splitRegistrable(s.host).domain),
+/** The host names outside the address's domain (the engine decides which), once each. */
+function elsewhereNames(found: FoundMailSettings): string[] {
+  return [
+    ...new Set(
+      servers(found)
+        .filter((s) => s.place === "elsewhere")
+        .map((s) => s.host),
+    ),
+  ];
+}
+
+function elsewhereCount(found: FoundMailSettings): number {
+  return elsewhereNames(found).length;
+}
+
+/** The servers outside the address's domain, named in full. */
+function ElsewhereHosts({ found }: { found: FoundMailSettings }) {
+  const names = elsewhereNames(found);
+  return (
+    <>
+      {names.map((h, i) => (
+        <span key={h}>
+          {i > 0 && " and "}
+          <HostName host={h} />
+        </span>
+      ))}
+    </>
   );
-  return [...names].join(" and ");
 }
 
 interface FoundBoxProps {
@@ -124,7 +140,7 @@ export function FoundBox({
                 <span className="ok-dot" />
                 {name}
               </td>
-              <td className="addr">
+              <td className="addr" data-sec={SECURITY[s.security]}>
                 <HostName host={s.host} />:{String(s.port)}
                 {s.place === "elsewhere" ? " (not in " + domain + ")" : ""}
                 {s.addresses === "not_public" ? " (private network)" : ""}
@@ -139,7 +155,9 @@ export function FoundBox({
                 <span className="ok-dot" />
                 Sign In As
               </td>
-              <td className="addr mono">{login}</td>
+              <td className="addr mono" data-sec="">
+                {login}
+              </td>
               <td className="sec">Not your email address</td>
             </tr>
           )}
@@ -202,16 +220,17 @@ export function FoundBox({
               {wellKnown ? (
                 <>
                   <strong>Servers elsewhere, named by a web site.</strong> These settings come from{" "}
-                  {domain}&apos;s web site, not from a mail server of {domain}, and they name
-                  servers at {elsewhereDomains(found)}. Whoever runs that web site can name any
-                  server. Use them only if your mail provider told you that your mail is at{" "}
-                  {elsewhereDomains(found)}.
+                  {domain}&apos;s web site, not from a mail server of {domain}, and they name{" "}
+                  <ElsewhereHosts found={found} />, outside {domain}. Whoever runs that web site can
+                  name any server. Use them only if your mail provider told you to use exactly{" "}
+                  <ElsewhereHosts found={found} />.
                 </>
               ) : (
                 <>
-                  <strong>Servers elsewhere.</strong> The servers are at {elsewhereDomains(found)},
-                  not {domain}. Mail providers often do this; use them only if you expect your mail
-                  to be at {elsewhereDomains(found)}.
+                  <strong>Servers elsewhere.</strong> <ElsewhereHosts found={found} />{" "}
+                  {elsewhereCount(found) > 1 ? "are" : "is"} not in {domain}. Mail providers often
+                  do this; use {elsewhereCount(found) > 1 ? "them" : "it"} only if you expect your
+                  mail to be at exactly <ElsewhereHosts found={found} />.
                 </>
               )}
             </p>

@@ -1015,3 +1015,34 @@ ul.tried .mono {
     display: none;
   }
 }
+
+/*
+ * The web Mail Server step on a phone (account-setup-from-address.html, view 7): Look Up
+ * and Detect Settings go under their field at full width, the found table drops its
+ * Security column and writes the security under each address, the server fields stack.
+ */
+@media (max-width: 719.98px) {
+  .mail-step .input-row {
+    flex-wrap: wrap;
+  }
+
+  .mail-step .input-row .btn {
+    width: 100%;
+  }
+
+  .mail-step .fields.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mail-step .endpoints th:nth-child(3),
+  .mail-step .endpoints td.sec {
+    display: none;
+  }
+
+  .mail-step .endpoints td.addr::after {
+    content: attr(data-sec);
+    display: block;
+    font-family: var(--font-sans);
+    color: var(--color-text-muted);
+  }
+}

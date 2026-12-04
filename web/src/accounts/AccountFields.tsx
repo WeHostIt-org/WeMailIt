@@ -6,7 +6,7 @@
 
 import type { ReactNode } from "react";
 
-import { emailDomain, stoppedText, type LookupConfirm } from "../api/lookup.ts";
+import { emailDomain, lookingUpText, stoppedText, type LookupConfirm } from "../api/lookup.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError, Result, SecretInput } from "../setup/controls.tsx";
 import { SECURITY_OPTIONS } from "../setup/web/model.ts";
@@ -123,6 +123,22 @@ function ServerCallout({
   );
 }
 
+/**
+ * D5, Changed By You: after Use These Settings a server setting was changed. The found
+ * table, its ticks and its "published by" are gone (design/mockups/account-setup-from-address.html).
+ */
+export function ChangedByYou({ from }: { from: string }) {
+  return (
+    <div className="result busy">
+      <Icon name="pen" size="sm" />
+      <div>
+        Settings changed by you. They were found at {from}; WeMailIt checks them when you add the
+        account.
+      </div>
+    </div>
+  );
+}
+
 /** What Detect Settings shows in the status region. */
 function DetectStatus({
   idPrefix,
@@ -141,12 +157,19 @@ function DetectStatus({
       return (
         <Result tone="busy">
           {state.step === "lookup"
-            ? `Asking autoconfig.${state.domain} for the mail settings of ${state.domain}…`
+            ? lookingUpText(state.domain)
             : `Trying the usual Mailcow layout at mail.${state.domain}…`}
         </Result>
       );
     case "failed":
-      return <Result tone="bad">{state.message}</Result>;
+      return (
+        <Result tone="bad">
+          <strong>{state.title}</strong> {state.message}
+        </Result>
+      );
+    case "changed":
+      // D5: the found box is gone; the settings below are the person's own now.
+      return <ChangedByYou from={state.from} />;
     case "found":
       return <DetectedTable host={state.host} domain={state.lookup ? state.lookup.domain : null} />;
     case "notFound":
@@ -268,6 +291,7 @@ export function AccountFields({
               <button
                 type="button"
                 className="btn btn-secondary"
+                id={id("detect")}
                 disabled={busy || state?.kind === "busy"}
                 onClick={detect.onDetect}
               >
@@ -357,16 +381,16 @@ export function AccountFields({
             onChange({ manual: !d.manual });
           }}
         >
-          {usedLookup
+          {usedLookup || state?.kind === "changed"
             ? "Change Settings"
-            : d.lookedUpFrom !== null
+            : d.lookedUp !== null
               ? "Server Settings"
               : "Enter Settings Manually"}
         </button>
       </div>
-      {usedLookup && d.manual && (
+      {usedLookup && d.manual && d.lookedUp !== null && (
         <Result tone="info">
-          Settings found at {d.lookedUpFrom}; anything you change below is used instead. WeMailIt
+          Settings found at {d.lookedUp.from}; anything you change below is used instead. WeMailIt
           checks them when you add the account.
         </Result>
       )}
@@ -416,7 +440,11 @@ export function AccountFields({
               </select>
             </div>
             {imapProblem && (
-              <ServerCallout id={serverErrId} problem={imapProblem} lookedUpFrom={d.lookedUpFrom} />
+              <ServerCallout
+                id={serverErrId}
+                problem={imapProblem}
+                lookedUpFrom={d.lookedUp?.from ?? null}
+              />
             )}
             <p className="sub-head in-grid span-all">Outgoing Mail</p>
             <div className="field">
@@ -461,7 +489,11 @@ export function AccountFields({
               </select>
             </div>
             {smtpProblem && (
-              <ServerCallout id={serverErrId} problem={smtpProblem} lookedUpFrom={d.lookedUpFrom} />
+              <ServerCallout
+                id={serverErrId}
+                problem={smtpProblem}
+                lookedUpFrom={d.lookedUp?.from ?? null}
+              />
             )}
             <div className="field span-all">
               <label htmlFor={id("login")}>Login Name</label>

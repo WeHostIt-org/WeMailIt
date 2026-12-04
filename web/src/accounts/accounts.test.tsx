@@ -483,13 +483,11 @@ describe("desktop settings: add account", () => {
     ).toBeInTheDocument();
     // D8: the login name is shown.
     expect(screen.getByText("Sign In As")).toBeInTheDocument();
-    // The registrable domain is in bold.
+    // Both names in full, no part of them emphasised (who owns a name is not guessed).
     const table = screen.getByRole("table");
-    expect(
-      within(table)
-        .getAllByText("example.com")
-        .every((e) => e.tagName === "STRONG"),
-    ).toBe(true);
+    expect(within(table).getByText("imap.example.com")).toHaveClass("host-name");
+    expect(within(table).getByText("smtp.example.com")).toHaveClass("host-name");
+    expect(table.querySelector("strong, b")).toBeNull();
 
     type("Your Name", "Dana Reyes");
     type("Password", PASSWORD);
@@ -519,6 +517,8 @@ describe("desktop settings: add account", () => {
         imap: { host: "imap.example.com", port: 993, security: "tls" },
         smtp: { host: "smtp.example.com", port: 465, security: "tls" },
         username: "dana",
+        // Sec L2: the desktop app refuses a private address for these without the tick.
+        lookedUp: { hosts: ["imap.example.com", "smtp.example.com"], privateNetwork: false },
       },
     ]);
   });
@@ -575,11 +575,20 @@ describe("desktop settings: add account", () => {
     type("Email Address", "dana@example.com");
     click("Detect Settings");
     expect(await screen.findByText("Settings Found")).toBeInTheDocument();
-    expect(
-      screen.getByText(/The servers are at example\.net, not example\.com\./),
-    ).toBeInTheDocument();
+    const tick = screen.getByLabelText("Use Servers Outside example.com");
+    const help = document.getElementById(tick.getAttribute("aria-describedby") ?? "");
+    // The full host names, not a guessed owner domain, and nothing in bold but the lead.
+    expect(help?.textContent).toContain(
+      "imap.provider.example.net and smtp.provider.example.net are not in example.com.",
+    );
+    expect(help?.textContent).toContain(
+      "only if you expect your mail to be at exactly imap.provider.example.net and smtp.provider.example.net.",
+    );
+    expect([...(help?.querySelectorAll("strong") ?? [])].map((e) => e.textContent)).toEqual([
+      "Servers elsewhere.",
+    ]);
     expect(screen.queryByText(/Whoever runs that web site/)).toBeNull();
-    expect(screen.getByLabelText("Use Servers Outside example.com")).not.toBeChecked();
+    expect(tick).not.toBeChecked();
   });
 
   it("shows what was tried when nothing is found, and refuses unencrypted settings (D7, D11)", async () => {
@@ -616,16 +625,14 @@ describe("desktop settings: add account", () => {
   });
 
   it("stops a lookup with Stop and ignores an answer for an old address (D10)", async () => {
-    let finish: (value: unknown) => void = () => undefined;
+    // Each lookup waits until the test answers it; Stop answers nothing.
+    const pending: ((value: unknown) => void)[] = [];
     const engine = desktop([], {
       account_lookup: () =>
         new Promise((resolve) => {
-          finish = resolve;
+          pending.push(resolve);
         }),
-      account_add_cancel: () => {
-        finish(reject({ status: 409, code: "conflict", message: "The lookup was stopped." }));
-        return null;
-      },
+      account_add_cancel: () => null,
     });
     renderDesktop(engine.host);
     await openAccounts();
@@ -635,7 +642,7 @@ describe("desktop settings: add account", () => {
     click("Detect Settings");
     expect(
       await screen.findByText(
-        "Asking autoconfig.example.com for the mail settings of example.com…",
+        "Asking autoconfig.example.com for the mail settings of example.com, then its web site if it has none…",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Detect Settings" })).toBeDisabled();
@@ -644,6 +651,42 @@ describe("desktop settings: add account", () => {
       expect(calls(engine.invoke, "account_add_cancel")).toEqual([{}]);
     });
     expect(screen.queryByText(/Asking autoconfig/)).toBeNull();
+    // CR L5: the focus goes back to Detect Settings, not to the page.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Detect Settings" })).toHaveFocus();
+    });
+    // The stopped lookup answers late: nothing of it is shown.
+    await act(async () => {
+      pending[0]?.(
+        published(
+          "example.com",
+          suggested("imap.example.com", 993, "tls"),
+          suggested("smtp.example.com", 465, "tls"),
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Settings Found")).toBeNull();
+
+    // Another lookup, then the address changes while it runs: it is stopped too, and its
+    // answer (for the old address) is dropped.
+    click("Detect Settings");
+    await screen.findByText(/Asking autoconfig\.example\.com/);
+    type("Email Address", "dana@example.org");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add_cancel")).toHaveLength(2);
+    });
+    expect(screen.queryByText(/Asking autoconfig/)).toBeNull();
+    await act(async () => {
+      pending[1]?.(
+        published(
+          "example.com",
+          suggested("imap.example.com", 993, "tls"),
+          suggested("smtp.example.com", 465, "tls"),
+        ),
+      );
+      await Promise.resolve();
+    });
     expect(screen.queryByText("Settings Found")).toBeNull();
     expect(screen.getByRole("button", { name: "Detect Settings" })).toBeEnabled();
   });
@@ -682,6 +725,252 @@ describe("desktop settings: add account", () => {
     ).toBeInTheDocument();
     // The found values stay in the fields.
     expect(screen.getByLabelText("IMAP Host")).toHaveValue("imap.example.com");
+  });
+
+  it("clears what a lookup filled in when Detect Settings runs again or the address changes (sec L1)", async () => {
+    let publishes = true;
+    const engine = desktop([], {
+      account_lookup: (args) => {
+        const domain = String(args.email).split("@")[1] ?? "";
+        return publishes && domain === "example.com"
+          ? published(
+              "example.com",
+              suggested("imap.example.com", 993, "tls", { username: "priya" }),
+              suggested("smtp.example.com", 465, "tls", { username: "priya" }),
+            )
+          : nothingPublished(domain);
+      },
+      account_detect: (args) => {
+        const domain = String(args.email).split("@")[1] ?? "";
+        return { found: domain === "example.org", ...mailcow(`mail.${domain}`) };
+      },
+      account_add: (args) => account("8", args.email as string),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    const useFor = async (email: string) => {
+      type("Email Address", email);
+      click("Detect Settings");
+      fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+      click("Use These Settings");
+    };
+
+    // Use, then Detect Settings again for the same address: what the first run filled in
+    // goes, also the Login Name.
+    await useFor("priya@example.com");
+    publishes = false;
+    click("Detect Settings");
+    expect(await screen.findByText(/No Settings Found\./)).toBeInTheDocument();
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByLabelText("SMTP Host")).toHaveValue("");
+    expect(screen.getByLabelText("Login Name")).toHaveValue("");
+    expect(screen.getByLabelText("SMTP Port And Security")).toHaveValue("587-starttls");
+
+    // Use for one address, then change it: the other address's servers and login name go.
+    publishes = true;
+    click("Enter Settings Manually");
+    await useFor("priya@example.com");
+    type("Email Address", "dana@example.org");
+    click("Enter Settings Manually");
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByLabelText("SMTP Host")).toHaveValue("");
+    expect(screen.getByLabelText("Login Name")).toHaveValue("");
+    // Then Detect Settings for the new address: only its own servers are used.
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Server Detected")).toBeInTheDocument();
+    type("Your Name", "Dana Reyes");
+    type("Password", PASSWORD);
+    click("Add Account");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add")).toHaveLength(1);
+    });
+    expect(calls(engine.invoke, "account_add")[0]).toEqual({
+      displayName: "Dana Reyes",
+      email: "dana@example.org",
+      password: PASSWORD,
+      smtpPassword: null,
+      ...mailcow("mail.example.org"),
+    });
+  });
+
+  it("shows Changed By You once a used setting is edited, without the ticks or the published-by line (D5)", async () => {
+    const engine = desktop([], {
+      account_lookup: () =>
+        published(
+          "example.com",
+          suggested("imap.example.com", 993, "tls"),
+          suggested("smtp.example.com", 465, "tls"),
+        ),
+      account_add: () =>
+        reject({
+          status: 502,
+          code: "mail_server_unavailable",
+          message: "x",
+          fields: [{ field: "imap.host", code: "certificate", message: "x" }],
+        }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    type("Your Name", "Dana Reyes");
+    type("Email Address", "dana@example.com");
+    click("Detect Settings");
+    fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+    click("Use These Settings");
+    click("Change Settings");
+    type("IMAP Host", "imap2.example.com");
+    expect(
+      screen.getByText(
+        "Settings changed by you. They were found at autoconfig.example.com; WeMailIt checks them when you add the account.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Settings Found")).toBeNull();
+    expect(screen.queryByLabelText("I Have Checked Both Server Names")).toBeNull();
+    type("Password", PASSWORD);
+    click("Add Account");
+    expect(await screen.findByText("Nothing was saved.")).toBeInTheDocument();
+    // The settings are the person's own now: not sent as looked up, no D12 line.
+    expect(calls(engine.invoke, "account_add")[0]).toEqual({
+      displayName: "Dana Reyes",
+      email: "dana@example.com",
+      password: PASSWORD,
+      smtpPassword: null,
+      imap: { host: "imap2.example.com", port: 993, security: "tls" },
+      smtp: { host: "smtp.example.com", port: 465, security: "tls" },
+    });
+    expect(screen.queryByText(/These settings were published by/)).toBeNull();
+  });
+
+  it("goes on to the Mailcow layout for an address the lookup does not take (CR M4)", async () => {
+    const engine = desktop([], {
+      account_lookup: () =>
+        reject({
+          status: 422,
+          code: "validation_failed",
+          message: "Some values need attention.",
+          fields: [{ field: "email", code: "invalid", message: EMAIL_TEXT }],
+        }),
+      account_detect: () => ({ found: true, ...mailcow("mail.example.com") }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    type("Email Address", "pri%ya@example.com");
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Server Detected")).toBeInTheDocument();
+    expect(calls(engine.invoke, "account_detect")).toEqual([{ email: "pri%ya@example.com" }]);
+    expect(screen.queryByText(EMAIL_TEXT)).toBeNull();
+    // Nothing was published to say so: the plain Mailcow line, not "publishes no settings".
+    expect(screen.queryByText(/publishes no mail settings/)).toBeNull();
+  });
+
+  it("stops the Mailcow-layout step with Stop too (CR M1)", async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    const engine = desktop([], {
+      account_lookup: () => nothingPublished("example.com"),
+      account_detect: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      account_add_cancel: () => null,
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    type("Email Address", "dana@example.com");
+    click("Detect Settings");
+    expect(
+      await screen.findByText("Trying the usual Mailcow layout at mail.example.com…"),
+    ).toBeInTheDocument();
+    click("Stop");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add_cancel")).toEqual([{}]);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Detect Settings" })).toHaveFocus();
+    });
+    await act(async () => {
+      finish({ found: true, ...mailcow("mail.example.com") });
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Mailcow Server Detected")).toBeNull();
+    expect(screen.queryByText(/Trying the usual Mailcow layout/)).toBeNull();
+  });
+
+  it("tells a busy check from too many lookups (CR L3)", async () => {
+    let answer: unknown = reject({
+      status: 429,
+      code: "mail_busy",
+      message: "WeMailIt is busy looking up mail settings. Try again in a moment.",
+      retryAfterSeconds: 5,
+    });
+    const engine = desktop([], { account_lookup: () => answer });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    type("Email Address", "dana@example.com");
+    click("Detect Settings");
+    expect(await screen.findByText("WeMailIt Is Busy.")).toBeInTheDocument();
+    expect(screen.queryByText("Too Many Lookups.")).toBeNull();
+    expect(screen.queryByText(EMAIL_TEXT)).toBeNull();
+    expect(screen.getByRole("button", { name: "Enter Settings Manually" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    answer = reject({
+      status: 429,
+      code: "rate_limited",
+      message: "Too many lookups in a short time.",
+      retryAfterSeconds: 600,
+    });
+    click("Detect Settings");
+    expect(await screen.findByText("Too Many Lookups.")).toBeInTheDocument();
+    expect(screen.queryByText("WeMailIt Is Busy.")).toBeNull();
+    // Server Settings opens to enter them by hand.
+    expect(screen.getByLabelText("IMAP Host")).toBeInTheDocument();
+  });
+
+  it("checks the Login Name only when it is sent, and shows the problem where it is (CR L1)", async () => {
+    const engine = desktop([], {
+      account_add: (args) => account("9", args.email as string),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    type("Your Name", "Dana Reyes");
+    type("Email Address", "dana@example.com");
+    type("Password", PASSWORD);
+    click("Enter Settings Manually");
+    type("IMAP Host", "imap.example.com");
+    type("SMTP Host", "smtp.example.com");
+    type("Login Name", "two words");
+    click("Add Account");
+    expect(
+      await screen.findByText("Use at most 256 letters, digits or symbols, without spaces."),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Login Name")).toHaveFocus();
+    expect(calls(engine.invoke, "account_add")).toEqual([]);
+
+    // Closed, the server settings (and the Login Name) are not sent: nothing blocks.
+    click("Enter Settings Manually");
+    click("Add Account");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add")).toHaveLength(1);
+    });
+    expect(calls(engine.invoke, "account_add")[0]).toEqual({
+      displayName: "Dana Reyes",
+      email: "dana@example.com",
+      password: PASSWORD,
+      smtpPassword: null,
+    });
   });
 
   it("stops a running check with Cancel", async () => {

@@ -45,11 +45,24 @@ function ascii(value: unknown, max: number): string | null {
     : null;
 }
 
-function parseServer(value: unknown, ports: readonly number[]): SuggestedServer | null {
+/**
+ * The port each security belongs with: IMAP 993 TLS or 143 STARTTLS, SMTP 465 TLS or 587
+ * STARTTLS. Any other pair is refused (the engine never suggests one).
+ */
+const IMAP_PORTS: Record<SuggestedServer["security"], number> = { tls: 993, starttls: 143 };
+const SMTP_PORTS: Record<SuggestedServer["security"], number> = { tls: 465, starttls: 587 };
+
+function parseServer(
+  value: unknown,
+  ports: Record<SuggestedServer["security"], number>,
+): SuggestedServer | null {
   if (!isObject(value)) return null;
   const host = ascii(value.host, 253);
-  const port = typeof value.port === "number" && ports.includes(value.port) ? value.port : null;
   const security = SECURITY.find((s) => s === value.security);
+  const port =
+    security !== undefined && typeof value.port === "number" && value.port === ports[security]
+      ? value.port
+      : null;
   const place = PLACES.find((p) => p === value.place);
   const addresses = ADDRESSES.find((a) => a === value.addresses);
   const username =
@@ -63,8 +76,8 @@ function parseFound(value: unknown): FoundMailSettings | null {
   if (!isObject(value)) return null;
   const source = SOURCES.find((s) => s === value.source);
   const sourceAddress = ascii(value.sourceAddress, 2048);
-  const imap = parseServer(value.imap, [993, 143]);
-  const smtp = parseServer(value.smtp, [465, 587]);
+  const imap = parseServer(value.imap, IMAP_PORTS);
+  const smtp = parseServer(value.smtp, SMTP_PORTS);
   const refused =
     typeof value.refused === "number" && Number.isInteger(value.refused) && value.refused >= 0
       ? value.refused
@@ -95,34 +108,33 @@ export function parseMailSettingsLookup(body: unknown): MailSettingsLookup | nul
 }
 
 /**
- * A host name split so its registrable domain can be emphasised: `rest` then `domain`
- * (`"imap."` and `"example.com"`). An approximation without the public suffix list: the
- * last two labels, or three when the last is a two-letter country code and the one before
- * it is short (`co.uk`, `com.au`). An IP address is all `domain`.
+ * The domain of an email address (after the last `@`), lower case and in ASCII (an
+ * international name as `xn--…`, as the lookup's answer names it); "" when there is none.
+ * Nothing guesses who owns a name: hosts are always shown in full.
  */
-export function splitRegistrable(host: string): { rest: string; domain: string } {
-  const name = host.toLowerCase().replace(/\.$/, "");
-  if (/^[0-9.]+$/.test(name) || name.includes(":")) return { rest: "", domain: name };
-  const labels = name.split(".");
-  let keep = 2;
-  const last = labels[labels.length - 1] ?? "";
-  const before = labels[labels.length - 2] ?? "";
-  if (labels.length >= 3 && last.length === 2 && before.length <= 3) keep = 3;
-  if (labels.length <= keep) return { rest: "", domain: name };
-  const domain = labels.slice(-keep).join(".");
-  return { rest: name.slice(0, name.length - domain.length), domain };
-}
-
-/** The domain of an email address (after the last `@`), lower case; "" when there is none. */
 export function emailDomain(email: string): string {
   const at = email.trim().lastIndexOf("@");
-  return at < 0
-    ? ""
-    : email
-        .trim()
-        .slice(at + 1)
-        .toLowerCase()
-        .replace(/\.$/, "");
+  if (at < 0) return "";
+  const domain = email
+    .trim()
+    .slice(at + 1)
+    .toLowerCase()
+    .replace(/\.$/, "");
+  if (/^[\x21-\x7e]*$/.test(domain)) return domain;
+  try {
+    // The URL parser turns an international name into its ASCII form.
+    return new URL(`http://${domain}/`).hostname;
+  } catch {
+    return domain;
+  }
+}
+
+/**
+ * The status while a lookup runs: the engine does not say which source it is asking, so
+ * both are named in the order they are asked (D1, view 2).
+ */
+export function lookingUpText(domain: string): string {
+  return `Asking autoconfig.${domain} for the mail settings of ${domain}, then its web site if it has none…`;
 }
 
 /**

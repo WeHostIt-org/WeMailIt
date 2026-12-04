@@ -1,13 +1,16 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
+import { ChangedByYou } from "../../accounts/AccountFields.tsx";
 import { FoundBox, TriedList } from "../../accounts/LookedUp.tsx";
 import { useSetupClient } from "../../api/clientsContext.ts";
 import {
   confirmed,
   emailDomain,
   imapChoice,
+  lookingUpText,
   NO_CONFIRM,
   smtpChoice,
+  sourceHost,
   stoppedText,
 } from "../../api/lookup.ts";
 import {
@@ -28,12 +31,14 @@ import {
   isEmail,
   normaliseHost,
   SECURITY_OPTIONS,
+  withoutLookupFilled,
   type WebSetupState,
 } from "./model.ts";
 import type { StepProps } from "./stepProps.ts";
 
-/** The address field of Look Up. */
+/** The address field of Look Up, and its button. */
 const LOOKUP_EMAIL = "lookup-email";
+const LOOKUP_BUTTON = "lookup-button";
 
 function DetectStatus({ state }: { state: WebSetupState["mail"] }) {
   const { detect, detectedHost } = state;
@@ -117,7 +122,9 @@ function DetectedTable({
                 <span className="ok-dot" aria-hidden="true" />
                 {s.name}
               </td>
-              <td className="addr">{address(detection.host, s.key, detection[s.key])}</td>
+              <td className="addr" data-sec={SECURITY_LABEL[detection[s.key].security]}>
+                {address(detection.host, s.key, detection[s.key])}
+              </td>
               <td className="sec">{SECURITY_LABEL[detection[s.key].security]}</td>
             </tr>
           ))}
@@ -249,10 +256,14 @@ function LookupAnswer({ result }: { result: LookupResult }) {
         </Result>
       );
     case "throttled":
+      // Under a minute: one is still running (a moment); otherwise the limit on lookups.
       return (
         <Result tone="bad">
-          <strong>Too Many Lookups.</strong> {result.message} You can try again in{" "}
-          {formatWait(result.retryAfterSeconds)}, or enter the servers below.
+          <strong>
+            {result.retryAfterSeconds < 60 ? "Try Again Shortly." : "Too Many Lookups."}
+          </strong>{" "}
+          {result.message} You can try again in {formatWait(result.retryAfterSeconds)}, or enter the
+          servers below.
         </Result>
       );
     case "sessionExpired":
@@ -307,6 +318,13 @@ function requestFailure(error: unknown): string {
 export function MailServerStep({ state, update, errors }: StepProps) {
   const setup = useSetupClient();
   const { mail } = state;
+  /** After Stop, Look Up takes the focus once it is enabled again. */
+  const focusLookUp = useRef(false);
+  useEffect(() => {
+    if (!focusLookUp.current || mail.lookup.kind === "busy") return;
+    focusLookUp.current = false;
+    document.getElementById(LOOKUP_BUTTON)?.focus();
+  });
   const set = (patch: Partial<WebSetupState["mail"]>) => {
     update((s) => ({ ...s, mail: { ...s.mail, ...patch } }));
   };
@@ -367,12 +385,16 @@ export function MailServerStep({ state, update, errors }: StepProps) {
     }
   };
 
-  /** The address changed, or Stop: any running lookup is stopped and its answer dropped. */
+  /**
+   * The address changed, or Stop: any running lookup is stopped and its answer dropped,
+   * and the servers an earlier Use These Settings filled in are cleared (sec L1).
+   */
   const forgetLookup = (patch: Partial<WebSetupState["mail"]>) => {
     lookups.get(mail.lookupRequest)?.abort();
     lookups.delete(mail.lookupRequest);
     lastLookupRequest += 1;
     set({
+      ...withoutLookupFilled(mail),
       ...patch,
       lookup: { kind: "idle" },
       lookupRequest: lastLookupRequest,
@@ -397,6 +419,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
     const controller = new AbortController();
     lookups.set(id, controller);
     set({
+      ...withoutLookupFilled(mail),
       lookup: { kind: "busy" },
       lookupRequest: id,
       lookupConfirm: NO_CONFIRM,
@@ -437,26 +460,32 @@ export function MailServerStep({ state, update, errors }: StepProps) {
     if (mail.lookup.kind !== "done" || mail.lookup.result.kind !== "done") return;
     const found = mail.lookup.result.lookup.found;
     if (!found || !confirmed(found, mail.lookupConfirm)) return;
-    set({
+    const filled = {
       imapHost: found.imap.host,
       imapSecurity: imapChoice(found.imap),
       smtpHost: found.smtp.host,
       smtpSecurity: smtpChoice(found.smtp),
-      lookupUsed: true,
-      privateNetwork: false,
-    });
+    };
+    set({ ...filled, lookupFilled: filled, lookupUsed: true, privateNetwork: false });
     document.getElementById(FIELD.otherImap)?.focus();
+  };
+
+  /**
+   * A server field changed. After Use These Settings this is D5: the found box, its ticks
+   * and its "published by" go, and Changed By You is shown instead.
+   */
+  const setServer = (patch: Partial<WebSetupState["mail"]>) => {
+    set(
+      mail.lookupUsed && !mail.lookupChanged
+        ? { ...patch, lookupChanged: true, lookupConfirm: NO_CONFIRM }
+        : patch,
+    );
   };
 
   let lookupStatus: ReactNode = null;
   const lk = mail.lookup;
   if (lk.kind === "busy") {
-    const domain = emailDomain(mail.lookupEmail);
-    lookupStatus = (
-      <Result tone="busy">
-        Asking autoconfig.{domain} for the mail settings of {domain}…
-      </Result>
-    );
+    lookupStatus = <Result tone="busy">{lookingUpText(emailDomain(mail.lookupEmail))}</Result>;
   } else if (lk.kind === "error")
     lookupStatus = (
       <Result tone="bad">
@@ -465,7 +494,9 @@ export function MailServerStep({ state, update, errors }: StepProps) {
     );
   else if (lk.kind === "done") {
     const r = lk.result;
-    if (r.kind === "done" && r.lookup.found) {
+    if (r.kind === "done" && r.lookup.found && mail.lookupChanged) {
+      lookupStatus = <ChangedByYou from={sourceHost(r.lookup.found.source, r.lookup.domain)} />;
+    } else if (r.kind === "done" && r.lookup.found) {
       lookupStatus = (
         <div className="stack">
           <FoundBox
@@ -494,7 +525,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
   const fieldError = (id: string) => errors[id];
 
   return (
-    <section className="panel" aria-labelledby="h-web-mail">
+    <section className="panel mail-step" aria-labelledby="h-web-mail">
       <PanelHead eyebrow="Step 3 Of 5 · Optional" id="h-web-mail" title="Connect Your Mail Server">
         WeMailIt works best with Mailcow. Enter its host name and WeMailIt finds the rest. You can
         skip this and add it later; Mailbox Login on the next step then needs a server of its own.
@@ -635,6 +666,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                 <button
                   type="button"
                   className="btn btn-secondary"
+                  id={LOOKUP_BUTTON}
                   disabled={mail.lookup.kind === "busy"}
                   onClick={() => {
                     void lookUp();
@@ -648,7 +680,9 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                     type="button"
                     className="btn btn-ghost"
                     onClick={() => {
+                      // Stop: the lookup ends; the focus goes back to Look Up (CR L5).
                       forgetLookup({});
+                      focusLookUp.current = true;
                     }}
                   >
                     <Icon name="x" size="sm" />
@@ -681,7 +715,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                     aria-invalid={Boolean(fieldError(FIELD.otherImap))}
                     aria-describedby={describedBy(fieldError(FIELD.otherImap) && "other-imap-err")}
                     onChange={(e) => {
-                      set({ imapHost: e.target.value });
+                      setServer({ imapHost: e.target.value });
                     }}
                   />
                   <FieldError id="other-imap-err" message={fieldError(FIELD.otherImap)} />
@@ -694,7 +728,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                     value={mail.imapSecurity}
                     onChange={(e) => {
                       const v = SECURITY_OPTIONS.imap.find((o) => o.value === e.target.value);
-                      if (v) set({ imapSecurity: v.value });
+                      if (v) setServer({ imapSecurity: v.value });
                     }}
                   >
                     {SECURITY_OPTIONS.imap.map((o) => (
@@ -717,7 +751,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                     aria-invalid={Boolean(fieldError(FIELD.otherSmtp))}
                     aria-describedby={describedBy(fieldError(FIELD.otherSmtp) && "other-smtp-err")}
                     onChange={(e) => {
-                      set({ smtpHost: e.target.value });
+                      setServer({ smtpHost: e.target.value });
                     }}
                   />
                   <FieldError id="other-smtp-err" message={fieldError(FIELD.otherSmtp)} />
@@ -730,7 +764,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                     value={mail.smtpSecurity}
                     onChange={(e) => {
                       const v = SECURITY_OPTIONS.smtp.find((o) => o.value === e.target.value);
-                      if (v) set({ smtpSecurity: v.value });
+                      if (v) setServer({ smtpSecurity: v.value });
                     }}
                   >
                     {SECURITY_OPTIONS.smtp.map((o) => (

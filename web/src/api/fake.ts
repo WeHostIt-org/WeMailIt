@@ -833,14 +833,6 @@ function refusedAddress(host: string, privateNetwork: boolean): DetectOutcome | 
 }
 
 /**
- * What the fake "finds" for a host, by convention (names are not looked up):
- * `unknown.*` or `*.invalid` → name not found; `nothing.*` → nothing answers;
- * `partial.*` → IMAP and SMTP only; `badcert.*` → every certificate fails;
- * `many.*` → too many addresses; `policy.*` → refused by the connection rules;
- * `plaintext.*` → IMAP not encrypted, SMTP TLS failed, Sieve without a trust store, DAV found;
- * anything else → all four Mailcow services.
- */
-/**
  * A lookup's answer by domain: `nothing.*` publishes nothing; `elsewhere.*` has its file on
  * its web site, naming servers of another provider; any other domain publishes
  * `mail.<domain>` on `autoconfig.<domain>` (Mailcow's layout).
@@ -889,6 +881,14 @@ export function fakeLookup(domain: string): MailSettingsLookup {
       };
 }
 
+/**
+ * What the fake "finds" for a host, by convention (names are not looked up):
+ * `unknown.*` or `*.invalid` → name not found; `nothing.*` → nothing answers;
+ * `partial.*` → IMAP and SMTP only; `badcert.*` → every certificate fails;
+ * `many.*` → too many addresses; `policy.*` → refused by the connection rules;
+ * `plaintext.*` → IMAP not encrypted, SMTP TLS failed, Sieve without a trust store, DAV found;
+ * anything else → all four Mailcow services.
+ */
 function fakeDetection(host: string, privateNetwork: boolean): Record<string, unknown> {
   const service = (port: number, security: string, result: DetectFinding) => ({
     port,
@@ -1168,6 +1168,11 @@ export class FakeServer implements ApiClients {
   lookupHold: Promise<void> | null = null;
   /** Tests: the next lookup answers this instead of {@link fakeLookup}'s. */
   nextLookup: MailSettingsLookup | null = null;
+  /**
+   * Tests: the next lookup is refused as the server refuses one while another lookup or
+   * detection of the setup session runs (`429 rate_limited`, a few seconds).
+   */
+  nextLookupBusy = false;
   /** Lookups per setup session (the server allows 10 in 15 minutes). */
   private readonly lookupsBySession = new Map<string, number>();
   /** Tests: every folder's conversation list answers `502 mail_server_unavailable`. */
@@ -1932,11 +1937,23 @@ export class FakeServer implements ApiClients {
           },
         ],
       });
+    if (this.nextLookupBusy) {
+      this.nextLookupBusy = false;
+      return err(
+        429,
+        "rate_limited",
+        "A lookup or detection is already running. Wait for it to finish.",
+        { retryAfterSeconds: 5 },
+      );
+    }
     const count = this.lookupsBySession.get(token) ?? 0;
     if (count >= 10)
-      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
-        retryAfterSeconds: 900,
-      });
+      return err(
+        429,
+        "rate_limited",
+        "Too many lookups in a short time. Try again later, or enter the servers yourself.",
+        { retryAfterSeconds: 900 },
+      );
     this.lookupsBySession.set(token, count + 1);
     const answer = this.nextLookup ?? fakeLookup(domain);
     this.nextLookup = null;

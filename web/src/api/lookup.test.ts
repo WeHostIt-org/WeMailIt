@@ -4,11 +4,11 @@ import {
   confirmed,
   confirmsNeeded,
   emailDomain,
+  lookingUpText,
   loginsDiffer,
   mayTryMailcowLayout,
   NO_CONFIRM,
   parseMailSettingsLookup,
-  splitRegistrable,
   stoppedText,
   suggestedLogin,
 } from "./lookup.ts";
@@ -33,27 +33,14 @@ const found = (imap: SuggestedServer, smtp: SuggestedServer): FoundMailSettings 
 });
 
 describe("account setup from an email address: helpers", () => {
-  it("emphasises the registrable domain (an approximation)", () => {
-    expect(splitRegistrable("imap.mail.example.com")).toEqual({
-      rest: "imap.mail.",
-      domain: "example.com",
-    });
-    expect(splitRegistrable("mail.example.co.uk")).toEqual({
-      rest: "mail.",
-      domain: "example.co.uk",
-    });
-    expect(splitRegistrable("example.com")).toEqual({ rest: "", domain: "example.com" });
-    expect(splitRegistrable("xn--bcher-kva.example")).toEqual({
-      rest: "",
-      domain: "xn--bcher-kva.example",
-    });
-    expect(splitRegistrable("Mail.Example.COM.")).toEqual({ rest: "mail.", domain: "example.com" });
-    expect(splitRegistrable("192.0.2.1")).toEqual({ rest: "", domain: "192.0.2.1" });
-  });
-
   it("reads the domain of an address", () => {
     expect(emailDomain(" priya@Example.COM ")).toBe("example.com");
     expect(emailDomain("no-at-sign")).toBe("");
+    // CR L4: in ASCII, as the lookup's answer and the hosts are named.
+    expect(emailDomain("zoe@Bücher.Example")).toBe("xn--bcher-kva.example");
+    expect(lookingUpText("example.com")).toBe(
+      "Asking autoconfig.example.com for the mail settings of example.com, then its web site if it has none…",
+    );
   });
 
   it("needs the host tick always, and separate ticks for elsewhere and private servers", () => {
@@ -125,5 +112,18 @@ describe("account setup from an email address: helpers", () => {
     expect(bad({ host: "bücher.example" })).toBeNull();
     expect(bad({ place: "nearby" as never })).toBeNull();
     expect(bad({ username: "two words" })).toBeNull();
+    // Sec L6: each security only with its own port.
+    expect(bad({ port: 143 })).toBeNull();
+    expect(bad({ port: 143, security: "starttls" })).not.toBeNull();
+    expect(bad({ port: 993, security: "starttls" })).toBeNull();
+    const smtp = (patch: Partial<SuggestedServer>) =>
+      parseMailSettingsLookup({
+        ...ok,
+        found: { ...ok.found, smtp: { ...ok.found.smtp, ...patch } },
+      });
+    expect(smtp({ port: 587, security: "starttls" })).not.toBeNull();
+    expect(smtp({ port: 587, security: "tls" })).toBeNull();
+    expect(smtp({ port: 465, security: "starttls" })).toBeNull();
+    expect(smtp({ port: 993, security: "tls" })).toBeNull();
   });
 });

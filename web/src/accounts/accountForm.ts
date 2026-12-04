@@ -1,5 +1,5 @@
 /**
- * The account form shared by Add Account (Settings → Accounts) and the Add Mail Account
+ * The account form shared by Add Account (Settings â†’ Accounts) and the Add Mail Account
  * step of the desktop First Time Setup: its state, its checks, the request it sends and
  * how a command's error is shown on it.
  *
@@ -38,10 +38,68 @@ export interface AccountDraft {
   /** Login Name (Server Settings); empty: the email address. */
   username: string;
   /**
-   * The host that published the server settings in use (Use These Settings was pressed),
-   * or null. While set, the server settings are sent even with Server Settings closed.
+   * The server settings in use came from a lookup (Use These Settings was pressed) and are
+   * unchanged, or null. While set, the server settings are sent even with Server Settings
+   * closed, and the desktop app is told which hosts were looked up (sec L2).
    */
-  lookedUpFrom: string | null;
+  lookedUp: LookedUpServers | null;
+  /**
+   * The values a lookup or Detect Settings put into the server settings, or null. A new
+   * address or a new Detect Settings clears the fields that still hold them (sec L1): one
+   * address's servers are never used for another.
+   */
+  filled: Partial<FilledServers> | null;
+}
+
+/** Server settings used from a lookup, unchanged. */
+export interface LookedUpServers {
+  /** The host that published them (D12). */
+  from: string;
+  /** The IMAP and SMTP hosts. */
+  hosts: [string, string];
+  /** Use A Server On A Private Network was ticked. */
+  privateNetwork: boolean;
+}
+
+/** The server settings fields a lookup or detection fills in. */
+export type FilledServers = Pick<
+  AccountDraft,
+  "imapHost" | "imapSecurity" | "smtpHost" | "smtpSecurity" | "username"
+>;
+
+const SERVER_FIELDS = ["imapHost", "imapSecurity", "smtpHost", "smtpSecurity", "username"] as const;
+
+/** Whether `patch` changes any server setting of `d`. */
+export function changesServers(d: AccountDraft, patch: Partial<AccountDraft>): boolean {
+  return SERVER_FIELDS.some((k) => patch[k] !== undefined && patch[k] !== d[k]);
+}
+
+/**
+ * `d` without what an earlier lookup or detection filled in: each field still holding
+ * the filled value goes back to empty (or the Mailcow layout's ports); anything the person
+ * typed stays. The looked-up mark goes too.
+ */
+export function withoutFilled(d: AccountDraft): AccountDraft {
+  const f = d.filled;
+  if (f === null) return d.lookedUp === null ? d : { ...d, lookedUp: null };
+  const empty = emptyDraft();
+  const out: AccountDraft = { ...d, lookedUp: null, filled: null };
+  if (d.imapHost === f.imapHost) out.imapHost = empty.imapHost;
+  if (d.imapSecurity === f.imapSecurity) out.imapSecurity = empty.imapSecurity;
+  if (d.smtpHost === f.smtpHost) out.smtpHost = empty.smtpHost;
+  if (d.smtpSecurity === f.smtpSecurity) out.smtpSecurity = empty.smtpSecurity;
+  if (f.username !== undefined && d.username === f.username) out.username = empty.username;
+  return out;
+}
+
+function filledFrom(d: AccountDraft): FilledServers {
+  return {
+    imapHost: d.imapHost,
+    imapSecurity: d.imapSecurity,
+    smtpHost: d.smtpHost,
+    smtpSecurity: d.smtpSecurity,
+    username: d.username,
+  };
 }
 
 /** The Mailcow layout: IMAP 993 with TLS, SMTP 587 with STARTTLS. */
@@ -58,13 +116,14 @@ export function emptyDraft(): AccountDraft {
     smtpHost: "",
     smtpSecurity: "587-starttls",
     username: "",
-    lookedUpFrom: null,
+    lookedUp: null,
+    filled: null,
   };
 }
 
 /** The server settings fields are what is sent (typed, or used from a lookup). */
 export function sendsServers(d: AccountDraft): boolean {
-  return d.manual || d.lookedUpFrom !== null;
+  return d.manual || d.lookedUp !== null;
 }
 
 export function withoutPassword(d: AccountDraft): AccountDraft {
@@ -93,7 +152,12 @@ export type DetectState =
   | { kind: "notFound"; domain: string; lookup: MailSettingsLookup | null }
   /** Published settings WeMailIt does not use (unencrypted only, redirected away, private). */
   | { kind: "notUsable"; lookup: MailSettingsLookup }
-  | { kind: "failed"; message: string };
+  /**
+   * D5: after Use These Settings the person changed a server setting. The found box (its
+   * ticks and its "published by") is gone; `from` is where the settings were found.
+   */
+  | { kind: "changed"; from: string }
+  | { kind: "failed"; title: string; message: string };
 
 /** What is wrong, and where it is shown. */
 export interface FormProblems {
@@ -128,10 +192,11 @@ export function validateDraft(d: AccountDraft): FormProblems {
   if (sendsServers(d)) {
     if (!normaliseHost(d.imapHost)) p.imapHost = "Enter the IMAP host name.";
     if (!normaliseHost(d.smtpHost)) p.smtpHost = "Enter the SMTP host name.";
+    // The Login Name is only sent with the server settings, so only checked then.
+    const login = d.username.trim();
+    if (login.length > 256 || /[^\x21-\x7e]/.test(login))
+      p.username = "Use at most 256 letters, digits or symbols, without spaces.";
   }
-  const login = d.username.trim();
-  if (login.length > 256 || /[^\x21-\x7e]/.test(login))
-    p.username = "Use at most 256 letters, digits or symbols, without spaces.";
   return p;
 }
 
@@ -178,18 +243,35 @@ export function addRequest(d: AccountDraft): AddAccountRequest {
     smtpPassword: d.outgoing && d.smtpPassword ? d.smtpPassword : null,
     ...(servers ? { servers: { imap: imapEndpoint(d), smtp: smtpEndpoint(d) } } : {}),
     ...(servers && username ? { username } : {}),
+    // The desktop app refuses a private address for these hosts without the tick (sec L2).
+    ...(servers && d.lookedUp !== null
+      ? { lookedUp: { hosts: d.lookedUp.hosts, privateNetwork: d.lookedUp.privateNetwork } }
+      : {}),
   };
 }
 
 /** The settings a found Mailcow server uses, put into the manual fields. */
 export function withDetected(d: AccountDraft, host: string): AccountDraft {
-  return {
+  const out: AccountDraft = {
     ...d,
     imapHost: d.imapHost || host,
     smtpHost: d.smtpHost || host,
     imapSecurity: "993-tls",
     smtpSecurity: "587-starttls",
   };
+  // The Login Name is left as it is: detection does not fill it in.
+  const { imapHost, imapSecurity, smtpHost, smtpSecurity } = out;
+  return { ...out, filled: { imapHost, imapSecurity, smtpHost, smtpSecurity } };
+}
+
+/** Settings used from a lookup (Use These Settings), put into the server settings. */
+export function withLookedUp(
+  d: AccountDraft,
+  servers: FilledServers,
+  lookedUp: LookedUpServers,
+): AccountDraft {
+  const out: AccountDraft = { ...d, ...servers, lookedUp };
+  return { ...out, filled: filledFrom(out) };
 }
 
 /**

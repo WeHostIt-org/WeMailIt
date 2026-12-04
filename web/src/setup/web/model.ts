@@ -81,6 +81,30 @@ export interface ProviderDraft {
 
 export type TwoStepRule = TwoStepPolicy;
 
+/** The server fields Use These Settings fills in (Use A Different Mail Server). */
+export interface LookupFilled {
+  imapHost: string;
+  imapSecurity: ImapSecurity;
+  smtpHost: string;
+  smtpSecurity: SmtpSecurity;
+}
+
+/**
+ * `mail` without what an earlier Use These Settings filled in: each field still holding
+ * the filled value goes back to empty (or the default port); what was typed stays.
+ */
+export function withoutLookupFilled(mail: WebSetupState["mail"]): Partial<WebSetupState["mail"]> {
+  const empty = initialWebState().mail;
+  const f = mail.lookupFilled;
+  const out: Partial<WebSetupState["mail"]> = { lookupFilled: null, lookupChanged: false };
+  if (f === null) return out;
+  if (mail.imapHost === f.imapHost) out.imapHost = empty.imapHost;
+  if (mail.imapSecurity === f.imapSecurity) out.imapSecurity = empty.imapSecurity;
+  if (mail.smtpHost === f.smtpHost) out.smtpHost = empty.smtpHost;
+  if (mail.smtpSecurity === f.smtpSecurity) out.smtpSecurity = empty.smtpSecurity;
+  return out;
+}
+
 export interface WebSetupState {
   setupCode: string;
   /** The server accepted the Setup Code and opened a setup session. */
@@ -125,6 +149,16 @@ export interface WebSetupState {
     lookupConfirm: LookupConfirm;
     /** Use These Settings was pressed: the found servers were filled in below. */
     lookupUsed: boolean;
+    /**
+     * The values Use These Settings filled in, or null. A new address or Look Up clears
+     * the fields that still hold them (sec L1).
+     */
+    lookupFilled: LookupFilled | null;
+    /**
+     * D5: a server setting was changed after Use These Settings. The found box, its ticks
+     * and its "published by" are gone: the settings are the administrator's own.
+     */
+    lookupChanged: boolean;
     imapHost: string;
     imapSecurity: ImapSecurity;
     smtpHost: string;
@@ -198,6 +232,8 @@ export function initialWebState(): WebSetupState {
       lookupRequest: 0,
       lookupConfirm: NO_CONFIRM,
       lookupUsed: false,
+      lookupFilled: null,
+      lookupChanged: false,
       imapHost: "",
       imapSecurity: "993-tls",
       smtpHost: "",

@@ -797,7 +797,7 @@ describe("web setup: look up settings from an email address (D2)", () => {
     click("Look Up");
     expect(
       await screen.findByText(
-        "Asking autoconfig.example.test for the mail settings of example.test…",
+        "Asking autoconfig.example.test for the mail settings of example.test, then its web site if it has none…",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Look Up" })).toBeDisabled();
@@ -806,17 +806,88 @@ describe("web setup: look up settings from an email address (D2)", () => {
       expect(fake.detectAborts).toBe(1);
     });
     expect(screen.queryByText(/Asking autoconfig/)).toBeNull();
+    // CR L5: the focus goes back to Look Up.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Look Up" })).toHaveFocus();
+    });
 
     click("Look Up");
-    await screen.findByText(/Asking autoconfig/);
+    await screen.findByText(/Asking autoconfig\.example\.test/);
     type(LOOKUP, "priya@other.test");
     await waitFor(() => {
       expect(fake.detectAborts).toBe(2);
     });
+    expect(screen.queryByText(/Asking autoconfig/)).toBeNull();
+    // A lookup for the new address, answered once the hold ends: only its answer is
+    // shown, never the stopped one's for example.test.
+    click("Look Up");
+    await screen.findByText(/Asking autoconfig\.other\.test/);
     release();
-    await waitFor(() => {
-      expect(screen.queryByText("Settings Found")).toBeNull();
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+    expect(screen.getAllByText("mail.other.test").length).toBeGreaterThan(0);
+    expect(screen.queryByText("mail.example.test")).toBeNull();
+    // The two stopped requests ended unanswered; only the third was answered.
+    expect(fake.sent("/setup/mail-server/look-up")).toEqual([{ email: "priya@other.test" }]);
+  });
+
+  it("clears the servers a lookup filled in when the address changes or Look Up runs again (sec L1)", async () => {
+    renderSetup();
+    await toOther();
+    const useFor = async (email: string) => {
+      type(LOOKUP, email);
+      click("Look Up");
+      fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+      click("Use These Settings");
+      expect(screen.getByLabelText("IMAP Host")).toHaveValue(`mail.${email.split("@")[1] ?? ""}`);
+    };
+    await useFor("priya@example.test");
+    // A typed value is the administrator's own and stays.
+    type("SMTP Host", "smtp.typed.test");
+    type(LOOKUP, "priya@other.test");
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByLabelText("IMAP Port And Security")).toHaveValue("993-tls");
+    expect(screen.getByLabelText("SMTP Host")).toHaveValue("smtp.typed.test");
+
+    type("SMTP Host", "");
+    await useFor("priya@other.test");
+    click("Look Up");
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByLabelText("SMTP Host")).toHaveValue("");
+    expect(screen.getByLabelText("SMTP Port And Security")).toHaveValue("465-tls");
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+  });
+
+  it("shows Changed By You once a used server is edited (D5)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+    click("Use These Settings");
+    expect(screen.getByText(/The servers were filled in below\./)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("SMTP Port And Security"), {
+      target: { value: "465-tls" },
     });
+    expect(
+      screen.getByText(
+        "Settings changed by you. They were found at autoconfig.example.test; WeMailIt checks them when you add the account.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Settings Found")).toBeNull();
+    expect(screen.queryByLabelText("I Have Checked Both Server Names")).toBeNull();
+    expect(screen.queryByText(/Published by/)).toBeNull();
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("mail.example.test");
+  });
+
+  it("writes the security under each address for the phone layout (view 7)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    const table = (await screen.findByText("Settings Found")).closest(".detected");
+    const cells = [...(table?.querySelectorAll("td.addr") ?? [])];
+    expect(cells.map((c) => c.getAttribute("data-sec"))).toEqual(["TLS", "STARTTLS"]);
+    expect(document.querySelector(".panel.mail-step")).not.toBeNull();
   });
 
   it("says when too many lookups were run (D13)", async () => {
@@ -830,6 +901,19 @@ describe("web setup: look up settings from an email address (D2)", () => {
     type(LOOKUP, "priya@example.test");
     click("Look Up");
     expect(await screen.findByText("Too Many Lookups.")).toBeInTheDocument();
+    expect(screen.getByText(/Too many lookups in a short time\./)).toBeInTheDocument();
+  });
+
+  it("says a lookup is already running apart from too many lookups (CR L3)", async () => {
+    const fake = renderSetup();
+    await toOther();
+    fake.nextLookupBusy = true;
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Try Again Shortly.")).toBeInTheDocument();
+    expect(screen.getByText(/A lookup or detection is already running\./)).toBeInTheDocument();
+    expect(screen.queryByText("Too Many Lookups.")).toBeNull();
+    expect(screen.queryByText(/Enter a full email address/)).toBeNull();
   });
 
   it("is never offered for linking a mailbox (condition 4)", () => {

@@ -76,6 +76,12 @@ export interface AddAccountRequest {
   servers?: { imap: Endpoint; smtp: Endpoint } | undefined;
   /** A login name other than the email address (Login Name); absent or null: the address. */
   username?: string | null | undefined;
+  /**
+   * The servers came from a lookup (Use These Settings) and are unchanged: their hosts, and
+   * whether Use A Server On A Private Network was ticked. The desktop app then refuses a
+   * private address for those hosts without the tick, checked at each connection.
+   */
+  lookedUp?: { hosts: string[]; privateNetwork: boolean } | undefined;
 }
 
 /** A command's error, with the fields it names. */
@@ -278,6 +284,7 @@ export class TauriAccountsClient implements DesktopAccountsClient {
         smtpPassword: request.smtpPassword ?? null,
         ...(request.servers ? { imap: request.servers.imap, smtp: request.servers.smtp } : {}),
         ...(request.username ? { username: request.username } : {}),
+        ...(request.servers && request.lookedUp ? { lookedUp: request.lookedUp } : {}),
       }),
     );
   }
