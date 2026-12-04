@@ -570,8 +570,9 @@ arrives or when you open it: only the buttons do something.
   the calendar under **Add To** as your own event, without the organizer or the people
   and with a note that it was added without answering. Nothing is sent for it, then or
   later, and it does not follow the organizer's changes. Pressing it twice adds one
-  copy. When the mail came through a list, the card names the list's address
-  ("via <address>"). **Answer As…** offers your
+  copy. When the mail came through a list, **Invited** names the list's address
+  ("via <address>"), only when it is a real address that the mail was sent to and the
+  invitation names. **Answer As…** offers your
   account's address; choosing it shows **Accept**, **Tentative** and **Decline**, and the
   organizer then gets an answer from a person they did not invite. The server refuses an
   answer to such an invitation unless the request says `answerAsSelf`, so it is never
@@ -609,7 +610,17 @@ your calendar (**Update Anyway**, **Remove Anyway**).
 Everything in an invitation is shown as plain text: nothing in it is fetched from the
 internet, no attachment of it is opened, and links in it are not links. A mail with
 several invitations shows the first WeMailIt can read. An invitation with more than one
-organizer offers nothing. Answering just one day of a series you have is not offered
+organizer offers nothing, and so does one with lines WeMailIt does not read one way only
+(a grouped name such as `X.ATTENDEE`, a lone carriage return inside a line, or another
+part hidden inside the event): the card says "WeMailIt cannot read this invitation
+safely". An invitation whose identifier starts with `wemailit-added-` (the name
+WeMailIt gives its own copies) offers nothing either. In the calendar, a meeting with
+more than one organizer cannot be answered, and an answer is about the series: when
+the series does not name your address, **Answer As…** is asked even if the day you
+clicked does, and the answer is never added to a day that leaves you out. **Update My
+Calendar** never adds your address to a version that leaves it out, so **Answer As…** is
+still asked afterwards. When a day is written into your copy, a time zone WeMailIt knows
+by name gets WeMailIt's own definition, never the one in the invitation. Answering just one day of a series you have is not offered
 yet (an answer is for the whole series): answer that day in SOGo (Mailcow's web
 calendar) or another calendar program. An invitation to one day of a series you do not
 have is new to you and can be answered like any new invitation: accepting adds that
@@ -628,9 +639,15 @@ other way round). Until this is tested on a real server:
 - a colleague's invitation that arrives before your calendar has synced may show as new,
   and accepting it may add it a second time; let the calendar sync first (or open the
   calendar) when you can;
-- an event added with **Add To My Calendar Only** gets an identifier of its own (and
-  notes the invitation's, as `X-WEMAILIT-ADDED-FROM`), so a later invitation to your own
-  address stays answerable; SOGo has to keep that note and accept the second event;
+- an event added with **Add To My Calendar Only** gets an identifier of its own, made
+  from your address, the organizer's address and the invitation's identifier (the same
+  after you add the account again, and on another computer), and notes the invitation's
+  (as `X-WEMAILIT-ADDED-FROM`), so a later invitation to your own address stays
+  answerable. Only such an event without an organizer counts as your own copy. SOGo has
+  to keep that note, accept the second event and refuse a second one under the same
+  name;
+- SOGo folds long lines; a meeting you removed is found again by the start of its
+  identifier and then read in full, so a very long identifier still counts as removed;
 - a day removed with **Remove This Day From My Calendar…** and put back is your own
   event without people; SOGo must not send anything for it;
 - an answer from someone outside your mail server may not be recorded by SOGo at all;
@@ -888,6 +905,12 @@ so it stays out of access logs.
   and every day after it" (shown, nothing to do here); recording an answer from outside
   your mail server yourself.
 - Answering as another address (alias) of your mailbox: WeMailIt knows none.
+- Known limits of meetings: **Add To My Calendar Only** can still add a second copy
+  when the first one is in another calendar, in a calendar hidden later, or was not
+  stored here (nothing is ever sent for either copy). Putting back a meeting of yours
+  whose main event you organize and whose changed day names another organizer counts
+  nobody and does not ask first; WeMailIt never writes such a meeting, only another
+  program or a delegate could.
 - Counter proposals (an answer suggesting another time), delegating, and room or
   resource booking.
 - In the Scheduling Assistant: optional people (everyone invited counts as required),

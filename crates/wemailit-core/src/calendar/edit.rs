@@ -3217,7 +3217,8 @@ pub fn day_has_range(invite: &[u8], day_key: &str) -> bool {
 /// (`RRULE`, `RDATE`, `EXDATE`, `EXRULE`) are left out. The copy's own
 /// reminders for that day (its changed copy's, else the series') go with
 /// it; the invitation's `VTIMEZONE`s the copy lacks are added, each name
-/// once; the copy's own zone of a name both have is kept, and the day must
+/// once (a name WeMailIt knows as WeMailIt's own definition, recheck N7);
+/// the copy's own zone of a name both have is kept, and the day must
 /// then still read as the same day (else refused). Nothing else of the copy
 /// changes: no stamps, no other day.
 ///
@@ -3290,34 +3291,8 @@ pub fn with_invited_day(
     for w in day {
         doc.insert_before(cal_end, w);
     }
-    // The zones the day names that the copy does not have.
-    let tzid = |d: &Doc<'_>, c: usize| {
-        d.first(c, "TZID")
-            .and_then(|i| d.prop(i))
-            .map(|p| p.value.trim().to_owned())
-    };
-    let mut have: Vec<String> = doc
-        .children(0, "VTIMEZONE")
-        .into_iter()
-        .filter_map(|c| tzid(&doc, c))
-        .collect();
-    let first_event = doc
-        .events()
-        .first()
-        .and_then(|c| doc.comps.get(*c))
-        .map(|c| c.begin)
-        .ok_or(NotEditable::Unreadable)?;
-    for z in idoc.children(0, "VTIMEZONE").into_iter().take(50) {
-        let Some(name) = tzid(&idoc, z) else {
-            continue;
-        };
-        if !have.contains(&name) {
-            for w in comp_lines(&idoc, z, true) {
-                doc.insert_before(first_event, w);
-            }
-            have.push(name);
-        }
-    }
+    let (year, _, _) = super::time::civil_from_days(occurrence.div_euclid(DAY));
+    add_day_zones(&mut doc, &idoc, year)?;
     let out = doc.render();
     if out.len() > super::write::MAX_EVENT_ITEM_BYTES {
         return Err(NotEditable::TooLarge);
@@ -3329,6 +3304,57 @@ pub fn with_invited_day(
         return Err(NotEditable::Unreadable);
     }
     Ok(out)
+}
+
+/// The zones of the invitation item `idoc` that the copy `doc` does not
+/// have, added before its first event (each name once, at most 50).
+fn add_day_zones(doc: &mut Doc<'_>, idoc: &Doc<'_>, year: i32) -> Result<(), NotEditable> {
+    let tzid = |d: &Doc<'_>, c: usize| {
+        d.first(c, "TZID")
+            .and_then(|i| d.prop(i))
+            .map(|p| p.value.trim().to_owned())
+    };
+    let mut have: Vec<String> = doc
+        .children(0, "VTIMEZONE")
+        .into_iter()
+        .filter_map(|c| tzid(doc, c))
+        .collect();
+    let first_event = doc
+        .events()
+        .first()
+        .and_then(|c| doc.comps.get(*c))
+        .map(|c| c.begin)
+        .ok_or(NotEditable::Unreadable)?;
+    for z in idoc.children(0, "VTIMEZONE").into_iter().take(50) {
+        let Some(name) = tzid(idoc, z) else {
+            continue;
+        };
+        if have.contains(&name) {
+            continue;
+        }
+        // A zone WeMailIt knows by name gets WeMailIt's own definition,
+        // never the invitation's (recheck N7): the calendar server then
+        // reads the day as WeMailIt does.
+        let own_zone = super::tz::resolve(&name, &[])
+            .and_then(|s| s.iana().map(str::to_owned))
+            .and_then(|iana| vtimezone(&iana, year));
+        if let Some(lines) = own_zone {
+            for l in lines {
+                let l = if l.starts_with("TZID:") {
+                    format!("TZID:{name}")
+                } else {
+                    l
+                };
+                doc.insert_before(first_event, Written::Line(l));
+            }
+        } else {
+            for w in comp_lines(idoc, z, true) {
+                doc.insert_before(first_event, w);
+            }
+        }
+        have.push(name);
+    }
+    Ok(())
 }
 
 /// The changed occurrence with key `key` of item `raw` as an event of its
@@ -3478,6 +3504,58 @@ pub fn meeting_of(raw: &[u8], key: &str, own: &str) -> Option<Meeting> {
                 .is_some_and(|a| a.trim().eq_ignore_ascii_case("CLIENT"))
         }),
     })
+}
+
+/// Whether the event an answer to the event with key `key` of `raw` is
+/// about (its series' main event, else itself) names `own` (recheck N4: the
+/// answer goes for the whole item, so the gate reads the main event, not
+/// the day clicked).
+pub fn main_names(raw: &[u8], key: &str, own: &str) -> bool {
+    let Ok(doc) = Doc::parse(raw) else {
+        return false;
+    };
+    let Ok(t) = find_target(&doc, key) else {
+        return false;
+    };
+    doc.component(t.master.unwrap_or(t.comp))
+        .all("ATTENDEE")
+        .any(|p| is_own(p, own))
+}
+
+/// Whether any event of `raw` names an organizer (true when it cannot be
+/// read: never taken for the person's own event then).
+pub fn has_organizer(raw: &[u8]) -> bool {
+    let Ok(doc) = Doc::parse(raw) else {
+        return true;
+    };
+    doc.events()
+        .into_iter()
+        .any(|c| doc.first(c, "ORGANIZER").is_some())
+}
+
+/// Whether every event of `raw` names one organizer, on one line (review
+/// L7, also for a copy in the calendar: a copy made before the check or by
+/// another program).
+pub fn one_organizer(raw: &[u8]) -> bool {
+    let Ok(doc) = Doc::parse(raw) else {
+        return false;
+    };
+    let mut seen: Option<String> = None;
+    for c in doc.events() {
+        let comp = doc.component(c);
+        let mut lines = comp.all("ORGANIZER");
+        let first = lines.next().map(|p| address(p).to_lowercase());
+        if lines.next().is_some() {
+            return false;
+        }
+        if let Some(a) = first {
+            if seen.as_ref().is_some_and(|s| *s != a) {
+                return false;
+            }
+            seen = Some(a);
+        }
+    }
+    true
 }
 
 /// The property naming the invitation an own copy was added from (Add To My

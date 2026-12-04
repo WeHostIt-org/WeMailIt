@@ -76,6 +76,10 @@ const LOOKUP_DEADLINE: Duration = Duration::from_secs(10);
 /// Most items under Recently Deleted looked at for one invitation.
 const MAX_DELETED_LOOKED_AT: usize = 4;
 
+/// The bytes of a `UID` looked for in removed copies: `UID:` and these fit
+/// a line of 75 octets, so folding never splits them (recheck N9).
+const UID_NEEDLE_BYTES: usize = 70;
+
 /// The account's copy of an invitation's event.
 struct Found {
     /// The stored event (`None`: found on the server in a hidden calendar).
@@ -126,15 +130,30 @@ fn not_actionable(why: &str) -> Error {
     Error::Refused(format!("{why}. Nothing was changed"))
 }
 
-/// The `UID` of the person's own copy of the invitation `uid`, added to a
-/// calendar of account `account` without answering (Add To My Calendar
-/// Only): never the organizer's (review L1), the same for every Add of that
-/// invitation (so the card finds it, and a second Add meets the first).
-pub(crate) fn added_uid(account: AccountId, uid: &str) -> String {
+/// The start of every [`added_uid`]: an invitation whose own `UID` starts so
+/// is never acted on (recheck N6: it could pose as a person's own copy).
+pub(crate) const ADDED_UID_PREFIX: &str = "wemailit-added-";
+
+/// The `UID` of the person's own copy of the invitation `uid` from
+/// `organizer`, added by the account with address `own` without answering
+/// (Add To My Calendar Only): never the organizer's (review L1), the same
+/// for every Add of that invitation (so the card finds it, and a second Add
+/// meets the first), also after the account is added again or on another
+/// WeMailIt (recheck N6: the address, not the row id). Another organizer's
+/// invitation with the same `UID` gets another one. Not keyed: the engine
+/// has no per-installation secret at hand to key it with, and it need not
+/// be secret (an invitation using such a `UID` is refused, and only an
+/// event without an organizer counts as the copy).
+pub(crate) fn added_uid(own: &str, organizer: &str, uid: &str) -> String {
     use std::fmt::Write as _;
-    let text = format!("wemailit-added\0{}\0{}", account.0, uid.trim());
+    let text = format!(
+        "wemailit-added\0{}\0{}\0{}",
+        own.trim().to_lowercase(),
+        organizer.trim().to_lowercase(),
+        uid.trim()
+    );
     let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
-    let mut out = String::from("wemailit-added-");
+    let mut out = String::from(ADDED_UID_PREFIX);
     for b in digest.as_ref().iter().take(16) {
         let _ = write!(out, "{b:02x}");
     }
@@ -387,7 +406,9 @@ impl Scope {
         // The person's own copy added without answering (Meetings D3,
         // review L1): under a `UID` of its own, found again by it.
         let added = if found.is_none() && invite.method != Method::Reply && !invite.occurrence {
-            self.added_copy(account, &invite.uid).await?
+            let organizer = invite.organizer.as_ref().map_or("", |o| o.address.as_str());
+            self.added_copy(account, &own, organizer, &invite.uid)
+                .await?
         } else {
             false
         };
@@ -405,16 +426,28 @@ impl Scope {
             && copy_version.is_some_and(|v| itip::is_newer(v, invite_version));
         let addressed_to_you = invite.everyone.iter().any(|(a, _)| *a == own);
         // The list it came through (shown only, never answered as).
+        // Recheck N3: only a checked address that is both in the mail's To
+        // or Cc and among the people invited (a group one first), never
+        // free text from the invitation.
         let via = if addressed_to_you || invite.method == Method::Reply {
             None
         } else {
-            msg.to
+            let sent_to: Vec<String> = msg
+                .to
                 .iter()
                 .chain(msg.cc.iter())
                 .map(|a| a.address.trim().to_lowercase())
-                .find(|a| *a != own && invite.everyone.iter().any(|(x, _)| x == a))
-                .or_else(|| invite.groups.first().cloned())
-                .map(|a| crate::contacts::vcard::clean_line(&a, 254))
+                .filter(|a| {
+                    *a != own
+                        && edit::attendee_address_ok(a)
+                        && invite.everyone.iter().any(|(x, _)| x == a)
+                })
+                .collect();
+            sent_to
+                .iter()
+                .find(|a| invite.groups.contains(a))
+                .or_else(|| sent_to.first())
+                .cloned()
         };
         let your_answer = match &facts {
             Some(f) => f.answer.as_deref().map(partstat_of),
@@ -504,6 +537,11 @@ impl Scope {
                 .is_some_and(|f| f.organizer_address.is_none() && !f.organizer),
             range,
             added,
+            added_name: invite
+                .uid
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with(ADDED_UID_PREFIX),
             item: invite.item.is_some(),
             hidden_in: hidden_in.clone(),
             removed,
@@ -715,17 +753,33 @@ impl Scope {
     }
 
     /// Whether the account `account` (address `own`) has the person's own
-    /// copy of the invitation `uid` added without answering (Add To My
-    /// Calendar Only, [`added_uid`]) in one of its own shown calendars.
-    async fn added_copy(&self, account: AccountId, uid: &str) -> Result<bool> {
+    /// copy of the invitation `uid` from `organizer` added without
+    /// answering (Add To My Calendar Only, [`added_uid`]) in one of its own
+    /// shown calendars. Only an event without an organizer counts (recheck
+    /// N6: an invitation that took that `UID` is not "your own copy").
+    async fn added_copy(
+        &self,
+        account: AccountId,
+        own: &str,
+        organizer: &str,
+        uid: &str,
+    ) -> Result<bool> {
         let visible = self.visible().await?;
         let owner = self.owner.clone();
-        let key = crate::calendar::event::event_key(Some(&added_uid(account, uid)), None);
-        Ok(!self
+        let key = crate::calendar::event::event_key(Some(&added_uid(own, organizer, uid)), None);
+        let ids = self
             .db()
-            .read(move |s| s.calendar_events_with_key(&owner, &visible, account, &key, 1))
-            .await?
-            .is_empty())
+            .read(move |s| s.calendar_events_with_key(&owner, &visible, account, &key, 4))
+            .await?;
+        for id in ids {
+            let Ok(e) = self.writable_event(id).await else {
+                continue;
+            };
+            if blocking(move || !edit::has_organizer(&e.raw)).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the person removed the event with `uid` and key `key` of
@@ -742,7 +796,14 @@ impl Scope {
         version: (i64, Option<i64>),
     ) -> Result<bool> {
         let owner = self.owner.clone();
-        let needle = format!("UID:{uid}").into_bytes();
+        // Only to narrow the search: the start of the UID that a line folded
+        // at 75 octets still holds whole (recheck N9). Every copy found is
+        // then matched on its parsed, unfolded UID and day (`version_of`).
+        let mut cut = uid.len().min(UID_NEEDLE_BYTES);
+        while !uid.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let needle = format!("UID:{}", &uid[..cut]).into_bytes();
         let raws = self
             .db()
             .read(move |s| {
@@ -1034,18 +1095,31 @@ impl Scope {
         };
         let own = self.own_address(e.calendar.account).await?;
         let (raw, key, own_text) = (e.raw.clone(), e.event_key.clone(), own.clone());
-        let facts = blocking(move || edit::meeting_of(&raw, &key, &own_text))
-            .await?
-            .ok_or_else(|| refused(NotEditable::Unreadable))?;
+        let (facts, main_names, one_organizer) = blocking(move || {
+            (
+                edit::meeting_of(&raw, &key, &own_text),
+                edit::main_names(&raw, &key, &own_text),
+                edit::one_organizer(&raw),
+            )
+        })
+        .await?;
+        let facts = facts.ok_or_else(|| refused(NotEditable::Unreadable))?;
         if !facts.invited {
             return Err(not_actionable("This event is not an invitation to you"));
         }
         if facts.cancelled {
             return Err(refused(NotEditable::Cancelled));
         }
-        // Meetings D3 (review M1): an event that does not name the
-        // account's address is answered as it only on the person's choice.
-        if facts.answer.is_none() && !answer_as_self {
+        // Review L7, in the calendar too: two organizers, nothing is done.
+        if !one_organizer {
+            return Err(not_actionable(
+                "This event names more than one organizer, so WeMailIt does not answer it",
+            ));
+        }
+        // Meetings D3 (review M1, recheck N4): an event whose main event
+        // (the one the answer is about) does not name the account's address
+        // is answered as it only on the person's choice.
+        if (facts.answer.is_none() || !main_names) && !answer_as_self {
             return Err(Error::invalid_config(
                 "answerAsSelf",
                 "your address is not among the people invited; answer as your own address only \
@@ -1329,7 +1403,15 @@ impl Scope {
             Error::Busy("This invitation is being added already; wait a moment".into())
         })?;
         // Added meanwhile (a second request just before this one).
-        if self.added_copy(account, &ctx.invite.uid).await? {
+        let organizer = ctx
+            .invite
+            .organizer
+            .as_ref()
+            .map_or_else(String::new, |o| o.address.clone());
+        if self
+            .added_copy(account, &ctx.own, &organizer, &ctx.invite.uid)
+            .await?
+        {
             return Err(not_actionable(
                 "This event is in your calendar as your own copy, added without answering. \
                  Nothing is sent for it",
@@ -1341,7 +1423,7 @@ impl Scope {
             .clone()
             .ok_or_else(|| refused(NotEditable::Unreadable))?;
         let source = ctx.invite.uid.clone();
-        let uid = added_uid(account, &source);
+        let uid = added_uid(&ctx.own, &organizer, &source);
         let (copy_uid, now) = (uid.clone(), unix_now());
         let body = blocking(move || {
             let body = crate::calendar::transfer::copy_as_own(
@@ -1596,6 +1678,13 @@ impl Scope {
             };
             let detached = edit::detached_occurrence(&source, &day_key, &copy_uid, now)?;
             let item = crate::calendar::transfer::copy_as_own(&detached, &copy_uid, now, None)?;
+            // Security recheck N1: the copy is written as it is by Put Back,
+            // so it must name nobody, also in lines WeMailIt does not read
+            // (a grouped `X.ATTENDEE`, a lone CR, a nested component). If it
+            // cannot be made safe, nothing is removed.
+            if !crate::calendar::file::safe_to_send(&item) {
+                return Err(NotEditable::Unreadable);
+            }
             let (summary, start, all_day, start_date) = edit::summary_of(&item);
             Ok::<_, NotEditable>((
                 body,
@@ -1645,12 +1734,13 @@ impl Scope {
         let account = e.calendar.account;
         let outcome = match self.write_over(&e, body, etag).await {
             Ok(outcome) => outcome,
-            // Nothing was tried: the copy goes again.
+            // Nothing was tried: the copy goes again. (Not `TooMany`: it can
+            // come while reading the answer, after the server applied the
+            // change; recheck N2.)
             Err(
                 err @ (Error::Refused(_)
                 | Error::InvalidConfig { .. }
                 | Error::Busy(_)
-                | Error::TooMany(_)
                 | Error::NotFound { .. }),
             ) => {
                 self.db()
@@ -1727,6 +1817,9 @@ struct Decide {
     /// The person added this invitation as their own copy without
     /// answering (Add To My Calendar Only, under a `UID` of its own).
     added: bool,
+    /// The invitation's `UID` starts with the name WeMailIt gives its own
+    /// copies (recheck N6): never acted on.
+    added_name: bool,
     item: bool,
     /// The copy is in this hidden calendar.
     hidden_in: Option<String>,
@@ -1767,6 +1860,14 @@ fn decide(d: &Decide) -> (InvitationActions, Option<String>) {
     }
     if d.organizer_is_own {
         return why("You are the organizer of this event");
+    }
+    // An invitation that takes the name WeMailIt gives its own copies
+    // (recheck N6): never matched to such a copy.
+    if d.added_name {
+        return why(
+            "This invitation uses a name WeMailIt gives its own copies, so WeMailIt does not act \
+             on it",
+        );
     }
     if d.occurrence && d.range {
         return why(
@@ -1930,6 +2031,7 @@ mod decide_tests {
             own_copy: false,
             range: false,
             added: false,
+            added_name: false,
             item: true,
             hidden_in: None,
             removed: false,
@@ -1987,6 +2089,11 @@ mod decide_tests {
                 },
                 Decide {
                     read_only: true,
+                    ..base(kind)
+                },
+                // Recheck N6: the name of WeMailIt's own copies.
+                Decide {
+                    added_name: true,
                     ..base(kind)
                 },
             ] {
@@ -2059,6 +2166,30 @@ mod decide_tests {
             assert_eq!(a, InvitationActions::default(), "{kind:?}");
             assert!(reason.unwrap().contains("every day after it"));
         }
+    }
+
+    #[test]
+    fn the_added_copys_name_is_stable_and_tied_to_you_and_the_organizer() {
+        // Recheck N6: no account id in it (the same after adding the
+        // account again), another organizer or address another name.
+        let a = added_uid("Ada@Example.org", "boss@example.org", "review-7");
+        assert!(a.starts_with(ADDED_UID_PREFIX));
+        assert_eq!(
+            a,
+            added_uid("ada@example.org", "BOSS@example.org", " review-7 ")
+        );
+        assert_ne!(
+            a,
+            added_uid("ada@example.org", "eve@example.net", "review-7")
+        );
+        assert_ne!(
+            a,
+            added_uid("bea@example.org", "boss@example.org", "review-7")
+        );
+        assert_ne!(
+            a,
+            added_uid("ada@example.org", "boss@example.org", "review-8")
+        );
     }
 
     #[test]

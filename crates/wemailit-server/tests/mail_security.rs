@@ -1692,6 +1692,22 @@ async fn undo_cannot_reach_another_persons_moved_mail() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }
 
+/// Review L5 (recheck residual): the checks of the routes with ids in the
+/// body run for a caller who has a message of her own, so adding her own
+/// message to another person's calendar is tried and reads as not found.
+#[tokio::test]
+async fn ids_in_the_body_are_checked_for_a_caller_with_mail_of_her_own() {
+    let (_fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    assert!(
+        own_message(&mut b).await.is_some(),
+        "the Add check runs for this caller"
+    );
+    body_ids_not_found(&mut b, &a_ids).await;
+}
+
 /// The earlier read and flag state a flag change reports (`wasSeen`,
 /// `wasFlagged`) is only ever about the caller's own messages: another person
 /// who sends someone's message id (moved or not) to the flags route of her own

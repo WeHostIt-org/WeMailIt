@@ -439,6 +439,12 @@ pub fn cleaned_item(part: &[u8], now: i64) -> Result<Vec<u8>, NotEditable> {
     if out.len() > super::write::MAX_EVENT_ITEM_BYTES {
         return Err(NotEditable::TooLarge);
     }
+    // Security recheck N1: lines WeMailIt does not read (a grouped name, a
+    // lone CR, a component nested in an event) are never stored, so no copy
+    // made from the item can carry them.
+    if !super::file::reads_one_way(&out) {
+        return Err(NotEditable::Unreadable);
+    }
     index_rows(&out).map_err(|_| NotEditable::Unreadable)?;
     Ok(out)
 }
@@ -464,7 +470,10 @@ pub fn with_answer(
 
 /// [`with_answer`]; with `add` false, an event that does not name `own` is
 /// left without it (Meetings D2: the account is never added to a day the
-/// organizer left it out of).
+/// organizer left it out of). With `add`, the account is added only to the
+/// main event (the one without `RECURRENCE-ID`; every event when there is
+/// none, as in an invitation to one day): a changed day that does not name
+/// it stays without it (recheck, L6 residual).
 ///
 /// # Errors
 ///
@@ -478,7 +487,12 @@ pub fn with_answer_of(
 ) -> Result<Vec<u8>, NotEditable> {
     let mut doc = Doc::parse(raw)?;
     let asks = answer == "NEEDS-ACTION";
+    let has_main = doc
+        .events()
+        .into_iter()
+        .any(|c| doc.first(c, "RECURRENCE-ID").is_none());
     for c in doc.events() {
+        let add = add && (!has_main || doc.first(c, "RECURRENCE-ID").is_none());
         let mine: Vec<usize> = doc
             .props(c, "ATTENDEE")
             .into_iter()
@@ -793,11 +807,14 @@ pub fn updated_item(
             .answer
             .filter(|a| matches!(a.as_str(), "ACCEPTED" | "TENTATIVE" | "DECLINED"))
     };
-    let answered = with_answer(
+    // Recheck N5: a new version that no longer names the account does not
+    // get it added back; the card and the calendar then ask Answer As again.
+    let answered = with_answer_of(
         item,
         own,
         answer.as_deref().unwrap_or("NEEDS-ACTION"),
         facts.client_replies,
+        false,
     )?;
     // The person's own reminders, back into the events they were on.
     let alarms = alarms_by_key(copy);

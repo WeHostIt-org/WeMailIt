@@ -678,7 +678,9 @@ function Card({
       notes.push({
         tone: "warn",
         icon: "alert",
-        text: `Your address is not among the people invited: this reached you through ${inv.via ? clean(inv.via) : "a list or another address"}. ${
+        // Recheck N3: the list address is shown only as a value under Invited, never inside
+        // WeMailIt's own words.
+        text: `Your address is not among the people invited: this reached you through a list or another address. ${
           canAdd ? "Adding it to your calendar tells nobody. " : ""
         }Answering as yourself adds you to the organizer's list as a person they did not invite.`,
       });

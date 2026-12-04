@@ -319,6 +319,32 @@ fn only_an_item_with_one_reading_and_nobody_in_it_is_sent() {
 }
 
 #[test]
+fn an_invitation_item_reads_one_way_with_its_people() {
+    // Recheck N1: people allowed, LF line ends allowed, but no grouped
+    // name, no lone CR and no component nested in an event.
+    let event = |inner: &str| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\n\
+             ORGANIZER:mailto:boss@example.org\r\nATTENDEE:mailto:ada@example.org\r\n\
+             {inner}END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    };
+    assert!(reads_one_way(event("").as_bytes()));
+    assert!(reads_one_way(event("").replace("\r\n", "\n").as_bytes()));
+    for inner in [
+        "X.ATTENDEE:mailto:eve@example.net\r\n",
+        "X.ORGANIZER:mailto:eve@example.net\r\n",
+        "SUMMARY:x\rATTENDEE:mailto:eve@example.net\r\n",
+        "BEGIN:VEVENT\r\nUID:hidden\r\nEND:VEVENT\r\n",
+        "BEGIN:VTODO\r\nEND:VTODO\r\n",
+        "METHOD:REQUEST\r\n",
+    ] {
+        let body = event(inner);
+        assert!(!reads_one_way(body.as_bytes()), "{body}");
+    }
+}
+
+#[test]
 fn a_made_identity_does_not_change_with_the_time_a_file_was_written() {
     let at = |stamp: &str, seq: u32| {
         format!(

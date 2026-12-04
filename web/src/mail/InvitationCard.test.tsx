@@ -321,6 +321,9 @@ describe("the invitation card", () => {
       (_, el) => el?.tagName === "DD" && /, not you/.test(el.textContent),
     );
     expect(invited).toHaveTextContent("suppliers@example.org");
+    // Recheck N3: never inside WeMailIt's own sentence.
+    const note = within(inv).getByText(/this reached you through a list or another address/);
+    expect(note.textContent).not.toContain("suppliers@example.org");
   });
 
   it("You Answer As shows only after the choice; the first answer takes the focus", async () => {
