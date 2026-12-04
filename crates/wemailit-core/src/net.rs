@@ -24,7 +24,7 @@
 //! allows the standard mail ports. An administrator allow-list of host names,
 //! addresses and networks, and of extra ports, overrides the address rules.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -1039,12 +1039,56 @@ impl Resolver {
 /// connection uses the policy that was current when it started.
 #[derive(Debug, Clone)]
 pub(crate) struct Dialer {
-    policy: Arc<std::sync::RwLock<Arc<ConnectPolicy>>>,
+    policy: Arc<std::sync::RwLock<DialerPolicy>>,
     resolver: Resolver,
     /// The DAV rule's port instead of 443 (a test's listener;
     /// [`Dialer::with_dav_test_port`]).
     #[cfg(any(test, feature = "test-support"))]
     dav_test_port: Option<u16>,
+}
+
+/// A dialer's policy: the one set, the public-only holds counted per host
+/// ([`Dialer::hold_public`]), and the two combined, which every connection
+/// uses. All three change together under one lock.
+#[derive(Debug)]
+struct DialerPolicy {
+    /// The policy last set ([`Dialer::set_policy`]).
+    set: ConnectPolicy,
+    /// Normalised host name to the number of holds on it.
+    holds: BTreeMap<String, usize>,
+    /// `set` with [`ConnectPolicy::require_public`] for every held host.
+    current: Arc<ConnectPolicy>,
+}
+
+impl DialerPolicy {
+    fn new(policy: ConnectPolicy) -> Self {
+        Self {
+            current: Arc::new(policy.clone()),
+            set: policy,
+            holds: BTreeMap::new(),
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.current = Arc::new(
+            self.holds
+                .keys()
+                .fold(self.set.clone(), |p, h| p.require_public(h)),
+        );
+    }
+}
+
+/// The hosts [`Dialer::hold_public`] counts: normalised names, without IP
+/// addresses, empty names or repeats.
+fn public_hold_hosts(hosts: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for host in hosts {
+        let host = endpoint_host(host);
+        if !host.is_empty() && host.parse::<IpAddr>().is_err() && !out.contains(&host) {
+            out.push(host);
+        }
+    }
+    out
 }
 
 impl Default for Dialer {
@@ -1056,7 +1100,7 @@ impl Default for Dialer {
 impl Dialer {
     pub fn new(policy: ConnectPolicy) -> Self {
         Self {
-            policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
+            policy: Arc::new(std::sync::RwLock::new(DialerPolicy::new(policy))),
             resolver: Resolver::default(),
             #[cfg(any(test, feature = "test-support"))]
             dav_test_port: None,
@@ -1067,30 +1111,71 @@ impl Dialer {
     /// ([`Resolver::Pinned`]), or a test's fixed answers.
     pub fn with_resolver(policy: ConnectPolicy, resolver: Resolver) -> Self {
         Self {
-            policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
+            policy: Arc::new(std::sync::RwLock::new(DialerPolicy::new(policy))),
             resolver,
             #[cfg(any(test, feature = "test-support"))]
             dav_test_port: None,
         }
     }
 
-    /// The current policy. Replacing it is a plain assignment that cannot panic, so
-    /// a poisoned lock still holds a complete policy and is used as is.
+    /// The current policy, with every public-only hold
+    /// ([`Dialer::hold_public`]). Changing it cannot panic, so a poisoned lock
+    /// still holds a complete policy and is used as is.
     pub fn policy(&self) -> Arc<ConnectPolicy> {
         match self.policy.read() {
-            Ok(p) => p.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
+            Ok(p) => p.current.clone(),
+            Err(poisoned) => poisoned.into_inner().current.clone(),
         }
     }
 
+    fn update(&self, change: impl FnOnce(&mut DialerPolicy)) {
+        let mut guard = match self.policy.write() {
+            Ok(p) => p,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        change(&mut guard);
+        guard.refresh();
+    }
+
     /// Replaces the policy for connections started from now on, in this dialer and
-    /// all its clones.
+    /// all its clones. Public-only holds stay.
     pub fn set_policy(&self, policy: ConnectPolicy) {
-        let policy = Arc::new(policy);
-        match self.policy.write() {
-            Ok(mut p) => *p = policy,
-            Err(poisoned) => *poisoned.into_inner() = policy,
+        self.update(|p| p.set = policy);
+    }
+
+    /// Requires `hosts` to resolve to public addresses only
+    /// ([`ConnectPolicy::require_public`]) until [`Dialer::release_public`]
+    /// with the same hosts. Counted per host under the policy's lock: holds of
+    /// two callers on one host never undo each other, and a host stays held
+    /// until its last holder releases it.
+    pub fn hold_public(&self, hosts: &[String]) {
+        let hosts = public_hold_hosts(hosts);
+        if hosts.is_empty() {
+            return;
         }
+        self.update(|p| {
+            for host in hosts {
+                *p.holds.entry(host).or_default() += 1;
+            }
+        });
+    }
+
+    /// Takes back one [`Dialer::hold_public`] of `hosts`.
+    pub fn release_public(&self, hosts: &[String]) {
+        let hosts = public_hold_hosts(hosts);
+        if hosts.is_empty() {
+            return;
+        }
+        self.update(|p| {
+            for host in hosts {
+                if let Some(count) = p.holds.get_mut(&host) {
+                    *count -= 1;
+                    if *count == 0 {
+                        p.holds.remove(&host);
+                    }
+                }
+            }
+        });
     }
 
     /// Checks the port, resolves `host` and vets every address it resolves to,

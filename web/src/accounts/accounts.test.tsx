@@ -518,7 +518,7 @@ describe("desktop settings: add account", () => {
         smtp: { host: "smtp.example.com", port: 465, security: "tls" },
         username: "dana",
         // Sec L2: the desktop app refuses a private address for these without the tick.
-        lookedUp: { hosts: ["imap.example.com", "smtp.example.com"], privateNetwork: false },
+        lookedUp: { hosts: ["imap.example.com", "smtp.example.com"], privateHosts: [] },
       },
     ]);
   });
@@ -557,6 +557,83 @@ describe("desktop settings: add account", () => {
     expect(use).toBeDisabled();
     fireEvent.click(screen.getByLabelText("Use A Server On A Private Network"));
     expect(use).toBeEnabled();
+
+    // Sec N5: the tick names only mail.example.com, so only that host is freed; the IMAP
+    // host shown as public is still held to public addresses at add.
+    const tick = screen.getByLabelText("Use A Server On A Private Network");
+    const help = document.getElementById(tick.getAttribute("aria-describedby") ?? "");
+    expect(help?.textContent).toContain("mail.example.com points to a private network");
+    expect(help?.textContent).not.toContain("imap.provider.example.net");
+    click("Use These Settings");
+    type("Your Name", "Dana Reyes");
+    type("Password", PASSWORD);
+    click("Add Account");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add")).toHaveLength(1);
+    });
+    expect(calls(engine.invoke, "account_add")[0]).toMatchObject({
+      lookedUp: {
+        hosts: ["imap.provider.example.net", "mail.example.com"],
+        privateHosts: ["mail.example.com"],
+      },
+    });
+  });
+
+  it("keeps the looked-up mark per host after other edits (sec N1)", async () => {
+    const engine = desktop([], {
+      account_lookup: () =>
+        published(
+          "example.com",
+          suggested("imap.example.com", 993, "tls", { username: "dana-in" }),
+          suggested("smtp.example.com", 465, "tls", { username: "dana-out" }),
+        ),
+      account_add: () => {
+        throw new Error("refused");
+      },
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    type("Email Address", "dana@example.com");
+    click("Detect Settings");
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("I Have Checked Both Server Names"));
+    click("Use These Settings");
+    type("Your Name", "Dana Reyes");
+    type("Password", PASSWORD);
+    // Different login names: none is filled in, so the person types one (Changed By You).
+    click("Change Settings");
+    type("Login Name", "dana");
+    click("Add Account");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add")).toHaveLength(1);
+    });
+    expect(calls(engine.invoke, "account_add")[0]).toMatchObject({
+      username: "dana",
+      lookedUp: { hosts: ["imap.example.com", "smtp.example.com"], privateHosts: [] },
+    });
+
+    // Changing one host drops the mark for that host only.
+    type("IMAP Host", "imap.typed.example.com");
+    type("Password", PASSWORD);
+    click("Add Account");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add")).toHaveLength(2);
+    });
+    expect(calls(engine.invoke, "account_add")[1]).toMatchObject({
+      imap: { host: "imap.typed.example.com" },
+      lookedUp: { hosts: ["smtp.example.com"], privateHosts: [] },
+    });
+
+    // Both hosts typed: nothing is marked as looked up.
+    type("SMTP Host", "smtp.typed.example.com");
+    type("Password", PASSWORD);
+    click("Add Account");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "account_add")).toHaveLength(3);
+    });
+    expect(calls(engine.invoke, "account_add")[2]).not.toHaveProperty("lookedUp");
   });
 
   it("names the servers elsewhere plainly when autoconfig published them", async () => {
@@ -832,7 +909,8 @@ describe("desktop settings: add account", () => {
     type("Password", PASSWORD);
     click("Add Account");
     expect(await screen.findByText("Nothing was saved.")).toBeInTheDocument();
-    // The settings are the person's own now: not sent as looked up, no D12 line.
+    // The changed IMAP host is the person's own now; the unchanged SMTP host is still
+    // sent as looked up (sec N1). No D12 line.
     expect(calls(engine.invoke, "account_add")[0]).toEqual({
       displayName: "Dana Reyes",
       email: "dana@example.com",
@@ -840,6 +918,7 @@ describe("desktop settings: add account", () => {
       smtpPassword: null,
       imap: { host: "imap2.example.com", port: 993, security: "tls" },
       smtp: { host: "smtp.example.com", port: 465, security: "tls" },
+      lookedUp: { hosts: ["smtp.example.com"], privateHosts: [] },
     });
     expect(screen.queryByText(/These settings were published by/)).toBeNull();
   });

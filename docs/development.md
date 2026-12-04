@@ -3487,18 +3487,24 @@ and used after a restart, but it **cannot be seen or changed later**: Server Set
 of an existing account has no Login Name (the approved mockup shows it only in Add
 Account); a wrong one means removing and adding the account again.
 
-`account_add` also takes `lookedUp: {hosts, privateNetwork}` when the servers came
-from Use These Settings unchanged (security review L2): the looked-up host names (at
-most two) and whether **Use A Server On A Private Network** was ticked. Without the
-tick, each of those hosts must resolve to public addresses only **at each connection
-of that add** (the incoming check, the outgoing check and the save): the dialer
-resolves once, checks every address and connects only to the checked ones
-(`ConnectPolicy::require_public`). A name that answered a public address to the lookup
-and a private one at connection time is refused (`not_allowed`, "this server's name
-now points to a private network …") and nothing is connected to. The rule holds for
-that add only: later syncs use the desktop's own policy, which allows private addresses
-for servers the person chose. Settings changed after Use are sent without `lookedUp`,
-as settings typed in.
+`account_add` also takes `lookedUp: {hosts, privateHosts}` when servers came from Use
+These Settings (security review L2): the looked-up host names still in the IMAP or SMTP
+host field (at most two), and the hosts **Use A Server On A Private Network** named
+when it was ticked (at most two). The mark is kept **per host** (recheck N1): an edit
+drops it only for the host field it changed, so typing a Login Name or changing a port
+keeps the unchanged looked-up hosts marked, and the form still shows Changed By You. The
+tick is per host too (N5): its text names only the hosts shown as on a private network,
+and only those are freed; another looked-up host stays held. Each held host must resolve
+to public addresses only **at each connection of that add** (the incoming check, the
+outgoing check and the save): the dialer resolves once, checks every address and
+connects only to the checked ones (`ConnectPolicy::require_public`). A name that
+answered a public address to the lookup and a private one at connection time is refused
+(`not_allowed`, "this server's name now points to a private network …") and nothing is
+connected to. The requirement is a hold counted per host under the dialer's policy lock
+(`Engine::require_public` → `PublicOnlyHold`, N3): a stopped add that ends while a
+second add of the same host runs never lifts the second one's, and `set_policy` keeps
+the holds. **Not built (N2): the rule holds for that add only**: later syncs use the
+desktop's own policy, which allows private addresses for servers the person chose.
 
 **Web: the administrator's setup step only** (D2, condition 4). First Time Setup →
 Mail Server → Use A Different Mail Server has **Find The Settings From An Email
@@ -3508,6 +3514,9 @@ Server Is On A Private Network**, so the allowance is never applied silently to 
 looked-up host (condition 3; the administrator may tick it again). A new address or a
 new Look Up clears the servers an earlier Use filled in; changing a filled server or
 its port and security after Use shows Changed By You instead of the found box (D5).
+"Looked-up servers are public" is shown only while the private-network box is off;
+ticking the box after Use counts as a change too and shows Changed By You (recheck N4),
+so the screen never says the opposite of what Finish Setup sends.
 Stop ends the request, which stops the lookup on the server, and puts the focus back on
 Look Up. A refusal with a wait under a minute ("A lookup or detection is already
 running") is titled "Try Again Shortly."; the limits are "Too Many Lookups.". **At

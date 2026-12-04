@@ -77,11 +77,12 @@ export interface AddAccountRequest {
   /** A login name other than the email address (Login Name); absent or null: the address. */
   username?: string | null | undefined;
   /**
-   * The servers came from a lookup (Use These Settings) and are unchanged: their hosts, and
-   * whether Use A Server On A Private Network was ticked. The desktop app then refuses a
-   * private address for those hosts without the tick, checked at each connection.
+   * Server hosts that came from a lookup (Use These Settings) and are still in use, even
+   * after other edits (sec N1), and the ones Use A Server On A Private Network named and
+   * freed (sec N5, per host). The desktop app refuses a private address for every other
+   * host in `hosts`, checked at each connection of the add.
    */
-  lookedUp?: { hosts: string[]; privateNetwork: boolean } | undefined;
+  lookedUp?: { hosts: string[]; privateHosts: string[] } | undefined;
 }
 
 /** A command's error, with the fields it names. */

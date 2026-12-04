@@ -913,6 +913,31 @@ describe("web setup: look up settings from an email address (D2)", () => {
     expect(screen.getByLabelText("IMAP Host")).toHaveValue("mail.example.test");
   });
 
+  it("never says looked-up servers are public once the private-network box is ticked (sec N4)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    fireEvent.click(await screen.findByLabelText("I Have Checked Both Server Names"));
+    click("Use These Settings");
+    expect(screen.getByText(/looked-up servers are public\./)).toBeInTheDocument();
+    // Ticked after Use These Settings: a change by the administrator (D5).
+    fireEvent.click(screen.getByRole("checkbox", { name: PRIVATE }));
+    expect(screen.getByRole("checkbox", { name: PRIVATE })).toBeChecked();
+    expect(screen.queryByText(/looked-up servers are public/)).toBeNull();
+    expect(screen.queryByText("Settings Found")).toBeNull();
+    expect(
+      screen.getByText(
+        "Settings changed by you. They were found at autoconfig.example.test; WeMailIt checks them when you add the account.",
+      ),
+    ).toBeInTheDocument();
+    // The servers stay as filled in; unticking does not bring the found box back.
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("mail.example.test");
+    fireEvent.click(screen.getByRole("checkbox", { name: PRIVATE }));
+    expect(screen.queryByText(/looked-up servers are public/)).toBeNull();
+    expect(screen.queryByText("Settings Found")).toBeNull();
+  });
+
   it("writes the security under each address for the phone layout (view 7)", async () => {
     renderSetup();
     await toOther();

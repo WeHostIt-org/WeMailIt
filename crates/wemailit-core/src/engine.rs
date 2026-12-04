@@ -2621,6 +2621,20 @@ impl Default for Engine {
     }
 }
 
+/// [`Engine::require_public`]: the hosts stay held to public addresses until
+/// this is dropped.
+#[derive(Debug)]
+pub struct PublicOnlyHold {
+    dialer: crate::net::Dialer,
+    hosts: Vec<String>,
+}
+
+impl Drop for PublicOnlyHold {
+    fn drop(&mut self) {
+        self.dialer.release_public(&self.hosts);
+    }
+}
+
 impl Engine {
     /// Creates an **ephemeral** engine: an in-memory mail store and an in-memory
     /// secret store, with the default [`EngineLimits`] and the `server`
@@ -2978,6 +2992,19 @@ impl Engine {
         }
         self.inner.connector.dialer().set_policy(policy);
         Ok(())
+    }
+
+    /// Requires `hosts` to resolve to public addresses only
+    /// ([`ConnectPolicy::require_public`]) for every connection (IMAP, SMTP,
+    /// ManageSieve, DAV) while the returned hold lives. Holds are counted per
+    /// host under the policy's lock, so two holders of one host never undo each
+    /// other, and [`Engine::set_policy`] keeps them. IP addresses and empty
+    /// names add nothing.
+    #[must_use = "the requirement ends when the hold is dropped"]
+    pub fn require_public(&self, hosts: Vec<String>) -> PublicOnlyHold {
+        let dialer = self.inner.connector.dialer().clone();
+        dialer.hold_public(&hosts);
+        PublicOnlyHold { dialer, hosts }
     }
 
     /// Checks a mailbox password by logging in to `imap` and logging out again.

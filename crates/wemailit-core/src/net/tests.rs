@@ -445,6 +445,39 @@ async fn a_host_required_public_is_vetted_at_each_connection_on_the_desktop_too(
         .requires_public("10.0.0.5"));
 }
 
+#[test]
+fn public_only_holds_are_counted_per_host_and_survive_a_new_policy() {
+    // Sec N3: two adds of one looked-up host; the first one ending (or being
+    // stopped) must not lift the second one's requirement.
+    let dns = FixedDns::new();
+    let dialer = dialer(ConnectPolicy::desktop(), &dns);
+    let first = vec![
+        "IMAP.example.test.".to_owned(),
+        "smtp.example.test".to_owned(),
+    ];
+    let second = vec!["imap.example.test".to_owned()];
+    dialer.hold_public(&first);
+    dialer.hold_public(&second);
+    assert!(dialer.policy().requires_public("imap.example.test"));
+    dialer.release_public(&first);
+    assert!(dialer.policy().requires_public("imap.example.test"));
+    assert!(!dialer.policy().requires_public("smtp.example.test"));
+    // Setting a policy keeps the holds.
+    dialer.set_policy(ConnectPolicy::desktop());
+    assert!(dialer.policy().requires_public("imap.example.test"));
+    dialer.release_public(&second);
+    assert!(!dialer.policy().requires_public("imap.example.test"));
+    // A release without a hold changes nothing; repeats in one hold count once;
+    // IP addresses and empty names are not held.
+    dialer.release_public(&second);
+    let twice = vec!["a.example.test".to_owned(), "A.example.test".to_owned()];
+    dialer.hold_public(&twice);
+    dialer.release_public(&["a.example.test".to_owned()]);
+    assert!(!dialer.policy().requires_public("a.example.test"));
+    dialer.hold_public(&["10.0.0.5".to_owned(), String::new()]);
+    assert_eq!(*dialer.policy(), ConnectPolicy::desktop());
+}
+
 fn dialer_check(policy: &ConnectPolicy, host: &str, addr: IpAddr) -> Option<Error> {
     policy.check_connect(host, 993, addr).err()
 }

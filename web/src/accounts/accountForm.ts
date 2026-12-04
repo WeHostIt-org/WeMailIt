@@ -44,6 +44,12 @@ export interface AccountDraft {
    */
   lookedUp: LookedUpServers | null;
   /**
+   * Which server hosts came from a lookup (Use These Settings), kept per host (sec N1): an
+   * edit drops only the host field it changed, so a looked-up host that stays is still held
+   * to public addresses at Add Account, even after the Login Name or a port changed.
+   */
+  lookedUpHosts: LookedUpHosts | null;
+  /**
    * The values a lookup or Detect Settings put into the server settings, or null. A new
    * address or a new Detect Settings clears the fields that still hold them (sec L1): one
    * address's servers are never used for another.
@@ -55,10 +61,52 @@ export interface AccountDraft {
 export interface LookedUpServers {
   /** The host that published them (D12). */
   from: string;
-  /** The IMAP and SMTP hosts. */
-  hosts: [string, string];
-  /** Use A Server On A Private Network was ticked. */
-  privateNetwork: boolean;
+}
+
+/** The looked-up IMAP and SMTP hosts still in the fields, and the private-network tick. */
+export interface LookedUpHosts {
+  /** The looked-up IMAP host, or null once the IMAP host field was changed. */
+  imap: string | null;
+  /** The looked-up SMTP host, or null once the SMTP host field was changed. */
+  smtp: string | null;
+  /**
+   * The hosts Use A Server On A Private Network named and that tick freed (sec N5): only
+   * the hosts shown as on a private network, and only when it was ticked.
+   */
+  privateHosts: string[];
+}
+
+/** `marks` after `patch`: a host field that changed loses its looked-up mark (sec N1). */
+export function keptLookedUpHosts(
+  d: AccountDraft,
+  patch: Partial<AccountDraft>,
+): LookedUpHosts | null {
+  const marks = d.lookedUpHosts;
+  if (marks === null) return null;
+  const imap = patch.imapHost !== undefined && patch.imapHost !== d.imapHost ? null : marks.imap;
+  const smtp = patch.smtpHost !== undefined && patch.smtpHost !== d.smtpHost ? null : marks.smtp;
+  if (imap === null && smtp === null) return null;
+  return { imap, smtp, privateHosts: marks.privateHosts };
+}
+
+/** The looked-up hosts still used by `d`, and those the private-network tick freed. */
+export function lookedUpRequest(
+  d: AccountDraft,
+): { hosts: string[]; privateHosts: string[] } | null {
+  const marks = d.lookedUpHosts;
+  if (marks === null) return null;
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const hosts: string[] = [];
+  if (marks.imap !== null && same(marks.imap, d.imapHost)) hosts.push(marks.imap);
+  if (
+    marks.smtp !== null &&
+    same(marks.smtp, d.smtpHost) &&
+    !hosts.some((h) => same(h, marks.smtp ?? ""))
+  )
+    hosts.push(marks.smtp);
+  if (hosts.length === 0) return null;
+  const privateHosts = marks.privateHosts.filter((p) => hosts.some((h) => same(h, p)));
+  return { hosts, privateHosts };
 }
 
 /** The server settings fields a lookup or detection fills in. */
@@ -81,9 +129,12 @@ export function changesServers(d: AccountDraft, patch: Partial<AccountDraft>): b
  */
 export function withoutFilled(d: AccountDraft): AccountDraft {
   const f = d.filled;
-  if (f === null) return d.lookedUp === null ? d : { ...d, lookedUp: null };
+  if (f === null)
+    return d.lookedUp === null && d.lookedUpHosts === null
+      ? d
+      : { ...d, lookedUp: null, lookedUpHosts: null };
   const empty = emptyDraft();
-  const out: AccountDraft = { ...d, lookedUp: null, filled: null };
+  const out: AccountDraft = { ...d, lookedUp: null, lookedUpHosts: null, filled: null };
   if (d.imapHost === f.imapHost) out.imapHost = empty.imapHost;
   if (d.imapSecurity === f.imapSecurity) out.imapSecurity = empty.imapSecurity;
   if (d.smtpHost === f.smtpHost) out.smtpHost = empty.smtpHost;
@@ -117,6 +168,7 @@ export function emptyDraft(): AccountDraft {
     smtpSecurity: "587-starttls",
     username: "",
     lookedUp: null,
+    lookedUpHosts: null,
     filled: null,
   };
 }
@@ -236,6 +288,7 @@ export function incomingHost(d: AccountDraft): string {
 export function addRequest(d: AccountDraft): AddAccountRequest {
   const servers = sendsServers(d);
   const username = d.username.trim();
+  const lookedUp = servers ? lookedUpRequest(d) : null;
   return {
     displayName: d.name.trim(),
     email: d.email.trim(),
@@ -243,10 +296,9 @@ export function addRequest(d: AccountDraft): AddAccountRequest {
     smtpPassword: d.outgoing && d.smtpPassword ? d.smtpPassword : null,
     ...(servers ? { servers: { imap: imapEndpoint(d), smtp: smtpEndpoint(d) } } : {}),
     ...(servers && username ? { username } : {}),
-    // The desktop app refuses a private address for these hosts without the tick (sec L2).
-    ...(servers && d.lookedUp !== null
-      ? { lookedUp: { hosts: d.lookedUp.hosts, privateNetwork: d.lookedUp.privateNetwork } }
-      : {}),
+    // The desktop app refuses a private address for these hosts unless the tick named them
+    // (sec L2, N1, N5): sent for every looked-up host still in use, also after other edits.
+    ...(lookedUp !== null ? { lookedUp } : {}),
   };
 }
 
@@ -269,8 +321,14 @@ export function withLookedUp(
   d: AccountDraft,
   servers: FilledServers,
   lookedUp: LookedUpServers,
+  privateHosts: string[],
 ): AccountDraft {
-  const out: AccountDraft = { ...d, ...servers, lookedUp };
+  const lookedUpHosts: LookedUpHosts = {
+    imap: servers.imapHost,
+    smtp: servers.smtpHost,
+    privateHosts,
+  };
+  const out: AccountDraft = { ...d, ...servers, lookedUp, lookedUpHosts };
   return { ...out, filled: filledFrom(out) };
 }
 

@@ -511,7 +511,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
             passwordNote="Mailbox Login sends people's passwords to these servers when they sign in."
             showLogin={false}
           />
-          {mail.lookupUsed && (
+          {mail.lookupUsed && !mail.privateNetwork && (
             <Result tone="info">
               The servers were filled in below. This Mail Server Is On A Private Network is off;
               looked-up servers are public.
@@ -836,7 +836,15 @@ export function MailServerStep({ state, update, errors }: StepProps) {
             aria-describedby="mail-private-network-help"
             onChange={(e) => {
               // A detection ran (or runs) with the other answer: it no longer applies.
-              forgetDetection({ privateNetwork: e.target.checked });
+              // Sec N4: ticked after Use These Settings, the looked-up servers may now be
+              // reached at private addresses, which the found box never said: it goes, as
+              // for any other change (D5, Changed By You).
+              const ticked = e.target.checked;
+              forgetDetection(
+                ticked && mail.lookupUsed && !mail.lookupChanged
+                  ? { privateNetwork: true, lookupChanged: true, lookupConfirm: NO_CONFIRM }
+                  : { privateNetwork: ticked },
+              );
             }}
           />
           <label htmlFor={FIELD.mailPrivateNetwork}>This Mail Server Is On A Private Network</label>

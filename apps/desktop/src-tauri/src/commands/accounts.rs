@@ -436,11 +436,11 @@ pub struct AddArgs {
     /// empty: the email address. Used for both servers.
     #[serde(default)]
     pub username: Option<String>,
-    /// The servers came from `account_lookup` (Use These Settings): the
-    /// looked-up host names and whether the person ticked that a server is
-    /// on a private network. Without that tick, an `imap` or `smtp` host
-    /// named here must resolve to public addresses only when it is connected
-    /// to, whatever it resolved to during the lookup.
+    /// Server hosts that came from `account_lookup` (Use These Settings) and
+    /// are still in use, also after other edits, and the ones the person's
+    /// private-network tick named. Every `imap` or `smtp` host named here
+    /// and not freed by that tick must resolve to public addresses only when
+    /// it is connected to, whatever it resolved to during the lookup.
     #[serde(default)]
     pub looked_up: Option<LookedUpArgs>,
 }
@@ -449,11 +449,13 @@ pub struct AddArgs {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LookedUpArgs {
-    /// The host names the lookup suggested (at most two).
+    /// The host names the lookup suggested that are still in use (at most two).
     pub hosts: Vec<String>,
-    /// The person ticked "Use A Server On A Private Network".
+    /// The hosts "Use A Server On A Private Network" named, when it was
+    /// ticked (at most two, each one of `hosts`): only these are freed, per
+    /// host, never another host the tick did not name.
     #[serde(default)]
-    pub private_network: bool,
+    pub private_hosts: Vec<String>,
 }
 
 /// `account_update_servers` (Server Settings): both servers, always.
@@ -787,8 +789,9 @@ fn add_config(args: &AddArgs) -> Result<AccountConfig, CommandError> {
 }
 
 /// The hosts of `config` that must resolve to public addresses only while
-/// `account_add` connects ([`AddArgs::looked_up`] without the private-network
-/// tick): the looked-up names that are still the IMAP or SMTP host.
+/// `account_add` connects ([`AddArgs::looked_up`]): the looked-up names that
+/// are still the IMAP or SMTP host, except those the private-network tick
+/// named.
 fn public_only_hosts(
     looked_up: Option<&LookedUpArgs>,
     config: &AccountConfig,
@@ -796,13 +799,18 @@ fn public_only_hosts(
     let Some(looked_up) = looked_up else {
         return Ok(Vec::new());
     };
-    if looked_up.hosts.len() > 2 {
+    if looked_up.hosts.len() > 2 || looked_up.private_hosts.len() > 2 {
         return Err(CommandError::invalid_body());
     }
+    let private = looked_up
+        .private_hosts
+        .iter()
+        .map(|h| parse_host(h).ok_or_else(CommandError::invalid_body))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut hosts = Vec::new();
     for host in &looked_up.hosts {
         let host = parse_host(host).ok_or_else(CommandError::invalid_body)?;
-        if !looked_up.private_network
+        if !private.iter().any(|p| p.eq_ignore_ascii_case(&host))
             && [&config.imap.host, &config.smtp.host]
                 .iter()
                 .any(|h| h.eq_ignore_ascii_case(&host))
@@ -835,44 +843,6 @@ fn not_public_now(err: CommandError) -> CommandError {
         ConnectProblem::NotAllowed.as_str(),
         message,
     )
-}
-
-/// Requires hosts to resolve to public addresses only, in the engine's
-/// connect policy, while held; taken back when dropped.
-struct PublicOnly {
-    engine: wemailit_core::Engine,
-    hosts: Vec<String>,
-}
-
-impl PublicOnly {
-    fn require(engine: &wemailit_core::Engine, hosts: Vec<String>) -> Self {
-        if !hosts.is_empty() {
-            let policy = hosts
-                .iter()
-                .fold((*engine.policy()).clone(), |p, h| p.require_public(h));
-            // The desktop policy stays the desktop policy: this cannot fail.
-            let _ = engine.set_policy(policy);
-        }
-        Self {
-            engine: engine.clone(),
-            hosts,
-        }
-    }
-}
-
-impl Drop for PublicOnly {
-    fn drop(&mut self) {
-        if self.hosts.is_empty() {
-            return;
-        }
-        let policy = self
-            .hosts
-            .iter()
-            .fold((*self.engine.policy()).clone(), |p, h| {
-                p.without_required_public(h)
-            });
-        let _ = self.engine.set_policy(policy);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1301,9 +1271,11 @@ async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError
     let limit = host.policy().check_timeout;
     // Looked-up servers without the private-network tick: every connection
     // of this add (both checks and the save) resolves the name once, checks
-    // every address is public and connects only to a checked one.
+    // every address is public and connects only to a checked one. The hold
+    // is counted per host in the engine (sec N3): a stopped add of the same
+    // host that ends meanwhile never lifts it.
     let refused_private = !public_only.is_empty();
-    let public_only = PublicOnly::require(&engine, public_only);
+    let public_only = engine.require_public(public_only);
     let checks = async {
         engine
             .verify_login_within(&config.imap, config.login_name(), &password, Some(limit))

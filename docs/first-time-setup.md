@@ -139,7 +139,9 @@ focus goes back to **Look Up**.
   servers are then your own settings.
 - Use These Settings turns **This Mail Server Is On A Private Network** off: a
   looked-up server is never given the private-network allowance by itself. Tick it again
-  yourself if the server really is on your private network. The WeMailIt server never
+  yourself if the server really is on your private network; ticking it after Use These
+  Settings counts as a change, so the step shows **Settings changed by you** and no
+  longer says the looked-up servers are public. The WeMailIt server never
   suggests a server on a private address; it says **Settings Not Used** instead.
 - Only encrypted settings are used (IMAP 993 or 143, SMTP 465 or 587; TLS preferred).
   When the domain publishes none, or nothing at all, the step says so and lists **What
@@ -325,7 +327,9 @@ The first time the desktop app starts it shows five steps:
    **Settings changed by you** instead of the found settings. A new address, or Detect
    Settings again, clears what an earlier run filled in. **Stop** ends a lookup and the
    Mailcow check alike. When a used server's name points to a private network by the
-   time you add the account, and you did not tick that, nothing is connected to. Only
+   time you add the account, and the private-network tick did not name that server,
+   nothing is connected to; this still holds after you type a Login Name or change a
+   port, for every used server name you left as it was. Only
    when your domain publishes nothing (or the lookup cannot take your address) does
    Detect Settings look for a
    Mailcow server at `mail.<your domain>`

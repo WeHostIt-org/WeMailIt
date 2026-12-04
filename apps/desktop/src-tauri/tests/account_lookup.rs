@@ -423,13 +423,18 @@ async fn a_looked_up_server_now_on_a_private_address_needs_the_tick() {
     .unwrap();
     assert_eq!(view["found"]["imap"]["addresses"], "public");
     let args = |private_network: bool| {
+        let private: &[&str] = if private_network {
+            &["imap.example.test"]
+        } else {
+            &[]
+        };
         json!({
             "displayName": "Priya",
             "email": "priya@example.test",
             "password": PASSWORD,
             "imap": { "host": "imap.example.test", "port": imap.port(), "security": "tls" },
             "smtp": { "host": "127.0.0.1", "port": smtp.port(), "security": "tls" },
-            "lookedUp": { "hosts": ["imap.example.test", "imap.example.test"], "privateNetwork": private_network },
+            "lookedUp": { "hosts": ["imap.example.test", "imap.example.test"], "privateHosts": private },
         })
     };
     // Now it points to this computer: refused at the connection, without the tick.
@@ -456,6 +461,175 @@ async fn a_looked_up_server_now_on_a_private_address_needs_the_tick() {
     bad["lookedUp"]["hosts"] = json!(["a.example.test", "b.example.test", "c.example.test"]);
     let e = call(&f.mail, "account_add", bad).await.unwrap_err();
     assert_eq!(e.code.as_str(), "invalid_body");
+    // The old single flag is not an answer any more: the tick is per host.
+    let mut old = args(false);
+    old["lookedUp"] = json!({ "hosts": ["imap.example.test"], "privateNetwork": true });
+    let e = call(&f.mail, "account_add", old).await.unwrap_err();
+    assert_eq!(e.code.as_str(), "invalid_body");
+}
+
+/// A published file whose IMAP and SMTP entries name different login names,
+/// so the form fills none in and the person types one (sec N1).
+fn file_two_logins(imap_host: &str, smtp_host: &str, imap_user: &str, smtp_user: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<clientConfig version="1.1"><emailProvider id="example.test">
+<incomingServer type="imap"><hostname>{imap_host}</hostname><port>993</port><socketType>SSL</socketType><username>{imap_user}</username><authentication>password-cleartext</authentication></incomingServer>
+<outgoingServer type="smtp"><hostname>{smtp_host}</hostname><port>465</port><socketType>SSL</socketType><username>{smtp_user}</username><authentication>password-cleartext</authentication></outgoingServer>
+</emailProvider></clientConfig>"#
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_typed_login_name_keeps_the_looked_up_hosts_public_only() {
+    // Sec N1: after Use These Settings the person types the Login Name (the
+    // file named two different ones). The form still sends the unchanged
+    // looked-up hosts, so a name now pointing to this computer is refused
+    // without the private-address tick.
+    const PASSWORD: &str = "Priya-Mailbox-Secret-3";
+    let imap = FakeImap::start_for(&["imap.example.test"]).await;
+    imap.add_user("priya", PASSWORD);
+    let smtp = FakeSmtp::start(FakeSmtpOptions {
+        users: vec![("priya".to_owned(), PASSWORD.to_owned())],
+        ..FakeSmtpOptions::default()
+    })
+    .await;
+    let f = fixture_with(
+        REBOUND,
+        &[
+            imap.certificate_der().to_vec(),
+            smtp.certificate_der().to_vec(),
+        ],
+        Some(REBOUND_AT_CONNECT),
+        None,
+    )
+    .await;
+    f.site.serve(
+        FIRST,
+        &file_two_logins(
+            "imap.example.test",
+            "imap.example.test",
+            "priya-in",
+            "priya-out",
+        ),
+    );
+    let view = call(
+        &f.mail,
+        "account_lookup",
+        json!({ "email": "priya@example.test" }),
+    )
+    .await
+    .unwrap();
+    let found = &view["found"];
+    assert_eq!(found["imap"]["addresses"], "public");
+    assert_eq!(found["imap"]["username"], "priya-in");
+    assert_eq!(found["smtp"]["username"], "priya-out");
+    let args = |private: &[&str]| {
+        json!({
+            "displayName": "Priya",
+            "email": "priya@example.test",
+            "password": PASSWORD,
+            "imap": { "host": "imap.example.test", "port": imap.port(), "security": "tls" },
+            "smtp": { "host": "127.0.0.1", "port": smtp.port(), "security": "tls" },
+            "username": "priya",
+            "lookedUp": { "hosts": ["imap.example.test"], "privateHosts": private },
+        })
+    };
+    let e = call(&f.mail, "account_add", args(&[])).await.unwrap_err();
+    assert_eq!(
+        field(&e),
+        ("imap.host".to_owned(), "not_allowed".to_owned())
+    );
+    assert_eq!(imap.connections(), 0, "nothing was connected to");
+    // Sec N5: a tick that named another host does not free this one.
+    let e = call(&f.mail, "account_add", args(&["mail.example.test"]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        field(&e),
+        ("imap.host".to_owned(), "not_allowed".to_owned())
+    );
+    assert_eq!(imap.connections(), 0, "nothing was connected to");
+    // The tick that named it does.
+    let added = call(&f.mail, "account_add", args(&["imap.example.test"]))
+        .await
+        .unwrap();
+    assert_eq!(added["state"]["status"], "connected");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_then_a_second_add_of_the_same_host_keeps_it_public_only() {
+    // Sec N3: an add of looked-up host H waits on its incoming server; Stop
+    // frees the check at once, and a second add of H starts straight away.
+    // The stopped add's requirement ending must not lift the second one's.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let reached_in = reached.clone();
+    let accepting = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            held.push(socket);
+            reached_in.notify_one();
+        }
+    });
+    let imap = FakeImap::start_for(&["imap.example.test"]).await;
+    imap.add_user("priya@example.test", "Priya-Mailbox-Secret-4");
+    let f = fixture_with(
+        REBOUND,
+        &[imap.certificate_der().to_vec()],
+        Some(REBOUND_AT_CONNECT),
+        None,
+    )
+    .await;
+    let engine = f.host.as_ref().unwrap().engine().clone();
+    let first = json!({
+        "displayName": "Priya",
+        "email": "priya@example.test",
+        "password": "Priya-Mailbox-Secret-4",
+        "imap": { "host": "127.0.0.1", "port": port, "security": "tls" },
+        "smtp": { "host": "imap.example.test", "port": 465, "security": "tls" },
+        "lookedUp": { "hosts": ["imap.example.test"], "privateHosts": [] },
+    });
+    let mail = f.mail.clone();
+    let running = tokio::spawn(async move { call(&mail, "account_add", first).await });
+    tokio::time::timeout(Duration::from_secs(10), reached.notified())
+        .await
+        .expect("the first add reached its incoming server");
+    assert!(engine.policy().requires_public("imap.example.test"));
+    call(&f.mail, "account_add_cancel", json!({}))
+        .await
+        .unwrap();
+    // At once, before the stopped add is waited for.
+    let second = json!({
+        "displayName": "Priya",
+        "email": "priya@example.test",
+        "password": "Priya-Mailbox-Secret-4",
+        "imap": { "host": "imap.example.test", "port": imap.port(), "security": "tls" },
+        "smtp": { "host": "127.0.0.1", "port": 465, "security": "tls" },
+        "lookedUp": { "hosts": ["imap.example.test"], "privateHosts": [] },
+    });
+    let mail = f.mail.clone();
+    let second = tokio::spawn(async move { call(&mail, "account_add", second).await });
+    let stopped = tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("stopped at once")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!((stopped.code.as_str(), stopped.status), ("conflict", 409));
+    let e = tokio::time::timeout(Duration::from_secs(10), second)
+        .await
+        .expect("the second add finished")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        field(&e),
+        ("imap.host".to_owned(), "not_allowed".to_owned())
+    );
+    assert_eq!(imap.connections(), 0, "nothing was connected to");
+    // Both adds over: nothing is held any more.
+    assert!(!engine.policy().requires_public("imap.example.test"));
+    accepting.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

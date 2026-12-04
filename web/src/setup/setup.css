@@ -712,11 +712,6 @@ table.endpoints {
   overflow-wrap: anywhere;
 }
 
-.host-name strong {
-  font-weight: var(--font-weight-bold);
-  color: var(--color-text);
-}
-
 .tried-head {
   margin-top: var(--space-4);
 }

@@ -33,6 +33,7 @@ import {
   EMAIL_MESSAGE,
   hasProblems,
   incomingHost,
+  keptLookedUpHosts,
   problemsFromError,
   validateDraft,
   withDetected,
@@ -133,10 +134,17 @@ export function useAccountForm(
       if (draft.lookedUp !== null && changesServers(draft, patch)) {
         const from = draft.lookedUp.from;
         setDetect((s) => (s.kind === "lookedUp" && s.used ? { kind: "changed", from } : s));
-        setDraft((d) => ({ ...d, ...patch, lookedUp: null, manual: true }));
+        // Sec N1: the looked-up hosts that stay keep their mark; only a changed host loses it.
+        setDraft((d) => ({
+          ...d,
+          ...patch,
+          lookedUp: null,
+          lookedUpHosts: keptLookedUpHosts(d, patch),
+          manual: true,
+        }));
         return;
       }
-      setDraft((d) => ({ ...d, ...patch }));
+      setDraft((d) => ({ ...d, ...patch, lookedUpHosts: keptLookedUpHosts(d, patch) }));
     },
     [client, detect.kind, draft],
   );
@@ -266,7 +274,11 @@ export function useAccountForm(
     const { found, domain } = detect.lookup;
     setDetect({ ...detect, used: true });
     setProblems((p) => ({ ...p, lookup: undefined }));
-    const privateNetwork = confirmsNeeded(found).notPublic && detect.confirm.notPublic;
+    // Sec N5: the tick frees only the hosts its text names (those shown as private).
+    const privateHosts =
+      confirmsNeeded(found).notPublic && detect.confirm.notPublic
+        ? [found.imap, found.smtp].filter((s) => s.addresses === "not_public").map((s) => s.host)
+        : [];
     setDraft((d) =>
       withLookedUp(
         d,
@@ -277,11 +289,8 @@ export function useAccountForm(
           smtpSecurity: smtpChoice(found.smtp),
           username: suggestedLogin(found) ?? "",
         },
-        {
-          from: sourceHost(found.source, domain),
-          hosts: [found.imap.host, found.smtp.host],
-          privateNetwork,
-        },
+        { from: sourceHost(found.source, domain) },
+        privateHosts,
       ),
     );
     focusNext.current = `${idPrefix}-password`;
