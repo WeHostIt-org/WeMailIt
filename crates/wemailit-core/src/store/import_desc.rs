@@ -244,7 +244,7 @@ pub const TABLES: &[Table] = &[
             c("sync_gen", Int),
             c("full_pending", Flag),
             c("shared", Flag),
-            // Migration 27 (PostgreSQL 6): 0, or a subscription (1 shown,
+            // Migration 28 (PostgreSQL 7): 0, or a subscription (1 shown,
             // 2 removed).
             c("subscribed", Int),
         ],
@@ -577,7 +577,7 @@ pub const TABLES: &[Table] = &[
         identity: &["id"],
         autoincrement: true,
     },
-    // Migration 27 (PostgreSQL 6): calendars subscribed by address. Carried
+    // Migration 28 (PostgreSQL 7): calendars subscribed by address. Carried
     // as they are; the events are read again at the next refresh.
     Table {
         name: "calendar_subscriptions",
@@ -643,6 +643,8 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("calendar_events", "event_key"),
     ("calendar_reminders", "owner"),
     ("calendar_settings", "owner"),
+    // A DAV href (`MAX_HREF_BYTES`), in `calendar_transfers_one_open`.
+    ("calendar_transfers", "from_href"),
     ("contact_emails", "address_key"),
     ("contact_index", "file_key"),
     ("contact_index", "name_key"),

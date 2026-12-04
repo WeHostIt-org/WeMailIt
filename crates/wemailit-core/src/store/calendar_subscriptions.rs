@@ -1,4 +1,4 @@
-//! Calendars subscribed by address (migration 27,
+//! Calendars subscribed by address (SQLite migration 28, PostgreSQL 7,
 //! [`crate::calendar::subscribe`]): WeMailIt's own calendars, kept as a
 //! read-only, shared `dav_collections` row with `subscribed` set, never
 //! listed with the mail server's collections and never asked of it.

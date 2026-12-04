@@ -958,7 +958,17 @@ ALTER TABLE contact_index ADD COLUMN dup_changed TEXT;
 
 INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
 ",
-    // 27: calendars subscribed by address (`engine::calendar_subscribe`).
+    // 27: one open move or split per event (`store/calendar_transfer.rs`).
+    //    `start_transfer` already refuses a second running or half-done row
+    //    for the item it starts from; this unique index makes the database
+    //    hold that rule too, whatever writes the row. Only an index: no row
+    //    changes (the check has refused such a pair since it was added).
+    r"
+CREATE UNIQUE INDEX calendar_transfers_one_open
+    ON calendar_transfers (account_id, from_calendar, from_href)
+    WHERE state IN ('running', 'half');
+",
+    // 28: calendars subscribed by address (`engine::calendar_subscribe`).
     //    A subscription is a read-only, shared `dav_collections` row that
     //    lives in WeMailIt only (`href` = `wemailit-subscription:<random>`,
     //    never sent to the mail server): `subscribed` 1 while it is shown,
