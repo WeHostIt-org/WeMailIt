@@ -520,6 +520,359 @@ async fn refusals_by_the_site_are_told_apart() {
     );
 }
 
+/// Limits far above anything a test reaches, but those given.
+fn roomy() -> SiteLimits {
+    SiteLimits {
+        host_at_once: 100,
+        host_per_window: 100,
+        address_at_once: 100,
+        address_per_window: 100,
+        person_share: 100,
+        person_new: 100,
+        ..SiteLimits::default()
+    }
+}
+
+#[tokio::test]
+async fn a_host_over_its_budget_is_not_asked() {
+    let site = Site::start(vec![("/a.ics", plain(CAL))]).await;
+    let f = fetcher(&dns(), &site).with_site_limits(SiteLimits {
+        host_per_window: 2,
+        ..roomy()
+    });
+    let at = site.url("feed.test", "/a.ics");
+    let none = Validators::default();
+    for who in ["ada", "ben"] {
+        assert!(f.fetch_as(who, &at, &none).await.is_ok());
+    }
+    // A third, by anyone: the site is not asked (nor its name looked up).
+    assert_eq!(
+        f.fetch_as("cy", &at, &none).await,
+        Err(FetchError::SiteBusy)
+    );
+    assert_eq!(FetchError::SiteBusy.problem(), FeedProblem::Busy);
+    assert_eq!(site.heads().len(), 2);
+    // Another host has its own budget.
+    assert!(f
+        .fetch_as("cy", &site.url("other.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn an_address_is_counted_across_the_names_that_lead_to_it() {
+    let site = Site::start(vec![("/a.ics", plain(CAL))]).await;
+    let f = fetcher(&dns(), &site).with_site_limits(SiteLimits {
+        address_per_window: 2,
+        ..roomy()
+    });
+    let none = Validators::default();
+    assert!(f
+        .fetch_as("ada", &site.url("feed.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+    assert!(f
+        .fetch_as("ben", &site.url("other.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+    // feed.test and other.test are both 127.0.0.1.
+    assert_eq!(
+        f.fetch_as("cy", &site.url("other.test", "/a.ics"), &none)
+            .await,
+        Err(FetchError::SiteBusy)
+    );
+    assert_eq!(site.heads().len(), 2);
+}
+
+#[tokio::test]
+async fn one_person_takes_only_their_share_of_a_site() {
+    let site = Site::start(vec![("/a.ics", plain(CAL))]).await;
+    let f = fetcher(&dns(), &site).with_site_limits(SiteLimits {
+        person_share: 2,
+        ..roomy()
+    });
+    let at = site.url("feed.test", "/a.ics");
+    let none = Validators::default();
+    assert!(f.fetch_as("ada", &at, &none).await.is_ok());
+    assert!(f.fetch_as("ada", &at, &none).await.is_ok());
+    assert_eq!(
+        f.fetch_as("ada", &at, &none).await,
+        Err(FetchError::SiteBusy)
+    );
+    // Others still have room.
+    assert!(f.fetch_as("ben", &at, &none).await.is_ok());
+    assert_eq!(site.heads().len(), 3);
+}
+
+#[test]
+fn a_site_runs_at_most_its_requests_at_once_and_frees_them_when_done() {
+    let budget = SiteBudget::with_limits(SiteLimits {
+        host_at_once: 2,
+        ..roomy()
+    });
+    let host = || vec![SiteKey::host("feed.test")];
+    let first = budget.take(host(), "ada").unwrap();
+    let second = budget.take(host(), "ben").unwrap();
+    assert!(budget.take(host(), "cy").is_none());
+    // A trailing dot is the same host (code review F8).
+    assert!(budget
+        .take(vec![SiteKey::host("feed.test.")], "cy")
+        .is_none());
+    drop(first);
+    let third = budget.take(host(), "cy").unwrap();
+    drop((second, third));
+    // All or nothing: a refused address takes nothing of the others.
+    let budget = SiteBudget::with_limits(SiteLimits {
+        address_at_once: 1,
+        ..roomy()
+    });
+    let a = SiteKey::address(ip("93.184.216.34"));
+    let b = SiteKey::address(ip("93.184.216.35"));
+    let held = budget.take(vec![b.clone()], "ada").unwrap();
+    assert!(budget.take(vec![a.clone(), b.clone()], "ben").is_none());
+    // The IPv4-mapped form of an address is that address (security
+    // review F5).
+    assert!(budget
+        .take(vec![SiteKey::address(ip("::ffff:93.184.216.35"))], "ben")
+        .is_none());
+    assert!(budget.take(vec![a.clone()], "ben").is_some());
+    drop(held);
+}
+
+#[test]
+fn a_full_table_forgets_its_oldest_idle_site_and_locks_nobody_out() {
+    // Security review F1.
+    let budget = SiteBudget::with_limits(SiteLimits {
+        tracked: 3,
+        ..roomy()
+    });
+    let site = |n: u8| SiteKey::address(IpAddr::from([93, 184, 216, n]));
+    // A running site is never forgotten: with all three running, a new
+    // one is busy.
+    let passes: Vec<_> = (1..=3)
+        .map(|n| budget.take(vec![site(n)], "ada").unwrap())
+        .collect();
+    assert!(budget.take(vec![site(4)], "ben").is_none());
+    drop(passes);
+    // Once idle, the one used least recently makes room for someone else.
+    let _again = budget.take(vec![site(2)], "ada").unwrap();
+    let _third = budget.take(vec![site(3)], "ada").unwrap();
+    assert!(budget.take(vec![site(4)], "ben").is_some());
+    // site 1 was forgotten (its count started over); 2 and 3 are kept.
+    let table = budget.lock();
+    assert!(!table.sites.contains_key(&site(1)));
+    assert!(table.sites.contains_key(&site(2)) && table.sites.contains_key(&site(3)));
+    drop(table);
+
+    // One person adds at most their share of new sites in a window.
+    let budget = SiteBudget::with_limits(SiteLimits {
+        person_new: 2,
+        ..roomy()
+    });
+    assert!(budget.take(vec![site(1)], "ada").is_some());
+    assert!(budget.take(vec![site(2)], "ada").is_some());
+    assert!(budget.take(vec![site(3)], "ada").is_none());
+    // Sites already known are not new.
+    assert!(budget.take(vec![site(1)], "ada").is_some());
+    assert!(budget.take(vec![site(3)], "ben").is_some());
+}
+
+#[tokio::test]
+async fn a_site_that_asks_to_wait_is_left_alone_by_that_person_then_by_everyone() {
+    let site = Site::start(vec![
+        (
+            "/busy.ics",
+            Reply::Raw(
+                "429 Too Many Requests",
+                vec![
+                    ("Retry-After", "120".into()),
+                    ("Content-Length", "0".into()),
+                ],
+                Vec::new(),
+            ),
+        ),
+        (
+            "/down.ics",
+            Reply::Raw(
+                "503 Service Unavailable",
+                vec![("Content-Length", "0".into())],
+                Vec::new(),
+            ),
+        ),
+        ("/a.ics", plain(CAL)),
+    ])
+    .await;
+    let f = fetcher(&dns(), &site);
+    let none = Validators::default();
+    let got = f
+        .fetch_as("ada", &site.url("feed.test", "/busy.ics"), &none)
+        .await;
+    assert_eq!(
+        got,
+        Err(FetchError::Throttled(Some(Duration::from_mins(2))))
+    );
+    assert_eq!(
+        FetchError::Throttled(None).problem(),
+        FeedProblem::Refused,
+        "the person is told the site refused"
+    );
+    // Security review F3: that person leaves the host alone for a while,
+    // others still reach it.
+    assert_eq!(
+        f.fetch_as("ada", &site.url("feed.test", "/a.ics"), &none)
+            .await,
+        Err(FetchError::SiteBusy)
+    );
+    assert!(f
+        .fetch_as("ben", &site.url("feed.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+    assert_eq!(site.heads().len(), 2);
+    // Once it asked a second person to wait, nobody asks it for a while.
+    assert!(matches!(
+        f.fetch_as("ben", &site.url("feed.test", "/busy.ics"), &none)
+            .await,
+        Err(FetchError::Throttled(_))
+    ));
+    assert_eq!(
+        f.fetch_as("cy", &site.url("feed.test", "/a.ics"), &none)
+            .await,
+        Err(FetchError::SiteBusy)
+    );
+    assert_eq!(site.heads().len(), 3);
+    // A 503 without Retry-After holds its host too, for that person.
+    assert_eq!(
+        f.fetch_as("ada", &site.url("other.test", "/down.ics"), &none)
+            .await,
+        Err(FetchError::Throttled(None))
+    );
+    assert_eq!(
+        f.fetch_as("ada", &site.url("other.test", "/a.ics"), &none)
+            .await,
+        Err(FetchError::SiteBusy)
+    );
+    assert!(f
+        .fetch_as("ben", &site.url("other.test", "/a.ics"), &none)
+        .await
+        .is_ok());
+    assert_eq!(site.heads().len(), 5);
+}
+
+#[test]
+fn one_persons_throttled_answers_never_hold_the_site_for_others() {
+    // Security recheck N1: however many answers to one person.
+    let budget = SiteBudget::with_limits(roomy());
+    let host = SiteKey::host("feed.test");
+    drop(budget.take(vec![host.clone()], "ada").unwrap());
+    for _ in 0..10 {
+        budget.hold(&host, "ada", Duration::from_mins(15));
+    }
+    // Held in full for that person.
+    assert!(budget.take(vec![host.clone()], "ada").is_none());
+    // Not for anyone else.
+    drop(budget.take(vec![host.clone()], "ben").unwrap());
+    // A second person answered so: held for everyone.
+    budget.hold(&host, "ben", Duration::from_mins(1));
+    assert!(budget.take(vec![host], "cy").is_none());
+}
+
+#[test]
+fn stale_queue_entries_never_make_a_full_table_refuse_a_new_site() {
+    // Security recheck N2: a full table whose queue starts with many stale
+    // entries (sites used again since) still makes room.
+    let budget = SiteBudget::with_limits(SiteLimits {
+        tracked: 3,
+        ..roomy()
+    });
+    let site = |n: u8| SiteKey::address(IpAddr::from([93, 184, 216, n]));
+    // Each use of a known site leaves a stale entry behind: 89 at the front
+    // of the queue, more than the 64 live sites eviction looks at.
+    for _ in 0..90 {
+        drop(budget.take(vec![site(1)], "ada").unwrap());
+    }
+    for n in 2..=3 {
+        drop(budget.take(vec![site(n)], "ada").unwrap());
+    }
+    // site 1, the least recently used, goes; the newcomer gets in.
+    drop(budget.take(vec![site(4)], "ben").unwrap());
+    let table = budget.lock();
+    assert!(!table.sites.contains_key(&site(1)));
+    assert!(table.sites.contains_key(&site(4)));
+}
+
+#[test]
+fn retry_after_is_read_as_seconds_or_a_date_within_bounds() {
+    assert_eq!(retry_after("120"), Some(Duration::from_mins(2)));
+    assert_eq!(retry_after(" 0 "), Some(Duration::ZERO));
+    assert_eq!(
+        retry_after("99999999999999999999999"),
+        Some(RETRY_AFTER_MAX)
+    );
+    assert_eq!(retry_after("31536000"), Some(RETRY_AFTER_MAX));
+    // A date in the past: now.
+    assert_eq!(
+        retry_after("Wed, 21 Oct 2015 07:28:00 GMT"),
+        Some(Duration::ZERO)
+    );
+    // The two older forms of an HTTP date (code review F5).
+    assert_eq!(
+        http_date("Sunday, 06-Nov-94 08:49:37 GMT").map(jiff::Timestamp::as_second),
+        Some(784_111_777)
+    );
+    assert_eq!(
+        http_date("Sun Nov  6 08:49:37 1994").map(jiff::Timestamp::as_second),
+        Some(784_111_777)
+    );
+    assert_eq!(
+        retry_after("Sun Nov  6 08:49:37 1994"),
+        Some(Duration::ZERO)
+    );
+    let soon = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(1))
+        .unwrap();
+    let text = jiff::fmt::rfc2822::DateTimePrinter::new()
+        .timestamp_to_rfc9110_string(&soon)
+        .unwrap();
+    let wait = retry_after(&text).unwrap();
+    assert!(
+        wait > Duration::from_secs(3_500) && wait <= Duration::from_hours(1),
+        "{text}: {wait:?}"
+    );
+    for bad in ["", "soon", "-5", "1.5", "12 minutes"] {
+        assert_eq!(retry_after(bad), None, "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_last_version_is_sent_to_its_own_site_only() {
+    let site = Site::start(vec![("/b.ics", plain(CAL))]).await;
+    let port = site.port;
+    site.set(
+        "/moved.ics",
+        moved(&format!("https://other.test:{port}/b.ics")),
+    );
+    let f = fetcher(&dns(), &site);
+    let mine = Validators {
+        etag: Some("\"v7\"".into()),
+        last_modified: Some("Mon, 29 Nov 2027 10:00:00 GMT".into()),
+    };
+    let got = f
+        .fetch(&site.url("feed.test", "/moved.ics"), &mine)
+        .await
+        .unwrap();
+    assert!(matches!(got, Fetched::Body(b, _) if b == CAL));
+    let heads: Vec<String> = site
+        .heads()
+        .iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[0].contains("if-none-match: \"v7\""), "{}", heads[0]);
+    assert!(heads[0].contains("if-modified-since:"), "{}", heads[0]);
+    assert!(!heads[1].contains("if-none-match"), "{}", heads[1]);
+    assert!(!heads[1].contains("if-modified-since"), "{}", heads[1]);
+}
+
 #[tokio::test]
 async fn a_certificate_for_another_name_is_refused() {
     let site = Site::start(vec![("/a.ics", ok(CAL))]).await;

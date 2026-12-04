@@ -775,6 +775,40 @@ describe("web setup: look up settings from an email address (D2)", () => {
     expect(screen.getByText("nothing.test/.well-known/autoconfig")).toBeInTheDocument();
   });
 
+  it("never continues with found servers that were not used (condition 1)", async () => {
+    renderSetup();
+    await toOther();
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Settings Found")).toBeInTheDocument();
+    // Neither ticked nor used: the servers are not in the fields, so Continue stops.
+    click("Continue");
+    expect(screen.getByText("Enter the IMAP host name.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Connect Your Mail Server" })).toBeInTheDocument();
+    // Ticked but not used: the same.
+    fireEvent.click(screen.getByLabelText("I Have Checked Both Server Names"));
+    click("Continue");
+    expect(screen.getByText("Enter the IMAP host name.")).toBeInTheDocument();
+    expect(screen.getByLabelText("IMAP Host")).toHaveValue("");
+    expect(screen.getByRole("heading", { name: "Connect Your Mail Server" })).toBeInTheDocument();
+  });
+
+  it("stops when the provider's own source is busy, without asking the web site", async () => {
+    const fake = renderSetup();
+    await toOther();
+    fake.nextLookup = {
+      domain: "example.test",
+      found: null,
+      tried: [{ source: "autoconfig_host", problem: "busy" }],
+    };
+    type(LOOKUP, "priya@example.test");
+    click("Look Up");
+    expect(await screen.findByText("Try Again Shortly.")).toBeInTheDocument();
+    expect(
+      screen.getByText("asked too often just now, or it asked WeMailIt to wait"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("No Settings Found.")).toBeNull();
+  });
   it("refuses an address that is not one, without asking", async () => {
     const fake = renderSetup();
     await toOther();

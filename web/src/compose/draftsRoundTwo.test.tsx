@@ -612,6 +612,14 @@ describe("Save To Sent", () => {
     write(composer, { to: "bea@example.net", subject: "Plans", body: "Text" });
     ctrlS(composer);
     await within(composer).findByRole("button", { name: /^Saved To Drafts/ });
+    // Send pressed before the server's limits reach the composer is refused ("Try again in
+    // a moment"); Attach states them once they are there.
+    await waitFor(() => {
+      expect(within(composer).getByRole("button", { name: "Attach" })).toHaveAttribute(
+        "title",
+        expect.stringMatching(/^Attach Files: up to /),
+      );
+    });
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     await screen.findByText("Message Sent, Copy Not Confirmed");
     openDraftsFolder();

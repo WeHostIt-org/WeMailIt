@@ -110,6 +110,10 @@ impl Site {
                     }
                     let body = served.lock().unwrap().get(&path).cloned();
                     let out = match body {
+                        // "!503": the site asks WeMailIt to wait.
+                        Some(body) if body == "!503" => "HTTP/1.1 503 Service Unavailable\r\n\
+                             Retry-After: 300\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned(),
                         Some(body) => format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\
                              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -743,4 +747,37 @@ async fn the_web_site_is_asked_only_when_autoconfig_is_not_there() {
         json!([{ "source": "autoconfig_host", "problem": "no_secure_settings" }])
     );
     assert_eq!(site.asked(), 3);
+}
+
+#[tokio::test]
+async fn a_provider_source_that_asks_to_wait_is_busy_and_the_lookup_stops() {
+    let site = Site::start(&[(FIRST, "!503")]).await;
+    let s = server(&site, GOOD_NAMES, None);
+    let mut c = s.client();
+    c.start_setup(&s.code()).await;
+    let r = c
+        .post(LOOK_UP, &json!({ "email": "priya@example.test" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["found"], Value::Null);
+    assert_eq!(
+        r.json()["tried"],
+        json!([{ "source": "autoconfig_host", "problem": "busy" }])
+    );
+    // The web site was not asked instead.
+    assert_eq!(site.asked(), 1);
+    // While the site holds WeMailIt off, the next lookup does not ask it,
+    // from another setup session too (one engine owner for setup).
+    let mut other = s.client();
+    other.ip = "198.51.100.9:40000".parse().unwrap();
+    other.start_setup(&s.code()).await;
+    let r = other
+        .post(LOOK_UP, &json!({ "email": "priya@example.test" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json()["tried"],
+        json!([{ "source": "autoconfig_host", "problem": "busy" }])
+    );
+    assert_eq!(site.asked(), 1, "not asked while it holds WeMailIt off");
 }

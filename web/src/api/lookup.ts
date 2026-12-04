@@ -26,6 +26,7 @@ const PROBLEMS: readonly LookupProblem[] = [
   "no_secure_settings",
   "redirected_elsewhere",
   "server_not_public",
+  "busy",
 ];
 const PLACES: readonly SuggestedServer["place"][] = ["in_domain", "elsewhere"];
 const ADDRESSES: readonly SuggestedServer["addresses"][] = ["public", "not_public", "not_found"];
@@ -176,6 +177,8 @@ export function problemText(problem: LookupProblem): string {
       return "it pointed to another domain, which WeMailIt did not follow";
     case "server_not_public":
       return "a suggested server is on a private network, so it was not used";
+    case "busy":
+      return "asked too often just now, or it asked WeMailIt to wait";
   }
 }
 
@@ -255,6 +258,13 @@ export function stoppedText(lookup: MailSettingsLookup): { title: string; text: 
     return {
       title: "Settings Not Used.",
       text: `${lookup.domain} sent WeMailIt to another domain for its settings, which WeMailIt does not follow. Enter the settings below; your mail provider can tell you what they are.`,
+    };
+  // The provider's own source is busy: the lookup stops (the web site is not asked
+  // instead), and nothing else is tried behind the person's back.
+  if (problems.includes("busy"))
+    return {
+      title: "Try Again Shortly.",
+      text: `WeMailIt asked ${lookup.domain} for its settings often in the last few minutes, or ${lookup.domain} asked it to wait. Try again in a few minutes, or enter the settings below.`,
     };
   if (problems.includes("server_not_public"))
     return {

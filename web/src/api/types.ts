@@ -136,7 +136,9 @@ export type LookupProblem =
   | "not_settings"
   | "no_secure_settings"
   | "redirected_elsewhere"
-  | "server_not_public";
+  | "server_not_public"
+  /** Not asked now: the site had its share of requests, or asked WeMailIt to wait. */
+  | "busy";
 
 /** One server a lookup suggests (wire: `SuggestedServer`). */
 export interface SuggestedServer {

@@ -819,6 +819,10 @@ pub enum LookupProblem {
     /// A suggested server has an address that is not public, so the
     /// suggestion was dropped.
     ServerNotPublic,
+    /// Not asked now: the site had its share of WeMailIt's requests, or asked
+    /// WeMailIt to wait. The lookup stops here (the web site is not asked
+    /// instead); try again later.
+    Busy,
 }
 
 impl From<wemailit_core::SourceProblem> for LookupProblem {
@@ -834,6 +838,7 @@ impl From<wemailit_core::SourceProblem> for LookupProblem {
             P::NoSecureSettings => Self::NoSecureSettings,
             P::RedirectedElsewhere => Self::RedirectedElsewhere,
             P::ServerNotPublic => Self::ServerNotPublic,
+            P::Busy => Self::Busy,
         }
     }
 }

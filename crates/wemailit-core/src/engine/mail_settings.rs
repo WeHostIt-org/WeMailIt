@@ -18,7 +18,11 @@
 //! - the addresses are those of the calendar fetcher: `https` on port 443,
 //!   never a private, local, link-local, metadata or reserved address (also
 //!   after a redirect, and a redirect only within the address's domain),
-//!   and the operator's deny list on the server.
+//!   and the operator's deny list on the server;
+//! - every request (each redirect too) is counted in the fetcher's budget
+//!   per site ([`crate::calendar_feed::SiteBudget`]) for the person, with
+//!   their calendar fetches, and honours a site's hold after `429` / `503`:
+//!   a source over its budget or held is `busy`, not unreachable.
 //!
 //! These limits are per person (owner) and per engine. A future route that
 //! lets someone look up **before** they are a signed-in person (a setup
@@ -37,7 +41,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 use super::Scope;
-use crate::autoconfig::{lookup, lookup_address, MailSettingsLookup};
+use crate::autoconfig::{lookup_address, lookup_as, MailSettingsLookup};
 use crate::error::{Error, Result};
 use crate::owner::OwnerId;
 
@@ -165,7 +169,9 @@ impl Scope {
         };
         tracing::debug!(owner = %self.owner, domain = %address.domain, "mail settings lookup");
         let server = self.inner().connector.policy().is_server();
-        let found = lookup(&feeds, &address, server).await;
+        // Counted in each site's budget for this person, as their calendar
+        // fetches are, and honouring the sites' holds.
+        let found = lookup_as(&feeds, self.owner.as_str(), &address, server).await;
         tracing::info!(
             owner = %self.owner,
             outcome = if found.found.is_some() { "found" } else { "not_found" },

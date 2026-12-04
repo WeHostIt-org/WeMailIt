@@ -937,6 +937,27 @@ describe("desktop settings: add account", () => {
     expect(screen.getByLabelText("IMAP Host")).toBeInTheDocument();
   });
 
+  it("stops when the provider's own source is busy: no Mailcow layout, no web site", async () => {
+    const engine = desktop([], {
+      account_lookup: () => ({
+        domain: "example.com",
+        found: null,
+        tried: [{ source: "autoconfig_host", problem: "busy" }],
+      }),
+      account_detect: () => ({ found: true, ...mailcow("mail.example.com") }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    type("Email Address", "dana@example.com");
+    click("Detect Settings");
+    expect(await screen.findByText("Try Again Shortly.")).toBeInTheDocument();
+    expect(
+      screen.getByText("asked too often just now, or it asked WeMailIt to wait"),
+    ).toBeInTheDocument();
+    expect(calls(engine.invoke, "account_detect")).toEqual([]);
+  });
   it("checks the Login Name only when it is sent, and shows the problem where it is (CR L1)", async () => {
     const engine = desktop([], {
       account_add: (args) => account("9", args.email as string),

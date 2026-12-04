@@ -148,6 +148,8 @@ focus goes back to **Look Up**.
   own limits (10 per setup session and per address in 15 minutes, and 10 in 10 minutes
   for the whole server during setup: **Too Many Lookups**); each one is written to the
   audit log with the domain and the outcome, never the address.
+- When `autoconfig.<domain>` was asked often in the last minutes, or asked WeMailIt to
+  wait, the step says **Try Again Shortly** and does not ask the web site instead.
 - On a phone, Look Up goes under the address at full width, and the security of each
   server is written under its address.
 

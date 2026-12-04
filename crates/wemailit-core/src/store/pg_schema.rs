@@ -574,6 +574,14 @@ CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
 CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
 "#;
 
+/// Migration 8: a failing subscription backs off (SQLite migration 29):
+/// `failures` counts failed refreshes in a row, `not_before` is when the
+/// site said to ask again (`Retry-After`).
+pub(super) const SUBSCRIPTION_BACKOFF: &str = r"
+ALTER TABLE calendar_subscriptions ADD COLUMN failures BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE calendar_subscriptions ADD COLUMN not_before BIGINT;
+";
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -585,4 +593,5 @@ pub(super) const PG_MIGRATIONS: &[&[&str]] = &[
     &[CONTACT_MERGE],
     &[ONE_OPEN_TRANSFER],
     &[CALENDAR_SUBSCRIPTIONS],
+    &[SUBSCRIPTION_BACKOFF],
 ];
