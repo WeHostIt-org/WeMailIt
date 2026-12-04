@@ -578,7 +578,10 @@ when you have chosen several (see
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
   is. In **All Inboxes**, **Flagged** and search results, it is the folder the
-  conversation is listed from.
+  conversation is listed from. When the chosen conversations come from several folders,
+  WeMailIt changes two folders at a time and the others wait their turn, so the mail
+  server does not turn part of your change away as busy. (Changes made at the same
+  moment in another tab or the desktop app still count towards the server's limit.)
 - **At once, and taken back if refused.** The change shows immediately: an archived,
   deleted, junked or moved conversation leaves the list, the next one opens and the
   keyboard focus moves to it in the list. If the mail server refuses the change (for
