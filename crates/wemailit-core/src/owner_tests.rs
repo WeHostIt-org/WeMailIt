@@ -711,9 +711,16 @@ async fn attempt(
                     comment: String::new(),
                     calendar: Some(ids.dav_collection),
                     revision: None,
+                    answer_as_self: true,
                 },
                 crate::calendar::meeting::SendGate::unlimited(),
             )
+            .await
+            .map(drop)],
+        // The other owner's message, then the other owner's calendar with
+        // this owner's message: neither is found.
+        Operation::AddInvitationToCalendar => vec![handle
+            .add_invitation_to_calendar(ids.message, ids.dav_collection)
             .await
             .map(drop)],
         Operation::UpdateFromInvitation => vec![handle
@@ -800,6 +807,7 @@ async fn attempt(
         Operation::RestoreCalendarEvents => vec![handle
             .restore_calendar_events(
                 vec![ids.deleted_event],
+                true,
                 crate::calendar::meeting::SendGate::unlimited(),
             )
             .await

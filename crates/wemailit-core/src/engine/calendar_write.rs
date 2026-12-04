@@ -192,7 +192,17 @@ fn is_changed_occurrence(data: &str) -> bool {
 
 /// Whether `occurrence` is an occurrence of the series `data` that is not
 /// changed on its own (rule expansion: run it with [`blocking`]).
-fn open_occurrence(data: &str, occurrence: i64) -> bool {
+/// How many people the account's own meeting `m` invites (not cancelled),
+/// else 0: who putting it back invites again.
+fn people_invited(m: &edit::Meeting) -> u32 {
+    if m.organizer && !m.cancelled {
+        u32::try_from(m.attendees).unwrap_or(u32::MAX)
+    } else {
+        0
+    }
+}
+
+pub(super) fn open_occurrence(data: &str, occurrence: i64) -> bool {
     is_series(data) && occurrence_start(data, occurrence).is_some()
 }
 
@@ -1243,26 +1253,66 @@ impl Scope {
             .db()
             .call(move |s| s.deleted_events(&owner, &visible, now))
             .await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| DeletedEvent {
-                id: r.id,
-                account: r.account,
-                calendar: r.calendar,
-                calendar_name: r.calendar_name,
-                summary: r.summary,
-                start: r.start,
-                all_day: r.all_day,
-                start_date: r.start_date,
-                deleted_at: r.deleted_at,
-            })
-            .collect())
+        // Each account's own address, for who each copy invites.
+        let mut owns: Vec<(crate::model::AccountId, String)> = Vec::new();
+        for r in &rows {
+            if !owns.iter().any(|(a, _)| *a == r.account) {
+                owns.push((r.account, self.own_address(r.account).await?));
+            }
+        }
+        blocking(move || {
+            rows.into_iter()
+                .map(|r| {
+                    let own = owns
+                        .iter()
+                        .find(|(a, _)| *a == r.account)
+                        .map_or("", |(_, o)| o.as_str());
+                    let facts = edit::main_key(&r.raw)
+                        .and_then(|key| edit::meeting_of(&r.raw, &key, own))
+                        .unwrap_or_default();
+                    DeletedEvent {
+                        id: r.id,
+                        account: r.account,
+                        calendar: r.calendar,
+                        calendar_name: r.calendar_name,
+                        summary: r.summary,
+                        start: r.start,
+                        all_day: r.all_day,
+                        start_date: r.start_date,
+                        deleted_at: r.deleted_at,
+                        people: people_invited(&facts),
+                        invited: facts.invited,
+                        your_answer: facts
+                            .answer
+                            .as_deref()
+                            .filter(|_| facts.invited)
+                            .map(crate::calendar::meeting::partstat_of),
+                        answers_by_wemailit: facts.invited && facts.client_replies,
+                    }
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// How many people putting `copy` back invites again: the account's own
+    /// meeting, not cancelled (Meetings D6); else 0.
+    async fn people_of(&self, copy: &crate::store::DeletedCopy) -> Result<u32> {
+        let own = self.own_address(copy.account).await?;
+        let raw = copy.raw.clone();
+        blocking(move || {
+            edit::main_key(&raw)
+                .and_then(|key| edit::meeting_of(&raw, &key, &own))
+                .map_or(0, |m| people_invited(&m))
+        })
+        .await
     }
 
     /// [`OwnerHandle::restore_calendar_events`](crate::OwnerHandle::restore_calendar_events).
     pub(crate) async fn restore_calendar_events(
         &self,
         ids: Vec<i64>,
+        invite_again: bool,
         gate: SendGate,
     ) -> Result<Vec<EventRestoreResult>> {
         if ids.is_empty() || ids.len() > MAX_RESTORE_EVENTS {
@@ -1290,6 +1340,19 @@ impl Scope {
                     id,
                 })?;
             copies.push(copy);
+        }
+        // Meetings D6: a meeting of the account's with people is put back
+        // (and its people invited again) only when the person said so.
+        if !invite_again {
+            for copy in &copies {
+                if self.people_of(copy).await? > 0 {
+                    return Err(Error::invalid_config(
+                        "inviteAgain",
+                        "putting back a meeting with people invites them again; confirm with \
+                         Put Back And Invite Again",
+                    ));
+                }
+            }
         }
         let mut out = Vec::with_capacity(copies.len());
         let mut failed = false;
@@ -1396,15 +1459,7 @@ impl Scope {
         }
         // The account's meeting put back: the calendar server invites
         // everyone again.
-        let own = self.own_address(cal.account).await?;
-        let raw = copy.raw.clone();
-        let told = blocking(move || {
-            edit::main_key(&raw)
-                .and_then(|key| edit::meeting_of(&raw, &key, &own))
-                .filter(|m| m.organizer && !m.cancelled)
-                .map_or(0, |m| u32::try_from(m.attendees).unwrap_or(u32::MAX))
-        })
-        .await?;
+        let told = self.people_of(copy).await?;
         if !gate.check(told) {
             return Err(over_sending_limits());
         }

@@ -2899,6 +2899,35 @@ pub fn remove_occurrence(
     now: i64,
     own: &str,
 ) -> Result<Vec<u8>, NotEditable> {
+    leave_out_day(raw, key, occurrence, Some((now, own)))
+}
+
+/// The account's copy `raw` of someone else's repeating meeting with the
+/// day at frame time `occurrence` of the series with key `series_key` left
+/// out (an `EXDATE` added; that day's changed copy removed), because its
+/// organizer cancelled that day (Meetings D2). Unlike
+/// [`remove_occurrence`] nothing else changes: no `SEQUENCE`, `DTSTAMP` or
+/// `LAST-MODIFIED`, so the organizer's later versions still read as newer.
+///
+/// # Errors
+///
+/// Why it cannot be done.
+pub fn remove_cancelled_day(
+    raw: &[u8],
+    series_key: &str,
+    occurrence: i64,
+) -> Result<Vec<u8>, NotEditable> {
+    leave_out_day(raw, series_key, Some(occurrence), None)
+}
+
+/// [`remove_occurrence`] (`own_change`: the account's own change, checked
+/// and stamped as one) or [`remove_cancelled_day`] (`None`).
+fn leave_out_day(
+    raw: &[u8],
+    key: &str,
+    occurrence: Option<i64>,
+    own_change: Option<(i64, &str)>,
+) -> Result<Vec<u8>, NotEditable> {
     let mut doc = Doc::parse(raw)?;
     let t = find_target(&doc, key)?;
     let zones_owned = vtimezones(&doc);
@@ -2908,12 +2937,14 @@ pub fn remove_occurrence(
         (None, _) if occurrence.is_some() => t.comp,
         _ => return Err(NotEditable::NotAnOccurrence),
     };
-    let master_comp = doc.component(master);
-    if let Some(why) = refused(&master_comp, own) {
-        return Err(why);
-    }
-    if let Some(why) = refused(&doc.component(t.comp), own) {
-        return Err(why);
+    if let Some((_, own)) = own_change {
+        let master_comp = doc.component(master);
+        if let Some(why) = refused(&master_comp, own) {
+            return Err(why);
+        }
+        if let Some(why) = refused(&doc.component(t.comp), own) {
+            return Err(why);
+        }
     }
     let (form, start) = master_form(&doc, &zones, master)?;
     let frame = |m: &Moment| to_frame(m, start.kind, start.zone.as_ref(), start.tz.as_ref());
@@ -2948,8 +2979,180 @@ pub fn remove_occurrence(
         .ok_or(NotEditable::Unreadable)?;
     doc.insert_after(at, Written::Line(line));
     // A day removed changes the repeat: significant (RFC 5546 2.1.4).
-    stamp(&mut doc, master, now, true);
+    if let Some((now, _)) = own_change {
+        stamp(&mut doc, master, now, true);
+    }
     Ok(doc.render())
+}
+
+/// The frame time, in the series with key `series_key` of item `raw`, of
+/// the day the `RECURRENCE-ID` of the event with key `day_key` of the
+/// invitation item `invite` names (read in the invitation's own zones).
+/// `None` when either cannot be read, `series_key` is not a series' own
+/// event, or the day names no `RECURRENCE-ID`.
+pub fn day_in_series(raw: &[u8], series_key: &str, invite: &[u8], day_key: &str) -> Option<i64> {
+    let doc = Doc::parse(raw).ok()?;
+    let t = find_target(&doc, series_key).ok()?;
+    if t.rid.is_some() {
+        return None;
+    }
+    let zones_owned = vtimezones(&doc);
+    let zones = Zones::new(zones_owned.iter().collect());
+    let (_, start) = master_form(&doc, &zones, t.comp).ok()?;
+    let idoc = Doc::parse(invite).ok()?;
+    let it = find_target(&idoc, day_key).ok()?;
+    let rid = it.rid.and_then(|i| idoc.prop(i))?;
+    let izones_owned = vtimezones(&idoc);
+    let izones = Zones::new(izones_owned.iter().collect());
+    let m = moment(rid, &izones)?;
+    Some(to_frame(
+        &m,
+        start.kind,
+        start.zone.as_ref(),
+        start.tz.as_ref(),
+    ))
+}
+
+/// The key of the changed occurrence of the series with key `series_key`
+/// of item `raw` at frame time `occurrence`, when the item has one (its
+/// `RECURRENCE-ID` may be written in another form than an invitation's).
+pub fn override_at(raw: &[u8], series_key: &str, occurrence: i64) -> Option<String> {
+    let doc = Doc::parse(raw).ok()?;
+    let t = find_target(&doc, series_key).ok()?;
+    if t.rid.is_some() {
+        return None;
+    }
+    let zones_owned = vtimezones(&doc);
+    let zones = Zones::new(zones_owned.iter().collect());
+    let (_, start) = master_form(&doc, &zones, t.comp).ok()?;
+    overrides_of(&doc, t.comp).into_iter().find_map(|c| {
+        let rid = doc.first(c, "RECURRENCE-ID").and_then(|i| doc.prop(i))?;
+        let m = moment(rid, &zones)?;
+        (to_frame(&m, start.kind, start.zone.as_ref(), start.tz.as_ref()) == occurrence)
+            .then(|| event_key(t.uid.as_deref(), Some(rid)))
+    })
+}
+
+/// The lines of component `c` of `doc` (its own lines only, or with
+/// `children` also those of the components inside it), unfolded, as
+/// written lines.
+fn comp_lines(doc: &Doc<'_>, c: usize, children: bool) -> Vec<Written> {
+    let Some(comp) = doc.comps.get(c) else {
+        return Vec::new();
+    };
+    (comp.begin..=comp.end)
+        .filter(|i| {
+            doc.lines.get(*i).is_some_and(|l| {
+                l.edit != Edit::Remove
+                    && (children || matches!(l.role, Role::Begin(x) | Role::End(x) | Role::Prop(x) if x == c))
+            })
+        })
+        .filter_map(|i| doc.prop(i).map(|p| Written::Line(property_line(p))))
+        .collect()
+}
+
+/// The account's copy `raw` of someone else's repeating meeting with the
+/// day at frame time `occurrence` of the series with key `series_key`
+/// replaced by the organizer's version of that day (Meetings D2): the event
+/// with key `day_key` of the invitation item `invite` (already cleaned: no
+/// `VALARM`, no `METHOD`), with the account's answer `answer` and
+/// `SCHEDULE-AGENT=CLIENT` on its organizer (WeMailIt answers for this
+/// copy, so the calendar server never also does). The copy's own reminders
+/// for that day (its changed copy's, else the series') go with it; the
+/// invitation's `VTIMEZONE`s the copy lacks are added. Nothing else of the
+/// copy changes: no stamps, no other day.
+///
+/// # Errors
+///
+/// Why it cannot be done.
+pub fn with_invited_day(
+    raw: &[u8],
+    series_key: &str,
+    occurrence: i64,
+    invite: &[u8],
+    day_key: &str,
+    own: &str,
+    answer: &str,
+) -> Result<Vec<u8>, NotEditable> {
+    let answered = super::itip::with_answer(invite, own, answer, true)?;
+    let idoc = Doc::parse(&answered)?;
+    let it = find_target(&idoc, day_key)?;
+    if it.rid.is_none() {
+        return Err(NotEditable::NotAnOccurrence);
+    }
+    let mut day = comp_lines(&idoc, it.comp, false);
+    let mut doc = Doc::parse(raw)?;
+    let t = find_target(&doc, series_key)?;
+    if t.rid.is_some() || t.uid.is_none() || t.uid != it.uid {
+        return Err(NotEditable::NotAnOccurrence);
+    }
+    let zones_owned = vtimezones(&doc);
+    let zones = Zones::new(zones_owned.iter().collect());
+    let (_, start) = master_form(&doc, &zones, t.comp)?;
+    let old = overrides_of(&doc, t.comp).into_iter().find(|c| {
+        doc.first(*c, "RECURRENCE-ID")
+            .and_then(|i| doc.prop(i))
+            .and_then(|p| moment(p, &zones))
+            .is_some_and(|m| {
+                to_frame(&m, start.kind, start.zone.as_ref(), start.tz.as_ref()) == occurrence
+            })
+    });
+    // The person's reminders for that day, as written in the copy.
+    let mut alarms: Vec<u8> = Vec::new();
+    for a in doc.children(old.unwrap_or(t.comp), "VALARM") {
+        if let Some(x) = doc.comps.get(a) {
+            for i in x.begin..=x.end {
+                alarms.extend(doc.line_bytes(i));
+            }
+        }
+    }
+    if let Some(c) = old {
+        doc.remove_comp(c);
+    }
+    // The day's lines, its reminders before its END.
+    let end = day.pop().ok_or(NotEditable::Unreadable)?;
+    if !alarms.is_empty() {
+        day.push(Written::Raw(alarms));
+    }
+    day.push(end);
+    let cal_end = doc
+        .comps
+        .first()
+        .map(|c| c.end)
+        .ok_or(NotEditable::Unreadable)?;
+    for w in day {
+        doc.insert_before(cal_end, w);
+    }
+    // The zones the day names that the copy does not have.
+    let tzid = |d: &Doc<'_>, c: usize| {
+        d.first(c, "TZID")
+            .and_then(|i| d.prop(i))
+            .map(|p| p.value.trim().to_owned())
+    };
+    let have: Vec<String> = doc
+        .children(0, "VTIMEZONE")
+        .into_iter()
+        .filter_map(|c| tzid(&doc, c))
+        .collect();
+    let first_event = doc
+        .events()
+        .first()
+        .and_then(|c| doc.comps.get(*c))
+        .map(|c| c.begin)
+        .ok_or(NotEditable::Unreadable)?;
+    for z in idoc.children(0, "VTIMEZONE").into_iter().take(50) {
+        if tzid(&idoc, z).is_some_and(|name| !have.contains(&name)) {
+            for w in comp_lines(&idoc, z, true) {
+                doc.insert_before(first_event, w);
+            }
+        }
+    }
+    let out = doc.render();
+    if out.len() > super::write::MAX_EVENT_ITEM_BYTES {
+        return Err(NotEditable::TooLarge);
+    }
+    super::event::index_rows(&out).map_err(|_| NotEditable::Unreadable)?;
+    Ok(out)
 }
 
 /// The changed occurrence with key `key` of item `raw` as an event of its

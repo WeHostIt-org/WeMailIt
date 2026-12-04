@@ -118,6 +118,17 @@ pub struct DeletedEvent {
     pub all_day: bool,
     pub start_date: Option<String>,
     pub deleted_at: i64,
+    /// The account's own meeting: how many people Put Back invites again
+    /// (the calendar server sends them the invitation; Meetings D6). 0
+    /// otherwise.
+    pub people: u32,
+    /// Someone else's meeting the account was invited to.
+    pub invited: bool,
+    /// `invited`: the account's answer in the copy.
+    pub your_answer: Option<crate::calendar::PartStat>,
+    /// `invited`: WeMailIt answers for the copy (`SCHEDULE-AGENT=CLIENT`),
+    /// so putting it back sends nothing.
+    pub answers_by_wemailit: bool,
 }
 
 /// How restoring one deleted event ended.

@@ -83,6 +83,8 @@ pub(crate) struct DeletedEventRow {
     pub all_day: bool,
     pub start_date: Option<String>,
     pub deleted_at: i64,
+    /// The copy itself (read for who Put Back would invite, Meetings D6).
+    pub raw: Vec<u8>,
 }
 
 /// What a deleted event's copy says of itself (kept with it).
@@ -392,7 +394,7 @@ impl Store {
         let clause = visible_clause("d", visible, &mut values);
         let sql = format!(
             "SELECT d.id, d.account_id, d.collection_id, d.calendar_name, d.summary, d.start, \
-                 d.all_day, d.start_date, d.deleted_at \
+                 d.all_day, d.start_date, d.deleted_at, d.raw \
              FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
              WHERE a.owner = ? AND {clause} AND {NOT_MOVING} \
              ORDER BY d.deleted_at DESC, d.id DESC"
@@ -409,6 +411,7 @@ impl Store {
                 all_day: r.get(6)?,
                 start_date: r.get(7)?,
                 deleted_at: r.get(8)?,
+                raw: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<SqlResult<_>>()?)

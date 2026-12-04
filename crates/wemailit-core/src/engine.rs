@@ -7708,6 +7708,16 @@ owner_operations! {
     /// its organizer, …).
     AnswerInvitation => fn answer_invitation(message: MessageId, answer: crate::calendar::meeting::InvitationAnswer, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::InvitationAction;
 
+    /// Add To My Calendar Only: adds the new invitation in `message`, which
+    /// does not name the account's address, to `calendar` as the person's
+    /// own event, without organizer or people; nothing is sent, now or
+    /// later.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::answer_invitation`].
+    AddInvitationToCalendar => fn add_invitation_to_calendar(message: MessageId, calendar: DavCollectionId) -> crate::calendar::meeting::InvitationAction;
+
     /// Updates the account's event from the newer invitation in `message`
     /// (nothing is sent). An unverified sender needs `confirm_unverified`.
     ///
@@ -7733,12 +7743,15 @@ owner_operations! {
     DeletedCalendarEvents => fn deleted_calendar_events() -> Vec<crate::calendar::write::DeletedEvent>;
 
     /// Puts deleted events back on their calendars (`If-None-Match: *`).
+    /// A meeting of the account's with people is put back only with
+    /// `invite_again`: the calendar server then invites them again.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
-    /// when any copy is unknown (nothing is restored).
-    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
+    /// [`ErrorCode::InvalidInput`] for no or too many, or a meeting with
+    /// people without `invite_again`; [`ErrorCode::NotFound`] when any copy
+    /// is unknown (nothing is restored).
+    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, invite_again: bool, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
 
     /// Settings → Calendar of the person (defaults until saved).
     ///
