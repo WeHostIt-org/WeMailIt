@@ -9,19 +9,32 @@
 //! - one lookup per person at a time, and at most [`PERSON_LOOKUPS`] in
 //!   [`PERSON_LOOKUP_WINDOW`], counted before anything is fetched (a
 //!   refused attempt counts too); beyond, `busy` and nothing is asked;
-//! - each lookup takes one of the engine's calendar-fetch slots
-//!   ([`crate::calendar_feed::FETCHES_AT_ONCE`]), so lookups and calendar
+//! - at most [`LOOKUPS_AT_ONCE`] lookups run in the engine, so they can hold
+//!   at most that share of the calendar fetcher's
+//!   [`crate::calendar_feed::FETCHES_AT_ONCE`] slots: calendar refresh
+//!   always has the rest;
+//! - each lookup also takes one of those slots, so lookups and calendar
 //!   fetches together never pass that number;
 //! - the addresses are those of the calendar fetcher: `https` on port 443,
 //!   never a private, local, link-local, metadata or reserved address (also
-//!   after a redirect), and the operator's deny list on the server.
+//!   after a redirect, and a redirect only within the address's domain),
+//!   and the operator's deny list on the server.
+//!
+//! These limits are per person (owner) and per engine. A future route that
+//! lets someone look up **before** they are a signed-in person (a setup
+//! step, a shared owner) needs its own limits per session and per client
+//! address as well: under one shared owner every caller would share one
+//! turn and one budget, and with a fresh owner per request there would be
+//! no limit at all.
 //!
 //! The log line has the outcome and the source only: never the address, the
 //! domain is at debug level.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use tokio::sync::Semaphore;
 
 use super::Scope;
 use crate::autoconfig::{lookup, lookup_address, MailSettingsLookup};
@@ -32,6 +45,15 @@ use crate::owner::OwnerId;
 pub const PERSON_LOOKUPS: usize = 10;
 /// The window [`PERSON_LOOKUPS`] is counted in.
 pub const PERSON_LOOKUP_WINDOW: Duration = Duration::from_mins(10);
+/// Lookups running at once in the engine: half of the calendar fetcher's
+/// [`crate::calendar_feed::FETCHES_AT_ONCE`] slots, so calendar refresh
+/// always has at least the other half.
+pub const LOOKUPS_AT_ONCE: usize = crate::calendar_feed::FETCHES_AT_ONCE / 2;
+// Calendar refresh keeps at least as many slots as lookups may take.
+const _: () = assert!(
+    LOOKUPS_AT_ONCE >= 1
+        && crate::calendar_feed::FETCHES_AT_ONCE - LOOKUPS_AT_ONCE >= LOOKUPS_AT_ONCE
+);
 
 const BUSY_RUNNING: &str = "A lookup of mail settings is running already. Try again in a moment";
 const BUSY_MANY: &str = "Too many lookups of mail settings in a short time. Try again in a few \
@@ -40,22 +62,34 @@ const BUSY_ENGINE: &str = "Many addresses are being looked up at once. Try again
 const NOT_AN_ADDRESS: &str = "not an email address whose domain can be looked up";
 
 /// The engine's limits on lookups ([`super::Inner::lookup_limits`]).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct LookupLimits {
     /// Owners with a lookup running.
     running: Mutex<HashSet<OwnerId>>,
     /// When each owner started the lookups of the last
     /// [`PERSON_LOOKUP_WINDOW`].
     asked: Mutex<HashMap<OwnerId, VecDeque<Instant>>>,
+    /// [`LOOKUPS_AT_ONCE`] places for running lookups.
+    pub(crate) places: Semaphore,
+}
+
+impl Default for LookupLimits {
+    fn default() -> Self {
+        Self {
+            running: Mutex::default(),
+            asked: Mutex::default(),
+            places: Semaphore::new(LOOKUPS_AT_ONCE),
+        }
+    }
 }
 
 impl LookupLimits {
     /// Counts one lookup `owner` asks for; `false` (nothing counted) at
     /// [`PERSON_LOOKUPS`] in the window.
     pub(crate) fn count(&self, owner: &OwnerId) -> bool {
-        let Ok(mut all) = self.asked.lock() else {
-            return false;
-        };
+        // Nothing that can panic runs under these locks; if something ever
+        // did, the counts stay usable rather than every lookup turning busy.
+        let mut all = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         all.retain(|_, times| {
             while times
@@ -76,7 +110,7 @@ impl LookupLimits {
 
     /// `owner`'s turn, if they have no lookup running.
     fn turn<'a>(&'a self, owner: &OwnerId) -> Option<RunningLookup<'a>> {
-        let mut running = self.running.lock().ok()?;
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         running.insert(owner.clone()).then(|| RunningLookup {
             limits: self,
             owner: owner.clone(),
@@ -92,9 +126,11 @@ struct RunningLookup<'a> {
 
 impl Drop for RunningLookup<'_> {
     fn drop(&mut self) {
-        if let Ok(mut running) = self.limits.running.lock() {
-            running.remove(&self.owner);
-        }
+        self.limits
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.owner);
     }
 }
 
@@ -111,12 +147,17 @@ impl Scope {
         if !limits.count(&self.owner) {
             return Err(Error::Busy(BUSY_MANY.into()));
         }
+        // A share of the fetch slots only: calendar refresh keeps the rest.
+        let Ok(_place) = limits.places.try_acquire() else {
+            return Err(Error::Busy(BUSY_ENGINE.into()));
+        };
         let feeds = self.feeds();
         let Ok(_slot) = feeds.slot().await else {
             return Err(Error::Busy(BUSY_ENGINE.into()));
         };
         tracing::debug!(owner = %self.owner, domain = %address.domain, "mail settings lookup");
-        let found = lookup(&feeds, &address).await;
+        let server = self.inner().connector.policy().is_server();
+        let found = lookup(&feeds, &address, server).await;
         tracing::info!(
             owner = %self.owner,
             outcome = if found.found.is_some() { "found" } else { "not_found" },
@@ -130,7 +171,7 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::calendar_feed::tests::{fetcher, plain, Site};
+    use crate::calendar_feed::tests::{fetcher, plain, Reply, Site};
     use crate::error::ErrorCode;
     use crate::imap::session::Connector;
     use crate::net::FixedDns;
@@ -160,14 +201,117 @@ mod tests {
         assert!(limits.turn(&ada).is_some(), "given back when it ends");
     }
 
-    #[tokio::test]
-    async fn the_engine_looks_up_for_a_person_within_their_budget() {
-        let site = Site::start(vec![(FIRST, plain(FILE))]).await;
+    fn dns() -> std::sync::Arc<FixedDns> {
         let dns = FixedDns::new();
         dns.set("autoconfig.example.test", &["127.0.0.1".parse().unwrap()]);
         dns.set("example.test", &["127.0.0.1".parse().unwrap()]);
+        // Only resolved for the host check, never connected to.
+        dns.set("mail.example.test", &["93.184.216.34".parse().unwrap()]);
+        dns
+    }
+
+    fn engine_for(site: &Site) -> Scope {
         let engine = Engine::with_connector(Connector::default());
-        engine.set_feeds(fetcher(&dns, &site));
+        engine.set_feeds(fetcher(&dns(), site));
+        engine
+    }
+
+    /// Waits until the site has been asked `n` times.
+    async fn asked(site: &Site, n: usize) {
+        for _ in 0..500 {
+            if site.heads().len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the site was not asked");
+    }
+
+    #[tokio::test]
+    async fn a_second_lookup_while_one_runs_is_busy() {
+        let site = Site::start(vec![(FIRST, Reply::Silent)]).await;
+        let engine = engine_for(&site);
+        let ada = engine.for_owner(OwnerId::new("ada").unwrap());
+        let first = ada.lookup_mail_settings("ada@example.test".to_owned());
+        let second = async {
+            asked(&site, 1).await;
+            ada.lookup_mail_settings("ada@example.test".to_owned())
+                .await
+        };
+        let e = tokio::select! {
+            _ = first => panic!("the silent site answered"),
+            got = second => got.unwrap_err(),
+        };
+        assert_eq!(e.code, ErrorCode::Busy);
+        assert!(e.message.contains("running already"), "{}", e.message);
+        assert_eq!(site.heads().len(), 1, "the second asked nothing");
+        // The first was dropped: its turn is given back.
+        site.set(FIRST, plain(FILE));
+        assert!(ada
+            .lookup_mail_settings("ada@example.test".to_owned())
+            .await
+            .unwrap()
+            .found
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn lookups_keep_to_their_share_of_the_fetch_slots() {
+        let site = Site::start(vec![(FIRST, plain(FILE))]).await;
+        let engine = engine_for(&site);
+        let ada = engine.for_owner(OwnerId::new("ada").unwrap());
+        // Every lookup place taken (other people's lookups running).
+        let held = engine
+            .inner()
+            .lookup_limits
+            .places
+            .try_acquire_many(u32::try_from(LOOKUPS_AT_ONCE).unwrap())
+            .unwrap();
+        let e = ada
+            .lookup_mail_settings("ada@example.test".to_owned())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
+        assert!(e.message.contains("at once"), "{}", e.message);
+        drop(held);
+        // Lookups alone can never take every fetch slot: calendar fetches
+        // still get the rest while LOOKUPS_AT_ONCE run.
+        let feeds = engine.feeds();
+        let mut calendar = Vec::new();
+        for _ in 0..crate::calendar_feed::FETCHES_AT_ONCE - LOOKUPS_AT_ONCE {
+            calendar.push(feeds.slot().await.unwrap());
+        }
+        assert!(ada
+            .lookup_mail_settings("ada@example.test".to_owned())
+            .await
+            .unwrap()
+            .found
+            .is_some());
+        assert_eq!(site.heads().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_is_busy_when_every_fetch_slot_is_taken() {
+        let site = Site::start(vec![(FIRST, plain(FILE))]).await;
+        let engine = engine_for(&site);
+        let feeds = engine.feeds();
+        let mut held = Vec::new();
+        for _ in 0..crate::calendar_feed::FETCHES_AT_ONCE {
+            held.push(feeds.slot().await.unwrap());
+        }
+        let ada = engine.for_owner(OwnerId::new("ada").unwrap());
+        let e = ada
+            .lookup_mail_settings("ada@example.test".to_owned())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
+        assert_eq!(site.heads(), Vec::<String>::new(), "nothing was asked");
+    }
+
+    #[tokio::test]
+    async fn the_engine_looks_up_for_a_person_within_their_budget() {
+        let site = Site::start(vec![(FIRST, plain(FILE))]).await;
+        let engine = engine_for(&site);
         let ada = engine.for_owner(OwnerId::new("ada").unwrap());
 
         // Not an address: refused before anything is counted or fetched.
@@ -184,6 +328,13 @@ mod tests {
         let found = got.found.unwrap();
         assert_eq!(found.imap.host, "mail.example.test");
         assert_eq!(found.smtp.port, 587);
+        assert_eq!(
+            found.imap_host,
+            crate::autoconfig::HostCheck {
+                place: crate::autoconfig::HostPlace::InDomain,
+                addresses: crate::autoconfig::HostAddresses::Public,
+            }
+        );
         for _ in 1..PERSON_LOOKUPS {
             ada.lookup_mail_settings("ada@example.test".to_owned())
                 .await

@@ -1,6 +1,7 @@
 //! Looking up mail settings against a local TLS listener on 127.0.0.1 (no
-//! test reaches the internet or a real mail server): the order, what is sent,
-//! what is accepted from a file, and every refusal.
+//! test reaches the internet or a real mail server; suggested hosts are only
+//! resolved through a fixed table, never connected to): the order, what is
+//! sent, what is accepted from a file, and every refusal.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -9,6 +10,9 @@ use super::*;
 use crate::calendar_feed::tests::{fetcher, plain, Reply, Site};
 use crate::net::FixedDns;
 
+/// What a Mailcow is believed to publish (its `autoconfig.php`; not yet
+/// compared with a real one): IMAP 993 and 143, POP3 995 and 110, SMTP 465
+/// and 587, every login the whole address.
 const MAILCOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <clientConfig version="1.1">
   <emailProvider id="example.test">
@@ -35,6 +39,20 @@ const MAILCOW: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <username>%EMAILADDRESS%</username>
       <authentication>password-cleartext</authentication>
     </incomingServer>
+    <incomingServer type="pop3">
+      <hostname>mail.example.test</hostname>
+      <port>110</port>
+      <socketType>STARTTLS</socketType>
+      <username>%EMAILADDRESS%</username>
+      <authentication>password-cleartext</authentication>
+    </incomingServer>
+    <outgoingServer type="smtp">
+      <hostname>mail.example.test</hostname>
+      <port>465</port>
+      <socketType>SSL</socketType>
+      <username>%EMAILADDRESS%</username>
+      <authentication>password-cleartext</authentication>
+    </outgoingServer>
     <outgoingServer type="smtp">
       <hostname>mail.example.test</hostname>
       <port>587</port>
@@ -54,10 +72,12 @@ fn ada() -> LookupAddress {
     lookup_address("ada@example.test").unwrap()
 }
 
-/// A file with one IMAP and one SMTP entry, each given as
-/// `(host, port, socketType, authentication)`.
-fn file(imap: (&str, &str, &str, &str), smtp: (&str, &str, &str, &str), user: &str) -> String {
-    let entry = |tag: &str, kind: &str, (host, port, socket, auth): (&str, &str, &str, &str)| {
+/// A server entry `(host, port, socketType, authentication)`.
+type Entry<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+/// A file with one IMAP and one SMTP entry, with their own login names.
+fn file_with(imap: Entry<'_>, imap_user: &str, smtp: Entry<'_>, smtp_user: &str) -> String {
+    let entry = |tag: &str, kind: &str, (host, port, socket, auth): Entry<'_>, user: &str| {
         format!(
             "<{tag} type=\"{kind}\"><hostname>{host}</hostname><port>{port}</port>\
              <socketType>{socket}</socketType><username>{user}</username>\
@@ -66,14 +86,18 @@ fn file(imap: (&str, &str, &str, &str), smtp: (&str, &str, &str, &str), user: &s
     };
     format!(
         "<clientConfig version=\"1.1\"><emailProvider id=\"x\">{}{}</emailProvider></clientConfig>",
-        entry("incomingServer", "imap", imap),
-        entry("outgoingServer", "smtp", smtp)
+        entry("incomingServer", "imap", imap, imap_user),
+        entry("outgoingServer", "smtp", smtp, smtp_user)
     )
 }
 
-const IMAP_OK: (&str, &str, &str, &str) = ("mail.example.test", "993", "SSL", "password-cleartext");
-const SMTP_OK: (&str, &str, &str, &str) =
-    ("mail.example.test", "587", "STARTTLS", "password-cleartext");
+/// A file with one IMAP and one SMTP entry and one login name for both.
+fn file(imap: Entry<'_>, smtp: Entry<'_>, user: &str) -> String {
+    file_with(imap, user, smtp, user)
+}
+
+const IMAP_OK: Entry<'static> = ("mail.example.test", "993", "SSL", "password-cleartext");
+const SMTP_OK: Entry<'static> = ("mail.example.test", "587", "STARTTLS", "password-cleartext");
 
 #[test]
 fn an_address_is_split_and_its_domain_checked() {
@@ -84,6 +108,7 @@ fn an_address_is_split_and_its_domain_checked() {
     // An international domain is looked up in its ASCII form.
     let b = lookup_address("zoe@bücher.example").unwrap();
     assert_eq!(b.domain, "xn--bcher-kva.example");
+    assert!(lookup_address("a.b+tag!#$&'*/=?^_`{|}~-@example.test").is_some());
     for bad in [
         "",
         "ada",
@@ -103,6 +128,13 @@ fn an_address_is_split_and_its_domain_checked() {
         "ada@exa_mple.test",
         "ada@-example.test",
         "ada\n@example.test",
+        // The local part is printable ASCII only (it is filled into login
+        // names): no letters outside ASCII, no invisible or
+        // direction-changing characters.
+        "zoë@example.test",
+        "ada\u{202e}moc@example.test",
+        "a\u{200b}da@example.test",
+        "ad\u{0430}@example.test",
     ] {
         assert_eq!(lookup_address(bad), None, "{bad:?} must be refused");
     }
@@ -110,6 +142,28 @@ fn an_address_is_split_and_its_domain_checked() {
     assert_eq!(lookup_address(&long_local), None);
     let long_domain = format!("ada@{}.test", vec!["a".repeat(60); 4].join("."));
     assert_eq!(lookup_address(&long_domain), None);
+}
+
+#[test]
+fn a_host_is_in_the_domain_only_when_it_is_the_domain_or_below_it() {
+    for host in [
+        "example.test",
+        "EXAMPLE.test",
+        "a.example.test",
+        "a.b.example.test.",
+    ] {
+        assert!(in_domain(host, "example.test"), "{host}");
+    }
+    for host in [
+        "badexample.test",
+        "example.test.evil",
+        "other.test",
+        "test",
+        "xample.test",
+        "",
+    ] {
+        assert!(!in_domain(host, "example.test"), "{host}");
+    }
 }
 
 #[test]
@@ -137,20 +191,24 @@ fn the_address_goes_only_to_the_autoconfig_host_and_is_never_shown_in_the_source
 }
 
 #[test]
-fn a_mailcow_file_gives_imap_with_tls_and_smtp_with_starttls() {
-    let (imap, smtp, user, left_out) = read_config(MAILCOW.as_bytes(), &ada()).unwrap();
+fn a_mailcow_file_gives_imap_993_and_smtp_465_both_with_tls() {
+    // Owner's decision D7 (TLS from the first byte preferred) is unchanged:
+    // with both SMTP ports listed, 465 is suggested, not 587.
+    let got = read_config(MAILCOW.as_bytes(), &ada()).unwrap();
     assert_eq!(
-        imap,
+        got.imap,
         ServerEndpoint::new("mail.example.test", 993, TransportSecurity::Tls)
     );
     assert_eq!(
-        smtp,
-        ServerEndpoint::new("mail.example.test", 587, TransportSecurity::StartTls)
+        got.smtp,
+        ServerEndpoint::new("mail.example.test", 465, TransportSecurity::Tls)
     );
     // `%EMAILADDRESS%` is the address itself: no separate login name.
-    assert_eq!(user, None);
-    // The STARTTLS IMAP entry (TLS is preferred) and POP3.
-    assert_eq!(left_out, 2);
+    assert_eq!(got.imap_username, None);
+    assert_eq!(got.smtp_username, None);
+    // Nothing was refused: IMAP 143 and SMTP 587 are usable alternatives,
+    // POP3 is another protocol.
+    assert_eq!(got.refused, 0);
 }
 
 #[test]
@@ -161,22 +219,66 @@ fn tls_from_the_first_byte_is_preferred_over_starttls_whatever_the_order() {
          <outgoingServer type=\"smtp\"><hostname>c.example.test</hostname><port>587</port><socketType>STARTTLS</socketType></outgoingServer>\
          <outgoingServer type=\"smtp\"><hostname>d.example.test</hostname><port>465</port><socketType>SSL</socketType></outgoingServer>\
          </emailProvider></clientConfig>";
-    let (imap, smtp, _, left_out) = read_config(both.as_bytes(), &ada()).unwrap();
-    assert_eq!(imap.host, "b.example.test");
-    assert_eq!(imap.security, TransportSecurity::Tls);
-    assert_eq!((smtp.host.as_str(), smtp.port), ("d.example.test", 465));
-    assert_eq!(left_out, 2);
+    let got = read_config(both.as_bytes(), &ada()).unwrap();
+    assert_eq!(got.imap.host, "b.example.test");
+    assert_eq!(got.imap.security, TransportSecurity::Tls);
+    assert_eq!(
+        (got.smtp.host.as_str(), got.smtp.port),
+        ("d.example.test", 465)
+    );
+    assert_eq!(got.refused, 0, "alternatives not chosen are not refusals");
     // STARTTLS alone is accepted on 143 and 587.
     let starttls = file(
-        ("mail.example.test", "143", "STARTTLS", "password-encrypted"),
+        ("mail.example.test", "143", "STARTTLS", "password-cleartext"),
         SMTP_OK,
         "%EMAILADDRESS%",
     );
-    let (imap, _, _, _) = read_config(starttls.as_bytes(), &ada()).unwrap();
+    let got = read_config(starttls.as_bytes(), &ada()).unwrap();
     assert_eq!(
-        imap,
+        got.imap,
         ServerEndpoint::new("mail.example.test", 143, TransportSecurity::StartTls)
     );
+}
+
+#[test]
+fn only_refused_imap_and_smtp_entries_are_counted() {
+    let doc = "<clientConfig><emailProvider>\
+         <incomingServer type=\"imap\"><hostname>a.example.test</hostname><port>143</port><socketType>plain</socketType></incomingServer>\
+         <incomingServer type=\"imap\"><hostname>a.example.test</hostname><port>993</port><socketType>SSL</socketType><authentication>OAuth2</authentication></incomingServer>\
+         <incomingServer type=\"imap\"><hostname>a.example.test</hostname><port>993</port><socketType>SSL</socketType></incomingServer>\
+         <incomingServer type=\"imap\"><hostname>a.example.test</hostname><port>143</port><socketType>STARTTLS</socketType></incomingServer>\
+         <incomingServer type=\"pop3\"><hostname>a.example.test</hostname><port>110</port><socketType>plain</socketType></incomingServer>\
+         <outgoingServer type=\"smtp\"><hostname>a.example.test</hostname><port>25</port><socketType>plain</socketType></outgoingServer>\
+         <outgoingServer type=\"smtp\"><hostname>a.example.test</hostname><port>587</port><socketType>STARTTLS</socketType></outgoingServer>\
+         </emailProvider></clientConfig>";
+    let got = read_config(doc.as_bytes(), &ada()).unwrap();
+    // IMAP plain, IMAP OAuth2, SMTP 25: three refusals. The usable IMAP
+    // 143 not chosen and the POP3 entry are not counted.
+    assert_eq!(got.refused, 3);
+}
+
+#[test]
+fn only_sign_ins_wemailit_can_do_are_accepted() {
+    // WeMailIt signs in with PLAIN or LOGIN only (no CRAM-MD5).
+    for auth in ["password-cleartext", "plain", "PLAIN"] {
+        let doc = file(("mail.example.test", "993", "SSL", auth), SMTP_OK, "x");
+        assert!(read_config(doc.as_bytes(), &ada()).is_ok(), "{auth}");
+    }
+    for auth in ["password-encrypted", "secure", "OAuth2", "NTLM"] {
+        let doc = file(("mail.example.test", "993", "SSL", auth), SMTP_OK, "x");
+        assert_eq!(
+            read_config(doc.as_bytes(), &ada()),
+            Err(SourceProblem::NoSecureSettings),
+            "{auth}"
+        );
+    }
+    // An entry naming both is usable through the one WeMailIt can do.
+    let both = "<clientConfig><emailProvider>\
+         <incomingServer type=\"imap\"><hostname>a.example.test</hostname><port>993</port><socketType>SSL</socketType>\
+         <authentication>password-encrypted</authentication><authentication>password-cleartext</authentication></incomingServer>\
+         <outgoingServer type=\"smtp\"><hostname>a.example.test</hostname><port>587</port><socketType>STARTTLS</socketType></outgoingServer>\
+         </emailProvider></clientConfig>";
+    assert!(read_config(both.as_bytes(), &ada()).is_ok());
 }
 
 #[test]
@@ -219,12 +321,13 @@ fn unencrypted_unusual_or_passwordless_servers_are_never_offered() {
 }
 
 #[test]
-fn host_names_in_a_file_are_checked_as_data() {
+fn host_names_in_a_file_are_checked_as_data_and_kept_in_ascii() {
     let long = format!("{}.example.test", vec!["a".repeat(63); 4].join("."));
     for host in [
         "127.0.0.1",
         "[::1]",
         "10.0.0.1",
+        "0x7f.1",
         "localhost",
         "imap.localhost",
         "intranet",
@@ -251,15 +354,27 @@ fn host_names_in_a_file_are_checked_as_data() {
         SMTP_OK,
         "x",
     );
-    let (imap, _, _, _) = read_config(doc.as_bytes(), &ada()).unwrap();
-    assert_eq!(imap.host, "imap.example.test");
+    assert_eq!(
+        read_config(doc.as_bytes(), &ada()).unwrap().imap.host,
+        "imap.example.test"
+    );
+    // An international name is shown in its ASCII form.
+    let doc = file(
+        ("mail.bücher.example", "993", "SSL", "password-cleartext"),
+        SMTP_OK,
+        "x",
+    );
+    assert_eq!(
+        read_config(doc.as_bytes(), &ada()).unwrap().imap.host,
+        "mail.xn--bcher-kva.example"
+    );
 }
 
 #[test]
-fn a_login_name_is_kept_only_when_it_is_plain_and_not_the_address() {
+fn a_login_name_is_kept_only_when_it_is_printable_ascii_and_not_the_address() {
     let login = |user: &str| {
         let doc = file(IMAP_OK, SMTP_OK, user);
-        read_config(doc.as_bytes(), &ada()).unwrap().2
+        read_config(doc.as_bytes(), &ada()).unwrap().imap_username
     };
     assert_eq!(login("%EMAILADDRESS%"), None);
     assert_eq!(login("ADA@example.test"), None);
@@ -273,6 +388,28 @@ fn a_login_name_is_kept_only_when_it_is_plain_and_not_the_address() {
     assert_eq!(login("a&#10;b"), None);
     assert_eq!(login(&"x".repeat(MAX_LOGIN_CHARS + 1)), None);
     assert_eq!(login(""), None);
+    // Invisible, direction-changing and look-alike characters.
+    for odd in [
+        "ad\u{200b}a",
+        "ada\u{202e}xyz",
+        "\u{0430}da",
+        "ädä",
+        "a\u{a0}da",
+    ] {
+        assert_eq!(login(odd), None, "{odd:?}");
+    }
+}
+
+#[test]
+fn imap_and_smtp_login_names_are_kept_apart() {
+    let doc = file_with(IMAP_OK, "%EMAILADDRESS%", SMTP_OK, "%EMAILLOCALPART%");
+    let got = read_config(doc.as_bytes(), &ada()).unwrap();
+    assert_eq!(got.imap_username, None, "IMAP signs in with the address");
+    assert_eq!(got.smtp_username.as_deref(), Some("ada"));
+    let doc = file_with(IMAP_OK, "in-ada", SMTP_OK, "out-ada");
+    let got = read_config(doc.as_bytes(), &ada()).unwrap();
+    assert_eq!(got.imap_username.as_deref(), Some("in-ada"));
+    assert_eq!(got.smtp_username.as_deref(), Some("out-ada"));
 }
 
 #[test]
@@ -328,21 +465,43 @@ fn only_so_many_servers_of_a_file_are_read() {
 
 // ------------------------------------------------------------ over the wire
 
+const PUBLIC: &str = "93.184.216.34";
+
 fn dns() -> Arc<FixedDns> {
     let dns = FixedDns::new();
     dns.set("autoconfig.example.test", &[ip("127.0.0.1")]);
     dns.set("example.test", &[ip("127.0.0.1")]);
+    dns.set("other.test", &[ip("127.0.0.1")]);
+    // Suggested hosts are only resolved (for the host check), never
+    // connected to.
+    dns.set("mail.example.test", &[ip(PUBLIC)]);
     dns
 }
 
 const FIRST: &str = "/mail/config-v1.1.xml?emailaddress=ada%40example.test";
 const SECOND: &str = "/.well-known/autoconfig/mail/config-v1.1.xml";
 
+fn moved(to: String) -> Reply {
+    Reply::Raw(
+        "302 Found",
+        vec![("Location", to), ("Content-Length", "0".to_owned())],
+        Vec::new(),
+    )
+}
+
+fn status(line: &'static str) -> Reply {
+    Reply::Raw(line, vec![("Content-Length", "0".to_owned())], Vec::new())
+}
+
+fn problems(got: &MailSettingsLookup) -> Vec<SourceProblem> {
+    got.tried.iter().map(|t| t.problem).collect()
+}
+
 #[tokio::test]
 async fn settings_come_from_the_autoconfig_host_first_with_nothing_but_the_address_sent() {
     let site = Site::start(vec![(FIRST, plain(MAILCOW.as_bytes()))]).await;
     let f = fetcher(&dns(), &site);
-    let got = lookup(&f, &ada()).await;
+    let got = lookup(&f, &ada(), true).await;
     let found = got.found.expect("settings were expected");
     assert_eq!(found.source, SettingsSource::AutoconfigHost);
     assert_eq!(
@@ -353,8 +512,14 @@ async fn settings_come_from_the_autoconfig_host_first_with_nothing_but_the_addre
         )
     );
     assert_eq!(found.imap.port, 993);
-    assert_eq!(found.smtp.port, 587);
-    assert_eq!(found.left_out, 2);
+    assert_eq!(found.smtp.port, 465);
+    assert_eq!(found.refused, 0);
+    let public_here = HostCheck {
+        place: HostPlace::InDomain,
+        addresses: HostAddresses::Public,
+    };
+    assert_eq!(found.imap_host, public_here);
+    assert_eq!(found.smtp_host, public_here);
     assert_eq!(got.tried, Vec::<SourceTried>::new());
     let heads = site.heads();
     assert_eq!(heads.len(), 1, "the second source is not asked");
@@ -371,9 +536,13 @@ async fn settings_come_from_the_autoconfig_host_first_with_nothing_but_the_addre
 async fn the_web_site_is_asked_second_and_without_the_address() {
     let site = Site::start(vec![(SECOND, plain(MAILCOW.as_bytes()))]).await;
     let f = fetcher(&dns(), &site);
-    let got = lookup(&f, &ada()).await;
+    let got = lookup(&f, &ada(), true).await;
     let found = got.found.expect("settings were expected");
     assert_eq!(found.source, SettingsSource::WellKnown);
+    assert_eq!(
+        found.source_address,
+        format!("https://example.test:{}{SECOND}", site.port)
+    );
     assert_eq!(
         got.tried,
         vec![SourceTried {
@@ -392,7 +561,49 @@ async fn the_web_site_is_asked_second_and_without_the_address() {
 }
 
 #[tokio::test]
-async fn nothing_found_lists_each_source_and_why() {
+async fn the_web_site_is_asked_when_the_autoconfig_host_is_not_there() {
+    // A name that does not exist, a server error, no answer in time, or a
+    // page that is not a settings file: the provider did not answer.
+    let silent_rules = crate::remote_images::Rules {
+        head: std::time::Duration::from_secs(30),
+        ..crate::remote_images::Rules::default()
+    };
+    let cases: Vec<(Option<Reply>, SourceProblem)> = vec![
+        (None, SourceProblem::Unreachable),
+        (
+            Some(status("500 Internal Server Error")),
+            SourceProblem::Refused,
+        ),
+        (Some(Reply::Silent), SourceProblem::TimedOut),
+        (
+            Some(plain(b"<html>parked</html>")),
+            SourceProblem::NotSettings,
+        ),
+    ];
+    for (reply, problem) in cases {
+        let site = Site::start(vec![(SECOND, plain(MAILCOW.as_bytes()))]).await;
+        let dns = dns();
+        match reply {
+            Some(r) => site.set(FIRST, r),
+            // No such host: `autoconfig.example.test` has no address.
+            None => dns.set("autoconfig.example.test", &[]),
+        }
+        let f = fetcher(&dns, &site).with_limits(
+            silent_rules,
+            std::time::Duration::from_secs(1),
+            crate::calendar_feed::MAX_BYTES,
+        );
+        let started = std::time::Instant::now();
+        let got = lookup(&f, &ada(), true).await;
+        assert_eq!(problems(&got), vec![problem]);
+        let found = got.found.expect("the web site's settings");
+        assert_eq!(found.source, SettingsSource::WellKnown, "{problem:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+}
+
+#[tokio::test]
+async fn an_unusable_answer_from_the_autoconfig_host_stops_the_lookup() {
     let unsafe_only = file(
         ("mail.example.test", "143", "plain", "password-cleartext"),
         ("mail.example.test", "25", "plain", "password-cleartext"),
@@ -400,18 +611,36 @@ async fn nothing_found_lists_each_source_and_why() {
     );
     let site = Site::start(vec![
         (FIRST, plain(unsafe_only.as_bytes())),
-        (SECOND, plain(b"<html>a web page</html>")),
+        (SECOND, plain(MAILCOW.as_bytes())),
     ])
     .await;
     let f = fetcher(&dns(), &site);
-    let got = lookup(&f, &ada()).await;
+    let got = lookup(&f, &ada(), true).await;
+    assert_eq!(
+        got.found, None,
+        "the web site does not overrule the provider"
+    );
+    assert_eq!(
+        got.tried,
+        vec![SourceTried {
+            source: SettingsSource::AutoconfigHost,
+            problem: SourceProblem::NoSecureSettings,
+        }]
+    );
+    assert_eq!(site.heads().len(), 1, "the web site was not asked");
+}
+
+#[tokio::test]
+async fn nothing_found_lists_each_source_and_why() {
+    let site = Site::start(vec![(SECOND, plain(b"<html>a web page</html>"))]).await;
+    let got = lookup(&fetcher(&dns(), &site), &ada(), true).await;
     assert_eq!(got.found, None);
     assert_eq!(
         got.tried,
         vec![
             SourceTried {
                 source: SettingsSource::AutoconfigHost,
-                problem: SourceProblem::NoSecureSettings,
+                problem: SourceProblem::NotPublished,
             },
             SourceTried {
                 source: SettingsSource::WellKnown,
@@ -422,55 +651,185 @@ async fn nothing_found_lists_each_source_and_why() {
 }
 
 #[tokio::test]
-async fn private_and_local_addresses_are_never_contacted_also_after_a_redirect() {
+async fn a_redirect_within_the_domain_is_followed_and_shown_as_the_source() {
+    let site = Site::start(vec![("/settings.xml", plain(MAILCOW.as_bytes()))]).await;
+    site.set(
+        FIRST,
+        moved(format!("https://example.test:{}/settings.xml", site.port)),
+    );
+    let got = lookup(&fetcher(&dns(), &site), &ada(), true).await;
+    let found = got.found.expect("settings were expected");
+    assert_eq!(found.source, SettingsSource::AutoconfigHost);
+    assert_eq!(
+        found.source_address,
+        format!("https://example.test:{}/settings.xml", site.port),
+        "the address that answered, not the one first asked"
+    );
+    let heads = site.heads();
+    assert_eq!(heads.len(), 2);
+    assert!(heads[1].starts_with("GET /settings.xml HTTP/1.1\r\n"));
+    assert!(!heads[1].contains("ada"), "a redirect does not forward it");
+}
+
+#[tokio::test]
+async fn a_redirect_out_of_the_domain_is_not_followed() {
     let site = Site::start(vec![
-        (
-            FIRST,
-            Reply::Raw(
-                "302 Found",
-                vec![
-                    ("Location", "https://private.test/x.xml".to_owned()),
-                    ("Content-Length", "0".to_owned()),
-                ],
-                Vec::new(),
-            ),
-        ),
-        (
-            SECOND,
-            Reply::Raw(
-                "301 Moved Permanently",
-                vec![
-                    ("Location", format!("http://example.test:{}/x.xml", 0)),
-                    ("Content-Length", "0".to_owned()),
-                ],
-                Vec::new(),
-            ),
-        ),
+        ("/x.xml", plain(MAILCOW.as_bytes())),
+        (SECOND, plain(MAILCOW.as_bytes())),
+    ])
+    .await;
+    site.set(
+        FIRST,
+        moved(format!("https://other.test:{}/x.xml", site.port)),
+    );
+    let got = lookup(&fetcher(&dns(), &site), &ada(), true).await;
+    assert_eq!(got.found, None);
+    assert_eq!(problems(&got), vec![SourceProblem::RedirectedElsewhere]);
+    let heads = site.heads();
+    assert_eq!(heads.len(), 1, "neither other.test nor the web site asked");
+    // A look-alike that only ends with the domain's letters is elsewhere.
+    let site = Site::start(vec![(SECOND, plain(MAILCOW.as_bytes()))]).await;
+    site.set(
+        FIRST,
+        moved(format!("https://badexample.test:{}/x.xml", site.port)),
+    );
+    let got = lookup(&fetcher(&dns(), &site), &ada(), true).await;
+    assert_eq!(problems(&got), vec![SourceProblem::RedirectedElsewhere]);
+}
+
+#[tokio::test]
+async fn private_and_local_addresses_are_never_contacted_also_after_a_redirect() {
+    let site = Site::start(vec![]).await;
+    let port = site.port;
+    // Within the domain, but resolving to a private address; then a
+    // redirect to plain `http`.
+    site.set(
+        FIRST,
+        moved(format!("https://private.example.test:{port}/x.xml")),
+    );
+    site.set(SECOND, moved(format!("http://example.test:{port}/x.xml")));
+    let dns = dns();
+    dns.set("private.example.test", &[ip("192.168.1.20")]);
+    let got = lookup(&fetcher(&dns, &site), &ada(), true).await;
+    assert_eq!(got.found, None);
+    assert_eq!(
+        problems(&got),
+        vec![SourceProblem::Unreachable, SourceProblem::Unreachable]
+    );
+    assert_eq!(site.heads().len(), 2, "only the two first requests arrived");
+}
+
+#[tokio::test]
+async fn one_refused_address_among_good_ones_refuses_the_name() {
+    let site = Site::start(vec![
+        (FIRST, plain(MAILCOW.as_bytes())),
+        (SECOND, plain(MAILCOW.as_bytes())),
+    ])
+    .await;
+    // The control: the listener's own address alone is reached.
+    assert!(lookup(&fetcher(&dns(), &site), &ada(), true)
+        .await
+        .found
+        .is_some());
+    assert_eq!(site.heads().len(), 1);
+    // The same good address next to one the operator denies: both names
+    // could reach the listener, and the address check alone stops them.
+    let deny = crate::net::PictureDenyList::parse("127.0.0.2").unwrap();
+    let dns = dns();
+    dns.set(
+        "autoconfig.example.test",
+        &[ip("127.0.0.1"), ip("127.0.0.2")],
+    );
+    dns.set("example.test", &[ip("127.0.0.2"), ip("127.0.0.1")]);
+    let got = lookup(&fetcher(&dns, &site).with_deny(deny), &ada(), true).await;
+    assert_eq!(got.found, None);
+    assert_eq!(
+        problems(&got),
+        vec![SourceProblem::Unreachable, SourceProblem::Unreachable]
+    );
+    assert_eq!(site.heads().len(), 1, "nothing more was asked");
+    // Private, metadata, shared and local addresses next to the good one.
+    for bad in ["10.0.0.7", "169.254.169.254", "100.64.0.1", "fd00::7"] {
+        let dns = self::dns();
+        dns.set("autoconfig.example.test", &[ip("127.0.0.1"), ip(bad)]);
+        dns.set("example.test", &[ip(bad), ip("127.0.0.1")]);
+        let got = lookup(&fetcher(&dns, &site), &ada(), true).await;
+        assert_eq!(
+            problems(&got),
+            vec![SourceProblem::Unreachable, SourceProblem::Unreachable],
+            "{bad}"
+        );
+        assert_eq!(site.heads().len(), 1, "{bad} let a request through");
+    }
+}
+
+#[tokio::test]
+async fn a_suggested_host_that_is_not_public_is_dropped_on_the_server_and_flagged_on_the_desktop() {
+    let site = Site::start(vec![
+        (FIRST, plain(MAILCOW.as_bytes())),
+        (SECOND, plain(MAILCOW.as_bytes())),
     ])
     .await;
     let dns = dns();
-    dns.set("private.test", &[ip("192.168.1.20")]);
+    dns.set("mail.example.test", &[ip(PUBLIC), ip("192.168.1.20")]);
     let f = fetcher(&dns, &site);
-    let got = lookup(&f, &ada()).await;
-    assert_eq!(got.found, None);
-    assert!(got
-        .tried
-        .iter()
-        .all(|t| t.problem == SourceProblem::Unreachable));
-    // Only the two first requests reached the listener.
-    assert_eq!(site.heads().len(), 2);
 
-    // A domain whose names resolve to private, loopback-like or metadata
-    // addresses is not contacted at all.
-    for bad in ["10.0.0.7", "169.254.169.254", "100.64.0.1", "fd00::7"] {
-        let dns = FixedDns::new();
-        dns.set("autoconfig.example.test", &[ip(bad)]);
-        dns.set("example.test", &[ip("93.184.216.34"), ip(bad)]);
-        let before = site.heads().len();
-        let got = lookup(&fetcher(&dns, &site), &ada()).await;
-        assert_eq!(got.found, None, "{bad}");
-        assert_eq!(site.heads().len(), before, "{bad} was contacted");
-    }
+    let on_server = lookup(&f, &ada(), true).await;
+    assert_eq!(on_server.found, None);
+    assert_eq!(problems(&on_server), vec![SourceProblem::ServerNotPublic]);
+    assert_eq!(site.heads().len(), 1, "the web site does not overrule it");
+
+    let on_desktop = lookup(&f, &ada(), false).await;
+    let found = on_desktop.found.expect("kept, and flagged");
+    assert_eq!(
+        found.imap_host,
+        HostCheck {
+            place: HostPlace::InDomain,
+            addresses: HostAddresses::NotPublic,
+        }
+    );
+    assert_eq!(found.smtp_host.addresses, HostAddresses::NotPublic);
+
+    // The operator's deny list counts as not public too.
+    dns.set("mail.example.test", &[ip(PUBLIC)]);
+    let denied = fetcher(&dns, &site)
+        .with_deny(crate::net::PictureDenyList::parse("93.184.216.0/24").unwrap());
+    assert_eq!(
+        problems(&lookup(&denied, &ada(), true).await),
+        vec![SourceProblem::ServerNotPublic]
+    );
+}
+
+#[tokio::test]
+async fn each_suggested_host_says_whether_it_is_in_the_domain_and_what_it_resolves_to() {
+    let doc = file_with(
+        ("imap.mail-host.test", "993", "SSL", "password-cleartext"),
+        "%EMAILADDRESS%",
+        ("smtp.example.test", "465", "SSL", "password-cleartext"),
+        "%EMAILADDRESS%",
+    );
+    let site = Site::start(vec![(FIRST, plain(doc.as_bytes()))]).await;
+    let dns = dns();
+    dns.set("imap.mail-host.test", &[ip(PUBLIC)]);
+    // `smtp.example.test` has no address.
+    let found = lookup(&fetcher(&dns, &site), &ada(), true)
+        .await
+        .found
+        .expect("settings were expected");
+    assert_eq!(
+        found.imap_host,
+        HostCheck {
+            place: HostPlace::Elsewhere,
+            addresses: HostAddresses::Public,
+        }
+    );
+    assert_eq!(
+        found.smtp_host,
+        HostCheck {
+            place: HostPlace::InDomain,
+            addresses: HostAddresses::NotFound,
+        }
+    );
 }
 
 #[tokio::test]
@@ -480,10 +839,10 @@ async fn an_answer_too_large_is_stopped() {
         (SECOND, plain(&vec![b' '; MAX_BYTES + 1])),
     ])
     .await;
-    let got = lookup(&fetcher(&dns(), &site), &ada()).await;
+    let got = lookup(&fetcher(&dns(), &site), &ada(), true).await;
     assert_eq!(got.found, None);
     assert_eq!(
-        got.tried.iter().map(|t| t.problem).collect::<Vec<_>>(),
+        problems(&got),
         vec![SourceProblem::TooLarge, SourceProblem::TooLarge]
     );
 }
@@ -492,16 +851,32 @@ async fn an_answer_too_large_is_stopped() {
 fn every_wire_name_is_stable() {
     assert_eq!(SettingsSource::AutoconfigHost.as_str(), "autoconfig_host");
     assert_eq!(SettingsSource::WellKnown.as_str(), "well_known");
-    for (p, name) in [
-        (SourceProblem::NotPublished, "not_published"),
-        (SourceProblem::Unreachable, "unreachable"),
-        (SourceProblem::TimedOut, "timed_out"),
-        (SourceProblem::Refused, "refused"),
-        (SourceProblem::TooLarge, "too_large"),
-        (SourceProblem::NotSettings, "not_settings"),
-        (SourceProblem::NoSecureSettings, "no_secure_settings"),
+    for (p, name, next) in [
+        (SourceProblem::NotPublished, "not_published", true),
+        (SourceProblem::Unreachable, "unreachable", true),
+        (SourceProblem::TimedOut, "timed_out", true),
+        (SourceProblem::Refused, "refused", true),
+        (SourceProblem::TooLarge, "too_large", true),
+        (SourceProblem::NotSettings, "not_settings", true),
+        (SourceProblem::NoSecureSettings, "no_secure_settings", false),
+        (
+            SourceProblem::RedirectedElsewhere,
+            "redirected_elsewhere",
+            false,
+        ),
+        (SourceProblem::ServerNotPublic, "server_not_public", false),
     ] {
         assert_eq!(p.as_str(), name);
         assert_eq!(serde_json::to_value(p).unwrap(), name);
+        assert_eq!(p.asks_next(), next, "{name}");
+    }
+    for (v, name) in [
+        (serde_json::to_value(HostPlace::InDomain), "in_domain"),
+        (serde_json::to_value(HostPlace::Elsewhere), "elsewhere"),
+        (serde_json::to_value(HostAddresses::Public), "public"),
+        (serde_json::to_value(HostAddresses::NotPublic), "not_public"),
+        (serde_json::to_value(HostAddresses::NotFound), "not_found"),
+    ] {
+        assert_eq!(v.unwrap(), name);
     }
 }

@@ -49,7 +49,11 @@
 //! The same fetcher, with the same rules 1 to 6 and a smaller size and time
 //! ([`FeedFetcher::fetch_document`]), reads the mail settings a domain
 //! publishes for account setup ([`crate::autoconfig`]): one fetcher for every
-//! address WeMailIt fetches on a person's behalf.
+//! address WeMailIt fetches on a person's behalf. There a redirect is also
+//! followed only within a scope the caller gives (the address's domain), and
+//! the address that answered is returned; and
+//! [`FeedFetcher::host_addresses`] judges a suggested server's addresses by
+//! the same rule without connecting to them.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -62,6 +66,7 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+use crate::autoconfig::HostAddresses;
 use crate::calendar::subscribe::{FeedProblem, FEED_PORT};
 use crate::net::{classify, AddressClass, PictureDenyList, Resolver};
 use crate::remote_images::{connect, target, too_slow, AbortOnDrop, Rules, MAX_RESPONSE_HEAD};
@@ -112,6 +117,29 @@ enum Answer {
     NotModified,
     Redirect(url::Url),
 }
+
+/// Where a fetch ended after its redirects.
+enum Followed {
+    /// A `200`: the body, its version and the address that answered it.
+    Body(Vec<u8>, Validators, url::Url),
+    NotModified,
+    /// A redirect the caller's scope refused (it was not followed).
+    LeftScope,
+}
+
+/// What [`FeedFetcher::fetch_document`] brought.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Document {
+    /// The body, and the address that answered it (after any redirects).
+    Body(Vec<u8>, url::Url),
+    /// A redirect led outside the scope the caller gave; it was not
+    /// followed (nothing was asked of that address).
+    RedirectRefused,
+}
+
+/// Which redirect targets a fetch may follow (each is checked under every
+/// rule of the module docs as well).
+pub(crate) type RedirectScope<'a> = &'a (dyn Fn(&url::Url) -> bool + Sync);
 
 /// What one fetch asks for: the `Accept` sent, the most bytes read, the
 /// time limit of the whole fetch (redirects included), and what is fetched
@@ -259,27 +287,60 @@ impl FeedFetcher {
             time_limit: self.time_limit,
             what: "calendar",
         };
-        self.fetch_with(url, validators, ask).await
+        match self.fetch_with(url, validators, ask, &|_| true).await? {
+            Followed::Body(bytes, v, _) => Ok(Fetched::Body(bytes, v)),
+            Followed::NotModified => Ok(Fetched::NotModified),
+            // Every redirect is in scope for a calendar.
+            Followed::LeftScope => Err(FeedProblem::NotAllowed),
+        }
     }
 
     /// Fetches `url` (checked by [`FeedFetcher::normalize`]) under every rule
     /// of the module docs, but with `ask`'s `Accept`, size and time (each at
-    /// most this fetcher's own), and never a version sent: the body of a
-    /// `200`, or the problem.
+    /// most this fetcher's own), never a version sent, and only redirects
+    /// `scope` allows followed: the body of a `200` and the address that
+    /// answered it, or the problem.
     pub(crate) async fn fetch_document(
         &self,
         url: &url::Url,
         ask: Ask,
-    ) -> Result<Vec<u8>, FeedProblem> {
+        scope: RedirectScope<'_>,
+    ) -> Result<Document, FeedProblem> {
         let ask = Ask {
             max_bytes: ask.max_bytes.min(self.max_bytes),
             time_limit: ask.time_limit.min(self.time_limit),
             ..ask
         };
-        match self.fetch_with(url, &Validators::default(), ask).await? {
-            Fetched::Body(bytes, _) => Ok(bytes),
+        match self
+            .fetch_with(url, &Validators::default(), ask, scope)
+            .await?
+        {
+            Followed::Body(bytes, _, at) => Ok(Document::Body(bytes, at)),
             // Nothing was sent, so nothing can be unchanged.
-            Fetched::NotModified => Err(FeedProblem::Refused),
+            Followed::NotModified => Err(FeedProblem::Refused),
+            Followed::LeftScope => Ok(Document::RedirectRefused),
+        }
+    }
+
+    /// What the addresses of `host` are, looked up once within the DNS time
+    /// and judged as a fetch would judge them (public only, and never one of
+    /// the operator's deny list), **without connecting**: for a host a
+    /// person is about to be offered, not fetched from here. The test
+    /// loopback exception does not apply.
+    pub(crate) async fn host_addresses(&self, host: &str) -> HostAddresses {
+        let found = match tokio::time::timeout(self.rules.dns, self.resolver.resolve(host, 0)).await
+        {
+            Ok(Ok(found)) if !found.is_empty() => found,
+            _ => return HostAddresses::NotFound,
+        };
+        if found
+            .iter()
+            .all(|a| !self.deny.contains(a.ip()) && public_address(a.ip()))
+        {
+            HostAddresses::Public
+        } else {
+            tracing::debug!(host = %host, "fetch: a suggested host is not public");
+            HostAddresses::NotPublic
         }
     }
 
@@ -302,9 +363,10 @@ impl FeedFetcher {
         url: &url::Url,
         validators: &Validators,
         ask: Ask,
-    ) -> Result<Fetched, FeedProblem> {
+        scope: RedirectScope<'_>,
+    ) -> Result<Followed, FeedProblem> {
         let deadline = Instant::now() + ask.time_limit;
-        tokio::time::timeout_at(deadline, self.follow(url.clone(), validators, ask))
+        tokio::time::timeout_at(deadline, self.follow(url.clone(), validators, ask, scope))
             .await
             .unwrap_or_else(|_| {
                 tracing::debug!(
@@ -321,11 +383,12 @@ impl FeedFetcher {
         mut url: url::Url,
         validators: &Validators,
         ask: Ask,
-    ) -> Result<Fetched, FeedProblem> {
+        scope: RedirectScope<'_>,
+    ) -> Result<Followed, FeedProblem> {
         for hop in 0..=MAX_REDIRECTS {
             match self.request(&url, validators, ask).await? {
-                Answer::Body(bytes, v) => return Ok(Fetched::Body(bytes, v)),
-                Answer::NotModified => return Ok(Fetched::NotModified),
+                Answer::Body(bytes, v) => return Ok(Followed::Body(bytes, v, url)),
+                Answer::NotModified => return Ok(Followed::NotModified),
                 Answer::Redirect(next) => {
                     if hop == MAX_REDIRECTS {
                         tracing::debug!(
@@ -334,6 +397,14 @@ impl FeedFetcher {
                             "fetch: too many redirects"
                         );
                         return Err(FeedProblem::TooManyRedirects);
+                    }
+                    if !scope(&next) {
+                        tracing::debug!(
+                            what = ask.what,
+                            host = url.host_str().unwrap_or(""),
+                            "fetch: a redirect out of scope was not followed"
+                        );
+                        return Ok(Followed::LeftScope);
                     }
                     url = next;
                 }

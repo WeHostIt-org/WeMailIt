@@ -105,7 +105,8 @@ pub mod vacation;
 pub mod watch;
 
 pub use autoconfig::{
-    MailSettingsLookup, SettingsSource, SourceProblem, SourceTried, SuggestedSettings,
+    HostAddresses, HostCheck, HostPlace, MailSettingsLookup, SettingsSource, SourceProblem,
+    SourceTried, SuggestedSettings,
 };
 pub use compose::pictures::{
     new_content_id_ok, picture_answer, picture_refusal, read_picture_inputs, KeptPicture,
