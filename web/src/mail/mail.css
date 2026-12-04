@@ -142,8 +142,20 @@
   font-weight: var(--font-weight-bold);
 }
 
-.folder.indent {
-  padding-left: calc(var(--space-4) + var(--space-9));
+/* Folders inside folders: one step per level, up to four (`--depth`). */
+.folder.lvl {
+  padding-left: calc(var(--space-4) + var(--depth) * var(--folder-indent-step));
+}
+
+/* A folder only for folders (IMAP \Noselect): greyed, not a button. */
+.folder.no-mail,
+.folder.no-mail svg.icon {
+  color: var(--color-text-faint);
+  cursor: default;
+}
+
+.folder.no-mail:hover {
+  background: none;
 }
 
 .tag-swatch {
@@ -1612,8 +1624,44 @@
   cursor: default;
 }
 
-.picker-opt.indent {
-  padding-left: calc(var(--space-4) + var(--space-9));
+.picker-opt.lvl {
+  padding-left: calc(var(--space-4) + var(--depth) * var(--folder-indent-step));
+}
+
+/* Recent Folders, All Folders (D9). */
+.picker-group {
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-caps);
+}
+
+/* The note after a change: Undo, Open (mail-actions-more.html, view 2). */
+.mail-note.busy > .icon {
+  color: var(--color-text-muted);
+}
+
+.mail-note.warn > .icon {
+  color: var(--color-warning-text);
+}
+
+.mail-note.err > .icon {
+  color: var(--color-danger);
+}
+
+.mail-note .btn-undo .icon {
+  margin-right: var(--space-2);
+}
+
+/* Undo in the red strip (D15). */
+.action-error .strip-acts {
+  margin-top: var(--space-3);
+}
+
+.action-error .strip-acts .icon {
+  margin-right: var(--space-2);
 }
 
 .picker-empty {

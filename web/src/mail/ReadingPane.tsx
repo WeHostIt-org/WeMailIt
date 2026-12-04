@@ -82,6 +82,10 @@ export interface ReaderActions {
   /** The last action that failed (or partly failed), in words that can be shown. */
   notice: ActionNotice | null;
   onDismissNotice: () => void;
+  /** Undo of a partly done change, from the strip (D15). */
+  onUndoNotice?: (() => void) | undefined;
+  /** The note after a change, with Undo (UndoNote), shown where the draft note shows. */
+  note?: ReactNode;
 }
 
 /** Several conversations chosen: the reading pane says how many and which. */
@@ -238,9 +242,12 @@ function ActionButton({
 export function NoticeStrip({
   notice,
   onDismiss,
+  onUndo,
 }: {
   notice: ActionNotice;
   onDismiss: () => void;
+  /** Undo of the partly done change (D15), while it can still be undone. */
+  onUndo?: (() => void) | undefined;
 }) {
   return (
     <div className="reader-error action-error" role="alert">
@@ -254,6 +261,21 @@ export function NoticeStrip({
           </ul>
         )}
         {notice.tail && <p>{notice.tail}</p>}
+        {notice.undo && onUndo && (
+          <div className="strip-acts">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-label={notice.undo.label}
+              aria-keyshortcuts="Z Control+Z"
+              title="Undo (Z)"
+              onClick={onUndo}
+            >
+              <Icon name="undo" size="sm" />
+              {notice.undo.text}
+            </button>
+          </div>
+        )}
       </div>
       <button
         type="button"
@@ -347,6 +369,7 @@ export function ReadingPane({
     <>
       {notice?.kind === "sent" && <SentToast notice={notice} />}
       <DraftToastView />
+      {actions?.note}
     </>
   );
 
@@ -425,7 +448,11 @@ export function ReadingPane({
           </button>
         </div>
         {actions?.notice && (
-          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+          <NoticeStrip
+            notice={actions.notice}
+            onDismiss={actions.onDismissNotice}
+            onUndo={actions.onUndoNotice}
+          />
         )}
         {conversation && movedAway && <MovedAwayNote />}
         {conversation && (
@@ -479,7 +506,11 @@ export function ReadingPane({
       <article className="reader" data-mail-reader="true" aria-labelledby="conv-title">
         <DraftToolbar conversation={shown} onDiscard={actions?.onDelete} />
         {actions?.notice && (
-          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+          <NoticeStrip
+            notice={actions.notice}
+            onDismiss={actions.onDismissNotice}
+            onUndo={actions.onUndoNotice}
+          />
         )}
         {movedAway && <MovedAwayNote />}
         <DraftCallout conversation={shown} />
@@ -680,7 +711,11 @@ export function ReadingPane({
         )}
       </div>
       {actions?.notice && (
-        <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+        <NoticeStrip
+          notice={actions.notice}
+          onDismiss={actions.onDismissNotice}
+          onUndo={actions.onUndoNotice}
+        />
       )}
 
       {!multi && shown && movedAway && <MovedAwayNote />}

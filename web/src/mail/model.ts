@@ -37,6 +37,11 @@ export interface Folder {
   role: FolderRole;
   /** Parent folder for nested folders, if any. */
   parentId?: string;
+  /**
+   * A folder only for folders (IMAP `\Noselect`): shown greyed so the folders inside it
+   * read right, never opened or moved to.
+   */
+  cannotHoldMail?: boolean;
   /** Messages in the folder, as reported by the server. */
   totalCount: number;
   unreadCount: number;
@@ -318,6 +323,24 @@ export function sameView(a: MailboxView, b: MailboxView): boolean {
 export interface ConversationSelection {
   folderId: string;
   conversationIds: string[];
+  /**
+   * Undo: these messages of the folder only, by their ids (the ids a move reported, or the
+   * messages a flag change changed). `conversationIds` then only name their rows.
+   */
+  messageIds?: string[];
+}
+
+/** What a mail action did to one message, for Undo. */
+export interface MessageResult {
+  messageId: string;
+  /** Changed (moved, or its flags set). */
+  done: boolean;
+  /** After a move: the message's id in the folder it went to, when the server said it. */
+  movedTo?: string;
+  /** After a flag change: read before it, when the server said it (older servers do not). */
+  wasSeen?: boolean;
+  /** After a flag change: flagged before it, when the server said it. */
+  wasFlagged?: boolean;
 }
 
 /**
@@ -346,6 +369,8 @@ export interface ActionOutcome {
    * folder until the next sync shows where they are.
    */
   unknown: number;
+  /** Per message, when the source reports it (Undo works from these). */
+  results?: MessageResult[];
 }
 
 /** An outcome where every message changed (or was gone already). */

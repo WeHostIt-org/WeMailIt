@@ -31,6 +31,7 @@ import type {
   MailboxOverview,
   ImagesFetchedBy,
   Message,
+  MessageResult,
   ListFilter,
   ListSort,
   MessageBody,
@@ -45,6 +46,7 @@ import { sharedLimits } from "../api/sharedLimits.ts";
 import type { PeopleBook } from "../compose/peopleBook.ts";
 import type { MailSource } from "./source.ts";
 import { searchProblem } from "./searchText.ts";
+import { nestFolders } from "./folderTree.ts";
 
 /** Conversations loaded per folder: the newest page. */
 export const PAGE_SIZE = 100;
@@ -148,8 +150,35 @@ function byKind(ids: string[]): { messageIds?: string[]; conversationIds?: strin
   };
 }
 
+/**
+ * An action's ids: messages by id (Undo) or the conversations' messages (a Drafts row
+ * changes only its own draft message).
+ */
+function idsOf(selection: ConversationSelection): {
+  messageIds?: string[];
+  conversationIds?: string[];
+} {
+  return selection.messageIds
+    ? { messageIds: selection.messageIds }
+    : byKind(selection.conversationIds);
+}
+
+/** What each message was and where it went, as the report says (for Undo). */
+function resultsOf(report: ActionReportWire): MessageResult[] {
+  return report.results.map((r) => ({
+    messageId: r.messageId,
+    done: r.outcome === "done",
+    ...(typeof r.movedToMessageId === "string" ? { movedTo: r.movedToMessageId } : {}),
+    ...(typeof r.wasSeen === "boolean" ? { wasSeen: r.wasSeen } : {}),
+    ...(typeof r.wasFlagged === "boolean" ? { wasFlagged: r.wasFlagged } : {}),
+  }));
+}
+
 export function outcomeOf(report: ActionReportWire): ActionOutcome {
-  const outcome: ActionOutcome = { ...NO_OUTCOME };
+  const outcome: ActionOutcome = {
+    ...NO_OUTCOME,
+    ...(report.results.length > 0 ? { results: resultsOf(report) } : {}),
+  };
   if (report.results.length === 0 && report.done + report.failed + report.unknown > 0)
     return { ...outcome, done: report.done, failed: report.failed, unknown: report.unknown };
   for (const r of report.results) {
@@ -315,17 +344,20 @@ export class ServerMailSource implements MailSource {
       const i = ROLE_ORDER.indexOf(f.role);
       return i === -1 ? ROLE_ORDER.length : i;
     };
-    const folders: Folder[] = wire
-      .filter((f) => f.selectable)
-      .map((f) => ({
+    // Folders inside folders get their own name and their parent (folderTree.ts).
+    const folders: Folder[] = nestFolders(
+      wire,
+      (f, name, parentId) => ({
         id: f.id,
         accountId: f.accountId,
-        name: f.name,
-        role: role(f),
-        totalCount: f.totalCount,
-        unreadCount: f.unreadCount,
-      }))
-      .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
+        name,
+        role: f.selectable ? role(f) : "custom",
+        ...(parentId === undefined ? {} : { parentId }),
+        totalCount: f.selectable ? f.totalCount : 0,
+        unreadCount: f.selectable ? f.unreadCount : 0,
+      }),
+      (a, b) => order(a) - order(b) || a.name.localeCompare(b.name),
+    );
     const synced = wire.map((f) => f.lastSyncedAt ?? 0).filter((s) => s > 0);
     return {
       owner: this.user
@@ -570,7 +602,7 @@ export class ServerMailSource implements MailSource {
     change: { seen?: boolean; flagged?: boolean },
   ): Promise<ActionOutcome> {
     const report = await this.client.setFlags(selection.folderId, {
-      ...byKind(selection.conversationIds),
+      ...idsOf(selection),
       ...change,
     });
     this.folderCache = null;
@@ -586,7 +618,7 @@ export class ServerMailSource implements MailSource {
     destination: MoveDestination,
   ): Promise<ActionOutcome> {
     const report = await this.client.moveMessages(selection.folderId, {
-      ...byKind(selection.conversationIds),
+      ...idsOf(selection),
       ...(typeof destination === "string"
         ? { target: destination }
         : { targetFolderId: destination.folderId }),

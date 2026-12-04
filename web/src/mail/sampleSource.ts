@@ -10,6 +10,7 @@ import type {
   MailboxView,
   Message,
   MessageBody,
+  MessageResult,
   MoveDestination,
   SearchQuery,
   SearchResults,
@@ -186,17 +187,24 @@ export class SampleMailSource implements MailSource {
     selection: ConversationSelection,
     change: { seen?: boolean; flagged?: boolean },
   ): Promise<ActionOutcome> {
-    let done = 0;
+    const results: MessageResult[] = [];
     for (const c of this.selected(selection)) {
-      const messages = this.messages.get(c.id) ?? [];
-      if (change.seen !== undefined) {
-        for (const m of messages) m.unread = !change.seen;
-        c.unread = !change.seen;
+      const all = this.messages.get(c.id) ?? [];
+      const messages = this.named(all, selection);
+      for (const m of messages) {
+        results.push({ messageId: m.id, done: true, wasSeen: !m.unread, wasFlagged: c.flagged });
+        if (change.seen !== undefined) m.unread = !change.seen;
       }
+      c.unread = all.some((m) => m.unread);
       if (change.flagged !== undefined) c.flagged = change.flagged;
-      done += messages.length;
     }
-    return Promise.resolve({ ...NO_OUTCOME, done });
+    return Promise.resolve({ ...NO_OUTCOME, done: results.length, results });
+  }
+
+  /** The conversation's messages the selection names (all of them without `messageIds`). */
+  private named(messages: Message[], selection: ConversationSelection): Message[] {
+    const ids = selection.messageIds;
+    return ids ? messages.filter((m) => ids.includes(m.id)) : messages;
   }
 
   /**
@@ -233,17 +241,24 @@ export class SampleMailSource implements MailSource {
             : "These messages are already in this folder.",
         ),
       );
-    let done = 0;
+    // A sample conversation moves whole, and its messages keep their ids.
+    const results: MessageResult[] = [];
     for (const c of selected) {
       c.folderId = target.id;
-      done += (this.messages.get(c.id) ?? []).length;
+      for (const m of this.messages.get(c.id) ?? [])
+        results.push({ messageId: m.id, done: true, movedTo: m.id });
     }
-    return Promise.resolve({ ...NO_OUTCOME, done });
+    return Promise.resolve({ ...NO_OUTCOME, done: results.length, results });
   }
 
   private selected(selection: ConversationSelection): Conversation[] {
+    const ids = selection.messageIds;
     return this.conversations.filter(
-      (c) => c.folderId === selection.folderId && selection.conversationIds.includes(c.id),
+      (c) =>
+        c.folderId === selection.folderId &&
+        (ids
+          ? (this.messages.get(c.id) ?? []).some((m) => ids.includes(m.id))
+          : selection.conversationIds.includes(c.id)),
     );
   }
 
