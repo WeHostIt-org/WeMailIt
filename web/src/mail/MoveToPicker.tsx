@@ -9,7 +9,7 @@ import {
 
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { useCloseOutside, useFloatingPosition, type Point } from "./floating.ts";
-import { pickerRows, type PickerRow } from "./folderFilter.ts";
+import { findMatch, pickerRows, type PickerRow } from "./folderFilter.ts";
 import { fullPath } from "./folderTree.ts";
 import type { Folder } from "./model.ts";
 
@@ -32,11 +32,11 @@ export function FolderName({ row, q }: { row: PickerRow; q: string }) {
   const whole = fullPath(row.f.path, name);
   const at = whole.length - name.length;
   // The match can span the path and the name, so the whole line is matched at once.
-  const hit = q ? whole.toLowerCase().indexOf(q) : -1;
+  const hit = findMatch(whole, q);
   const part = (from: number, to: number) => {
-    if (hit < 0 || hit + q.length <= from || hit >= to) return whole.slice(from, to);
-    const a = Math.max(hit, from);
-    const b = Math.min(hit + q.length, to);
+    if (!hit || hit[1] <= from || hit[0] >= to) return whole.slice(from, to);
+    const a = Math.max(hit[0], from);
+    const b = Math.min(hit[1], to);
     return (
       <>
         {whole.slice(from, a)}
@@ -72,13 +72,13 @@ interface MoveToPickerProps {
 
 /** `text` with the part that matches `q` (lower case) in bold, as text nodes. */
 export function Match({ text, q }: { text: string; q: string }) {
-  const at = q ? text.toLowerCase().indexOf(q) : -1;
-  if (at < 0) return text;
+  const hit = findMatch(text, q);
+  if (!hit) return text;
   return (
     <>
-      {text.slice(0, at)}
-      <b>{text.slice(at, at + q.length)}</b>
-      {text.slice(at + q.length)}
+      {text.slice(0, hit[0])}
+      <b>{text.slice(hit[0], hit[1])}</b>
+      {text.slice(hit[1])}
     </>
   );
 }

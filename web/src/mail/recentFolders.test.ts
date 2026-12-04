@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { RECENT_FOLDERS, recentFolders, rememberFolder } from "./recentFolders.ts";
+import {
+  forgetRecentFolders,
+  keepRecentFoldersOf,
+  RECENT_FOLDERS,
+  recentFolders,
+  rememberFolder,
+} from "./recentFolders.ts";
 
 afterEach(() => {
   localStorage.clear();
@@ -40,9 +46,50 @@ describe("Recent Folders (D9)", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("blocked");
     });
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
     expect(() => {
       rememberFolder("work", "a");
+      keepRecentFoldersOf([]);
+      forgetRecentFolders();
     }).not.toThrow();
     expect(recentFolders("work")).toEqual([]);
+  });
+
+  it("works when the browser has no site storage at all", () => {
+    const real = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new Error("SecurityError");
+      },
+    });
+    try {
+      expect(() => {
+        rememberFolder("work", "a");
+      }).not.toThrow();
+      expect(recentFolders("work")).toEqual([]);
+    } finally {
+      if (real) Object.defineProperty(globalThis, "localStorage", real);
+    }
+  });
+});
+
+describe("forgetting Recent Folders (L6)", () => {
+  it("an account no longer listed (removed or unlinked) takes its folders with it", () => {
+    rememberFolder("work", "a");
+    rememberFolder("gone", "b");
+    keepRecentFoldersOf(["work", "personal"]);
+    expect(recentFolders("gone")).toEqual([]);
+    expect(recentFolders("work")).toEqual(["a"]);
+    keepRecentFoldersOf([]);
+    expect(localStorage.getItem("wemailit.mail.recentFolders")).toBeNull();
+  });
+
+  it("sign-out forgets them all", () => {
+    rememberFolder("work", "a");
+    forgetRecentFolders();
+    expect(localStorage.getItem("wemailit.mail.recentFolders")).toBeNull();
   });
 });

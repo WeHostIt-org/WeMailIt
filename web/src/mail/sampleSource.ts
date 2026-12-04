@@ -248,7 +248,12 @@ export class SampleMailSource implements MailSource {
       for (const m of this.messages.get(c.id) ?? [])
         results.push({ messageId: m.id, done: true, movedTo: m.id });
     }
-    return Promise.resolve({ ...NO_OUTCOME, done: results.length, results });
+    return Promise.resolve({
+      ...NO_OUTCOME,
+      done: results.length,
+      results,
+      targetFolderId: target.id,
+    });
   }
 
   private selected(selection: ConversationSelection): Conversation[] {

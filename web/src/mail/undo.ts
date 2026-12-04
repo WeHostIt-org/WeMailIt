@@ -6,9 +6,9 @@
  * A move is undone by moving the messages back from where they went, by the ids the
  * server reported there (`movedTo`), through the same move route. Without those ids there
  * is no Undo (D3). Nothing is ever deleted: Undo of Delete moves the mail out of Trash.
- * A read or flag change is undone message by message from what each was before
- * (`wasSeen`, `wasFlagged`); a server that does not report it (an older one) gets the
- * conversations put back as the list showed them before.
+ * A read or flag change is undone message by message from what each was before on the
+ * mail server (`wasSeen`, `wasFlagged`); a message whose earlier state was not reported
+ * (an older server) is left alone.
  */
 
 import type { ActionOutcome } from "./model.ts";
@@ -36,8 +36,7 @@ export type UndoRequest =
   | {
       kind: "flags";
       folderId: string;
-      /** Absent: the conversations' messages in the folder (an older server). */
-      messageIds?: string[];
+      messageIds: string[];
       conversationIds: string[];
       change: { seen?: boolean; flagged?: boolean };
     };
@@ -88,7 +87,8 @@ function oneOrSeveral(names: string[], several: string): string {
 /**
  * Undo of a move: one request per folder the mail went to and came from. Null when
  * nothing moved, or when the source did not say where every moved message went (D3).
- * `targetOf` is the folder a group's mail went to; `nameOf` a folder's name.
+ * The folder a group's mail went to is the one its answer names (`targetFolderId`), else
+ * `targetOf` (the window's guess from the folders it knows); `nameOf` a folder's name.
  */
 export function planMoveUndo(
   groups: readonly ChangedGroup[],
@@ -108,7 +108,8 @@ export function planMoveUndo(
     }
     if (moved.length === 0) continue;
     if (moved.some((r) => r.movedTo === undefined)) return null;
-    const target = targetOf(g.folderId);
+    // Where the source says the mail went; the window's own guess only if it did not say.
+    const target = g.outcome.targetFolderId ?? targetOf(g.folderId);
     if (target === undefined) return null;
     requests.push({
       kind: "move",
@@ -144,9 +145,11 @@ export function planMoveUndo(
 
 /**
  * Undo of a read or flag change: per folder, the messages that changed, grouped by what
- * each was before. Messages that already were as the change made them are left alone.
- * Without per-message states (an older server) the folder's conversations go back to how
- * the list showed them (`before`). Null when nothing changed.
+ * each was before on the mail server (D5). Only messages whose earlier state the source
+ * reported, and that it differed from, go back: a message the change did not alter, or
+ * whose earlier state is unknown (an older server, or no flags from the mail server), is
+ * left alone, so Undo never removes a read state or flag it did not set itself. Null when
+ * there is nothing to put back.
  */
 export function planFlagUndo(
   groups: readonly ChangedGroup[],
@@ -160,47 +163,26 @@ export function planFlagUndo(
   const conversationIds: string[] = [];
   let messages = 0;
   for (const g of groups) {
-    if (!g.outcome || g.outcome.done === 0) continue;
-    const changed = done(g.outcome);
+    const changed = done(g.outcome) ?? [];
     const was = (r: { wasSeen?: boolean; wasFlagged?: boolean }) =>
       key === "seen" ? r.wasSeen : r.wasFlagged;
-    if (changed !== null && changed.length > 0 && changed.every((r) => was(r) !== undefined)) {
-      // Each message back to its own earlier state (D5).
-      const back = changed.filter((r) => was(r) !== set);
-      for (const value of [true, false]) {
-        const ids = back.filter((r) => was(r) === value).map((r) => r.messageId);
-        if (ids.length > 0)
-          requests.push({
-            kind: "flags",
-            folderId: g.folderId,
-            messageIds: ids,
-            conversationIds: g.conversationIds,
-            change: { [key]: value },
-          });
-      }
-      messages += back.length;
-    } else {
-      // An older server: each conversation as the list showed it.
-      for (const value of [true, false]) {
-        const ids = g.conversationIds.filter((id) => {
-          const row = before.get(id);
-          if (!row) return false;
-          const old = key === "seen" ? !row.unread : row.flagged;
-          return old === value && old !== set;
+    const back = changed.filter((r) => was(r) !== undefined && was(r) !== set);
+    if (back.length === 0) continue;
+    for (const value of [true, false]) {
+      const ids = back.filter((r) => was(r) === value).map((r) => r.messageId);
+      if (ids.length > 0)
+        requests.push({
+          kind: "flags",
+          folderId: g.folderId,
+          messageIds: ids,
+          conversationIds: g.conversationIds,
+          change: { [key]: value },
         });
-        if (ids.length > 0)
-          requests.push({
-            kind: "flags",
-            folderId: g.folderId,
-            conversationIds: ids,
-            change: { [key]: value },
-          });
-      }
-      messages += g.outcome.done;
     }
+    messages += back.length;
     conversationIds.push(...g.conversationIds);
   }
-  if (conversationIds.length === 0) return null;
+  if (requests.length === 0) return null;
   const rows = new Map<string, RowState>();
   for (const id of conversationIds) {
     const row = before.get(id);

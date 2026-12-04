@@ -29,11 +29,22 @@ const ICON: Record<MailNote["kind"], IconName> = {
   err: "alert",
 };
 
+/** What the live region reads out for a note; nothing while it is under way. */
+function noteSpoken(note: MailNote): string {
+  if (note.kind === "busy") return "";
+  return note.text ? `${note.title} ${note.text}` : note.title;
+}
+
 /**
  * The note: the draft note's look (`.toast`), bottom centre on a desktop and full width
  * above the New Message button on a phone. It stays `ms`, longer while the pointer or the
- * keyboard focus is on it; on a phone its time starts again when the screen comes back
- * from the background. It never takes the focus by itself.
+ * keyboard focus is on one of its buttons; on a phone its time starts again when the screen
+ * comes back from the background. It never takes the focus by itself.
+ *
+ * Its words are read out through a live region that is there, empty, before they are put
+ * in it (a region that appears together with its text is not read by every screen reader).
+ * It stays mounted from one note to the next, so the focus held in it and the live region
+ * carry over.
  */
 export function UndoNote({
   note,
@@ -51,14 +62,34 @@ export function UndoNote({
   onOpen: (folderId: string) => void;
   onDismiss: () => void;
 }) {
-  const [held, setHeld] = useState(false);
+  // Held for one note only: a new note (an Undo's, say) starts its own time even when the
+  // focus was in the note it replaces and never left (M2).
+  const [heldFor, setHeldFor] = useState<number | null>(null);
+  const held = heldFor === note.id;
+  const setHeld = (on: boolean) => {
+    setHeldFor(on ? note.id : null);
+  };
   // Counted up to start the time again (back from the background).
   const [restarts, setRestarts] = useState(0);
   const cameFrom = useRef<HTMLElement | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  // The live region is rendered empty and filled afterwards, so it is in the page before
+  // its words change (L4). React leaves its contents to this effect.
+  const spoken = noteSpoken(note);
+  const region = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (region.current) region.current.textContent = spoken;
+  }, [spoken]);
 
   useEffect(() => {
     if (note.ms === null || held) return;
-    const timer = setTimeout(onDismiss, note.ms);
+    const timer = setTimeout(() => {
+      // Gone with the focus in it: the focus goes back to where it was before the note.
+      const to = cameFrom.current;
+      const inside = box.current?.contains(document.activeElement) ?? false;
+      onDismiss();
+      if (inside && to?.isConnected) to.focus();
+    }, note.ms);
     return () => {
       clearTimeout(timer);
     };
@@ -84,8 +115,11 @@ export function UndoNote({
   };
   return (
     <div
+      ref={box}
       className={["toast", "mail-note", note.kind, phone ? "phone" : ""].filter(Boolean).join(" ")}
-      {...(busy ? { "aria-hidden": true } : { role: "status" })}
+      // Holds the focus while Undo is under way, once its button has gone (M2); the
+      // restored rows take it when they are listed.
+      tabIndex={-1}
       data-note={note.kind}
       onPointerEnter={(e) => {
         // A touch has no hover: on a phone the note is not kept by a touch.
@@ -97,17 +131,20 @@ export function UndoNote({
       onFocus={(e) => {
         const from = e.relatedTarget;
         if (from instanceof HTMLElement && !e.currentTarget.contains(from)) cameFrom.current = from;
-        setHeld(true);
+        // Only a button of the note keeps it; the note itself holding the focus does not.
+        setHeld(e.target !== e.currentTarget);
       }}
       onBlur={(e) => {
         const next = e.relatedTarget;
         if (!(next instanceof Node && e.currentTarget.contains(next))) setHeld(false);
       }}
     >
+      <span className="visually-hidden" role="status" ref={region} />
       <Icon name={ICON[note.kind]} />
       <div>
-        <strong>{note.title}</strong>
-        {note.text && <p>{note.text}</p>}
+        {/* Read out through the live region above; not twice. */}
+        <strong aria-hidden="true">{note.title}</strong>
+        {note.text && <p aria-hidden="true">{note.text}</p>}
         {(undo !== undefined || note.open) && (
           <div className="acts">
             {undo !== undefined && (
@@ -117,7 +154,12 @@ export function UndoNote({
                 aria-label={`Undo: ${undo}`}
                 aria-keyshortcuts="Z Control+Z"
                 title="Undo (Z)"
-                onClick={onUndo}
+                onClick={(e) => {
+                  // The button goes once Undo starts: the focus stays in the note
+                  // instead of dropping to the page (M2).
+                  if (document.activeElement === e.currentTarget) box.current?.focus();
+                  onUndo();
+                }}
               >
                 <Icon name="undo" size="sm" />
                 Undo

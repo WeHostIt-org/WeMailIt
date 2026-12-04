@@ -5,6 +5,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { fakeWindow, restoreWindow } from "../test/media.ts";
 import { renderApp } from "../test/renderApp.tsx";
 import { READ_DWELL_MS } from "./MailView.tsx";
@@ -76,7 +77,11 @@ describe("Undo of a move (D1, D2, D3, D7, D8)", () => {
     fireEvent.click(action("Archive"));
     await noteSays("1 Conversation Moved To Archive.");
     const note1 = note();
-    expect(note1).toHaveAttribute("role", "status");
+    await waitFor(() => {
+      expect(within(note1 as HTMLElement).getByRole("status")).toHaveTextContent(
+        "1 Conversation Moved To Archive.",
+      );
+    });
     const undo = undoButton();
     expect(undo).toHaveAccessibleName("Undo: Move 1 Conversation Back To Inbox");
     expect(undo).toHaveAttribute("aria-keyshortcuts", "Z Control+Z");
@@ -422,6 +427,185 @@ describe("Move To: Recent Folders and nesting (D9 to D12)", () => {
     expect(harbor).toHaveClass("lvl");
     expect(harbor).toHaveAccessibleName(/, level 2$/);
     expect(within(folders()).getByRole("button", { name: /^Projects/ })).not.toHaveClass("lvl");
+  });
+});
+
+describe("after the review", () => {
+  it("Undo by keyboard: the focus goes to the restored row and the next note still goes (M2)", async () => {
+    await renderApp();
+    await open(/Invoice #4471/, "Invoice #4471");
+    holdTime();
+    fireEvent.click(action("Archive"));
+    await dwell(0);
+    const undo = undoButton() as HTMLElement;
+    // Tab to it (the note is kept while a button of it has the focus), then Enter.
+    undo.focus();
+    fireEvent.click(undo);
+    // While under way, the focus stays in the note, not on the page.
+    expect(note()).toContainElement(document.activeElement as HTMLElement);
+    await dwell(0);
+    expect(note()).toHaveTextContent("1 Conversation Moved Back To Inbox.");
+    expect(row(/Invoice #4471/)).toHaveFocus();
+    await dwell(UNDONE_MS + 100);
+    expect(note()).toBeNull();
+  });
+
+  it("the choice after Undo is not made later in another folder (M3)", async () => {
+    await renderApp();
+    holdTime();
+    fireEvent.click(row(/Mailcow Cutover/));
+    fireEvent.click(row(/Invoice #4471/), { ctrlKey: true });
+    fireEvent.click(row(/Nightly Build/), { ctrlKey: true });
+    fireEvent.click(action("Archive"));
+    await dwell(0);
+    // Open Archive (the note stays), then Z.
+    fireEvent.click(within(folders()).getByRole("button", { name: /^Archive/ }));
+    await dwell(0);
+    expect(row(/Invoice #4471/)).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "z", code: "KeyZ" });
+    await dwell(0);
+    expect(note()).toHaveTextContent("3 Conversations Moved Back To Inbox.");
+    const inboxButton = within(folders()).getAllByRole("button", { name: /^Inbox/ })[0];
+    inboxButton?.focus();
+    fireEvent.click(inboxButton as HTMLElement);
+    await dwell(0);
+    expect(row(/Invoice #4471/)).toBeInTheDocument();
+    // Nothing chosen by surprise, and the focus was not taken.
+    expect(screen.queryByRole("toolbar", { name: "Chosen Conversations" })).toBeNull();
+    expect(row(/Invoice #4471/)).not.toHaveFocus();
+    expect(row(/Mailcow Cutover/)).not.toHaveFocus();
+  });
+
+  it("Undo of Mark Read on the open conversation keeps it unread (M4)", async () => {
+    await renderApp();
+    holdTime();
+    fireEvent.click(row(/Invoice #4471/));
+    await dwell(0);
+    expect(row(/Invoice #4471/)).toHaveAccessibleName(/Unread/);
+    // Within the moment before it is marked read by itself: Mark Read, then Undo.
+    fireEvent.click(action("Mark Read"));
+    await dwell(0);
+    expect(row(/Invoice #4471/)).not.toHaveAccessibleName(/Unread/);
+    fireEvent.keyDown(document.body, { key: "z", code: "KeyZ" });
+    await dwell(0);
+    expect(note()).toHaveTextContent("1 Conversation Put Back As They Were.");
+    expect(row(/Invoice #4471/)).toHaveAccessibleName(/Unread/);
+    // Not read again by itself, as after Mark Unread.
+    await dwell(READ_DWELL_MS * 3);
+    expect(row(/Invoice #4471/)).toHaveAccessibleName(/Unread/);
+  });
+
+  it("Undo moves back from the folder the answer names, even one the window does not list (M5)", async () => {
+    /** The window's list has the Archive folder under an id the source no longer uses. */
+    class StaleArchive extends SampleMailSource {
+      undoFrom: string[] = [];
+      override async getOverview() {
+        const o = await super.getOverview();
+        return {
+          ...o,
+          folders: o.folders.map((f) =>
+            f.id === "work-archive" ? { ...f, id: "stale-archive" } : f,
+          ),
+        };
+      }
+      override moveConversations(selection: ConversationSelection, destination: MoveDestination) {
+        if (typeof destination !== "string") this.undoFrom.push(selection.folderId);
+        return super.moveConversations(selection, destination);
+      }
+    }
+    const source = new StaleArchive();
+    await renderApp({ source });
+    await open(/Invoice #4471/, "Invoice #4471");
+    fireEvent.click(action("Archive"));
+    await noteSays("1 Conversation Moved To Archive.");
+    fireEvent.click(undoButton() as HTMLElement);
+    await noteSays("1 Conversation Moved Back To Inbox.");
+    expect(source.undoFrom).toEqual(["work-archive"]);
+    expect(
+      await within(list()).findByRole("option", { name: /Invoice #4471/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("a change answered after a newer one offers no Undo for itself", async () => {
+    class SlowMove extends SampleMailSource {
+      release: (() => void) | null = null;
+      override async moveConversations(
+        selection: ConversationSelection,
+        destination: MoveDestination,
+      ): Promise<ActionOutcome> {
+        await new Promise<void>((resolve) => {
+          this.release = resolve;
+        });
+        return super.moveConversations(selection, destination);
+      }
+    }
+    const source = new SlowMove();
+    await renderApp({ source });
+    await open(/Invoice #4471/, "Invoice #4471");
+    fireEvent.click(action("Archive"));
+    await noteSays("Moving 1 Conversation To Archive…");
+    // A second change before the first is answered.
+    await open(/Nightly Build/, "Nightly Build");
+    const wasFlagged = action("Flag").getAttribute("aria-pressed") === "true";
+    fireEvent.click(action("Flag"));
+    await noteSays(wasFlagged ? "Flag Removed." : "1 Conversation Flagged.");
+    act(() => {
+      source.release?.();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("option", { name: /Invoice #4471/ })).toBeNull();
+    });
+    // The note and its Undo are still the flag's.
+    expect(note()).toHaveTextContent(wasFlagged ? "Flag Removed." : "1 Conversation Flagged.");
+    expect(undoButton()).toHaveAccessibleName("Undo: Put 1 Conversation Back As They Were");
+  });
+
+  it("the note is read out from a live region that is there before its words (L4)", async () => {
+    await renderApp();
+    await open(/Invoice #4471/, "Invoice #4471");
+    holdTime();
+    fireEvent.click(action("Archive"));
+    // Under way: the region is there, empty.
+    const region = within(note() as HTMLElement).getByRole("status");
+    expect(region.textContent).toBe("");
+    await dwell(0);
+    expect(within(note() as HTMLElement).getByRole("status")).toBe(region);
+    expect(region).toHaveTextContent("1 Conversation Moved To Archive.");
+  });
+
+  it("Recent Folders of an account that is no longer there are forgotten (L6)", async () => {
+    rememberFolder("gone", "gone-folder");
+    rememberFolder("work", "work-receipts");
+    await renderApp();
+    await waitFor(() => {
+      expect(localStorage.getItem("wemailit.mail.recentFolders")).toBe(
+        JSON.stringify({ work: ["work-receipts"] }),
+      );
+    });
+  });
+});
+
+describe("Undo with server mail", () => {
+  it("Delete, then Undo: the conversation comes back out of Trash", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await fake.mail.syncAccount("a1");
+    await renderApp({ source: "server", clients: fake });
+    await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ });
+    const rows = options().length;
+    fireEvent.click(action("Delete"));
+    await noteSays("1 Conversation Moved To Trash.");
+    expect(options()).toHaveLength(rows - 1);
+    fireEvent.click(undoButton() as HTMLElement);
+    // The folder's name as the server and the folder pane have it.
+    await noteSays("1 Conversation Moved Back To INBOX.");
+    expect(
+      await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ }),
+    ).toBeInTheDocument();
+    const back = fake.exchanges.filter((e) => e.path.endsWith("/move"));
+    expect(back).toHaveLength(2);
+    expect(back[1]).toMatchObject({ method: "POST", status: 200 });
+    expect(back[1]?.path).not.toBe(back[0]?.path);
   });
 });
 

@@ -8,6 +8,9 @@ import type { Folder } from "./model.ts";
 /** Indents stop at this depth; deeper folders show their path instead. */
 export const MAX_INDENT = 4;
 
+/** Folders with a special purpose: always at the top level. */
+const SPECIAL = new Set<Folder["role"]>(["drafts", "sent", "archive", "junk", "trash"]);
+
 /** What the server says about a folder that matters for its place in the tree. */
 export interface PathFolder {
   id: string;
@@ -43,7 +46,15 @@ export function nestFolders<F extends PathFolder>(
       if (parent) break;
     }
     const name = parent ? p.slice(depth).join(f.delimiter ?? "") : f.name;
-    return { wire: f, folder: make(f, name, parent?.id) };
+    const folder = make(f, name, parent?.id);
+    // The special folders stay at the top level, also where the server keeps every folder
+    // inside the Inbox (`INBOX.Sent`, `INBOX.Trash` with "." as the delimiter).
+    if (parent && SPECIAL.has(folder.role)) {
+      const top: Folder = { ...folder };
+      delete top.parentId;
+      return { wire: f, folder: top };
+    }
+    return { wire: f, folder };
   });
 
   // Folders that cannot hold mail stay only with a folder that can somewhere inside.

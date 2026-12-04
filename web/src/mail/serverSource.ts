@@ -178,6 +178,7 @@ export function outcomeOf(report: ActionReportWire): ActionOutcome {
   const outcome: ActionOutcome = {
     ...NO_OUTCOME,
     ...(report.results.length > 0 ? { results: resultsOf(report) } : {}),
+    ...(typeof report.targetFolderId === "string" ? { targetFolderId: report.targetFolderId } : {}),
   };
   if (report.results.length === 0 && report.done + report.failed + report.unknown > 0)
     return { ...outcome, done: report.done, failed: report.failed, unknown: report.unknown };

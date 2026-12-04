@@ -50,9 +50,31 @@ export function rememberFolder(accountId: string, folderId: string): void {
     0,
     RECENT_FOLDERS,
   );
+  save(all);
+}
+
+function save(all: Stored): void {
   try {
-    storage()?.setItem(KEY, JSON.stringify(all));
+    if (Object.keys(all).length === 0) storage()?.removeItem(KEY);
+    else storage()?.setItem(KEY, JSON.stringify(all));
   } catch {
     // Storage full or blocked: Move To works the same without Recent Folders.
   }
+}
+
+/**
+ * Keeps only the accounts listed now: an account removed or unlinked takes its recent
+ * folders with it. Called when the mail window learns which accounts there are.
+ */
+export function keepRecentFoldersOf(accountIds: Iterable<string>): void {
+  const keep = new Set(accountIds);
+  const all = load();
+  const kept: Stored = {};
+  for (const [account, ids] of Object.entries(all)) if (keep.has(account)) kept[account] = ids;
+  if (Object.keys(kept).length !== Object.keys(all).length) save(kept);
+}
+
+/** Forgets every account's recent folders (at sign-out). */
+export function forgetRecentFolders(): void {
+  save({});
 }

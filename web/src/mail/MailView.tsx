@@ -70,7 +70,7 @@ import {
 import { parseSearch } from "./searchText.ts";
 import { BY_ITSELF } from "./source.ts";
 import { folderPath, fullPath } from "./folderTree.ts";
-import { recentFolders, rememberFolder } from "./recentFolders.ts";
+import { keepRecentFoldersOf, recentFolders, rememberFolder } from "./recentFolders.ts";
 import {
   flagTitle,
   JUNK_TEXT,
@@ -595,6 +595,10 @@ export function MailView({
     null,
   );
   const shown = counted?.base === overview ? counted.value : overview;
+  // An account removed or unlinked takes its Recent Folders with it (L6).
+  useEffect(() => {
+    keepRecentFoldersOf(overview.accounts.map((a) => a.id));
+  }, [overview]);
 
   // Focus inside the list stays there when its rows are replaced (new results, the
   // folder back after a search, or a row archived): a removed row would leave focus on
@@ -698,21 +702,35 @@ export function MailView({
   } | null>(null);
   /** Counted up for each change made by hand and each Undo: a later one replaces the note. */
   const changeSeq = useRef(0);
-  /** After Undo: the conversations to choose again and focus once they are listed. */
-  const restoreChoice = useRef<{ ids: string[]; several: boolean } | null>(null);
+  /**
+   * After Undo: the conversations to choose again and focus once they are listed, in the
+   * list the Undo was made in (`listId`), by the first listing loaded after it settled
+   * (`loadedAfter`). Dropped on another folder or list, the next change, or when that
+   * listing does not have them.
+   */
+  const restoreChoice = useRef<{
+    ids: string[];
+    several: boolean;
+    listId: string;
+    loadedAfter: number;
+  } | null>(null);
   const dismissNote = useCallback(() => {
     setNote(null);
   }, []);
   /** A new change made by hand: the last one can no longer be undone. */
   const newChange = useCallback(() => {
     setUndoable(null);
+    restoreChoice.current = null;
     return ++changeSeq.current;
   }, []);
   /** No later change (or Undo) has been made since `id`. */
   const isLatest = useCallback((id: number) => id === changeSeq.current, []);
-  const chooseAfterUndo = useCallback((want: { ids: string[]; several: boolean }) => {
-    restoreChoice.current = want;
-  }, []);
+  const chooseAfterUndo = useCallback(
+    (want: { ids: string[]; several: boolean; listId: string }) => {
+      restoreChoice.current = { ...want, loadedAfter: loads.current };
+    },
+    [],
+  );
 
   const recount = useCallback(() => {
     source.getOverview().then(
@@ -764,9 +782,9 @@ export function MailView({
   }, []);
 
   // What the window shows now, for an action that settles later.
-  const latest = useRef({ view, filter, sort, search, selectedId, chosenIds });
+  const latest = useRef({ view, filter, sort, search, selectedId, chosenIds, listId });
   useLayoutEffect(() => {
-    latest.current = { view, filter, sort, search, selectedId, chosenIds };
+    latest.current = { view, filter, sort, search, selectedId, chosenIds, listId };
   });
 
   /**
@@ -989,12 +1007,18 @@ export function MailView({
         settle(restore, incomplete(outcome));
         // The folder each group's mail went to: by its purpose in the group's account, or
         // the folder chosen in Move To.
+        // The answer names it when the source says (M5); this is the fallback.
         const targetOf = (folderId: string) => {
           if (!role) return (destination as Folder).id;
           const account = folderOf(folderId)?.accountId;
           return overview.folders.find((f) => f.accountId === account && f.role === role)?.id;
         };
-        const nameOf = (folderId: string) => folderOf(folderId)?.name ?? "this folder";
+        const reported = new Set(
+          changed.flatMap((g) => (g.outcome?.targetFolderId ? [g.outcome.targetFolderId] : [])),
+        );
+        // A folder the window does not list yet is the one the mail went to: "Archive".
+        const nameOf = (folderId: string) =>
+          folderOf(folderId)?.name ?? (reported.has(folderId) ? to : "this folder");
         const latestChange = id === changeSeq.current;
         const plan = latestChange ? planMoveUndo(changed, targetOf, nameOf) : null;
         if (plan) setUndoable({ id, plan, several });
@@ -1033,7 +1057,10 @@ export function MailView({
           return;
         }
         if (!latestChange) return;
-        const target = changed.length > 0 ? targetOf(changed[0]?.folderId ?? "") : undefined;
+        const first = changed[0];
+        const target = first
+          ? (first.outcome?.targetFolderId ?? targetOf(first.folderId))
+          : undefined;
         setNote(
           plan
             ? {
@@ -1118,8 +1145,13 @@ export function MailView({
     if (!last || !undoShown) return;
     const { plan, several } = last;
     const id = newChange();
+    const undoneIn = listId;
     setNotice(null);
     setNote({ id, kind: "busy", title: undoingTitle(plan), ms: null });
+    // An open conversation made unread again stays unread until it is chosen again, as
+    // with Mark Unread: the automatic mark-read does not read it again (M4).
+    const open = selectedId === null ? undefined : plan.rows?.get(selectedId);
+    if (!multi && open && plan.field === "seen" && open.unread) setAutoOpenedId(selectedId);
     // Read and flag states go back at once (the key the change set, nothing else).
     const patches = new Map<string, Patch>();
     for (const [cid, row] of plan.rows ?? [])
@@ -1144,7 +1176,7 @@ export function MailView({
                 {
                   folderId: r.folderId,
                   conversationIds: r.conversationIds,
-                  ...(r.messageIds ? { messageIds: r.messageIds } : {}),
+                  messageIds: r.messageIds,
                 },
                 r.change,
               ),
@@ -1160,8 +1192,8 @@ export function MailView({
           outcome = addOutcomes(outcome, r.value);
           return;
         }
-        const req = plan.requests[i];
-        refusedMessages += req?.messageIds?.length ?? req?.conversationIds.length ?? 0;
+        // Counted in messages, as `plan.messages` (L3).
+        refusedMessages += plan.requests[i]?.messageIds.length ?? 0;
         reason ||= reasonOf(r.reason);
       });
       const notBack = refusedMessages + countedOf(outcome) - outcome.done;
@@ -1189,12 +1221,17 @@ export function MailView({
         setNote(null);
         setNotice({ text: undoPartlyText(plan, Math.max(1, notBack), reason) });
       }
-      chooseAfterUndo({ ids: plan.conversationIds, several });
+      // Only in the list the Undo was made in (M3).
+      if (latest.current.listId === undoneIn)
+        chooseAfterUndo({ ids: plan.conversationIds, several, listId: undoneIn });
     });
   }, [
     undoable,
     undoShown,
     source,
+    listId,
+    selectedId,
+    multi,
     newChange,
     startChange,
     queue,
@@ -1223,6 +1260,7 @@ export function MailView({
 
   /** A folder (or another view) chosen in the folder pane, or Open from the note. */
   function showView(v: MailboxView) {
+    restoreChoice.current = null;
     setView(v);
     setSelectedId(null);
     setAutoOpenedId(null);
@@ -1252,8 +1290,19 @@ export function MailView({
   const chooseRestored = useEffectEvent(() => {
     const want = restoreChoice.current;
     if (!want) return;
+    // Another folder or list: the choice is not made there (M3).
+    if (want.listId !== listId) {
+      restoreChoice.current = null;
+      return;
+    }
     const listed = conversations.filter((c) => want.ids.includes(c.id)).map((c) => c.id);
-    if (listed.length === 0) return;
+    if (listed.length === 0) {
+      // The first listing loaded after the Undo does not have them (new ids, or moved
+      // again elsewhere): nothing is chosen later by surprise.
+      if (listing && listing.listId === listId && listing.loadedAt > want.loadedAfter)
+        restoreChoice.current = null;
+      return;
+    }
     restoreChoice.current = null;
     if (want.several && listed.length > 1 && !readingOpen) {
       setChosenIds(listed);

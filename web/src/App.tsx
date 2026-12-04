@@ -17,6 +17,7 @@ import type { ComposeServices } from "./compose/composeApi.ts";
 import { PeopleBook } from "./compose/peopleBook.ts";
 import { getEngineInfo, isTauri, type EngineInfo } from "./engine.ts";
 import { MailSourceContext } from "./mail/mailSourceContext.ts";
+import { forgetRecentFolders } from "./mail/recentFolders.ts";
 import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
@@ -407,6 +408,8 @@ export function App({
 
   const signOut = useCallback(async () => {
     dropPendingReturn();
+    // Recent Folders in Move To belong to the person signing out.
+    forgetRecentFolders();
     await clients.auth.logout();
     setPage("mail");
     recheck();
@@ -414,6 +417,7 @@ export function App({
 
   const signedOut = useCallback(() => {
     dropPendingReturn();
+    forgetRecentFolders();
     setPage("mail");
     recheck();
   }, [recheck, dropPendingReturn]);

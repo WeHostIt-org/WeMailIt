@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { pickerRows } from "./folderFilter.ts";
+import { findMatch, pickerRows } from "./folderFilter.ts";
 import { folderPath, fullPath, nestFolders, spokenPath, type PathFolder } from "./folderTree.ts";
 import type { Folder } from "./model.ts";
 import type { PickerFolder } from "./MoveToPicker.tsx";
@@ -127,5 +127,70 @@ describe("folders inside folders (D10, D11)", () => {
       "Projects / Vendor Contracts / 2026",
       "Other / 2026",
     ]);
+  });
+
+  it("a path typed with / alone finds the folder too (L7)", () => {
+    expect(pickerRows(picker, [], "projects/harbor").all.map((r) => r.f.folder.id)).toEqual([
+      "hm",
+      "cw",
+    ]);
+    expect(findMatch("Projects / Harbor Migration", "projects/harbor")).toEqual([0, 17]);
+  });
+});
+
+describe("special folders on a server that keeps them inside the Inbox (L7)", () => {
+  const ROLES: Record<string, Folder["role"]> = {
+    INBOX: "inbox",
+    "INBOX.Sent": "sent",
+    "INBOX.Trash": "trash",
+    "INBOX.Junk": "junk",
+    "INBOX.Drafts": "drafts",
+    "INBOX.Archive": "archive",
+  };
+  const dotted = (id: string, name: string): PathFolder => ({
+    id,
+    accountId: "a",
+    name,
+    delimiter: ".",
+    selectable: true,
+  });
+  const makeRole = (f: PathFolder, name: string, parentId: string | undefined): Folder => ({
+    ...make(f, name, parentId),
+    role: ROLES[f.name] ?? "custom",
+  });
+
+  it("Sent, Trash, Junk, Drafts and Archive stay at the top; other folders nest", () => {
+    const nested = nestFolders(
+      [
+        dotted("in", "INBOX"),
+        dotted("se", "INBOX.Sent"),
+        dotted("tr", "INBOX.Trash"),
+        dotted("ju", "INBOX.Junk"),
+        dotted("dr", "INBOX.Drafts"),
+        dotted("ar", "INBOX.Archive"),
+        dotted("pr", "INBOX.Projects"),
+      ],
+      makeRole,
+      order,
+    );
+    const at = (id: string) => nested.find((f) => f.id === id);
+    for (const id of ["se", "tr", "ju", "dr", "ar"]) expect(at(id)?.parentId).toBeUndefined();
+    expect(at("se")?.name).toBe("Sent");
+    expect(at("pr")?.parentId).toBe("in");
+  });
+});
+
+describe("the match's place in the text (L7)", () => {
+  it("is right for letters whose lower case is longer", () => {
+    // "İ" is one character; its lower case is two.
+    const text = `${String.fromCharCode(0x130)}stanbul / Kunden`;
+    const hit = findMatch(text, "kunden");
+    expect(hit).not.toBeNull();
+    if (!hit) return;
+    expect(text.slice(hit[0], hit[1])).toBe("Kunden");
+    expect(
+      findMatch(`${String.fromCharCode(0x130)}stanbul`, `i${String.fromCharCode(0x307)}st`),
+    ).toEqual([0, 3]);
+    expect(findMatch("Inbox", "zzz")).toBeNull();
   });
 });

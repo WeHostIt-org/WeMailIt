@@ -654,11 +654,16 @@ To, Mark Read, Mark Unread, Flag and Remove Flag, for one conversation or severa
   not possible: the mail server did not say where they went. Open Archive to move them
   back." with **Open Archive**.
 - **Undo of Mark Read, Mark Unread, Flag and Remove Flag** puts each message back as it
-  was, so a conversation that was half read is half read again. (An older server that
-  does not report the earlier state gets each conversation back as the list showed it.)
+  was on the mail server just before the change, so a conversation that was half read is
+  half read again, and a flag set in another mail program meanwhile stays. A message
+  whose earlier state the server did not report is left alone, and if that is all of
+  them (or none changed at all) the note has no Undo.
 - **After Undo** the rows come back in their places, are chosen again if you had chosen
-  several, and the first of them gets the keyboard focus; the open conversation stays as
-  it is and nothing is marked read. The note says "3 Conversations Moved Back To Inbox."
+  several, and the first of them gets the keyboard focus (while Undo is under way, the
+  focus stays on the note); the open conversation stays as it is and nothing is marked
+  read, also when Undo makes it unread again. This happens only in the list Undo was
+  pressed in: in another folder, or if they do not come back in that list, nothing is
+  chosen. The note says "3 Conversations Moved Back To Inbox."
   (or "… Put Back As They Were.") for 4 seconds, without Undo: there is no Undo of an
   Undo.
 - **If Undo fails** the note says why and where the mail is, for example "Cannot move
@@ -705,14 +710,19 @@ the button, with a filter box.
   this account, newest first, each with its path. They show only while the filter is
   empty; Archive, Trash, Junk and the Inbox are left out (they have their own buttons),
   and so is the current folder. They are kept in this browser (or the desktop app) only,
-  as folder ids, never names; a folder that no longer exists drops out. If the browser
-  blocks site storage there are no recent folders and nothing else changes.
+  as folder ids, never names; a folder that no longer exists drops out, an account that
+  is removed or unlinked takes its recent folders with it, and signing out forgets them
+  all. If the browser blocks site storage there are no recent folders and nothing else
+  changes.
 - **All Folders** follows the folder pane's order, each folder inside another indented
   one step deeper (up to four steps). A folder that only holds other folders (one that
   cannot hold mail) is shown greyed with **Cannot Hold Mail** and cannot be chosen.
 - **The filter** matches any part of a folder's whole path, so "vendor" finds Vendor
-  Contracts and every folder inside it. Matches show their path ("Projects / Vendor
-  Contracts / 2026"), so two folders with the same name can be told apart.
+  Contracts and every folder inside it; a path can be typed with "/" too
+  ("projects/vendor"). Matches show their path ("Projects / Vendor Contracts / 2026"), so
+  two folders with the same name can be told apart. Sent, Drafts, Archive, Junk and Trash
+  always stay at the top level, also on mail servers that keep every folder inside the
+  Inbox.
 
 Screen readers hear each folder with its path ("Cutover Weekend, in Projects, Harbor
 Migration") and the two groups by name. **Up** and **Down** go through Recent Folders

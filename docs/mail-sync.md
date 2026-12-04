@@ -325,8 +325,15 @@ keep open for about a second is marked read (see
   (`movedToMessageId`, from the server's MOVE/COPYUID answer), and Undo moves those ids
   back to the folder they came from through the same move route; a message without an
   id cannot be undone that way. For a read or flag change, the server reports what each
-  message was before (`wasSeen`, `wasFlagged`), and Undo sets each one back. Undo of Junk
-  is a move out of Junk, so `
+  message was just before it (`wasSeen`, `wasFlagged`), and Undo sets each one back. That
+  earlier state is what the mail server itself had: WeMailIt asks for the messages' flags
+  (`UID FETCH … (FLAGS)`) in the same session, right before it changes them, rather than
+  trusting its own copy, which may not have seen a change made in another mail program
+  yet. A message the server sent no flags for has no earlier state; Undo leaves it alone,
+  so it never takes away a read state or flag it did not set. Undo of Junk is a move out
+  of Junk, so the engine sets `$NotJunk` on the way, the same as Not Junk.
+- **Read-only folders and missing permissions** are reported as refused ("The mail
+  server does not allow changes in this folder"), and nothing changes.
 - **Limits.** One change covers at most 1 000 messages (counting a conversation as its
   messages in the folder). A change waits up to 10 seconds for a running sync of the
   account, then reports that it is busy; marking read or flagging is cut off after 20

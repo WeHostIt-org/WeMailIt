@@ -371,6 +371,8 @@ export interface ActionOutcome {
   unknown: number;
   /** Per message, when the source reports it (Undo works from these). */
   results?: MessageResult[];
+  /** After a move: the folder the mail went to, as the source says (Undo moves it back from there). */
+  targetFolderId?: string;
 }
 
 /** An outcome where every message changed (or was gone already). */

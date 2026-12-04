@@ -1,10 +1,53 @@
 import { fullPath, MAX_INDENT, spokenPath } from "./folderTree.ts";
 import type { PickerFolder } from "./MoveToPicker.tsx";
 
-/** The folders whose path (any part of it, any case) contains the filter. */
+/**
+ * The folders whose path (any part of it, any case) contains the filter, as shown
+ * ("Projects / Harbor") or typed with "/" alone ("Projects/Harbor").
+ */
 export function matchingFolders(folders: PickerFolder[], filter: string): PickerFolder[] {
   const q = filter.trim().toLowerCase();
-  return folders.filter((f) => !q || fullPath(f.path, f.folder.name).toLowerCase().includes(q));
+  return folders.filter(
+    (f) =>
+      !q ||
+      fullPath(f.path, f.folder.name).toLowerCase().includes(q) ||
+      [...f.path, f.folder.name].join("/").toLowerCase().includes(q),
+  );
+}
+
+/**
+ * Where the lower-case filter `q` is in `text`, as offsets into `text` itself (a letter
+ * whose lower-case form is longer, such as "İ", does not shift the match), or null. A
+ * filter typed with "/" alone also matches a path shown with " / ".
+ */
+export function findMatch(text: string, q: string): [number, number] | null {
+  if (!q) return null;
+  for (const collapse of [false, true]) {
+    let low = "";
+    const from: number[] = [];
+    const to: number[] = [];
+    let i = 0;
+    while (i < text.length) {
+      if (collapse && text.startsWith(" / ", i)) {
+        low += "/";
+        from.push(i);
+        to.push(i + 3);
+        i += 3;
+        continue;
+      }
+      const ch = String.fromCodePoint(text.codePointAt(i) ?? 0);
+      const lower = ch.toLowerCase();
+      for (let k = 0; k < lower.length; k += 1) {
+        from.push(i);
+        to.push(i + ch.length);
+      }
+      low += lower;
+      i += ch.length;
+    }
+    const at = low.indexOf(q);
+    if (at >= 0) return [from[at] ?? 0, to[at + q.length - 1] ?? text.length];
+  }
+  return null;
 }
 
 /** A folder can be chosen: not the current one, and one that can hold mail. */

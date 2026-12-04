@@ -66,6 +66,33 @@ describe("Undo of a move (D3, D8)", () => {
     expect(undoneTitle(plan)).toBe("2 Conversations Moved Back To Inbox.");
   });
 
+  it("moves back from the folder the answer names, not the window's guess (M5)", () => {
+    const plan = planMoveUndo(
+      [
+        {
+          folderId: "inbox",
+          conversationIds: ["c1"],
+          outcome: outcome([{ messageId: "m1", done: true, movedTo: "t1" }], {
+            targetFolderId: "new-archive",
+          }),
+        },
+      ],
+      // The window knows another Archive folder, or none.
+      () => undefined,
+      nameOf,
+    );
+    expect(plan?.requests).toEqual([
+      {
+        kind: "move",
+        from: "new-archive",
+        to: "inbox",
+        messageIds: ["t1"],
+        conversationIds: ["c1"],
+      },
+    ]);
+    expect(plan?.nowFolderId).toBe("new-archive");
+  });
+
   it("Undo of Delete takes the mail out of Trash: never a permanent delete", () => {
     const plan = planMoveUndo(
       [
@@ -267,25 +294,72 @@ describe("Undo of a read or flag change (D5)", () => {
     ]);
   });
 
-  it("an older server without earlier states: each conversation as the list showed it", () => {
+  it("a message whose earlier state is unknown is left alone; an older server gets no Undo", () => {
+    // m1's earlier state was not reported (no flags from the mail server): Undo must not
+    // take away a flag it did not set, so only m2 goes back.
     const plan = planFlagUndo(
       [
         {
           folderId: "inbox",
-          conversationIds: ["c1", "c2"],
+          conversationIds: ["c1"],
           outcome: outcome([
             { messageId: "m1", done: true },
-            { messageId: "m2", done: true },
+            { messageId: "m2", done: true, wasSeen: true, wasFlagged: false },
           ]),
         },
       ],
-      { seen: true },
+      { flagged: true },
       before,
     );
-    // c1 was unread: back to unread. c2 was read already: nothing to send.
     expect(plan?.requests).toEqual([
-      { kind: "flags", folderId: "inbox", conversationIds: ["c1"], change: { seen: false } },
+      {
+        kind: "flags",
+        folderId: "inbox",
+        messageIds: ["m2"],
+        conversationIds: ["c1"],
+        change: { flagged: false },
+      },
     ]);
+    expect(plan?.messages).toBe(1);
+    // Nothing reported at all (an older server): nothing is guessed, so no Undo.
+    expect(
+      planFlagUndo(
+        [
+          {
+            folderId: "inbox",
+            conversationIds: ["c1", "c2"],
+            outcome: outcome([
+              { messageId: "m1", done: true },
+              { messageId: "m2", done: true },
+            ]),
+          },
+        ],
+        { seen: true },
+        before,
+      ),
+    ).toBeNull();
+  });
+
+  it("no Put Back offer when every message already was as the change made it (L3)", () => {
+    const groups: ChangedGroup[] = [
+      {
+        folderId: "inbox",
+        conversationIds: ["c2"],
+        outcome: outcome([{ messageId: "m3", done: true, wasSeen: true, wasFlagged: true }]),
+      },
+      {
+        folderId: "work",
+        conversationIds: ["c1"],
+        outcome: outcome([{ messageId: "m1", done: true, wasSeen: false, wasFlagged: false }]),
+      },
+    ];
+    expect(planFlagUndo(groups.slice(0, 1), { seen: true }, before)).toBeNull();
+    // Only the folder with something to put back is in the plan, counted in messages.
+    const plan = planFlagUndo(groups, { seen: true }, before);
+    expect(plan?.conversationIds).toEqual(["c1"]);
+    expect(plan?.messages).toBe(1);
+    expect(plan?.label).toBe("Put 1 Conversation Back As They Were");
+    expect([...(plan?.rows?.keys() ?? [])]).toEqual(["c1"]);
   });
 
   it("nothing to undo when the change was refused", () => {
