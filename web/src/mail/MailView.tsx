@@ -38,6 +38,7 @@ import {
 import { ContactPage } from "./ContactPage.tsx";
 import { ContactSidebar } from "./ContactSidebar.tsx";
 import { ConversationMenu, type MenuAction } from "./ConversationMenu.tsx";
+import { actionQueue, type ActionQueue } from "./actionQueue.ts";
 import { below, type Point } from "./floating.ts";
 import { ROLE_ICON } from "./folderIcons.ts";
 import { FolderPane } from "./FolderPane.tsx";
@@ -673,6 +674,8 @@ export function MailView({
 
   // Actions whose requests are under way, and whether one of them wants the list loaded
   // again: it is, once, when the last of them has settled.
+  /** Flag changes and moves, sent at most two at a time (the server's limit per person). */
+  const [queue] = useState<ActionQueue>(() => actionQueue());
   const nextChange = useRef(0);
   const inFlight = useRef(0);
   const reloadWanted = useRef(false);
@@ -747,7 +750,9 @@ export function MailView({
       });
       const groups = byFolder(list);
       void Promise.allSettled(
-        groups.map((g) => setFlagsOf({ folderId: g.folderId, conversationIds: g.ids }, change)),
+        groups.map((g) =>
+          queue.run(() => setFlagsOf({ folderId: g.folderId, conversationIds: g.ids }, change)),
+        ),
       ).then((results) => {
         recount();
         let outcome: ActionOutcome = NO_OUTCOME;
@@ -775,7 +780,7 @@ export function MailView({
         if (shownNotice) setNotice(shownNotice);
       });
     },
-    [source, startChange, recount, limit, setNotice],
+    [source, queue, startChange, recount, limit, setNotice],
   );
 
   /**
@@ -865,7 +870,9 @@ export function MailView({
       const groups = byFolder(moving);
       const where = role ?? { folderId: (destination as Folder).id };
       void Promise.allSettled(
-        groups.map((g) => moveOf({ folderId: g.folderId, conversationIds: g.ids }, where)),
+        groups.map((g) =>
+          queue.run(() => moveOf({ folderId: g.folderId, conversationIds: g.ids }, where)),
+        ),
       ).then((results) => {
         recount();
         let outcome: ActionOutcome = NO_OUTCOME;
@@ -924,6 +931,7 @@ export function MailView({
     },
     [
       source,
+      queue,
       overview,
       conversations,
       selected,

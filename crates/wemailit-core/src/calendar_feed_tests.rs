@@ -60,8 +60,10 @@ fn moved(to: &str) -> Reply {
     )
 }
 
-/// A local HTTPS listener on 127.0.0.1 with a certificate for `feed.test`
-/// and `other.test`, answering by path and recording every request head.
+/// A local HTTPS listener on 127.0.0.1 with a certificate for `feed.test`,
+/// `other.test`, `example.test` and `autoconfig.example.test` (and names
+/// that resolve to refused addresses), answering by path and recording every
+/// request head.
 pub(crate) struct Site {
     pub(crate) port: u16,
     heads: Arc<Mutex<Vec<String>>>,
@@ -78,6 +80,9 @@ impl Site {
             "private.test",
             "meta.test",
             "10.0.0.1",
+            // Mail settings lookups (`crate::autoconfig`).
+            "example.test",
+            "autoconfig.example.test",
         ]);
         let client = crate::tls::config_with_roots(vec![cert.cert.clone()]).unwrap();
         let acceptor = TlsAcceptor::from(cert.server_config.clone());

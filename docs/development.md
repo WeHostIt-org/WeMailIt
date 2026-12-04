@@ -945,7 +945,9 @@ Archive inside Archive; conversations already there are left out, and if that is
 them it says "These messages are already in Archive."), Move To across two
 accounts and more messages than `limits().maxActionMessages` (`actionLimit()`) are
 refused before a request. Several chosen conversations (`chosenIds`, two or more) are
-sent as one request per folder (`Promise.allSettled`); a refused folder is taken back
+sent as one request per folder (`Promise.allSettled`), at most two at a time through
+`mail/actionQueue.ts` (the server's `ACTIONS_PER_PERSON` is 2 and answers a third at
+once with `429 mail_busy`; the automatic mark-read shares the queue); a refused folder is taken back
 alone, and the results name the folders copies stayed in per kind of outcome
 (`MoveSources`). A new filter, sort, search or search folder ends the choice and closes
 the menu and the picker; the menu and the picker also close when their conversations
@@ -1827,7 +1829,8 @@ Mail](#pictures-in-mail).
 ### Pictures In Mail
 
 The reading half of `design/mockups/pictures-in-mail.html` (decisions 1–6; pictures in
-what the person writes are not built yet). The frame stays sandboxed with no script:
+what the person writes are under
+[Pictures In The Text (Writing)](#pictures-in-the-text-writing)). The frame stays sandboxed with no script:
 every picture action is in the app's own page.
 
 **Engine** (`wemailit-core/src/pictures.rs`, `engine/pictures.rs`):
@@ -3243,6 +3246,165 @@ only way detection may use loopback; test builds only).
 Dovecot's ManageSieve on 4190), behaviour behind a reverse proxy or with
 `SKIP_SOGO=y` (DAV `not_offered`), a real public certificate chain, IPv6-only hosts,
 and timings over a slow network. See [Tests Against a Real Server](#tests-against-a-real-server).
+
+### Account Setup From An Email Address
+
+`OwnerHandle::lookup_mail_settings(email)` (`crates/wemailit-core/src/autoconfig.rs`,
+limits in `engine/mail_settings.rs`) finds the IMAP and SMTP settings the domain of an
+email address publishes. It is built in the engine only: **no screen, no server route
+and no desktop command use it yet.** Where it appears waits for the mockup
+`design/mockups/account-setup-from-address.html` (its decisions D1 to D15): on the
+desktop it would run inside Detect Settings, and on the web only where an
+administrator types a mail server (Link Mailbox never uses a server taken from the
+address), so a route or command now would have to guess the session it takes and the
+shape of its answer.
+
+**Where it looks, in this order** (the first source with usable settings wins):
+
+1. `https://autoconfig.<domain>/mail/config-v1.1.xml?emailaddress=<address>`: the
+   Mailcow (and Thunderbird) autoconfig host. First because it is the mail provider's
+   own answer for exactly this address. **The whole address is sent here**, in the
+   query, because the format asks for it: it goes to the person's own mail domain. A
+   redirect carries only what its `Location` holds, so the address goes on only if
+   that host puts it there.
+2. `https://<domain>/.well-known/autoconfig/mail/config-v1.1.xml`, **without the
+   address**: the domain's web site, which is often run by someone else than the mail
+   server, so it comes second.
+
+The web site is asked **only when source 1 was not there**: no such name, no
+connection, no answer in time, 404 or 410, another error status, too large, or a page
+that is not a settings file at all (what a catch-all web host serves for every name).
+When source 1 answered with a settings file WeMailIt cannot use
+(`no_secure_settings`), redirected outside the domain (`redirected_elsewhere`), or, on
+the server, named a host that is not public (`server_not_public`), the provider has
+spoken and the lookup stops: the weaker source does not overrule it.
+
+**Redirects stay inside the domain.** A redirect is followed only to `<domain>` or one
+of its subdomains; anywhere else it is not followed (nothing is asked of that host)
+and the source gives `redirected_elsewhere`. The settings are a claim about the
+person's own domain, so they must come from it; following and showing another host
+would ask the person to judge a name they do not know at the moment they are most
+inclined to click on. The source address shown is the one that answered, after any
+redirects.
+
+Not asked: DNS SRV records (RFC 6186; WeMailIt has only the system's address lookup,
+and reading SRV records would need a new DNS library), Microsoft autodiscover, guessed
+host names (`mail.`, `imap.` …), and never the public Thunderbird database (it would
+tell a third party the person's domain).
+
+**How it fetches.** With the subscribed-calendar fetcher (`FeedFetcher::fetch_document`,
+`calendar_feed.rs`), so every rule of that fetcher holds: `https` on port 443 only, no
+user name in the address, the name looked up once and refused when any address is
+private, loopback, link-local, shared, cloud metadata or reserved (on the server also
+the operator's `WEMAILIT_IMAGES_DENY` list), the connection pinned to the checked
+address, the certificate verified, at most 3 redirects each checked again (an `http`
+one is refused), a plain `GET` with `User-Agent: WeMailIt` and nothing that names the
+person (no cookie, no `Authorization`, never a password). Per source: at most 64 KB
+(`MAX_BYTES`) and 10 seconds (`FETCH_TIME`). A refused or private address reads as
+`unreachable`, as for calendars, so what a name resolves to is never told. **A whole
+lookup can take about 27 seconds**: up to 2 seconds waiting for a fetch slot, 10 for
+each source, and up to 5 for the host check below; the screen's Looking Up state must
+allow for that.
+
+**What it accepts.** The answer is read by the DAV XML reader (`dav::xml::parse`: no
+`DOCTYPE`, only the five predefined entities, UTF-8 only, depth and element limits).
+Only `clientConfig/emailProvider` is read, and only these servers, with a sign-in
+WeMailIt can do: a password sent inside the encrypted connection
+(`password-cleartext`, its older name `plain`, or none named). The engine signs in
+with IMAP `AUTHENTICATE PLAIN`/`LOGIN` and SMTP `AUTH PLAIN`/`LOGIN` only, so
+`password-encrypted` (CRAM-MD5) and its older name `secure` are refused, as are OAuth2
+and the rest:
+
+| Server | Port | `socketType` | Security |
+|---|---|---|---|
+| IMAP (`incomingServer type="imap"`) | 993 | `SSL` | TLS |
+| IMAP | 143 | `STARTTLS` | STARTTLS |
+| SMTP (`outgoingServer type="smtp"`) | 465 | `SSL` | TLS |
+| SMTP | 587 | `STARTTLS` | STARTTLS |
+
+IMAP and SMTP entries refused (unencrypted, another port, a sign-in WeMailIt cannot
+do, a host that is not a plain name, beyond the first 16) are counted in `refused`.
+Usable entries that were not chosen (IMAP 143 next to 993, SMTP 587 next to 465) and
+other protocols (POP3) are not counted, so a normal Mailcow file gives 0. TLS from the
+first byte is preferred over STARTTLS (owner's decision D7); otherwise the file's
+order counts. **With a Mailcow file, which lists SMTP 465 and 587, the suggestion is
+SMTP 465 with TLS**, unlike Detect Settings, which tries 587. Both an IMAP and an SMTP
+server are needed, or the source gives nothing (`no_secure_settings`). The provider's
+display name is never read.
+
+**Hosts in the answer are data, checked before they are shown.** Each must be a plain
+DNS name (the `detect::normalise` rules, at most 253 characters) with a dot, not an IP
+address and not `localhost`; `%EMAILDOMAIN%` is filled in; an international name is
+kept in its ASCII (punycode) form, the form to show. For each suggested host the
+answer says (`HostCheck`):
+
+- `place`: `in_domain` (the address's domain or a subdomain) or `elsewhere` (a
+  provider on another domain; the screen must make the person confirm that
+  deliberately);
+- `addresses`, looked up once without connecting: `public`, `not_public` (any private,
+  loopback, link-local, reserved or operator-denied address) or `not_found`.
+
+On the **server** a suggestion with a `not_public` host is dropped
+(`server_not_public`): the server's connect policy would refuse it anyway, and naming
+it would tell a stranger's file which internal names exist. On the **desktop** it is
+kept and flagged: a Mailcow at home is often reached by a name that resolves to the
+home network, and the desktop may connect there for settings typed in. It is never
+silently allowed: the screen must ask for a deliberate confirmation before using such
+a host.
+
+**Login names.** A login name other than the address (`%EMAILLOCALPART%`, for
+example) is kept only when it is printable ASCII (no spaces, no invisible,
+direction-changing or look-alike characters) of at most 256 characters with no
+placeholder left. IMAP's and SMTP's are kept apart (`imap_username`,
+`smtp_username`): the file may name the address for one and a short name for the
+other. The local part of the typed address must be printable ASCII too, because it is
+filled into login names.
+
+**The answer** (`MailSettingsLookup`) is `found` (the source, the source address that
+answered without its query, IMAP and SMTP with their `HostCheck` and login names,
+`refused`) or none, and `tried`: each source that gave nothing, with `not_published`
+(404, 410), `unreachable`, `timed_out`, `refused`, `too_large`, `not_settings`,
+`no_secure_settings`, `redirected_elsewhere`, `server_not_public` or `busy` (the host
+had its share of WeMailIt's requests for now, or asked WeMailIt to wait: every request
+of a lookup is counted for the person in the calendar fetcher's budget per site and
+honours its holds, so a lookup and calendar refreshes share one budget; the next
+source is still asked). It is a
+suggestion: nothing is stored and nothing is signed in to; the person confirms, then
+adding the account checks both servers exactly as for settings typed in.
+
+**Limits.** Checked in this order, before anything is fetched: the address
+(`invalid_input` for no `@`, a domain that is an IP address or has no dot,
+`localhost`, a `%`, a local part that is not printable ASCII, or more than 254
+characters); one lookup per person at a time; 10 per person in 10 minutes
+(`PERSON_LOOKUPS`, a refused attempt counts too); one of 4 places for lookups in the
+engine (`LOOKUPS_AT_ONCE`, half of the 8 fetch slots shared with subscribed
+calendars, so calendar refresh always keeps at least 4); one of those 8 fetch slots.
+Each limit answers `busy` and fetches nothing. The log has the outcome and the source
+at info level, the domain at debug level, never the address. **A future route** that
+lets someone look up before they are a signed-in person (a setup step, a shared
+owner) needs its own limits **per session and per client address** as well: these
+limits are per owner, so a shared owner would give every caller one turn and one
+budget, and a fresh owner per request would give no limit at all.
+
+**Tests** (`autoconfig_tests.rs`, `engine/mail_settings.rs`) run against a fake HTTPS
+site on 127.0.0.1 with a test certificate (`calendar_feed_tests::Site`); suggested
+hosts are only resolved through a fixed table, never connected to. They cover: the
+order of the sources, that only source 1 gets the address and no request carries a
+cookie or `Authorization`; the web site asked after no such name, a 500 answer, a
+time-out and a page that is not settings, and not asked after an unusable settings
+file; a redirect inside the domain followed and shown as the source, one outside it
+(also a look-alike name) not followed; every refusal of a server entry and of a sign-in
+name; refused entries counted, alternatives not; a Mailcow-like file (IMAP 993 and
+143, POP3 995 and 110, SMTP 465 and 587) giving IMAP 993 and SMTP 465; separate login
+names; non-ASCII and invisible characters refused; entities and `DOCTYPE` refused;
+private, metadata and shared addresses never contacted (also after a redirect), and
+a name with one refused address next to the listener's own good one never asked
+(against a control that does reach it); a suggested host that is not public dropped on
+the server and flagged on the desktop; `in_domain` against `elsewhere`; answers over
+64 KB stopped; and in the engine a second lookup while one runs, the lookup places
+full, every fetch slot taken, and the per-person limit. **Needs a real Mailcow:** what
+a real Mailcow's `autoconfig.<domain>` answers (its server list and order) and whether
+installs have that DNS name and certificate.
 
 ### Client Errors
 
@@ -5494,8 +5656,9 @@ in [desktop-link.md](desktop-link.md).
   Web: `web/src/settings/MailAccountsPage.tsx`, `SignInMethodsPage.tsx` and
   `AccountNav.tsx`; the fake is `api/fakeLinks.ts`. Tests: `tests/link_mailbox.rs`,
   the self-link section of `tests/sso.rs`, the two page tests and the contract test.
-- **Not done yet**: Administration · Mailcow (setting up the connection), more than
-  one linked mailbox per person, and the desktop screens.
+- **Not done yet**: more than one linked mailbox per person. (Administration · Mailcow
+  is described under Mailcow Control; the desktop side of linking under Desktop Server
+  Link.)
 
 Tests: `tests/people.rs` and `tests/devices.rs` (against PostgreSQL) check every
 route as anonymous, an ordinary person, an administrator, a blocked person and

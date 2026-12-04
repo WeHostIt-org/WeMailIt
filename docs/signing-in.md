@@ -5,8 +5,9 @@ it opens the mail window directly after its [first run](first-time-setup.md#desk
 Administrators: see [Sign-In](sign-in.md) for the server side, limits and settings.
 
 > **Early development.** Signing in with a WeMailIt account (Local Accounts) or with
-> your mail account (Mailbox Login) or with single sign-on works (single sign-on does not
-> open mail yet). Two-step
+> your mail account (Mailbox Login) or with single sign-on works (single sign-on opens
+> mail once you have linked your mailbox in **Settings → Mail Accounts**; see
+> [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)). Two-step
 > verification with an authenticator app works; passkeys are not available yet. After
 > signing in, the mail window shows your own mail, and you can write and send messages
 > (see [The Mail Window](mail-window.md)).

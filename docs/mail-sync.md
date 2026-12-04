@@ -383,9 +383,12 @@ When several people use one WeMailIt server:
   the mail server by such an address, or stated that the named mail server is on a
   private network (for example a Mailcow next to WeMailIt). See
   [Sign-In](sign-in.md#mail-servers-and-the-connection-policy).
-- **Mailboxes come from Mailbox Login.** In the web client a mailbox is added when its
-  owner signs in with their Mail Account (if the administrator allows it). There is no
-  other way to add, change or remove one yet.
+- **Mailboxes come from Mailbox Login or Link Mailbox.** In the web client a mailbox is
+  added when its owner signs in with their Mail Account (if the administrator allows
+  it), or when they link it in **Settings → Mail Accounts**, where they can also replace
+  its saved password or unlink it (see
+  [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)). Only one mailbox at
+  the administrator's Mail Server can be linked per person for now.
 - **Fair use.** By default each person can have up to 20 accounts. Sync is one at a
   time per person (a Sync of another account or folder pressed while another Sync of
   yours runs waits its turn; pressing Sync again for an account whose Sync you pressed
@@ -400,7 +403,8 @@ When several people use one WeMailIt server:
 
 ## Your Password
 
-Passwords are never written to the local mail store (`mail.db`), to logs or to error
+Passwords are never written to the mail store (`mail.db` in the desktop app, the
+schema `mail` on the web server), to logs or to error
 messages. On the web server the mailbox password from your Mail Account sign-in is
 stored encrypted with the server's master key, bound to you and that mailbox (see
 [Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server

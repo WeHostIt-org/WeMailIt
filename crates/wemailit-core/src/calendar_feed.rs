@@ -68,6 +68,16 @@
 //! Failures are logged at debug level with the host only: never the path or
 //! query of an address (it may hold a private key), never what the site
 //! answered.
+//!
+//! The same fetcher, with the same rules 1 to 6 and a smaller size and time
+//! ([`FeedFetcher::fetch_document`]), reads the mail settings a domain
+//! publishes for account setup ([`crate::autoconfig`]): one fetcher for every
+//! address WeMailIt fetches on a person's behalf. There a redirect is also
+//! followed only within a scope the caller gives (the address's domain), and
+//! the address that answered is returned; and
+//! [`FeedFetcher::host_addresses`] judges a suggested server's addresses by
+//! the same rule without connecting to them. Such a lookup is counted in the
+//! same budget per site, for the person asking, and honours the same holds.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -81,6 +91,7 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
+use crate::autoconfig::HostAddresses;
 use crate::calendar::subscribe::{FeedProblem, FEED_PORT};
 use crate::net::{classify, AddressClass, PictureDenyList, Resolver};
 use crate::remote_images::{connect, target, too_slow, AbortOnDrop, Rules, MAX_RESPONSE_HEAD};
@@ -562,6 +573,40 @@ enum Answer {
     Redirect(url::Url),
 }
 
+/// Where a fetch ended after its redirects.
+enum Followed {
+    /// A `200`: the body, its version and the address that answered it.
+    Body(Vec<u8>, Validators, url::Url),
+    NotModified,
+    /// A redirect the caller's scope refused (it was not followed).
+    LeftScope,
+}
+
+/// What [`FeedFetcher::fetch_document`] brought.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Document {
+    /// The body, and the address that answered it (after any redirects).
+    Body(Vec<u8>, url::Url),
+    /// A redirect led outside the scope the caller gave; it was not
+    /// followed (nothing was asked of that address).
+    RedirectRefused,
+}
+
+/// Which redirect targets a fetch may follow (each is checked under every
+/// rule of the module docs as well).
+pub(crate) type RedirectScope<'a> = &'a (dyn Fn(&url::Url) -> bool + Sync);
+
+/// What one fetch asks for: the `Accept` sent, the most bytes read, the
+/// time limit of the whole fetch (redirects included), and what is fetched
+/// (for the debug log).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub accept: &'static str,
+    pub max_bytes: usize,
+    pub time_limit: Duration,
+    pub what: &'static str,
+}
+
 /// Fetches subscribed calendars under the rules of the module docs. One per
 /// engine.
 #[derive(Debug)]
@@ -715,16 +760,111 @@ impl FeedFetcher {
         url: &url::Url,
         validators: &Validators,
     ) -> Result<Fetched, FetchError> {
-        let deadline = Instant::now() + self.time_limit;
-        tokio::time::timeout_at(deadline, self.follow(who, url.clone(), validators))
-            .await
-            .unwrap_or_else(|_| {
-                tracing::debug!(
-                    host = url.host_str().unwrap_or(""),
-                    "calendar: no answer in time"
-                );
-                Err(FeedProblem::TimedOut.into())
-            })
+        let ask = Ask {
+            accept: ACCEPT,
+            max_bytes: self.max_bytes,
+            time_limit: self.time_limit,
+            what: "calendar",
+        };
+        match self
+            .fetch_with(who, url, validators, ask, &|_| true)
+            .await?
+        {
+            Followed::Body(bytes, v, _) => Ok(Fetched::Body(bytes, v)),
+            Followed::NotModified => Ok(Fetched::NotModified),
+            // Every redirect is in scope for a calendar.
+            Followed::LeftScope => Err(FeedProblem::NotAllowed.into()),
+        }
+    }
+
+    /// Fetches `url` (checked by [`FeedFetcher::normalize`]) for `who` (the
+    /// person's id, counted in each site's budget, [`SiteBudget`]) under
+    /// every rule of the module docs, but with `ask`'s `Accept`, size and
+    /// time (each at most this fetcher's own), never a version sent, and
+    /// only redirects `scope` allows followed: the body of a `200` and the
+    /// address that answered it, or why not (a site over its budget, or one
+    /// that asked to wait, told apart).
+    pub(crate) async fn fetch_document(
+        &self,
+        who: &str,
+        url: &url::Url,
+        ask: Ask,
+        scope: RedirectScope<'_>,
+    ) -> Result<Document, FetchError> {
+        let ask = Ask {
+            max_bytes: ask.max_bytes.min(self.max_bytes),
+            time_limit: ask.time_limit.min(self.time_limit),
+            ..ask
+        };
+        match self
+            .fetch_with(who, url, &Validators::default(), ask, scope)
+            .await?
+        {
+            Followed::Body(bytes, _, at) => Ok(Document::Body(bytes, at)),
+            // Nothing was sent, so nothing can be unchanged.
+            Followed::NotModified => Err(FeedProblem::Refused.into()),
+            Followed::LeftScope => Ok(Document::RedirectRefused),
+        }
+    }
+
+    /// What the addresses of `host` are, looked up once within the DNS time
+    /// and judged as a fetch would judge them (public only, and never one of
+    /// the operator's deny list), **without connecting**: for a host a
+    /// person is about to be offered, not fetched from here. The test
+    /// loopback exception does not apply.
+    pub(crate) async fn host_addresses(&self, host: &str) -> HostAddresses {
+        let found = match tokio::time::timeout(self.rules.dns, self.resolver.resolve(host, 0)).await
+        {
+            Ok(Ok(found)) if !found.is_empty() => found,
+            _ => return HostAddresses::NotFound,
+        };
+        if found
+            .iter()
+            .all(|a| !self.deny.contains(a.ip()) && public_address(a.ip()))
+        {
+            HostAddresses::Public
+        } else {
+            tracing::debug!(host = %host, "fetch: a suggested host is not public");
+            HostAddresses::NotPublic
+        }
+    }
+
+    /// The loopback port a test's fetcher allows (`None` in every release
+    /// build): what a lookup that builds its own addresses must put in them.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(clippy::unused_self))]
+    pub(crate) fn test_loopback_port(&self) -> Option<u16> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.loopback_port
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            None
+        }
+    }
+
+    async fn fetch_with(
+        &self,
+        who: &str,
+        url: &url::Url,
+        validators: &Validators,
+        ask: Ask,
+        scope: RedirectScope<'_>,
+    ) -> Result<Followed, FetchError> {
+        let deadline = Instant::now() + ask.time_limit;
+        tokio::time::timeout_at(
+            deadline,
+            self.follow(who, url.clone(), validators, ask, scope),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            tracing::debug!(
+                what = ask.what,
+                host = url.host_str().unwrap_or(""),
+                "fetch: no answer in time"
+            );
+            Err(FeedProblem::TimedOut.into())
+        })
     }
 
     async fn follow(
@@ -732,7 +872,9 @@ impl FeedFetcher {
         who: &str,
         mut url: url::Url,
         validators: &Validators,
-    ) -> Result<Fetched, FetchError> {
+        ask: Ask,
+        scope: RedirectScope<'_>,
+    ) -> Result<Followed, FetchError> {
         // The last answer's version is the first site's: sent to it only,
         // never to another host a redirect leads to (security review I1).
         let first_host = url.host_str().map(str::to_owned);
@@ -743,16 +885,26 @@ impl FeedFetcher {
             } else {
                 &none
             };
-            match self.request(who, &url, sent).await? {
-                Answer::Body(bytes, v) => return Ok(Fetched::Body(bytes, v)),
-                Answer::NotModified => return Ok(Fetched::NotModified),
+            // The budget is taken in `request`, once per hop.
+            match self.request(who, &url, sent, ask).await? {
+                Answer::Body(bytes, v) => return Ok(Followed::Body(bytes, v, url)),
+                Answer::NotModified => return Ok(Followed::NotModified),
                 Answer::Redirect(next) => {
                     if hop == MAX_REDIRECTS {
                         tracing::debug!(
+                            what = ask.what,
                             host = url.host_str().unwrap_or(""),
-                            "calendar: too many redirects"
+                            "fetch: too many redirects"
                         );
                         return Err(FeedProblem::TooManyRedirects.into());
+                    }
+                    if !scope(&next) {
+                        tracing::debug!(
+                            what = ask.what,
+                            host = url.host_str().unwrap_or(""),
+                            "fetch: a redirect out of scope was not followed"
+                        );
+                        return Ok(Followed::LeftScope);
                     }
                     url = next;
                 }
@@ -783,7 +935,7 @@ impl FeedFetcher {
         // L1): what an internal name resolves to is not told to anyone
         // trying names; the true reason is in the debug log only.
         if addrs.iter().any(|a| !self.address_allowed(a.ip(), port)) {
-            tracing::debug!(host = %host, "calendar: address refused (not public)");
+            tracing::debug!(host = %host, "fetch: address refused (not public)");
             return Err(FeedProblem::Unreachable);
         }
         Ok(addrs)
@@ -795,14 +947,20 @@ impl FeedFetcher {
         who: &str,
         url: &url::Url,
         validators: &Validators,
+        ask: Ask,
     ) -> Result<Answer, FetchError> {
+        let what = ask.what;
         if url.scheme() != "https" {
-            tracing::debug!(host = url.host_str().unwrap_or(""), "calendar: not https");
+            tracing::debug!(
+                what,
+                host = url.host_str().unwrap_or(""),
+                "fetch: not https"
+            );
             return Err(FeedProblem::NotHttps.into());
         }
         let (host, port) = target(url).ok_or(FeedProblem::NotAllowed)?;
         if !self.port_allowed(port) {
-            tracing::debug!(host = %host, port, "calendar: port refused");
+            tracing::debug!(what, host = %host, port, "fetch: port refused");
             return Err(FeedProblem::NotAllowed.into());
         }
         // The site's budget, before anything is asked of it (not even its
@@ -811,7 +969,7 @@ impl FeedFetcher {
         // taken together, or none of them.
         let host_key = SiteKey::host(&host);
         if !self.sites.has_room(std::slice::from_ref(&host_key), who) {
-            tracing::debug!(host = %host, "calendar: the site's budget is used up");
+            tracing::debug!(what, host = %host, "fetch: the site's budget is used up");
             return Err(FetchError::SiteBusy);
         }
         let mut addrs = self.checked_addresses(&host, port).await?;
@@ -820,7 +978,7 @@ impl FeedFetcher {
         keys.push(host_key.clone());
         keys.extend(addrs.iter().map(|a| SiteKey::address(a.ip())));
         let Some(_pass) = self.sites.take(keys, who) else {
-            tracing::debug!(host = %host, "calendar: the site's budget is used up");
+            tracing::debug!(what, host = %host, "fetch: the site's budget is used up");
             return Err(FetchError::SiteBusy);
         };
         let tcp = connect(&addrs, self.rules.connect)
@@ -828,10 +986,10 @@ impl FeedFetcher {
             .map_err(|_| FeedProblem::Unreachable)?;
         let io: Box<dyn Io> = self
             .tls
-            .handshake(&host, "calendar", tcp, self.rules.connect)
+            .handshake(&host, what, tcp, self.rules.connect)
             .await
             .map_err(|_| {
-                tracing::debug!(host = %host, "calendar: TLS failed");
+                tracing::debug!(what, host = %host, "fetch: TLS failed");
                 FeedProblem::Unreachable
             })?;
         let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
@@ -847,7 +1005,7 @@ impl FeedFetcher {
         let mut request = Request::get(if path.is_empty() { "/" } else { path })
             .header(header::HOST, authority)
             .header(header::USER_AGENT, USER_AGENT)
-            .header(header::ACCEPT, ACCEPT)
+            .header(header::ACCEPT, ask.accept)
             .header(header::ACCEPT_ENCODING, "identity")
             .header(header::CONNECTION, "close");
         if let Some(etag) = validators.etag.as_deref() {
@@ -887,9 +1045,10 @@ impl FeedFetcher {
                     .and_then(|v| v.to_str().ok())
                     .and_then(retry_after);
                 tracing::debug!(
+                    what,
                     host = %host,
                     status = response.status().as_u16(),
-                    "calendar: the site asked to wait"
+                    "fetch: the site asked to wait"
                 );
                 // This person leaves the site alone for a while, and
                 // everyone does once it asked several.
@@ -898,7 +1057,7 @@ impl FeedFetcher {
                 return Err(FetchError::Throttled(wait));
             }
             status => {
-                tracing::debug!(host = %host, status = status.as_u16(), "calendar: refused by the site");
+                tracing::debug!(what, host = %host, status = status.as_u16(), "fetch: refused by the site");
                 return Err(FeedProblem::Refused.into());
             }
         }
@@ -915,20 +1074,23 @@ impl FeedFetcher {
             etag: header_text(header::ETAG),
             last_modified: header_text(header::LAST_MODIFIED),
         };
-        let bytes = self.read_body(response).await.inspect_err(|p| {
-            tracing::debug!(host = %host, problem = p.as_str(), "calendar: the answer was not read");
-        })?;
+        let bytes = self
+            .read_body(response, ask.max_bytes)
+            .await
+            .inspect_err(|p| {
+                tracing::debug!(what, host = %host, problem = p.as_str(), "fetch: the answer was not read");
+            })?;
         Ok(Answer::Body(bytes, found))
     }
 
-    /// The body of a `200` answer: at most `max_bytes`, counted while it
+    /// The body of a `200` answer: at most `cap` bytes, counted while it
     /// streams in; a body that pauses or comes too slowly is
     /// [`FeedProblem::TimedOut`].
     async fn read_body(
         &self,
         response: hyper::Response<hyper::body::Incoming>,
+        cap: usize,
     ) -> Result<Vec<u8>, FeedProblem> {
-        let cap = self.max_bytes;
         let declared = response
             .headers()
             .get(header::CONTENT_LENGTH)
