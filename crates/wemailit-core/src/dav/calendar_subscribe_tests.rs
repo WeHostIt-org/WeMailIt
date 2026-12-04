@@ -598,8 +598,11 @@ async fn an_event_too_large_to_keep_is_left_out_and_counted() {
 async fn no_room_for_every_event_is_a_read_that_worked_with_a_note() {
     // Code review F4: what fits is kept, the new version is remembered,
     // and the subscription is read at its own pace, not backed off.
+    // The account's Team calendar holds one event (`cals`), and the cap
+    // counts every calendar of the account: room for exactly one of the
+    // feed's two events.
     let limits = crate::EngineLimits {
-        max_dav_items_per_account: 1,
+        max_dav_items_per_account: 2,
         ..crate::EngineLimits::default()
     };
     let env = env_limits(DavState::default(), limits).await;
@@ -607,8 +610,7 @@ async fn no_room_for_every_event_is_a_read_that_worked_with_a_note() {
     let site = Site::start(vec![("/uk.ics", versioned(FEED, "\"v1\""))]).await;
     feeds(&env, &site);
     let cal = subscribed(&env, &site).await;
-    // What fits (the account's other calendars count towards its cap too).
-    assert!(cal.events < 2, "{}", cal.events);
+    assert_eq!(cal.events, 1);
     assert_eq!(
         cal.subscription.unwrap().problem,
         Some(FeedProblem::TooLargeToKeep)
@@ -616,6 +618,12 @@ async fn no_room_for_every_event_is_a_read_that_worked_with_a_note() {
     let (due, failures, _) = schedule(&env, cal.id).await;
     assert_eq!(failures, 0);
     assert!((86_400 - SLACK..=86_400).contains(&due), "{due}");
+    let stored = env
+        .scope
+        .subscription_validators_for_tests(cal.id)
+        .await
+        .unwrap();
+    assert_eq!(stored, (Some("\"v1\"".to_owned()), None));
     // Due again: the version was kept, so the site answers "unchanged",
     // and the note still holds.
     env.scope
@@ -630,6 +638,7 @@ async fn no_room_for_every_event_is_a_read_that_worked_with_a_note() {
     assert_eq!(failures, 0);
     assert!((86_400 - SLACK..=86_400).contains(&due), "{due}");
     let shown = listed(&env, cal.id).await.unwrap();
+    assert_eq!(shown.events, 1);
     assert_eq!(
         shown.subscription.unwrap().problem,
         Some(FeedProblem::TooLargeToKeep)
@@ -1017,6 +1026,64 @@ async fn a_site_over_its_budget_is_not_asked_and_waits_a_few_minutes_without_fai
         "due in {due}s"
     );
     assert_eq!(failures, 0);
+    assert_eq!(site.heads().len(), asked);
+}
+
+#[tokio::test]
+async fn a_subscription_postponed_for_several_refreshes_shows_busy_without_failing() {
+    // Recheck N4: postponed quietly at first, but once its last good read
+    // is more than three refresh periods old, the busy status shows.
+    use crate::engine::calendar_subscribe::POSTPONED_SILENT_PERIODS;
+    async fn pass(env: &Env, id: DavCollectionId) -> u32 {
+        env.scope.make_subscription_due_for_tests(id).await.unwrap();
+        env.handle.refresh_due_subscriptions().await.unwrap().failed
+    }
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    env.scope.set_feeds(fetcher(&dns(), &site).with_site_limits(
+        crate::calendar_feed::SiteLimits {
+            host_per_window: 1,
+            ..crate::calendar_feed::SiteLimits::default()
+        },
+    ));
+    env.scope.set_feed_budget_for_tests(1_000, 0);
+    let cal = subscribed(&env, &site).await;
+    let asked = site.heads().len();
+    // Read today: postponed without a word.
+    assert_eq!(pass(&env, cal.id).await, 0);
+    let problem = listed(&env, cal.id)
+        .await
+        .unwrap()
+        .subscription
+        .unwrap()
+        .problem;
+    assert_eq!(problem, None);
+    // Just within three days: still quiet.
+    let day = Refresh::Daily.seconds();
+    env.scope
+        .age_subscription_read_for_tests(cal.id, POSTPONED_SILENT_PERIODS * day - 3_600)
+        .await
+        .unwrap();
+    assert_eq!(pass(&env, cal.id).await, 0);
+    let problem = listed(&env, cal.id)
+        .await
+        .unwrap()
+        .subscription
+        .unwrap()
+        .problem;
+    assert_eq!(problem, None);
+    // Past three days: the busy status shows, and it is not a failure.
+    env.scope
+        .age_subscription_read_for_tests(cal.id, 7_200)
+        .await
+        .unwrap();
+    assert_eq!(pass(&env, cal.id).await, 0);
+    let shown = listed(&env, cal.id).await.unwrap();
+    assert_eq!(shown.events, 2);
+    assert_eq!(shown.subscription.unwrap().problem, Some(FeedProblem::Busy));
+    assert_eq!(schedule(&env, cal.id).await.1, 0);
+    // The site was never asked meanwhile.
     assert_eq!(site.heads().len(), asked);
 }
 

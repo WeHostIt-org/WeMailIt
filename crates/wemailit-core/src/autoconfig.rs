@@ -19,6 +19,9 @@
 //! when the first was not there** ([`SourceProblem::asks_next`]): no answer,
 //! not found, an error status, too large, or an answer that is not a
 //! settings file at all (what a catch-all web host serves for every name).
+//! A first source that is `busy` (over WeMailIt's budget for that host, or
+//! holding WeMailIt off) stops the lookup: it may answer in a moment, and
+//! the weaker source never gets its turn that way.
 //! When the first source answered with a settings file WeMailIt cannot use
 //! (only unencrypted servers, say), redirected outside the domain, or named
 //! a server WeMailIt refuses, the provider has spoken: the web site is not
@@ -199,7 +202,7 @@ pub enum SourceProblem {
     ServerNotPublic,
     /// Not asked: the site had its share of WeMailIt's requests for now, or
     /// asked WeMailIt to wait ([`crate::calendar_feed::SiteBudget`]). Try
-    /// again later.
+    /// again later; the lookup stops here.
     Busy,
 }
 
@@ -230,9 +233,14 @@ impl SourceProblem {
             | Self::TimedOut
             | Self::Refused
             | Self::TooLarge
-            | Self::NotSettings
-            | Self::Busy => true,
-            Self::NoSecureSettings | Self::RedirectedElsewhere | Self::ServerNotPublic => false,
+            | Self::NotSettings => true,
+            // Busy stops too (security recheck N3): the provider's own
+            // source may answer in a moment, and making it busy must never
+            // hand the lookup to the weaker web-site source.
+            Self::NoSecureSettings
+            | Self::RedirectedElsewhere
+            | Self::ServerNotPublic
+            | Self::Busy => false,
         }
     }
 

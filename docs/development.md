@@ -3367,8 +3367,10 @@ answered without its query, IMAP and SMTP with their `HostCheck` and login names
 `no_secure_settings`, `redirected_elsewhere`, `server_not_public` or `busy` (the host
 had its share of WeMailIt's requests for now, or asked WeMailIt to wait: every request
 of a lookup is counted for the person in the calendar fetcher's budget per site and
-honours its holds, so a lookup and calendar refreshes share one budget; the next
-source is still asked). It is a
+honours its holds, so a lookup and calendar refreshes share one budget). `busy` at the
+provider's own source stops the lookup: the weaker web-site source is not asked, so
+making `autoconfig.<domain>` busy never hands the lookup to whoever runs the web site.
+It is a
 suggestion: nothing is stored and nothing is signed in to; the person confirms, then
 adding the account checks both servers exactly as for settings typed in.
 
@@ -7887,17 +7889,41 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   `PERSON_SITE_SHARE` (12) of a site's window. A `429`/`503` holds the host for that
   person for its `Retry-After` within `SITE_HOLD_MIN`..`SITE_HOLD_MAX` (1 to 15 minutes;
   `SITE_HOLD_DEFAULT`, 5, without one), and for everyone once it answered so to
-  `THROTTLED_PEOPLE_FOR_ALL` (2) people or `THROTTLED_ANSWERS_FOR_ALL` (3) times in the
-  window, so one person cannot keep a shared host held for others. At most
-  `SITES_TRACKED` (4,096) sites are kept; past that the one used least recently that is
-  neither running nor held is forgotten (its count starts over), found from a queue by
-  last use, never by a scan of the table under its lock; one person adds at most
+  `THROTTLED_PEOPLE_FOR_ALL` (2) different people in the window; one person's answers
+  alone, however many, never hold it for others (it stays held in full for that person).
+  At most `SITES_TRACKED` (4,096) sites are kept; past that the one used least recently
+  that is neither running nor held is forgotten (its count starts over), found from a
+  queue by last use, never by a scan of the table under its lock (up to 64 live sites are
+  looked at; stale queue entries are dropped without counting, so a long-running server
+  with a full table does not refuse new sites for nothing); one person adds at most
   `PERSON_NEW_SITES` (64) new sites in a window, so nobody can fill the table. Over
   budget is `busy` to the person, never a failure: it is recorded as `Postponed`, due
   again within 5 to 15 minutes at random (`SITE_BUSY_WAIT_*`, never later than it was
   due), without touching `failures` or the last try, so the background pass reaches the
   person's other sites next time; the engine's own limits (the person's turn, the fetch
-  slots, the reads) still end the pass.
+  slots, the reads) still end the pass. A subscription postponed while its last good
+  read (or, never read, its making) is more than `POSTPONED_SILENT_PERIODS` (3) of its
+  own refresh periods old shows `busy` as its problem ("Many calendars are being read
+  at once; try again in a moment.", the existing text), still not counted as a failure,
+  and the next good read clears it. Three periods: one or two missed reads are a busy
+  hour on a shared host and not worth a note; three in a row mean the events are
+  older than the person chose to allow (18 hours for the most frequent refresh, 3 days
+  daily, 3 weeks weekly), so it is no longer silent. A problem already shown (a real
+  failure) is kept. Eviction starting a site's window count over is a known limit: to
+  evict a site it must be the least recently used of 4,096, which one person adding 64 a
+  window cannot target; holds and running requests are never evicted.
+- **Local faults in a refresh**: a fault while reading or indexing the answer is caught
+  where it happens (`catch_unwind` around `file::split` and the indexing) and shown as
+  `not_calendar`, since the answer caused it. Any other error that ends a refresh is
+  WeMailIt's own (the store busy, an internal error): it is recorded as a failure with
+  the `busy` status, so the subscription backs off as after any failure, and the
+  calendar is not blamed. No new wording was needed.
+- **No refresh beside Subscribe**: a new subscription is made due one refresh period
+  from its making, not at once, so the background pass never picks it while Subscribe
+  is still storing (or undoing) the first read; Subscribe records that read itself.
+  Refresh Now on a row never read yet (no last try) answers `busy` without fetching, for
+  the same reason (its id can be seen in the list a moment before Subscribe returns). A
+  row left behind by an undo that failed is read by the background pass one period on.
 - **`X-WR-TIMEZONE`**: `file::split` keeps the calendar's own zone when `known_zone`
   accepts it (a plain IANA name the zone database has), written as the database writes
   it. `index_feed` then rewrites each item with `edit::with_calendar_zone`: in each

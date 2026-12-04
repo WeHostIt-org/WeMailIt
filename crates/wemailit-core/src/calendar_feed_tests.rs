@@ -759,16 +759,45 @@ async fn a_site_that_asks_to_wait_is_left_alone_by_that_person_then_by_everyone(
 }
 
 #[test]
-fn three_throttled_answers_to_one_person_hold_the_site_for_everyone() {
+fn one_persons_throttled_answers_never_hold_the_site_for_others() {
+    // Security recheck N1: however many answers to one person.
     let budget = SiteBudget::with_limits(roomy());
     let host = SiteKey::host("feed.test");
     drop(budget.take(vec![host.clone()], "ada").unwrap());
-    for _ in 0..2 {
-        budget.hold(&host, "ada", Duration::from_mins(1));
+    for _ in 0..10 {
+        budget.hold(&host, "ada", Duration::from_mins(15));
     }
-    assert!(budget.take(vec![host.clone()], "ben").is_some());
-    budget.hold(&host, "ada", Duration::from_mins(1));
-    assert!(budget.take(vec![host], "ben").is_none());
+    // Held in full for that person.
+    assert!(budget.take(vec![host.clone()], "ada").is_none());
+    // Not for anyone else.
+    drop(budget.take(vec![host.clone()], "ben").unwrap());
+    // A second person answered so: held for everyone.
+    budget.hold(&host, "ben", Duration::from_mins(1));
+    assert!(budget.take(vec![host], "cy").is_none());
+}
+
+#[test]
+fn stale_queue_entries_never_make_a_full_table_refuse_a_new_site() {
+    // Security recheck N2: a full table whose queue starts with many stale
+    // entries (sites used again since) still makes room.
+    let budget = SiteBudget::with_limits(SiteLimits {
+        tracked: 3,
+        ..roomy()
+    });
+    let site = |n: u8| SiteKey::address(IpAddr::from([93, 184, 216, n]));
+    // Each use of a known site leaves a stale entry behind: 89 at the front
+    // of the queue, more than the 64 live sites eviction looks at.
+    for _ in 0..90 {
+        drop(budget.take(vec![site(1)], "ada").unwrap());
+    }
+    for n in 2..=3 {
+        drop(budget.take(vec![site(n)], "ada").unwrap());
+    }
+    // site 1, the least recently used, goes; the newcomer gets in.
+    drop(budget.take(vec![site(4)], "ben").unwrap());
+    let table = budget.lock();
+    assert!(!table.sites.contains_key(&site(1)));
+    assert!(table.sites.contains_key(&site(4)));
 }
 
 #[test]

@@ -535,8 +535,7 @@ async fn settings_come_from_the_autoconfig_host_first_with_nothing_but_the_addre
 #[tokio::test]
 async fn a_lookup_is_counted_in_the_budget_of_the_site_it_asks() {
     // One request to a host in the window: the first lookup takes it, so
-    // the next one does not ask that host again (busy) and goes on to the
-    // next source.
+    // the next one does not ask that host again: busy.
     let site = Site::start(vec![(FIRST, plain(MAILCOW.as_bytes()))]).await;
     let f = fetcher(&dns(), &site).with_site_limits(crate::calendar_feed::SiteLimits {
         host_per_window: 1,
@@ -556,6 +555,35 @@ async fn a_lookup_is_counted_in_the_budget_of_the_site_it_asks() {
 }
 
 #[tokio::test]
+async fn a_busy_provider_source_never_hands_the_lookup_to_the_web_site() {
+    // Security recheck N3: the web site has settings of its own, but the
+    // provider's source being busy stops the lookup there.
+    let site = Site::start(vec![
+        (FIRST, plain(MAILCOW.as_bytes())),
+        (SECOND, plain(MAILCOW.as_bytes())),
+    ])
+    .await;
+    let f = fetcher(&dns(), &site).with_site_limits(crate::calendar_feed::SiteLimits {
+        host_per_window: 1,
+        ..crate::calendar_feed::SiteLimits::default()
+    });
+    assert!(lookup_as(&f, "ada", &ada(), true).await.found.is_some());
+    let got = lookup_as(&f, "ben", &ada(), true).await;
+    assert_eq!(got.found, None);
+    assert_eq!(
+        got.tried,
+        vec![SourceTried {
+            source: SettingsSource::AutoconfigHost,
+            problem: SourceProblem::Busy,
+        }]
+    );
+    assert!(
+        !site.heads().iter().any(|h| h.contains(SECOND)),
+        "the web site is never asked"
+    );
+}
+
+#[tokio::test]
 async fn a_site_that_asked_to_wait_is_busy_for_the_next_lookup() {
     let wait = || {
         Reply::Raw(
@@ -572,17 +600,14 @@ async fn a_site_that_asked_to_wait_is_busy_for_the_next_lookup() {
     let got = lookup_as(&f, "ada", &ada(), true).await;
     assert_eq!(
         problems(&got),
-        vec![SourceProblem::Busy, SourceProblem::Busy],
-        "asked to wait: busy, never unreachable"
+        vec![SourceProblem::Busy],
+        "asked to wait: busy, never unreachable, and the lookup stops"
     );
-    assert_eq!(site.heads().len(), 2);
-    // Both hosts are held for this person now: nothing is asked.
+    assert_eq!(site.heads().len(), 1);
+    // The host is held for this person now: nothing is asked.
     let again = lookup_as(&f, "ada", &ada(), true).await;
-    assert_eq!(
-        problems(&again),
-        vec![SourceProblem::Busy, SourceProblem::Busy]
-    );
-    assert_eq!(site.heads().len(), 2);
+    assert_eq!(problems(&again), vec![SourceProblem::Busy]);
+    assert_eq!(site.heads().len(), 1);
 }
 
 #[tokio::test]
@@ -918,6 +943,7 @@ fn every_wire_name_is_stable() {
             false,
         ),
         (SourceProblem::ServerNotPublic, "server_not_public", false),
+        (SourceProblem::Busy, "busy", false),
     ] {
         assert_eq!(p.as_str(), name);
         assert_eq!(serde_json::to_value(p).unwrap(), name);

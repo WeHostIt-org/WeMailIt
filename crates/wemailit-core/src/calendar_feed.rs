@@ -59,8 +59,8 @@
 //! left alone by that person for its `Retry-After` (at least
 //! [`SITE_HOLD_MIN`], at most [`SITE_HOLD_MAX`], [`SITE_HOLD_DEFAULT`] when
 //! it says nothing), and by everyone once it answered so
-//! [`THROTTLED_PEOPLE_FOR_ALL`] people or [`THROTTLED_ANSWERS_FOR_ALL`]
-//! times in the window. Over budget, nothing is asked of the site and the
+//! [`THROTTLED_PEOPLE_FOR_ALL`] different people in the window (one person's
+//! answers alone never hold it for others). Over budget, nothing is asked of the site and the
 //! fetch is busy. At most [`SITES_TRACKED`] sites are remembered; past it the
 //! one used least recently that is neither running nor held is forgotten,
 //! and one person adds at most [`PERSON_NEW_SITES`] new ones in a window.
@@ -143,12 +143,11 @@ pub const PERSON_NEW_SITES: usize = 64;
 /// Addresses of one lookup counted (and connected to): the first four, as
 /// many as a connection tries.
 pub const ADDRESSES_TRIED: usize = 4;
-/// Answers `429` or `503` from different people, or in all, within
-/// [`SITE_WINDOW`] before a host is held for everyone; until then it is held
-/// for the people it answered so only (security review F3).
+/// Different people a host answered `429` or `503` within [`SITE_WINDOW`]
+/// before it is held for everyone; until then it is held for the people it
+/// answered so only, however often it answered one of them (security review
+/// F3, recheck N1).
 pub const THROTTLED_PEOPLE_FOR_ALL: usize = 2;
-/// See [`THROTTLED_PEOPLE_FOR_ALL`].
-pub const THROTTLED_ANSWERS_FOR_ALL: usize = 3;
 /// How long a site is left alone after it answered `429` or `503` without a
 /// usable `Retry-After`.
 pub const SITE_HOLD_DEFAULT: Duration = Duration::from_mins(5);
@@ -275,8 +274,12 @@ impl Table {
     /// being taken).
     fn evict_one(&mut self, now: Instant, window: Duration, keep: &[SiteKey]) -> bool {
         // Bounded: a running or held site goes to the back, and at most
-        // this many are looked at.
-        for _ in 0..64 {
+        // this many live sites are looked at. Stale entries (a site used
+        // again since, or gone) are dropped without counting (security
+        // recheck N2): each was paid for by the use that pushed it, and
+        // they end with the queue.
+        let mut looked = 0;
+        while looked < 64 {
             let Some((at, key)) = self.order.pop_front() else {
                 return false;
             };
@@ -286,6 +289,7 @@ impl Table {
             if site.used != Some(at) {
                 continue;
             }
+            looked += 1;
             site.forget_old(now, window);
             if site.evictable() && !keep.contains(&key) {
                 self.sites.remove(&key);
@@ -446,7 +450,7 @@ impl SiteBudget {
     /// `host` answered `who` with `429` or `503`: left alone by `who` for
     /// `hold` (bounded by [`SITE_HOLD_MIN`] and [`SITE_HOLD_MAX`]), and by
     /// everyone once it answered so [`THROTTLED_PEOPLE_FOR_ALL`] different
-    /// people, or [`THROTTLED_ANSWERS_FOR_ALL`] times, in the window.
+    /// people in the window.
     pub(crate) fn hold(&self, host: &SiteKey, who: &str, hold: Duration) {
         let hold = hold.clamp(SITE_HOLD_MIN, SITE_HOLD_MAX);
         let now = Instant::now();
@@ -462,9 +466,9 @@ impl SiteBudget {
         let mut people: Vec<&str> = site.throttled.iter().map(|(_, w)| &**w).collect();
         people.sort_unstable();
         people.dedup();
-        if people.len() >= THROTTLED_PEOPLE_FOR_ALL
-            || site.throttled.len() >= THROTTLED_ANSWERS_FOR_ALL
-        {
+        // People, never answers: one person's answers alone, however many,
+        // never hold the site for anyone else (security recheck N1).
+        if people.len() >= THROTTLED_PEOPLE_FOR_ALL {
             site.held_until = Some(site.held_until.map_or(until, |h| h.max(until)));
         }
         match site.held_for.iter_mut().find(|(w, _)| *w == who) {

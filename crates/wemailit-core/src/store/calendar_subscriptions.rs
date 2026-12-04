@@ -119,8 +119,14 @@ pub(crate) enum FetchRecord<'a> {
     Deferred { wait_secs: i64 },
     /// Not fetched: the site's budget was used up. Due again within
     /// `wait_secs` (never later than it was due already); neither a failure
-    /// nor a try, so nothing else changes.
-    Postponed { wait_secs: i64 },
+    /// nor a try. Once its last good read (or its making, never read) is
+    /// more than `busy_after_periods` of its refresh periods old, `busy` is
+    /// shown as its problem, unless it shows one already (security recheck
+    /// N4: never postponed in silence for ever).
+    Postponed {
+        wait_secs: i64,
+        busy_after_periods: i64,
+    },
 }
 
 /// A new subscription ([`Store::create_subscription`]).
@@ -169,7 +175,8 @@ impl Store {
         Ok(usize::try_from(n).unwrap_or(usize::MAX))
     }
 
-    /// Makes a subscription (its calendar shown, read only, empty; due now)
+    /// Makes a subscription (its calendar shown, read only, empty; due one
+    /// refresh period from now)
     /// for account `new.account` of `owner`, still on `new.host`, if it has
     /// fewer than [`MAX_SUBSCRIPTIONS_PER_ACCOUNT`] that count.
     pub(crate) fn create_subscription(
@@ -204,17 +211,22 @@ impl Store {
             params![new.account.0, new.host, href, new.name, at, ACTIVE],
             |r| r.get(0),
         )?;
+        // Due one refresh period from now, not now: the background pass
+        // never picks a row whose Subscribe call is still storing its first
+        // read (or undoing it), and that call records the read itself.
+        let due = at.saturating_add(new.refresh.seconds());
         tx.execute(
             "INSERT INTO calendar_subscriptions (collection_id, account_id, address, feed_host, \
                  refresh_secs, created_at, next_due_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 new.account.0,
                 new.address,
                 new.feed_host,
                 new.refresh.seconds(),
-                at
+                at,
+                due
             ],
         )?;
         tx.commit()?;
@@ -400,8 +412,30 @@ impl Store {
                     owner.as_str()
                 ],
             )?,
-            FetchRecord::Postponed { wait_secs } => {
+            FetchRecord::Postponed {
+                wait_secs,
+                busy_after_periods,
+            } => {
                 let until = at.saturating_add((*wait_secs).max(0));
+                let periods = (*busy_after_periods).max(1);
+                // Silent too long: `busy` shown, since now; a problem shown
+                // already stays.
+                tx.execute(
+                    &format!(
+                        "UPDATE calendar_subscriptions SET \
+                             failing_since = COALESCE(failing_since, ?), problem = ? \
+                         WHERE collection_id = ? AND {OF_OWNER} AND problem IS NULL \
+                             AND COALESCE(fetched_at, created_at) + ? * refresh_secs < ?"
+                    ),
+                    params![
+                        at,
+                        FeedProblem::Busy.as_str(),
+                        id.0,
+                        owner.as_str(),
+                        periods,
+                        at
+                    ],
+                )?;
                 tx.execute(
                     &format!(
                         "UPDATE calendar_subscriptions SET next_due_at = \
@@ -674,6 +708,32 @@ impl Store {
             u32::try_from(failures).unwrap_or(u32::MAX),
             not_before.map(|t| t - at),
         ))
+    }
+
+    /// The validators stored for subscription `id`: `ETag`, `Last-Modified`
+    /// (tests).
+    #[cfg(test)]
+    pub(crate) fn subscription_validators(
+        &self,
+        id: DavCollectionId,
+    ) -> Result<(Option<String>, Option<String>)> {
+        Ok(self.conn.query_row(
+            "SELECT etag, last_modified FROM calendar_subscriptions WHERE collection_id = ?1",
+            [id.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Moves the last good read (and the making) of subscription `id`
+    /// `secs` into the past (tests).
+    #[cfg(test)]
+    pub(crate) fn age_subscription_read(&mut self, id: DavCollectionId, secs: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE calendar_subscriptions SET fetched_at = fetched_at - ?2, \
+                 created_at = created_at - ?2 WHERE collection_id = ?1",
+            params![id.0, secs],
+        )?;
+        Ok(())
     }
 
     /// The stored (sealed) address of subscription `id` (tests: it is never

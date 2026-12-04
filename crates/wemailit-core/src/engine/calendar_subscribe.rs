@@ -120,6 +120,13 @@ pub const READ_BUSY_WAIT_SECS: i64 = 15 * 60;
 pub const SITE_BUSY_WAIT_SECS: i64 = 15 * 60;
 /// See [`SITE_BUSY_WAIT_SECS`].
 pub const SITE_BUSY_WAIT_MIN_SECS: i64 = 5 * 60;
+/// A subscription postponed by its site's budget while its last good read
+/// is more than this many of its own refresh periods old shows `busy` as its
+/// problem (still not a failure; security recheck N4). Three: one or two
+/// missed reads are a busy hour on a shared host; three in a row mean its
+/// events are older than the person chose to allow (18 hours at the most
+/// frequent refresh, 3 days daily, 3 weeks weekly).
+pub const POSTPONED_SILENT_PERIODS: i64 = 3;
 
 /// The wait after the site's budget refused (seconds), from 16 random
 /// bits: [`SITE_BUSY_WAIT_MIN_SECS`] to [`SITE_BUSY_WAIT_SECS`].
@@ -291,6 +298,42 @@ pub(super) fn uid_digest(uid: &str) -> String {
         let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
     }
     out
+}
+
+/// The events of `file` ready to store (for `index_feed`); `None`
+/// when indexing took longer than a read may.
+fn index_items(file: CalendarFile) -> Option<Vec<FeedItem>> {
+    let deadline = Instant::now() + file::READ_TIME_LIMIT;
+    let zone = file.zone;
+    // The items' total stays within the file's limit after the rewrite too
+    // (security review F8).
+    let mut total: usize = file.items.iter().map(|i| i.raw.len()).sum();
+    let mut out = Vec::with_capacity(file.items.len());
+    for item in file.items {
+        if Instant::now() > deadline {
+            return None;
+        }
+        let key = item_key(&item.uid);
+        // Times written without a zone are in the calendar's own, when it
+        // names one (an item that would grow too large, or the whole past
+        // its limit, keeps them as written).
+        let grown = zone
+            .as_deref()
+            .and_then(|z| crate::calendar::edit::with_calendar_zone(&item.raw, z))
+            .filter(|raw| raw.len() <= file::MAX_ITEM_BYTES)
+            .map(|raw| (total - item.raw.len() + raw.len(), raw))
+            .filter(|(sum, _)| *sum <= file::MAX_TOTAL_ITEM_BYTES);
+        let raw = match grown {
+            Some((sum, raw)) => {
+                total = sum;
+                raw
+            }
+            None => item.raw,
+        };
+        let index = ItemIndex::of(DavKind::Calendar, &raw);
+        out.push((key, raw, index));
+    }
+    Some(out)
 }
 
 /// The stored key (and made-up path) of an event identity of a feed: a
@@ -526,12 +569,21 @@ impl Scope {
             }
             Err(FetchError::Problem(p)) => return Ok(Err(Fail::Problem(p, None))),
         };
-        let Some(read) = self.read_file(move || file::split(&bytes)).await? else {
+        // A fault while reading the answer is the answer's doing: caught
+        // here and told as not a calendar, so only a local fault is left to
+        // reach `refresh_row` as an error (recheck N5).
+        let Some(read) = self
+            .read_file(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file::split(&bytes))).ok()
+            })
+            .await?
+        else {
             return Ok(Err(Fail::ReadBusy));
         };
         Ok(match read {
-            Ok(file) => Ok(Read::File(file, got)),
-            Err(p) => Err(Fail::Problem(FeedProblem::of_file(p), None)),
+            Some(Ok(file)) => Ok(Read::File(file, got)),
+            Some(Err(p)) => Err(Fail::Problem(FeedProblem::of_file(p), None)),
+            None => Err(Fail::Problem(FeedProblem::NotCalendar, None)),
         })
     }
 
@@ -543,50 +595,25 @@ impl Scope {
         &self,
         file: CalendarFile,
     ) -> Result<std::result::Result<Vec<FeedItem>, Fail>> {
-        // Indexing is reading too: within its own deadline (recheck N3).
-        let Some(items) = self
+        // Indexing is reading too: within its own deadline (recheck N3). A
+        // fault while indexing is the calendar's doing, as in `read_feed`
+        // (recheck N5).
+        let Some(indexed) = self
             .read_file(move || {
-                let deadline = Instant::now() + file::READ_TIME_LIMIT;
-                let zone = file.zone;
-                // The items' total stays within the file's limit after the
-                // rewrite too (security review F8).
-                let mut total: usize = file.items.iter().map(|i| i.raw.len()).sum();
-                let mut out = Vec::with_capacity(file.items.len());
-                for item in file.items {
-                    if Instant::now() > deadline {
-                        return None;
-                    }
-                    let key = item_key(&item.uid);
-                    // Times written without a zone are in the calendar's
-                    // own, when it names one (an item that would grow too
-                    // large, or the whole past its limit, keeps them as
-                    // written).
-                    let grown = zone
-                        .as_deref()
-                        .and_then(|z| crate::calendar::edit::with_calendar_zone(&item.raw, z))
-                        .filter(|raw| raw.len() <= file::MAX_ITEM_BYTES)
-                        .map(|raw| (total - item.raw.len() + raw.len(), raw))
-                        .filter(|(sum, _)| *sum <= file::MAX_TOTAL_ITEM_BYTES);
-                    let raw = match grown {
-                        Some((sum, raw)) => {
-                            total = sum;
-                            raw
-                        }
-                        None => item.raw,
-                    };
-                    let index = ItemIndex::of(DavKind::Calendar, &raw);
-                    out.push((key, raw, index));
-                }
-                Some(out)
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || index_items(file)))
             })
             .await?
         else {
             return Ok(Err(Fail::ReadBusy));
         };
-        Ok(items.ok_or(Fail::Problem(
-            FeedProblem::of_file(file::FileProblem::TooComplex),
-            None,
-        )))
+        Ok(match indexed {
+            Ok(Some(items)) => Ok(items),
+            Ok(None) => Err(Fail::Problem(
+                FeedProblem::of_file(file::FileProblem::TooComplex),
+                None,
+            )),
+            Err(_) => Err(Fail::Problem(FeedProblem::NotCalendar, None)),
+        })
     }
 
     /// Puts `items` in subscription `id` (account `account`, filed under
@@ -845,6 +872,7 @@ impl Scope {
             Fail::Busy | Fail::Noted(_) => return Ok(()),
             Fail::SiteBusy => FetchRecord::Postponed {
                 wait_secs: site_busy_wait(jitter()?),
+                busy_after_periods: POSTPONED_SILENT_PERIODS,
             },
             Fail::ReadBusy => FetchRecord::Deferred {
                 wait_secs: READ_BUSY_WAIT_SECS,
@@ -868,11 +896,14 @@ impl Scope {
     async fn refresh_row(&self, row: &SubscriptionRow) -> Result<Option<Fail>> {
         let fail = match self.refresh_row_once(row).await {
             Ok(fail) => fail,
-            // Whatever went wrong (a read that stopped on a fault included)
-            // is a failure, so the subscription backs off instead of being
-            // fetched again at every pass (security review F2).
+            // Whatever went wrong here is a local fault (the store busy, an
+            // internal error; a fault while reading the answer was told as
+            // not a calendar already). Recorded as a failure, so the
+            // subscription backs off instead of being fetched again at every
+            // pass (security review F2), with the busy status: WeMailIt held
+            // it back, the calendar is not blamed (recheck N5).
             Err(e) => {
-                let fail = Fail::Problem(FeedProblem::NotCalendar, None);
+                let fail = Fail::Problem(FeedProblem::Busy, None);
                 if self.record_fail(row, fail).await.is_err() {
                     tracing::warn!(
                         owner = %self.owner,
@@ -888,8 +919,7 @@ impl Scope {
                     "calendar subscription refresh"
                 );
                 return match e {
-                    // A fault while reading: told as an answer that is not
-                    // a calendar.
+                    // An internal fault: told as busy.
                     Error::Internal(_) => Ok(Some(fail)),
                     e => Err(e),
                 };
@@ -985,8 +1015,10 @@ impl Scope {
         // the person's own budget (counted before anything is fetched).
         // Nor before the site's own `Retry-After`: what it answered last is
         // still the answer (nothing is asked, nothing counted).
+        // Nor a row never read yet: its Subscribe call is still storing (or
+        // undoing) the first read, and a refresh must not run beside it.
         let limits = &self.inner().feed_limits;
-        let problem = if limits.too_soon(row.last_attempt_at) {
+        let problem = if row.last_attempt_at.is_none() || limits.too_soon(row.last_attempt_at) {
             Some(FeedProblem::Busy)
         } else if row.not_before.is_some_and(|t| t > unix_now()) {
             Some(row.problem.unwrap_or(FeedProblem::Refused))
@@ -1141,6 +1173,28 @@ impl Scope {
         id: DavCollectionId,
     ) -> Result<(i64, u32, Option<i64>)> {
         self.db().read(move |s| s.subscription_schedule(id)).await
+    }
+
+    /// The validators stored for subscription `id` (tests).
+    #[cfg(test)]
+    pub(crate) async fn subscription_validators_for_tests(
+        &self,
+        id: DavCollectionId,
+    ) -> Result<(Option<String>, Option<String>)> {
+        self.db().read(move |s| s.subscription_validators(id)).await
+    }
+
+    /// Moves the last good read of subscription `id` `secs` into the past
+    /// (tests).
+    #[cfg(test)]
+    pub(crate) async fn age_subscription_read_for_tests(
+        &self,
+        id: DavCollectionId,
+        secs: i64,
+    ) -> Result<()> {
+        self.db()
+            .call(move |s| s.age_subscription_read(id, secs))
+            .await
     }
 
     /// The address of subscription `id` as stored (tests).
