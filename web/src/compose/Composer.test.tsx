@@ -170,10 +170,22 @@ describe("the composer", () => {
     const composer = await openNewMessage(fake);
     addRecipients(composer, "ada@example.org");
     type(composer, { subject: "Retry", body: "Once" });
-    fireEvent.click(sendButton(composer));
-    expect(
-      await screen.findByText("Message Sent", undefined, { timeout: 4000 }),
-    ).toBeInTheDocument();
+    // The second try waits a second first: that second passes on a fake clock, so a busy
+    // machine cannot spend the test's time on it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(sendButton(composer));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      for (let i = 0; i < 5; i += 1)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await screen.findByText("Message Sent")).toBeInTheDocument();
     const keys = sendRequests(fake).map((r) => r.idempotencyKey);
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
