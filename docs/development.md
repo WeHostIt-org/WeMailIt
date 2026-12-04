@@ -7537,7 +7537,9 @@ Decisions 10 and 11 of `design/mockups/calendar-next.html` (view 4). User docs:
   `calendar-data`, of which **only `FREEBUSY` lines inside `VFREEBUSY`** are read
   (`FBTYPE` `BUSY`, `BUSY-TENTATIVE`, `BUSY-UNAVAILABLE`; `FREE` dropped; periods as
   start/end or start/duration in UTC; clipped to the range, at most `MAX_BUSY_PERIODS`
-  (1,000) per person then `truncated`, `MAX_ANSWER_PERIODS` (20,000) in all). No other
+  (1,000) per person then `truncated`, `MAX_ANSWER_PERIODS` (20,000) in all; a person
+  the answer budget cut off before any busy time was read is `not_known`, never free;
+  the answer is read up to `MAX_ANSWER_BYTES`, sized for the budget). No other
   property reaches `BusyPeriod { start, end, kind }`, so a server that sends titles or
   places cannot leak them (tested with a hostile answer). Recipients not asked are
   ignored.
@@ -7546,13 +7548,16 @@ Decisions 10 and 11 of `design/mockups/calendar-next.html` (view 4). User docs:
   its mail host (the DAV session's connect policy), and only about the account itself
   and the people whose address has the account's domain (`on_own_server`). Everyone
   else is `outside` and never named to any server. The own address is left out of
-  `people` and always comes first. `check_query`: at most `MAX_FREE_BUSY_PEOPLE` (100),
-  every entry an address (`attendee_address_ok`), `to` after `from`, both within
-  1970..9999 and at most `MAX_FREE_BUSY_SECONDS` (14 days) apart; duplicates (case
-  aside) dropped.
+  `people` and always comes first. `check_query`: at most `MAX_FREE_BUSY_PEOPLE` (30,
+  well below the 100 attendees of a meeting, so a question cannot try many addresses
+  of the domain at once), every entry an address (`attendee_address_ok`, letters beyond
+  ASCII allowed: addresses are compared without cutting inside a letter), `to` after
+  `from`, both within 1970..9999 and at most `MAX_FREE_BUSY_SECONDS` (14 days) apart;
+  duplicates (case aside) dropped. An account with no address is `NotFound`.
 - **Outcomes.** `answered`; `not_offered` (no `schedule-outbox-URL`, the `POST`
-  answered 403, 404, 405, 415 or 501, redirected, or not a schedule response);
-  `sign_in_refused` (401); `unavailable` (not reached, a 5xx, or over `FREE_BUSY_TIME`,
+  answered 403, 404, 405, 415 or 501, redirected, not a schedule response, or reading
+  it failed); `sign_in_refused` (401 anywhere, or 401/403 to either `PROPFIND`, as
+  discovery has it); `unavailable` (not reached, a 5xx, or over `FREE_BUSY_TIME`,
   20 s). Nothing is written, so the DAV claim of a running sync is not taken; it runs
   under the account's shared access and stops when the caller goes away. Only the
   account id and the outcome are logged (debug).
@@ -7568,19 +7573,33 @@ Decisions 10 and 11 of `design/mockups/calendar-next.html` (view 4). User docs:
   and the rate window.
 - **Desktop**: `mail_calendar_free_busy` (`commands/calendar_freebusy.rs`) with
   `{calendarId, request: {people, from, to}}`, the same order and checks, its own
-  `calendar_free_busy` window (30 a minute); answers the engine's `FreeBusy`, which
-  serializes as the server's view. In `COMMANDS`, `build.rs`,
+  `calendar_free_busy` window (30 a minute); answers the server's view, built field by
+  field (an exact-keys test). In `COMMANDS`, `build.rs`,
   `capabilities/default.json` and `contract_tests.rs`.
 - **Web**: `CalendarMethods.freeBusy(calendarId, request, { signal })` (optional; the
   writer passes it on). `http.ts` rebuilds the answer from the contract's fields only.
   `SchedulingAssistant.tsx` (with `schedulingModel.ts` and `schedulingAssistant.css`)
   is the editor's second view (`CalendarWrite.tsx` shows the **Details / Scheduling
-  Assistant** switch for a timed event when the client has `freeBusy`). It asks for the
-  meeting's whole day in the viewer's zone, again when the day or the people change
-  (the older question aborted), and moves the meeting with `moveStart` in the event's
-  own zone. The fake (`fakeFreeBusy.ts`, `fake.calendar.freeBusy`) answers like the
-  server (`setBusy`, `outcome`, `fail`, `asked`). Tests: `schedulingModel.test.ts`,
-  `SchedulingAssistant.test.tsx`, the web contract and Tauri tests.
+  Assistant** switch, group "Editor Page", for a timed event when the client has
+  `freeBusy`; the Details fields are the `details` constant, so the form body is
+  `showAssistant ? <SchedulingAssistant/> : details`). It asks for the meeting's whole
+  day in the viewer's zone, 300 ms after the day or the people last changed (the older
+  question aborted, so quick Next Day presses ask once), only about valid addresses
+  (`isAttendeeAddress`; a mistyped one is its own "Not an email address" row) and at
+  most the first `MAX_FREE_BUSY_PEOPLE` (30). An existing event's stored time (when not
+  free) is passed as `stored` and taken out of every known row (`withoutMeeting`)
+  before suggestions, clashes, the phone's states and the bars; `clashes` skips you; a
+  `truncated` row is not counted. Moves snap to the viewer's quarter hours
+  (`stepQuarter`, `roundQuarter`) and are clamped into 08:00–19:00 (`clampStart`; the
+  slider is always rendered, pinned at the edge for a meeting outside); Home/End and
+  PageUp/PageDown work. With `locked` (the editor's `timeLocked`) the slider is
+  `aria-readonly` with no handlers, and no suggestions or Next Day show. `not_offered`
+  and `sign_in_refused` show the callout only. Save problems switch back to Details and
+  focus the first invalid field. The fake (`fakeFreeBusy.ts`, `fake.calendar.freeBusy`)
+  answers like the server (`setBusy`, `outcome`, `fail`, `asked`; your own busy times
+  from your events, all-day ones included). Tests: `schedulingModel.test.ts` (with the
+  days the clocks change), `SchedulingAssistant.test.tsx`, the web contract and Tauri
+  tests.
 
 #### Scheduling Assistant: Real SOGo Checks
 

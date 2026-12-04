@@ -157,7 +157,7 @@ async fn a_service_without_busy_times_is_not_offered() {
     );
     // The outbox refuses the question.
     env.dav.with(|s| s.schedule_outbox = true);
-    for status in [403, 404, 405, 501] {
+    for status in [403, 404, 405, 415, 501] {
         env.dav.with(|s| s.refuse_free_busy = Some(status));
         let found = env
             .handle
@@ -203,6 +203,14 @@ async fn failures_of_the_service_are_outcomes() {
         .await
         .unwrap();
     assert_eq!(found.outcome, FreeBusyOutcome::Unavailable);
+    // The question itself refused with 401: the sign-in, not an error.
+    env.dav.with(|s| s.refuse_free_busy = Some(401));
+    let found = env
+        .handle
+        .calendar_free_busy(query(calendar, &["lee@example.org"]))
+        .await
+        .unwrap();
+    assert_eq!(found.outcome, FreeBusyOutcome::SignInRefused);
     env.dav.with(|s| {
         s.refuse_free_busy = None;
         s.password = "changed".into();
@@ -217,6 +225,25 @@ async fn failures_of_the_service_are_outcomes() {
         .people
         .iter()
         .all(|p| p.state == PersonState::NotKnown && p.busy.is_empty()));
+}
+
+#[tokio::test]
+async fn an_address_beyond_ascii_is_asked_without_failing() {
+    let (env, calendar) = with_calendar().await;
+    env.dav.with(|s| {
+        s.free_busy.insert(
+            "почта@example.org".into(),
+            "FREEBUSY:20261203T090000Z/20261203T100000Z\r\n".into(),
+        );
+    });
+    let found = env
+        .handle
+        .calendar_free_busy(query(calendar, &["почта@example.org"]))
+        .await
+        .unwrap();
+    assert_eq!(found.outcome, FreeBusyOutcome::Answered);
+    assert_eq!(found.people[1].address, "почта@example.org");
+    assert_eq!(found.people[1].state, PersonState::Known);
 }
 
 #[tokio::test]

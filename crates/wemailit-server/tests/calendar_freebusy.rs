@@ -177,7 +177,8 @@ async fn a_bad_question_is_refused_with_its_field() {
     let (mut a, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let calendar = calendar_of(&mut a, &account).await;
 
-    let many: Vec<String> = (0..101).map(|i| format!("p{i}@example.com")).collect();
+    // At most 30 people a question (31 is refused).
+    let many: Vec<String> = (0..31).map(|i| format!("p{i}@example.com")).collect();
     for (body, field, code) in [
         (json!({ "from": FROM, "to": TO }), "people", "required"),
         (
@@ -223,6 +224,18 @@ async fn a_bad_question_is_refused_with_its_field() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
     // Nothing was asked of the service.
     assert_eq!(service.free_busy_questions().len(), 0);
+    // Thirty is still a question, and an address beyond ASCII is asked
+    // without failing.
+    let mut thirty: Vec<String> = (0..29).map(|i| format!("p{i}@example.com")).collect();
+    thirty.push("почта@example.com".to_owned());
+    let r = a
+        .post(
+            &path(&calendar),
+            &json!({ "people": thirty, "from": FROM, "to": TO }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["people"][30]["address"], "почта@example.com");
 }
 
 #[tokio::test]

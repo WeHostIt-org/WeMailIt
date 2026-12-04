@@ -14,10 +14,28 @@
 //! known yet; anything short of a schedule response is
 //! [`Asked::NotOffered`].
 
-use super::client::{DavRequest, DavSession, WRITE_REDIRECTED};
+use super::client::{DavRequest, DavResponse, DavSession, WRITE_REDIRECTED};
 use super::xml::{self, Ns};
 use super::{DavKind, MAX_SMALL_BYTES, SOGO_DAV_PATH};
+use crate::calendar::freebusy::MAX_ANSWER_PERIODS;
 use crate::error::{Error, Result};
+
+/// Bytes allowed per busy time read from an answer: the longest
+/// `FREEBUSY;FBTYPE=BUSY-UNAVAILABLE:…/…` line is about 70 bytes, with
+/// room for XML escaping of its line break.
+const ANSWER_BYTES_PER_PERIOD: usize = 100;
+
+/// The largest outbox answer read: enough for [`MAX_ANSWER_PERIODS`] busy
+/// times plus the XML of one response per person, so an answer the period
+/// budget would read in part is never refused whole as too large.
+pub(crate) const MAX_ANSWER_BYTES: usize =
+    MAX_ANSWER_PERIODS * ANSWER_BYTES_PER_PERIOD + MAX_SMALL_BYTES / 16;
+
+/// One rule for every step, as discovery has it: `401` and `403` are the
+/// sign-in refused.
+fn refused_sign_in(response: &DavResponse) -> bool {
+    matches!(response.status, 401 | 403)
+}
 
 /// What the outbox answered.
 #[derive(Debug)]
@@ -45,13 +63,12 @@ async fn principal(session: &mut DavSession) -> Result<Option<url::Url>> {
         if response.redirect_refused {
             continue;
         }
-        match response.status {
-            207 => {}
-            401 | 403 => {
-                refused = true;
-                continue;
-            }
-            _ => continue,
+        if refused_sign_in(&response) {
+            refused = true;
+            continue;
+        }
+        if response.status != 207 {
+            continue;
         }
         let Ok(multistatus) = xml::multistatus(&response.body) else {
             continue;
@@ -89,10 +106,11 @@ pub(crate) async fn outbox(session: &mut DavSession) -> Result<Option<url::Url>>
     if response.redirect_refused {
         return Ok(None);
     }
-    match response.status {
-        207 => {}
-        401 => return Err(super::sign_in_refused()),
-        _ => return Ok(None),
+    if refused_sign_in(&response) {
+        return Err(super::sign_in_refused());
+    }
+    if response.status != 207 {
+        return Ok(None);
     }
     let Ok(multistatus) = xml::multistatus(&response.body) else {
         return Ok(None);
@@ -128,7 +146,7 @@ pub(crate) async fn ask(
             condition: None,
             schedule_reply: None,
             destination: None,
-            cap: MAX_SMALL_BYTES,
+            cap: MAX_ANSWER_BYTES,
         })
         .await;
     let response = match sent {

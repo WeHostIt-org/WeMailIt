@@ -2906,7 +2906,8 @@ export class FakeCalendar {
       if (!of.calendars.some((c) => c.id === parts[1])) return notFound;
       return this.freeBusy.answer(parts[1] ?? "", body, owner, (from, to) =>
         this.range(of, from, to)
-          .filter((o) => !o.free && !o.allDay)
+          // All-day events count as busy too, as SOGo reports them.
+          .filter((o) => !o.free)
           .map((o) => ({ start: o.start, end: o.end, kind: "busy" as const })),
       );
     }

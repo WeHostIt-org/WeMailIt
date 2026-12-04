@@ -92,7 +92,7 @@
 }
 
 .sa-loading {
-  opacity: 0.6;
+  opacity: var(--sched-loading-opacity);
 }
 
 .sa-unknown {
@@ -113,24 +113,31 @@
   border-radius: var(--radius-xs);
 }
 
-/* Busy, tentative (striped, not only lighter) and away; the legend uses the same. */
+/*
+ * Busy, tentative and away, in the mockup's colours (never a calendar's colour), and each
+ * with its own pattern so they differ by more than colour: busy solid, tentative striped
+ * diagonally, away barred upright. The legend uses the same.
+ */
 .sa-busy {
-  background: var(--tag-blue-fg);
+  background: var(--color-border-strong);
 }
 
 .sa-tentative {
   background: repeating-linear-gradient(
-    45deg,
-    var(--tag-blue-fg) var(--space-0),
-    var(--tag-blue-fg) var(--sched-stripe),
-    var(--tag-blue-bg) var(--sched-stripe),
-    var(--tag-blue-bg) calc(var(--sched-stripe) * 2)
+    135deg,
+    var(--color-border-strong) var(--space-0) var(--space-1),
+    transparent var(--space-1) var(--space-3)
   );
-  border: var(--border-width) solid var(--tag-blue-fg);
+  border: var(--border-width) solid var(--color-border-strong);
 }
 
 .sa-away {
-  background: var(--tag-pink-fg);
+  background: repeating-linear-gradient(
+    90deg,
+    var(--color-brand) var(--space-0) var(--space-3),
+    var(--color-surface-raised) var(--space-3) var(--space-4)
+  );
+  border: var(--border-width) solid var(--color-brand);
 }
 
 .sa-meeting {
@@ -154,7 +161,7 @@
   bottom: calc(var(--space-1) * -1);
   border: var(--border-width-strong) solid var(--color-accent);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--color-accent-soft) 40%, transparent);
+  background: color-mix(in srgb, var(--color-accent-soft) var(--sched-band-mix), transparent);
   cursor: grab;
   pointer-events: auto;
   touch-action: none;
@@ -162,6 +169,16 @@
 
 .sa-band.dragging {
   cursor: grabbing;
+}
+
+.sa-band.locked {
+  cursor: default;
+  border-style: dashed;
+}
+
+.sa-date:focus-visible {
+  outline: var(--border-width-strong) solid var(--color-accent);
+  outline-offset: var(--space-1);
 }
 
 .sa-band:focus-visible {
@@ -262,20 +279,23 @@
   border-radius: var(--radius-pill);
 }
 
+/* Each state in words; the outlines follow the grid's colours (never a calendar's). */
 .sa-state.sa-busy {
-  background: var(--tag-blue-bg);
-  color: var(--tag-blue-fg);
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+  border: var(--border-width) solid var(--color-border-strong);
 }
 
 .sa-state.sa-tentative {
-  background: var(--tag-blue-bg);
-  color: var(--tag-blue-fg);
-  border: var(--border-width) dashed var(--tag-blue-fg);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  border: var(--border-width) dashed var(--color-border-strong);
 }
 
 .sa-state.sa-away {
-  background: var(--tag-pink-bg);
-  color: var(--tag-pink-fg);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  border: var(--border-width-strong) solid var(--color-brand);
 }
 
 .sa-state.sa-free {

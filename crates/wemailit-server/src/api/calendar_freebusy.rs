@@ -33,7 +33,7 @@ use super::mail::{mail_error, parse_id, MailAccess};
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FreeBusyRequest {
-    /// The people of the meeting (email addresses, at most 100; may be
+    /// The people of the meeting (email addresses, at most 30; may be
     /// empty). Your own address is left out (your row always comes first).
     pub people: Option<Vec<String>>,
     /// Start of the time asked about (Unix seconds).
@@ -191,7 +191,7 @@ pub fn free_busy_view(found: FreeBusy) -> FreeBusyView {
         (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such calendar of yours (or not in an account this sign-in opens)", body = ApiError),
         (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
-        (status = 422, description = "`validation_failed`: `people` missing (`required`), over 100 (`too_many`) or not all email addresses (`invalid_address`); `from` or `to` missing (`required`), `to` not after `from` or outside 1970 to 9999 (`invalid`), over two weeks after it (`too_long`)", body = ApiError),
+        (status = 422, description = "`validation_failed`: `people` missing (`required`), over 30 (`too_many`) or not all email addresses (`invalid_address`); `from` or `to` missing (`required`), `to` not after `from` or outside 1970 to 9999 (`invalid`), over two weeks after it (`too_long`)", body = ApiError),
         (status = 429, description = "`rate_limited` (30 busy-time questions a minute)", body = ApiError),
     )
 )]

@@ -59,6 +59,14 @@ impl Scope {
     pub(crate) async fn calendar_free_busy(&self, query: FreeBusyQuery) -> Result<FreeBusy> {
         let cal = self.writable_cal(query.calendar).await?;
         let own = self.own_address(cal.account).await?;
+        if own.trim().is_empty() {
+            // The account has gone since the calendar was found: nothing to
+            // ask as.
+            return Err(Error::NotFound {
+                what: "calendar",
+                id: query.calendar.0,
+            });
+        }
         let people =
             check_query(&query.people, &own, query.from, query.to).map_err(|p| problem(&p))?;
         let (from, to) = (query.from, query.to);
@@ -73,14 +81,14 @@ impl Scope {
         let (outcome, answers) = match ending {
             Ending::Outcome(outcome) => (outcome, None),
             Ending::Answered(answer) => {
-                let asked_now = asked.clone();
-                let read = super::calendar_write::blocking(move || {
-                    read_answer(&answer, &asked_now, from, to)
-                })
-                .await?;
+                let read =
+                    super::calendar_write::blocking(move || read_answer(&answer, &asked, from, to))
+                        .await;
                 match read {
-                    Some(map) => (FreeBusyOutcome::Answered, Some(map)),
-                    None => (FreeBusyOutcome::NotOffered, None),
+                    Ok(Some(map)) => (FreeBusyOutcome::Answered, Some(map)),
+                    // Not a schedule response, or reading it failed: the
+                    // answer is not usable, an outcome and never an error.
+                    Ok(None) | Err(_) => (FreeBusyOutcome::NotOffered, None),
                 }
             }
         };
@@ -93,7 +101,7 @@ impl Scope {
             outcome,
             from,
             to,
-            people: rows(&own, &people, answers.as_ref()),
+            people: rows(&own, &people, answers),
         })
     }
 

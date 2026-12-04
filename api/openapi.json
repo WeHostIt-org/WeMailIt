@@ -12323,7 +12323,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: `people` missing (`required`), over 100 (`too_many`) or not all email addresses (`invalid_address`); `from` or `to` missing (`required`), `to` not after `from` or outside 1970 to 9999 (`invalid`), over two weeks after it (`too_long`)",
+            "description": "`validation_failed`: `people` missing (`required`), over 30 (`too_many`) or not all email addresses (`invalid_address`); `from` or `to` missing (`required`), `to` not after `from` or outside 1970 to 9999 (`invalid`), over two weeks after it (`too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25086,7 +25086,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The people of the meeting (email addresses, at most 100; may be\nempty). Your own address is left out (your row always comes first)."
+            "description": "The people of the meeting (email addresses, at most 30; may be\nempty). Your own address is left out (your row always comes first)."
           },
           "to": {
             "type": [

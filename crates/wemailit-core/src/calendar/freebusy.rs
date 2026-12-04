@@ -31,9 +31,11 @@ use super::ical;
 use super::time::{parse_date_time, parse_duration, DAY};
 use crate::model::DavCollectionId;
 
-/// Most people asked about at once (the person's own row not counted): the
-/// most people a meeting can have in the editor.
-pub const MAX_FREE_BUSY_PEOPLE: usize = super::MAX_ATTENDEES;
+/// Most people asked about at once (the person's own row not counted). Kept
+/// well below the most attendees a meeting can have, so the question cannot
+/// be used to try many addresses of the mail domain at once; a meeting with
+/// more people shows the first ones and says so.
+pub const MAX_FREE_BUSY_PEOPLE: usize = 30;
 /// Longest time asked about at once: two weeks.
 pub const MAX_FREE_BUSY_SECONDS: i64 = 14 * DAY;
 /// Most busy times kept for one person (more: `truncated`).
@@ -168,7 +170,7 @@ impl QueryProblem {
         match self {
             Self::EmptyRange => "the time asked about is not a range of usable dates",
             Self::RangeTooLong => "busy times can be asked for at most two weeks at once",
-            Self::TooManyPeople => "busy times can be asked for at most 100 people at once",
+            Self::TooManyPeople => "busy times can be asked for at most 30 people at once",
             Self::NotAnAddress(_) => "one of the people is not an email address",
         }
     }
@@ -248,17 +250,17 @@ pub fn check_fields(
 fn domain_of(address: &str) -> Option<String> {
     address
         .rsplit_once('@')
-        .map(|(_, d)| d.trim_end_matches('.').to_ascii_lowercase())
+        .map(|(_, d)| d.trim_end_matches('.').to_lowercase())
         .filter(|d| !d.is_empty())
 }
 
 /// The comparison key of an address (lower case, no `mailto:`).
 pub(crate) fn address_key(address: &str) -> String {
     let a = address.trim();
-    let a = if a.len() >= 7 && a[..7].eq_ignore_ascii_case("mailto:") {
-        &a[7..]
-    } else {
-        a
+    // Never cut by byte count: byte 7 may fall inside a letter.
+    let a = match a.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("mailto:") => &a[7..],
+        _ => a,
     };
     a.to_lowercase()
 }
@@ -411,7 +413,9 @@ fn busy_times(
             };
             for value in ical::split_list(&prop.value) {
                 if *budget == 0 {
-                    return Some((sorted(busy), true));
+                    // Cut off before anything was read: not known, never
+                    // "free".
+                    return (!busy.is_empty()).then(|| (sorted(busy), true));
                 }
                 *budget -= 1;
                 let Some((start, end)) = period(value) else {
@@ -493,9 +497,9 @@ pub(crate) fn read_answer(
 pub(crate) fn rows(
     own: &str,
     people: &[String],
-    answers: Option<&HashMap<String, Answer>>,
+    mut answers: Option<HashMap<String, Answer>>,
 ) -> Vec<PersonBusy> {
-    let row = |address: &str, you: bool| {
+    let mut row = |address: &str, you: bool| {
         if !you && !on_own_server(address, own) {
             return PersonBusy {
                 address: address.to_owned(),
@@ -505,13 +509,16 @@ pub(crate) fn rows(
                 truncated: false,
             };
         }
-        match answers.and_then(|a| a.get(&address_key(address))) {
+        match answers
+            .as_mut()
+            .and_then(|a| a.remove(&address_key(address)))
+        {
             Some(Answer::Known { busy, truncated }) => PersonBusy {
                 address: address.to_owned(),
                 you,
                 state: PersonState::Known,
-                busy: busy.clone(),
-                truncated: *truncated,
+                busy,
+                truncated,
             },
             _ => PersonBusy {
                 address: address.to_owned(),
@@ -522,9 +529,12 @@ pub(crate) fn rows(
             },
         }
     };
-    std::iter::once(row(own, true))
-        .chain(people.iter().map(|p| row(p, false)))
-        .collect()
+    let mut out = Vec::with_capacity(people.len() + 1);
+    out.push(row(own, true));
+    for p in people {
+        out.push(row(p, false));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -734,7 +744,7 @@ mod tests {
             ]
         );
         // Nothing but times and kinds can reach a client.
-        let rows = rows(OWN, &asked, Some(&read));
+        let rows = rows(OWN, &asked, Some(read));
         let json = serde_json::to_string(&rows).unwrap();
         for secret in [
             "Secret", "Room 42", "Layoffs", "Private", "Hidden", "hidden@",
@@ -796,7 +806,7 @@ mod tests {
             })
         );
         assert!(!read.contains_key("eve@example.org"));
-        let rows = rows(OWN, &asked, Some(&read));
+        let rows = rows(OWN, &asked, Some(read));
         let states: Vec<(&str, PersonState)> =
             rows.iter().map(|r| (r.address.as_str(), r.state)).collect();
         assert_eq!(
@@ -823,7 +833,7 @@ mod tests {
             &ok,
         ));
         let read = read_answer(&body, &asked, FROM, TO).unwrap();
-        let rows = rows(OWN, &asked, Some(&read));
+        let rows = rows(OWN, &asked, Some(read));
         assert_eq!(rows[2].state, PersonState::Outside);
         assert_eq!(rows[2].busy, Vec::new());
     }
@@ -858,5 +868,73 @@ mod tests {
         };
         assert_eq!(busy.len(), MAX_BUSY_PERIODS);
         assert!(truncated);
+    }
+
+    #[test]
+    fn a_person_cut_off_by_the_answer_budget_is_not_known() {
+        // The first person uses the whole budget; the second has busy
+        // times the budget leaves unread: not known, never free.
+        let mut lines = String::new();
+        for i in 0..MAX_ANSWER_PERIODS {
+            let s = FROM + i64::try_from(i % 1440).unwrap() * 60;
+            lines.push_str("FREEBUSY:");
+            lines.push_str(&crate::dav::xml::ical_utc(s));
+            lines.push_str("/PT1M\r\n");
+        }
+        let late = reply("FREEBUSY:20261203T090000Z/20261203T100000Z\r\n");
+        let body = answer(&format!(
+            "{}{}",
+            response("lee@example.org", "2.0", &reply(&lines)),
+            response("sam@example.org", "2.0", &late),
+        ));
+        let asked = people(&["lee@example.org", "sam@example.org"]);
+        let read = read_answer(&body, &asked, FROM, TO).unwrap();
+        assert!(matches!(
+            read.get("lee@example.org"),
+            Some(Answer::Known {
+                truncated: true,
+                ..
+            })
+        ));
+        assert_eq!(read.get("sam@example.org"), Some(&Answer::NotKnown));
+        let rows = rows(OWN, &asked, Some(read));
+        assert_eq!(rows[2].state, PersonState::NotKnown);
+    }
+
+    #[test]
+    fn addresses_with_letters_beyond_ascii_never_panic() {
+        // Byte 7 of each falls inside a letter.
+        let odd = "почта@example.org";
+        let own = "анна@example.org";
+        assert_eq!(address_key(odd), odd);
+        assert_eq!(address_key("mailto:ПОЧТА@example.org"), odd);
+        assert_eq!(address_key("aaaaaaé@example.org"), "aaaaaaé@example.org");
+        // As a person.
+        assert_eq!(
+            check_query(&people(&[odd]), OWN, FROM, TO),
+            Ok(people(&[odd]))
+        );
+        // As the account's own address.
+        assert_eq!(
+            check_query(&people(&["lee@example.org"]), own, FROM, TO),
+            Ok(people(&["lee@example.org"]))
+        );
+        // As a recipient in the server's answer.
+        let ok = reply("FREEBUSY:20261203T090000Z/20261203T100000Z\r\n");
+        let body = answer(&format!(
+            "{}<C:response><C:recipient>éééé@example.org</C:recipient>\
+             <C:request-status>2.0</C:request-status>\
+             <C:calendar-data>{ok}</C:calendar-data></C:response>{}",
+            response("ПОЧТА@example.org", "2.0", &ok),
+            response(own, "2.0", &ok),
+        ));
+        let asked = people(&[own, odd]);
+        let read = read_answer(&body, &asked, FROM, TO).unwrap();
+        assert!(matches!(read.get(odd), Some(Answer::Known { .. })));
+        let rows = rows(own, &people(&[odd]), Some(read));
+        assert_eq!(rows[0].state, PersonState::Known);
+        assert_eq!(rows[1].state, PersonState::Known);
+        // The domain compares without case beyond ASCII too.
+        assert!(on_own_server("x@EXÄMPLE.org", "y@exämple.org"));
     }
 }

@@ -9,7 +9,7 @@ import type { BusyPeriodWire, FreeBusyOutcome, FreeBusyWire, PersonBusyWire } fr
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 
 /** The server's limits (`calendar::freebusy`). */
-export const FREE_BUSY_LIMITS = { people: 100, seconds: 14 * 86_400, maxInstant: 253_402_300_799 };
+export const FREE_BUSY_LIMITS = { people: 30, seconds: 14 * 86_400, maxInstant: 253_402_300_799 };
 
 const ADDRESS = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
 
@@ -69,7 +69,7 @@ export class FakeFreeBusy {
     if (!Array.isArray(b.people)) return problem("people", "required", "List the people.");
     const list: unknown[] = b.people;
     if (list.length > FREE_BUSY_LIMITS.people)
-      return problem("people", "too_many", "Ask about at most 100 people at once.");
+      return problem("people", "too_many", "Look up at most 30 people at once.");
     if (!list.every((p): p is string => typeof p === "string" && ADDRESS.test(p.trim())))
       return problem("people", "invalid_address", "Use email addresses only.");
     if (typeof b.from !== "number") return problem("from", "required", "Give a start.");

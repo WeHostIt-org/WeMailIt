@@ -2773,7 +2773,7 @@ export interface EventAnswerWire {
 
 /**
  * The body of `CalendarMethods.freeBusy` (the Scheduling Assistant): the people of the
- * meeting (at most 100; your own address is left out) and the time asked about (Unix
+ * meeting (at most 30; your own address is left out) and the time asked about (Unix
  * seconds, at most two weeks).
  */
 export interface FreeBusyRequestWire {

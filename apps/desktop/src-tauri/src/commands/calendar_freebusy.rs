@@ -14,7 +14,7 @@
 //! times is logged.
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use wemailit_core::calendar::freebusy::{check_fields, FreeBusy, FreeBusyQuery};
 use wemailit_core::DavCollectionId;
 
@@ -26,7 +26,7 @@ use super::mail::{id, parse, MailHost};
 #[cfg_attr(test, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FreeBusyRequest {
-    /// The people of the meeting (email addresses, at most 100).
+    /// The people of the meeting (email addresses, at most 30).
     pub people: Option<Vec<String>>,
     /// Start (Unix seconds).
     pub from: Option<i64>,
@@ -45,8 +45,8 @@ pub struct FreeBusyArgs {
     pub request: FreeBusyRequest,
 }
 
-/// Runs `mail_calendar_free_busy`. The answer is the engine's, which has the
-/// server's `FreeBusyView` shape field for field (every name is one word).
+/// Runs `mail_calendar_free_busy`. The answer is the server's
+/// `FreeBusyView` shape, built field by field ([`view`]).
 ///
 /// # Errors
 ///
@@ -86,5 +86,79 @@ pub async fn free_busy(host: &MailHost, args: Value) -> Result<Value, CommandErr
         })
         .await
         .map_err(|e| mail_error(&e))?;
-    serde_json::to_value(found).map_err(|_| CommandError::internal())
+    Ok(view(found))
+}
+
+/// The server's `FreeBusyView`, built field by field: a field added to the
+/// engine's types later never reaches the window unless it is named here.
+fn view(found: FreeBusy) -> Value {
+    let people: Vec<Value> = found
+        .people
+        .into_iter()
+        .map(|p| {
+            let busy: Vec<Value> = p
+                .busy
+                .into_iter()
+                .map(|b| json!({ "start": b.start, "end": b.end, "kind": b.kind }))
+                .collect();
+            json!({
+                "address": p.address,
+                "you": p.you,
+                "state": p.state,
+                "busy": busy,
+                "truncated": p.truncated,
+            })
+        })
+        .collect();
+    json!({
+        "outcome": found.outcome,
+        "from": found.from,
+        "to": found.to,
+        "people": people,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wemailit_core::calendar::freebusy::{
+        BusyKind, BusyPeriod, FreeBusyOutcome, PersonBusy, PersonState,
+    };
+
+    fn keys(v: &Value) -> Vec<&str> {
+        let mut k: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        k.sort_unstable();
+        k
+    }
+
+    #[test]
+    fn the_answer_has_exactly_the_servers_keys() {
+        let found = FreeBusy {
+            outcome: FreeBusyOutcome::NotOffered,
+            from: 10,
+            to: 20,
+            people: vec![PersonBusy {
+                address: "ada@example.org".into(),
+                you: true,
+                state: PersonState::NotKnown,
+                busy: vec![BusyPeriod {
+                    start: 11,
+                    end: 12,
+                    kind: BusyKind::Away,
+                }],
+                truncated: true,
+            }],
+        };
+        let v = view(found);
+        assert_eq!(keys(&v), ["from", "outcome", "people", "to"]);
+        assert_eq!(v["outcome"], "not_offered");
+        let person = &v["people"][0];
+        assert_eq!(
+            keys(person),
+            ["address", "busy", "state", "truncated", "you"]
+        );
+        assert_eq!(person["state"], "not_known");
+        assert_eq!(keys(&person["busy"][0]), ["end", "kind", "start"]);
+        assert_eq!(person["busy"][0]["kind"], "away");
+    }
 }

@@ -3,7 +3,7 @@
 // a screen reader hears for each row. Pure: no clock, no zone of its own (the caller's).
 
 import type { BusyPeriodWire, PersonBusyWire } from "../api/types.ts";
-import { addDaysText, instantOf, wallText } from "./eventEdit.ts";
+import { addDaysText, dateWords, instantOf, wallText } from "./eventEdit.ts";
 
 /** The hours the grid shows, and where suggestions are looked for (8:00 to 19:00). */
 export const DAY_START_HOUR = 8;
@@ -14,6 +14,8 @@ export const SUGGESTION_STEP = 30 * 60;
 export const MAX_SUGGESTIONS = 3;
 /** The meeting band moves by a quarter of an hour (arrow keys, dragging). */
 export const MOVE_STEP = 15 * 60;
+/** At most this many people are asked about at once (the server's limit). */
+export const MAX_FREE_BUSY_PEOPLE = 30;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -24,6 +26,8 @@ export type SchedulingRole = "organiser" | "required" | "optional";
 export interface SchedulingRow {
   person: PersonBusyWire;
   role: SchedulingRole;
+  /** A mistyped attendee: shown, never asked. */
+  invalid?: boolean;
 }
 
 /** The whole day asked about (`day` "YYYY-MM-DD" in `zone`): midnight to midnight. */
@@ -48,9 +52,80 @@ function overlaps(busy: readonly BusyPeriodWire[], start: number, end: number): 
   return busy.some((b) => b.start < end && b.end > start);
 }
 
+/** `busy` with `[start, end)` taken out (a period across it is cut in two). */
+export function subtract(
+  busy: readonly BusyPeriodWire[],
+  start: number,
+  end: number,
+): BusyPeriodWire[] {
+  const out: BusyPeriodWire[] = [];
+  for (const b of busy) {
+    if (b.end <= start || b.start >= end) {
+      out.push(b);
+      continue;
+    }
+    if (b.start < start) out.push({ ...b, end: start });
+    if (b.end > end) out.push({ ...b, start: end });
+  }
+  return out;
+}
+
+/**
+ * The rows with the meeting's own stored time taken out of every known row: the server
+ * answers from the calendars as saved, so an existing meeting is busy for you and for
+ * everyone who accepted it, and must not clash with itself. `own` is null for a new event
+ * (or one stored as free).
+ */
+export function withoutMeeting(
+  rows: readonly SchedulingRow[],
+  own: { start: number; end: number } | null,
+): SchedulingRow[] {
+  if (!own || own.end <= own.start) return [...rows];
+  return rows.map((r) =>
+    r.person.state === "known"
+      ? { ...r, person: { ...r.person, busy: subtract(r.person.busy, own.start, own.end) } }
+      : r,
+  );
+}
+
+/** Whether a row's busy times count: known and not cut off by a limit. */
+export function isCounted(row: SchedulingRow): boolean {
+  return row.role !== "optional" && row.person.state === "known" && !row.person.truncated;
+}
+
 /** The rows whose busy times count for a suggestion: you and the required people known. */
 function counted(rows: readonly SchedulingRow[]): SchedulingRow[] {
-  return rows.filter((r) => r.role !== "optional" && r.person.state === "known");
+  return rows.filter(isCounted);
+}
+
+/** `at` moved down to the quarter hour on the clock of `zone`. */
+export function floorQuarter(at: number, zone: string): number {
+  const minute = Number(wallText(at, zone).time.slice(3, 5));
+  const seconds = ((at % 60) + 60) % 60;
+  return at - (minute % 15) * 60 - seconds;
+}
+
+/** `at` to the nearest quarter hour on the clock of `zone`. */
+export function roundQuarter(at: number, zone: string): number {
+  return floorQuarter(at + MOVE_STEP / 2, zone);
+}
+
+/** The next quarter hour after (`direction` 1) or before (-1) `at` in `zone`. */
+export function stepQuarter(at: number, direction: 1 | -1, zone: string): number {
+  const down = floorQuarter(at, zone);
+  if (direction > 0) return down + MOVE_STEP;
+  return down < at ? down : down - MOVE_STEP;
+}
+
+/** A start kept inside the window so that a meeting of `length` fits (its first slot when not). */
+export function clampStart(
+  at: number,
+  window: { start: number; end: number },
+  length: number,
+): number {
+  const last = window.end - length;
+  if (last <= window.start) return window.start;
+  return Math.min(Math.max(at, window.start), last);
 }
 
 /**
@@ -78,19 +153,57 @@ export function suggestTimes(
   return nearest.slice(0, MAX_SUGGESTIONS).sort((a, b) => a - b);
 }
 
-/** The people (not you) busy, tentative or away during the meeting, with how. */
+/** The people (not you) busy, tentative or away during the meeting, with how and until when. */
 export function clashes(
   rows: readonly SchedulingRow[],
   start: number,
   end: number,
-): { address: string; kind: BusyPeriodWire["kind"] }[] {
-  const out: { address: string; kind: BusyPeriodWire["kind"] }[] = [];
+): { address: string; kind: BusyPeriodWire["kind"]; until: number }[] {
+  const out: { address: string; kind: BusyPeriodWire["kind"]; until: number }[] = [];
   for (const r of rows) {
-    if (r.person.state !== "known") continue;
+    if (r.person.you || r.person.state !== "known") continue;
     const hit = r.person.busy.find((b) => b.start < end && b.end > start);
-    if (hit) out.push({ address: r.person.address, kind: hit.kind });
+    if (hit) out.push({ address: r.person.address, kind: hit.kind, until: hit.end });
   }
   return out;
+}
+
+/** "14:00 clashes with lee@example.org (busy until 14:30)." (the mockup's words). */
+export function clashWords(
+  found: readonly { address: string; kind: BusyPeriodWire["kind"]; until: number }[],
+  start: number,
+  zone: string,
+): string {
+  if (found.length === 0) return "";
+  const who = found.map(
+    (c) => `${c.address} (${KIND_WORDS[c.kind].toLowerCase()} until ${clock(c.until, zone)})`,
+  );
+  const last = who.pop() ?? "";
+  const list = who.length === 0 ? last : `${who.join(", ")} and ${last}`;
+  return `${clock(start, zone)} clashes with ${list}.`;
+}
+
+/** "Thu 14:30 – 15:30": a suggested time, in `zone`. */
+export function suggestionWords(at: number, length: number, zone: string): string {
+  const day = dateWords(wallText(at, zone).date).slice(0, 3);
+  return `${day} ${clock(at, zone)} – ${clock(at + length, zone)}`;
+}
+
+/** The same clock time `days` later in `zone`; on a day without it, the next quarter hour. */
+export function shiftDays(at: number, days: number, zone: string): number | null {
+  const w = wallText(at, zone);
+  const date = addDaysText(w.date, days);
+  const same = instantOf(date, w.time, zone);
+  if (same !== null) return same;
+  // A clock change skips that time: the first quarter hour after the gap.
+  const [h, m] = w.time.split(":").map(Number);
+  for (let step = 1; step <= 16; step += 1) {
+    const total = (h ?? 0) * 60 + (m ?? 0) + step * 15;
+    if (total >= 24 * 60) break;
+    const later = instantOf(date, `${pad(Math.floor(total / 60))}:${pad(total % 60)}`, zone);
+    if (later !== null) return later;
+  }
+  return null;
 }
 
 /** How busy someone is during the meeting (the phone's list). */
@@ -125,6 +238,7 @@ export const KIND_WORDS: Record<BusyPeriodWire["kind"], string> = {
  */
 export function rowSummary(row: SchedulingRow, day: string, zone: string): string {
   const p = row.person;
+  if (row.invalid) return "Not an email address.";
   if (p.state === "outside") return "Not known: outside your mail server.";
   if (p.state === "not_known") return "Not known.";
   const window = gridWindow(day, zone);
@@ -132,7 +246,8 @@ export function rowSummary(row: SchedulingRow, day: string, zone: string): strin
     ? p.busy.filter((b) => b.start < window.end && b.end > window.start)
     : p.busy;
   const span = `${pad(DAY_START_HOUR)}:00 to ${pad(DAY_END_HOUR)}:00`;
-  if (shown.length === 0) return `Free from ${span}.`;
+  // Cut off by a limit: never read as free.
+  if (shown.length === 0) return p.truncated ? "Not all known." : `Free from ${span}.`;
   const parts = shown.map(
     (b) => `${KIND_WORDS[b.kind]} ${clock(b.start, zone)} to ${clock(b.end, zone)}`,
   );

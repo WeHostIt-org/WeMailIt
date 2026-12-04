@@ -587,25 +587,36 @@ other way round). Until this is tested on a real server:
 
 ### Scheduling Assistant
 
-The editor of a timed event has two views at the top: **Details** and **Scheduling
+The editor of a timed event has two pages at the top: **Details** and **Scheduling
 Assistant**. The Scheduling Assistant shows the meeting's day from 08:00 to 19:00, in
-your time zone, with one row for you (**Organiser**) and one for each person invited
-(**Required**):
+your time zone, with one row for you (**You**, **Organiser**) and one for each person
+invited (**Required**):
 
-- **Busy**, **Tentative** (striped) and **Away** times only. Never what anyone's events
-  are: no titles, places, notes or people, not even your own. WeMailIt's server keeps
-  only these times from what the mail server answers, whatever else it sends.
+- **Busy** (solid), **Tentative** (striped) and **Away** (barred) times only. Never what
+  anyone's events are: no titles, places, notes or people, not even your own. WeMailIt's
+  server keeps only these times from what the mail server answers, whatever else it
+  sends.
+- When you change a meeting that is already saved, its own saved time is left out of
+  everyone's busy times, so it never clashes with itself.
 - People on another mail server (an address with another domain than the calendar's
   account) show **Not known: outside your mail server**. They are never named to any
-  server. People your mail server does not answer for show **Not known**.
-- The meeting is the band over the rows. Drag it, or focus it and use the arrow keys, to
-  move it a quarter of an hour at a time; the length stays.
-- **Free For Everyone Required** offers up to three half-hour starts, between 08:00 and
-  19:00 that day, when you and everyone required whose busy times are known are free,
-  the nearest to the meeting's time first. People not known are not counted, and the
-  line under the times names them. **Next Day** moves the meeting to the same time the
-  next day.
-- When the meeting clashes, a line names who is busy, tentative or away then.
+  server. People your mail server does not answer for show **Not known**. An address
+  that is mistyped shows **Not an email address** and is not asked about. Busy times
+  are asked for the first 30 people invited; when more are invited, the assistant says
+  so.
+- The meeting is the band over the rows. Drag it, or focus it and use the arrow keys
+  (a quarter of an hour, on the quarter hours of your clock), Page Up and Page Down (an
+  hour), Home and End (the start or end of the day); the length stays. A meeting before
+  08:00 or after 19:00 moves into the day. When WeMailIt cannot change the time of the
+  event, nothing moves it and no times are offered.
+- **Free For Everyone Required** offers up to three half-hour starts (such as "Thu
+  14:30 – 15:30"), between 08:00 and 19:00 that day, when you and everyone required
+  whose busy times are known are free, the nearest to the meeting's time first. People
+  not known (or whose busy times were too many to read) are not counted, and the line
+  under the times names them. **Next Day** moves the meeting to the same time the next
+  day (on a day the clocks skip that time, to the first time after it).
+- When the meeting clashes, a line says so, for example "14:00 clashes with
+  lee@example.org (busy until 14:30)".
 - Each row has a text summary for screen readers ("Busy 09:30 to 10:30, Tentative 13:00
   to 14:00").
 - On a phone it is a list of the people with **Free**, **Busy**, **Tentative**, **Away**
@@ -613,14 +624,16 @@ your time zone, with one row for you (**Organiser**) and one for each person inv
 
 The busy times are asked of the mail server of the calendar's account only (the
 standard CalDAV way, a free/busy question to your schedule outbox), through that account
-and its saved password. Each time the day or the people change, it asks again; nothing is
-kept. A calendar server that does not answer such questions shows **Busy Times Are Not
-Available**: you can still invite people and choose a time yourself. A refused password
+and its saved password. Each time the day or the people change, it asks again (once they
+have stayed put for a moment); nothing is kept. A calendar server that does not answer
+such questions shows **Busy Times Are Not Available**, and nothing else: you can still
+invite people and choose a time yourself. A refused password
 or a server that does not answer in time (20 seconds) says so, with **Try Again** when
 it may help. Offline, it waits for the connection. At most 30 questions a minute are
 asked per person.
 
-Saving works as in **Details**: the same **Save And Send Invitations** button.
+Saving works as in **Details**: the same **Save And Send Invitations** button. When
+something needs correcting, Save goes back to **Details** with the focus on it.
 
 Whether Mailcow's SOGo answers busy-time questions this way has not been tested on a
 real server yet ([development notes](development.md#scheduling-assistant-real-sogo-checks)).
