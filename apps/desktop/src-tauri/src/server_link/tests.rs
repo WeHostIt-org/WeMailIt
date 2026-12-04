@@ -2360,7 +2360,10 @@ async fn open_in_your_browser_is_refused_after_an_unlink_or_a_block() {
         .call("link_open_account_page", json!({ "page": "signInMethods" }))
         .await
         .unwrap_err();
-    assert_eq!((err.status, err.message.as_str()), (409, "This app is locked."));
+    assert_eq!(
+        (err.status, err.message.as_str()),
+        (409, "This app is locked.")
+    );
 
     fake.set_verdict("unlinked");
     assert_eq!(app.host.check_in().await, CheckIn::Reached);
