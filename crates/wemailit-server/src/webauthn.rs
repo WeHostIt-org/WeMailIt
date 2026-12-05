@@ -422,6 +422,48 @@ impl CoseKey {
         }
     }
 
+    /// Whether the key can ever verify a signature (checked once, at
+    /// registration): an ES256 point must be on the P-256 curve (validated
+    /// by `ring` as an ECDH peer key), and an RSA key must have an odd
+    /// modulus of at least 2048 bits and an odd exponent of at least 3, as
+    /// `ring` requires when it verifies.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::UnsupportedAlgorithm`].
+    pub fn check_usable(&self) -> Result<(), Refusal> {
+        match self {
+            Self::Es256 { x, y } => {
+                let mut point = Vec::with_capacity(65);
+                point.push(0x04);
+                point.extend_from_slice(x);
+                point.extend_from_slice(y);
+                let rng = ring::rand::SystemRandom::new();
+                let mine = ring::agreement::EphemeralPrivateKey::generate(
+                    &ring::agreement::ECDH_P256,
+                    &rng,
+                )
+                .map_err(|_| Refusal::UnsupportedAlgorithm)?;
+                let peer =
+                    ring::agreement::UnparsedPublicKey::new(&ring::agreement::ECDH_P256, point);
+                ring::agreement::agree_ephemeral(mine, &peer, |_| ())
+                    .map_err(|_| Refusal::UnsupportedAlgorithm)
+            }
+            // `ring` takes any 32 bytes as an Ed25519 key; a bad one harms
+            // only the account that registers it (N-d).
+            Self::EdDsa { .. } => Ok(()),
+            Self::Rs256 { n, e } => {
+                let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+                let odd_n = n.last().is_some_and(|b| b & 1 == 1);
+                let exponent = e.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
+                if bits < 2048 || !odd_n || exponent < 3 || exponent & 1 == 0 {
+                    return Err(Refusal::UnsupportedAlgorithm);
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn verify(&self, message: &[u8], sig: &[u8]) -> Result<(), Refusal> {
         let ok = match self {
             Self::Es256 { x, y } => {
@@ -631,6 +673,8 @@ pub fn verify_registration(
     let Some(cred) = ad.attested.clone() else {
         return Err(Refusal::MissingCredentialData);
     };
+    // L9: a key that could never verify is refused now, not at first use.
+    cred.key.check_usable()?;
     Ok(NewCredential {
         algorithm: cred.key.algorithm(),
         credential_id: cred.credential_id,
@@ -852,7 +896,8 @@ pub mod cbor {
                 }
                 4 => {
                     let n = self.length(info)?;
-                    let mut v = Vec::with_capacity(n);
+                    // Never trust a length for memory: at most MAX_ITEMS (N-c).
+                    let mut v = Vec::with_capacity(n.min(MAX_ITEMS));
                     for _ in 0..n {
                         v.push(self.item(depth + 1)?);
                     }
@@ -860,7 +905,7 @@ pub mod cbor {
                 }
                 5 => {
                     let n = self.length(info)?;
-                    let mut v: Vec<(Item, Item)> = Vec::with_capacity(n);
+                    let mut v: Vec<(Item, Item)> = Vec::with_capacity(n.min(MAX_ITEMS));
                     for _ in 0..n {
                         let k = self.item(depth + 1)?;
                         if v.iter().any(|(e, _)| *e == k) {
@@ -1174,6 +1219,153 @@ mod tests {
         let mut bad = sig.clone();
         bad[0] ^= 1;
         assert_eq!(key.verify(b"", &bad), Err(Refusal::BadSignature));
+    }
+
+    // Bytes captured once from a run of the software authenticator above and
+    // pinned (L10 of the security review). They are NOT the W3C WebAuthn
+    // test vectors: those could not be reproduced here with certainty, so
+    // none were typed in. What pinning adds: the verifier is checked against
+    // fixed bytes that no longer pass through the test encoder, so a change
+    // to the encoder, the reader or the byte layout they share shows up here.
+    const PINNED_ES256_COSE: &str = concat!(
+        "a5010203262001215820",
+        "af8cb27d580ae42911f3893822fe4cb86867fa821ab368450c61a97577bb3abf",
+        "225820",
+        "ce3f2566063c2809b38bd075bca1a9b327bc863dc36f11cec39fdc1b86333f31"
+    );
+    const PINNED_ES256_SIG: &str = concat!(
+        "304402201c7bdd60539bed99aeaf62c204e9e9bb1eb5bbb4dc9de020248bed14c2704d8e",
+        "022073fce45de8b534d62e061ec73d98a0d5720b2550533bf1aba228b5d8ae6d4037"
+    );
+    const PINNED_RS256_COSE: &str = concat!(
+        "a401030339010020590100",
+        "c1dcfef052854a6c76c5bed5522027c6d33bd6dbe2f885fd7659cfe72012d0c2",
+        "fd1fa677f4975a4d9c7e78fd9b0b5761e0471b90ea421ac8aa7556ad94e2c85e",
+        "ca173b9cccf8beb13fe1416457b9e928c0cb6b87b6c566826f3673d20d8acafc",
+        "1870a6e902168ca75e326357fd9fe64b29c72484c1dd9bcb0123ee0e95416d5f",
+        "5ddeb1661149866ecf72ee962c0a8e88b2d616aa5a52a06b922080cee1d3db48",
+        "d4cf280eaaa7da4481fedd7748e0482fb139bac04a19ff6e5e4c7423c761ba5c",
+        "f04c6f4190f74502faaee424780f2109fc3b0c64e8800989c74b6b634e4666fb",
+        "8bc2d53039804fa06a5cab9e74330a5220e202cb5263681d8cfd05b3ce345b15",
+        "2143010001"
+    );
+    const PINNED_RS256_SIG: &str = concat!(
+        "bc6790c11f2ad368d8bf5c38fb730b91ae706fd66ad1d3fb750c29cf94c75f24",
+        "bd6f805748d8bf8fb4784dd5363ab75663186c8411a544bfb48e71926d755a3c",
+        "5e946b3f498b3c7941ac46cf89058daf48ebbd1dc085be545aca28b35b477399",
+        "4a64fb236789355ea787d4016994572bda9316aa60ee395db70e094c4987f548",
+        "4fe2d7b0f4ad5c7c42138c1ffd65fbc91246b8eb7475f9d27f86a34315fb85d6",
+        "2959b5e023af761a3e8abcaaa84e3018fc8883cda97ebed887f578a29e1ae72a",
+        "46eaa3e0f3e8a5ee1725e819e883ea6883f4cdbc30125f76f53252186cbf1f57",
+        "f8352e6e20f190c7eee407734be3843d1840128d4d5f4780f24bb077270863cf"
+    );
+    /// `authenticatorData`: SHA-256 of "webmail.example.com", flags UP|UV
+    /// (0x05), counter 7.
+    const PINNED_AUTH_DATA: &str = concat!(
+        "8c8f0509f93b667359101c45bc4fd8dc7bfa9ad5a5a1c01b7f82878118c227b2",
+        "05",
+        "00000007"
+    );
+    const PINNED_CLIENT_DATA: &[u8] = br#"{"type":"webauthn.get","challenge":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk","origin":"https://webmail.example.com"}"#;
+
+    /// L10: the pinned bytes verify, and each part changed by one bit does
+    /// not. The COSE layouts are also checked against the encodings written
+    /// out by hand from RFC 9052 and 9053 (EC2: kty 2, alg -7, crv 1, x, y;
+    /// RSA: kty 3, alg -257 as `39 01 00`, n of 256 bytes, e 65537).
+    #[test]
+    fn pinned_es256_and_rs256_assertions_verify() {
+        let ad = hex(PINNED_AUTH_DATA);
+        assert_eq!(&ad[..32], sha256(b"webmail.example.com").as_slice());
+        assert_eq!(&PINNED_ES256_COSE[..20], "a5010203262001215820");
+        assert_eq!(PINNED_RS256_COSE.len(), 2 * (11 + 256 + 5));
+        assert!(PINNED_RS256_COSE.ends_with("2143010001"));
+        // The challenge in the client data is CH (32 bytes of 9).
+        assert_eq!(challenge_of(PINNED_CLIENT_DATA), Some(CH));
+        for (cose, algorithm, sig) in [
+            (
+                hex(PINNED_ES256_COSE),
+                Algorithm::Es256,
+                hex(PINNED_ES256_SIG),
+            ),
+            (
+                hex(PINNED_RS256_COSE),
+                Algorithm::Rs256,
+                hex(PINNED_RS256_SIG),
+            ),
+        ] {
+            let decoded = CoseKey::decode(&cose).unwrap();
+            assert_eq!(decoded.algorithm(), algorithm);
+            assert_eq!(decoded.check_usable(), Ok(()));
+            let check = |cd: &[u8], ad: &[u8], sig: &[u8]| {
+                verify_assertion(
+                    &rp(),
+                    &CH,
+                    StoredKey {
+                        public_key: &cose,
+                        algorithm,
+                    },
+                    cd,
+                    ad,
+                    sig,
+                )
+            };
+            let ok = check(PINNED_CLIENT_DATA, &ad, &sig).unwrap();
+            assert_eq!(ok.sign_count, 7);
+            assert!(!ok.backup_eligible && !ok.backup_state);
+            let mut bad_sig = sig.clone();
+            bad_sig[sig.len() - 1] ^= 1;
+            assert_eq!(
+                check(PINNED_CLIENT_DATA, &ad, &bad_sig),
+                Err(Refusal::BadSignature)
+            );
+            let mut bad_ad = ad.clone();
+            bad_ad[36] ^= 1; // counter 6: signed, so refused
+            assert_eq!(
+                check(PINNED_CLIENT_DATA, &bad_ad, &sig),
+                Err(Refusal::BadSignature)
+            );
+            let mut other_origin = PINNED_CLIENT_DATA.to_vec();
+            let at = other_origin.len() - 3; // inside "com"
+            other_origin[at] = b'n';
+            assert_eq!(check(&other_origin, &ad, &sig), Err(Refusal::WrongOrigin));
+        }
+    }
+
+    /// L9: keys that could never verify are refused at registration.
+    #[test]
+    fn keys_that_can_never_verify_are_refused_at_registration() {
+        // A P-256 "point" that is not on the curve (y changed by one bit).
+        let good = Key::es256();
+        let mut cose = good.cose();
+        let last = cose.len() - 1;
+        cose[last] ^= 1;
+        let ad = auth_data("webmail.example.com", OK | FLAG_AT, 0, Some((&CRED, &cose)));
+        let cd = client_data("webauthn.create", &CH, "https://webmail.example.com", "");
+        assert_eq!(
+            verify_registration(&rp(), &CH, &cd, &attestation(&ad)),
+            Err(Refusal::UnsupportedAlgorithm)
+        );
+        // The real point passes.
+        assert!(register(&good, OK).is_ok());
+        // RSA: 256 bytes but only 2047 bits; an even modulus; exponent 1 or
+        // even.
+        let rsa = |n: Vec<u8>, e: Vec<u8>| CoseKey::Rs256 { n, e }.check_usable();
+        let mut n = vec![0xffu8; 256];
+        assert_eq!(rsa(n.clone(), vec![1, 0, 1]), Ok(()));
+        n[0] = 0x7f;
+        assert_eq!(
+            rsa(n.clone(), vec![1, 0, 1]),
+            Err(Refusal::UnsupportedAlgorithm)
+        );
+        n[0] = 0xff;
+        n[255] = 0xfe;
+        assert_eq!(
+            rsa(n.clone(), vec![1, 0, 1]),
+            Err(Refusal::UnsupportedAlgorithm)
+        );
+        n[255] = 0xff;
+        assert_eq!(rsa(n.clone(), vec![1]), Err(Refusal::UnsupportedAlgorithm));
+        assert_eq!(rsa(n, vec![1, 0, 0]), Err(Refusal::UnsupportedAlgorithm));
     }
 
     #[test]

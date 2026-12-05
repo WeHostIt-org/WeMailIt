@@ -583,6 +583,30 @@ pub fn open_after_first_step(
         ts::plan_with_keys(policy, &settings, &user, step, trusted, usable_key)
     };
     let (stage, required_for) = match decided {
+        // L5: two-step verification is on but no recovery codes exist (the
+        // page that was to show them was closed): a passkey sign-in asks for
+        // new codes again, every time, until they are saved.
+        Plan::Session(_)
+            if first.passkey_id.is_some()
+                && store::two_step_on(conn, user.id)?
+                && store::recovery_codes_left(conn, user.id)? == 0 =>
+        {
+            return store_pending(
+                conn,
+                keys,
+                user.clone(),
+                first,
+                PendingAt {
+                    stage: PendingStage::Codes,
+                    required_for: None,
+                    codes_reason: Some(CodesReason::NoneLeft),
+                    second_step: SecondStep::Passkey,
+                },
+                settings,
+                details,
+                now,
+            );
+        }
         Plan::Session(second_step) => {
             // A single sign-on re-link is made with the session it opens. The
             // caller checked it in this transaction a moment ago.

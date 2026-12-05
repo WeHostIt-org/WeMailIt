@@ -639,9 +639,16 @@ The relying party is the exact host of `WEMAILIT_PUBLIC_URL` when it is `https`
 (`http://localhost` is allowed for development). Otherwise the passkey routes
 answer `409 passkeys_unavailable` (D3). The counter rule (D16) is
 `check_counter`: 0 and 0 is a key without a counter, and otherwise the new
-value must be higher. The unit tests build every message by hand and refuse
-each check on its own. One RFC 8032 known-answer vector checks the Ed25519
-path against published data.
+value must be higher. At a sign-in the backup-eligible flag must equal the one
+stored with the key. At registration a key that could never verify is refused
+(`check_usable`: a P-256 point off the curve, an RSA modulus under 2048 bits or
+even, an exponent below 3 or even). The unit tests build every message by hand
+and refuse each check on its own. One RFC 8032 known-answer vector checks the
+Ed25519 path against published data. ES256 and RS256 are checked against fixed
+bytes captured once from the test authenticator and pinned
+(`pinned_es256_and_rs256_assertions_verify`). Those are not the W3C test
+vectors, which were not reproduced here; a real browser and key should still
+be tried before release.
 
 **Storage** (Postgres migration 6, `PASSKEYS` in `src/store_pg_schema.rs`,
 after the tags migration 5; code in `src/store/passkeys.rs`):
@@ -662,6 +669,11 @@ after the tags migration 5; code in `src/store/passkeys.rs`):
   (`password`, `passkey`, `mailbox_password`, `single_sign_on`) and
   `passkey_id`. There is no `method = passkey` (D7, D22). The second steps
   `passkey` and `security_key` are added.
+- `sessions.password_review_until` marks the one session Change Password
+  opened. The password-change review (D28) checks it and clears it in its
+  transaction, so only that session may review, once, within 15 minutes. A
+  stronger hash written at a password sign-in (`store::rehash_password`) is
+  not a change and keeps `changed_at`.
 - `two_step_settings` gains the two administrator switches, both on by default
   (D19).
 
@@ -669,10 +681,28 @@ after the tags migration 5; code in `src/store/passkeys.rs`):
 never in the database. Each one records its purpose, its owner (none, the
 pending sign-in, or the session) and the hash of the browser's
 `__Host-wemailit_webauthn` cookie. A challenge is taken out before anything is
-checked, so it works once. It lives 5 minutes, at most 50 wait per address,
-and 10,000 wait in all. A restart forgets them all; the browser then asks for
-a new one (`409 challenge_expired`, which never counts as a failed sign-in,
-D17).
+checked, so it works once. It lives 5 minutes. Sign-in challenges (anyone may
+ask) and owned ones (second step, set-up, confirm, adding a key) are counted
+apart: for each kind at most 50 wait per address and 10,000 in all, and a
+request only ever drops a challenge of its own kind. The cookie is sent again
+with a fresh `Max-Age` at every begin. A restart forgets them all; the browser
+then asks for a new one (`409 challenge_expired`, which never counts as a
+failed sign-in, D17).
+
+**Around the keys.** Removing, replacing or pausing a key, an administrator
+removing one, and turning Security Keys As A Second Step off all forget the
+person's trusted browsers (every key holder's for the switch), as replacing an
+authenticator app does. Starting a registration uses up the proof with a
+guarded write, so one proof starts one registration even when requests race.
+Finishing re-reads the session, the person and the switches in its
+transaction. A key that could be used for nothing is refused while Security
+Keys As A Second Step is off: a second-step key, or a first key that would
+turn two-step verification on (`addBlocked: unavailable`). A sign-in key may be
+added while Sign In With A Passkey is off; `signInAllowed: false` tells the
+screens not to call it a way to sign in until it is on again. While two-step
+verification is on and no recovery codes exist (a page closed before they were
+shown), every key sign-in stops at stage `codes` (`codesReason: none_left`)
+until new codes are saved.
 
 **Routes** are in `src/api/passkeys.rs` and pinned in `tests/routes.rs`. None
 is reachable with a desktop app's device token (D25). A refused passkey

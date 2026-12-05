@@ -687,7 +687,7 @@
           "account"
         ],
         "summary": "After changing the WeMailIt password: keep or remove each key (D28).",
-        "description": "Only in the session the password change opened, within 15 minutes of it;\nthat change proved the password, so no other proof is asked. Removed keys\nare marked and kept, and their sessions end; the audit entry counts keys\nkept and removed. The last-second-step rule of Remove does not apply: the\npassword was just changed, and a key an attacker added must always be\nremovable.",
+        "description": "Only in the session the password change opened (it is marked when it is\nopened), within 15 minutes of it, and once: that change proved the\npassword, so no other proof is asked. A session opened any other way (a\npasskey, single sign-on, Mailbox Login or another password sign-in) gets\n`confirm_required`, and so does a second review. Removed keys are marked\nand kept, their sessions end and the person's trusted browsers are\nforgotten; the audit entry counts keys kept and removed. Remove's\nlast-second-step rule holds: with no recovery codes left, the last usable\nsecond step stays.",
         "operationId": "password_change_review",
         "requestBody": {
           "content": {
@@ -721,7 +721,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`, or `confirm_required`: not the session a password change opened in the last 15 minutes",
+            "description": "`csrf_rejected`, or `confirm_required`: not the session a password change opened in the last 15 minutes, or the review was already done",
             "content": {
               "application/json": {
                 "schema": {
@@ -732,6 +732,16 @@
           },
           "404": {
             "description": "`not_found`: none of yours has one of these ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: this would remove your last second step and no recovery codes are left",
             "content": {
               "application/json": {
                 "schema": {
@@ -809,7 +819,7 @@
             }
           },
           "409": {
-            "description": "`passkeys_unavailable`, or `conflict`: ten keys already",
+            "description": "`passkeys_unavailable` (also: a key that could not be used while keys as a second step are off), or `conflict`: ten keys already",
             "content": {
               "application/json": {
                 "schema": {
@@ -8390,7 +8400,7 @@
           "auth"
         ],
         "summary": "Finish the second step with a security key (stage `code`).",
-        "description": "Wrong keys count towards the same lock per account as wrong codes (D8).\nOpens the session (second step `security_key`). While two-step\nverification is off and must be on, the key turns it on instead and the\npending sign-in moves to stage `codes` (D9).",
+        "description": "Wrong keys count towards the same lock per account as wrong codes (D8).\nOpens the session (second step `security_key`). While two-step\nverification is off and must be on, the key turns it on instead and the\npending sign-in moves to stage `codes` (D9). While it is on and no\nrecovery codes exist, the pending sign-in also moves to stage `codes`\n(reason `none_left`): new codes are saved before the session.",
         "operationId": "second_step_finish",
         "requestBody": {
           "content": {
@@ -8404,7 +8414,7 @@
         },
         "responses": {
           "200": {
-            "description": "Accepted; session cookie set unless two-step verification was just turned on",
+            "description": "Accepted; session cookie set unless recovery codes must be saved first (`session: null`, stage `codes`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -32281,7 +32291,7 @@
           },
           "signInAllowed": {
             "type": "boolean",
-            "description": "The administrator allows signing in with a passkey."
+            "description": "The administrator allows signing in with a passkey. While `false`, a\nkey with `use: signIn` is kept and works as a second step, and signs\nin again when this is turned back on: screens must not call it a way\nto sign in until then (D27)."
           },
           "twoStepOn": {
             "type": "boolean",

@@ -695,6 +695,9 @@ CREATE INDEX mail_account_links_by_user ON mail_account_links (user_id);
 ///   `sessions.passkey_id` (the key that was the first or the second step);
 ///   `second_step` gains `passkey` (a passkey sign-in: both steps) and
 ///   `security_key`. `method` keeps only today's values (D7, D22, B2).
+///   `sessions.password_review_until` marks the one session a password
+///   change opened: until then it may review the keys once (D28); the review
+///   clears it.
 /// - `pending_sign_ins` gains the same two columns and second steps, for a
 ///   key used at a pending sign-in that still has to show recovery codes.
 /// - `two_step_settings` gains the administrator's two switches (D19), both
@@ -751,6 +754,7 @@ UPDATE sessions SET first_step = CASE
     ELSE 'password' END;
 ALTER TABLE sessions ADD COLUMN passkey_id BIGINT REFERENCES passkeys (id);
 CREATE INDEX sessions_by_passkey ON sessions (passkey_id) WHERE passkey_id IS NOT NULL;
+ALTER TABLE sessions ADD COLUMN password_review_until BIGINT;
 ALTER TABLE sessions DROP CONSTRAINT sessions_second_step_check;
 ALTER TABLE sessions ADD CONSTRAINT sessions_second_step_check CHECK (second_step IN
     ('none', 'code', 'recovery_code', 'trusted_browser', 'passkey', 'security_key'));

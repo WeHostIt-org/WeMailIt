@@ -999,8 +999,10 @@ async fn open_session(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // A stronger hash of the same password: not a password change
+            // (D28 must not see one).
             if let Some(h) = &rehash {
-                store::set_password(&tx, user.id, h, now)?;
+                store::rehash_password(&tx, user.id, h)?;
             }
             let opened = super::two_step::open_after_first_step(
                 &tx,
@@ -1340,7 +1342,13 @@ pub async fn change_password(
             )?;
             // D28: the keys are listed next (`POST
             // /account/passkeys/password-change-review`); the review records
-            // how many were kept and removed.
+            // how many were kept and removed. Only this new session may run
+            // it, once, within the review time.
+            store::set_password_review(
+                &tx,
+                &crate::crypto::hash_token(&out.0),
+                now + super::passkeys::PASSWORD_REVIEW_SECONDS,
+            )?;
             let keys = store::passkeys::count(&tx, user.id)?;
             store::audit(
                 &tx,

@@ -13,13 +13,14 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use serde_json::{json, Value};
 use wemailit_server::crypto::b64url;
-use wemailit_server::throttle::{Policies, WindowLimit};
+use wemailit_server::throttle::{BackoffPolicy, Policies, WindowLimit};
 
 const ORIGIN: &str = "https://webmail.example.com";
 const RP_ID: &str = "webmail.example.com";
 const USER: &str = "user@example.com";
 const USER_ID: &str = "u-user-example-com";
 const OTHER: &str = "other@example.com";
+const THIRD: &str = "third@example.com";
 const SESSION: &str = "__Host-wemailit_session";
 const PENDING: &str = "__Host-wemailit_pending";
 const CHALLENGE_COOKIE: &str = "__Host-wemailit_webauthn";
@@ -78,6 +79,14 @@ struct Authn {
     handle: Vec<u8>,
     origin: String,
     rp_id: String,
+    /// Made as a synced passkey (BE and BS set at creation and after).
+    synced: bool,
+    /// Flags of the next answers instead of the usual ones.
+    flags: Option<u8>,
+    /// `crossOrigin` in the client data of the next answers.
+    cross_origin: bool,
+    /// `type` in the client data of the next `get` answers.
+    get_type: &'static str,
 }
 
 impl Authn {
@@ -95,6 +104,10 @@ impl Authn {
             handle: Vec::new(),
             origin: ORIGIN.to_owned(),
             rp_id: RP_ID.to_owned(),
+            synced: false,
+            flags: None,
+            cross_origin: false,
+            get_type: "webauthn.get",
         }
     }
 
@@ -122,8 +135,8 @@ impl Authn {
 
     fn client_data(&self, typ: &str, challenge: &str) -> Vec<u8> {
         format!(
-            r#"{{"type":"{typ}","challenge":"{challenge}","origin":"{}","crossOrigin":false}}"#,
-            self.origin
+            r#"{{"type":"{typ}","challenge":"{challenge}","origin":"{}","crossOrigin":{}}}"#,
+            self.origin, self.cross_origin
         )
         .into_bytes()
     }
@@ -139,6 +152,7 @@ impl Authn {
         self.handle = b64d(&options["user"]["id"]);
         assert_eq!(self.handle.len(), 32, "the user handle is 32 random bytes");
         let cd = self.client_data("webauthn.create", options["challenge"].as_str().unwrap());
+        self.synced = synced;
         let flags = UP | UV | AT | if synced { BE | BS } else { 0 };
         let mut ad = sha256(self.rp_id.as_bytes());
         ad.push(flags);
@@ -177,9 +191,12 @@ impl Authn {
 
     /// An answer with this counter (no change to the stored one).
     fn answer(&self, challenge: &str, count: u32) -> Value {
-        let cd = self.client_data("webauthn.get", challenge);
+        let cd = self.client_data(self.get_type, challenge);
         let mut ad = sha256(self.rp_id.as_bytes());
-        ad.push(UP | UV);
+        ad.push(
+            self.flags
+                .unwrap_or(UP | UV | if self.synced { BE | BS } else { 0 }),
+        );
         ad.extend_from_slice(&count.to_be_bytes());
         let mut msg = ad.clone();
         msg.extend_from_slice(&sha256(&cd));
@@ -743,23 +760,28 @@ async fn passkey_sign_in_refusals_are_uniform_and_audited() {
     let _ = s.set_up().await;
     let (_c, mut a, _) = person_with_passkey(&s, USER).await;
     let (_d, mut b, _) = person_with_passkey(&s, OTHER).await;
+    let (_e, mut e, _) = person_with_passkey(&s, THIRD).await;
     let mut p = s.client();
+    // Every refusal, to compare them whole at the end.
+    let mut seen: Vec<Res> = Vec::new();
 
     // Wrong user handle (another person's): user_handle.
     let options = passkey_begin(&mut p).await;
     let mut answer = a.get(&options);
     answer["response"]["userHandle"] = json!(b64url(&b.handle));
-    refused(&passkey_finish(&mut p, &answer).await);
+    seen.push(refusal(passkey_finish(&mut p, &answer).await));
     // No user handle at all.
     let options = passkey_begin(&mut p).await;
     let mut answer = a.get(&options);
     answer["response"]["userHandle"] = Value::Null;
-    refused(&passkey_finish(&mut p, &answer).await);
+    seen.push(refusal(passkey_finish(&mut p, &answer).await));
     // An unknown key.
     let mut stranger = Authn::new();
     stranger.handle.clone_from(&a.handle);
     let options = passkey_begin(&mut p).await;
-    refused(&passkey_finish(&mut p, &stranger.get(&options)).await);
+    seen.push(refusal(
+        passkey_finish(&mut p, &stranger.get(&options)).await,
+    ));
     // A bad signature.
     let options = passkey_begin(&mut p).await;
     let mut answer = a.get(&options);
@@ -767,22 +789,57 @@ async fn passkey_sign_in_refusals_are_uniform_and_audited() {
     let last = sig.len() - 1;
     sig[last] ^= 1;
     answer["response"]["signature"] = json!(b64url(&sig));
-    refused(&passkey_finish(&mut p, &answer).await);
+    seen.push(refusal(passkey_finish(&mut p, &answer).await));
     // Another origin in the signed client data.
     let options = passkey_begin(&mut p).await;
     a.origin = "https://evil.example.net".into();
-    refused(&passkey_finish(&mut p, &a.get(&options)).await);
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
     a.origin = ORIGIN.into();
+    // User verification not done (D5).
+    let options = passkey_begin(&mut p).await;
+    a.flags = Some(UP | BE | BS);
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
+    // Backup eligibility differs from the stored one (L8).
+    let options = passkey_begin(&mut p).await;
+    a.flags = Some(UP | UV);
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
+    a.flags = None;
+    // Another relying party id hash in the authenticator data.
+    let options = passkey_begin(&mut p).await;
+    a.rp_id = "evil.example.net".into();
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
+    a.rp_id = RP_ID.into();
+    // `crossOrigin: true` in the client data.
+    let options = passkey_begin(&mut p).await;
+    a.cross_origin = true;
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
+    a.cross_origin = false;
+    // A `webauthn.create` answer sent to the sign-in route.
+    let options = passkey_begin(&mut p).await;
+    a.get_type = "webauthn.create";
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
+    a.get_type = "webauthn.get";
     // The person is blocked.
     sql(
         &s,
         "UPDATE users SET disabled = TRUE WHERE email = 'other@example.com'",
     );
     let options = passkey_begin(&mut p).await;
-    refused(&passkey_finish(&mut p, &b.get(&options)).await);
+    seen.push(refusal(passkey_finish(&mut p, &b.get(&options)).await));
     sql(
         &s,
         "UPDATE users SET disabled = FALSE WHERE email = 'other@example.com'",
+    );
+    // A provisional person (added, not yet joined) never signs in with a key.
+    sql(
+        &s,
+        "UPDATE users SET provisional = TRUE WHERE email = 'other@example.com'",
+    );
+    let options = passkey_begin(&mut p).await;
+    seen.push(refusal(passkey_finish(&mut p, &b.get(&options)).await));
+    sql(
+        &s,
+        "UPDATE users SET provisional = FALSE WHERE email = 'other@example.com'",
     );
     // A key that is second step only never signs in (D11, N1).
     sql(
@@ -791,7 +848,14 @@ async fn passkey_sign_in_refusals_are_uniform_and_audited() {
           WHERE user_id = (SELECT id FROM users WHERE email = 'other@example.com')",
     );
     let options = passkey_begin(&mut p).await;
-    refused(&passkey_finish(&mut p, &b.get(&options)).await);
+    seen.push(refusal(passkey_finish(&mut p, &b.get(&options)).await));
+    // The same key of an administrator: the administrator's root (D13).
+    sql(
+        &s,
+        "UPDATE users SET role = 'administrator' WHERE email = 'other@example.com'",
+    );
+    let options = passkey_begin(&mut p).await;
+    seen.push(refusal(passkey_finish(&mut p, &b.get(&options)).await));
     // A key made for another address (D4).
     sql(
         &s,
@@ -799,16 +863,24 @@ async fn passkey_sign_in_refusals_are_uniform_and_audited() {
           WHERE user_id = (SELECT id FROM users WHERE email = 'user@example.com')",
     );
     let options = passkey_begin(&mut p).await;
-    refused(&passkey_finish(&mut p, &a.get(&options)).await);
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
     sql(
         &s,
         "UPDATE passkeys SET rp_id = 'webmail.example.com'
           WHERE user_id = (SELECT id FROM users WHERE email = 'user@example.com')",
     );
+    // A removed key (marked and kept, D15).
+    sql(
+        &s,
+        "UPDATE passkeys SET removed_at = 1, removed_by = 'test', removed_reason = 'removed'
+          WHERE user_id = (SELECT id FROM users WHERE email = 'third@example.com')",
+    );
+    let options = passkey_begin(&mut p).await;
+    seen.push(refusal(passkey_finish(&mut p, &e.get(&options)).await));
     // Local Accounts turned off after the challenge was given (D33, N4).
     let options = passkey_begin(&mut p).await;
     local_accounts(&s, false);
-    refused(&passkey_finish(&mut p, &a.get(&options)).await);
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
     let r = p.post("/api/v1/auth/passkey/begin", &json!({})).await;
     assert_eq!(r.code(), "passkeys_unavailable");
     local_accounts(&s, true);
@@ -819,7 +891,7 @@ async fn passkey_sign_in_refusals_are_uniform_and_audited() {
         "DELETE FROM password_credentials
           WHERE user_id = (SELECT id FROM users WHERE email = 'user@example.com')",
     );
-    refused(&passkey_finish(&mut p, &a.get(&options)).await);
+    seen.push(refusal(passkey_finish(&mut p, &a.get(&options)).await));
 
     assert_eq!(
         reasons(&s, "auth.passkey_refused"),
@@ -829,21 +901,37 @@ async fn passkey_sign_in_refusals_are_uniform_and_audited() {
             "unknown_key",
             "bad_signature",
             "wrong_origin",
+            "user_not_verified",
+            "bad_backup_flags",
+            "wrong_rp_id",
+            "cross_origin",
+            "wrong_type",
             "blocked",
+            "provisional",
             "second_step_key",
+            "administrator_root",
             "old_address",
+            "removed",
             "local_accounts_off",
             "no_password",
         ]
     );
-    // Every refusal had the same body.
-    assert!(
-        p.log
-            .iter()
-            .filter(|l| l.contains("invalid_credentials"))
-            .count()
-            >= 10
-    );
+    // Every refusal is the same response: status, body and every header.
+    assert_eq!(seen.len(), 18);
+    let first = &seen[0];
+    for r in &seen[1..] {
+        assert_eq!(r.status, first.status);
+        assert_eq!(r.body, first.body);
+        assert_eq!(r.headers, first.headers);
+    }
+    assert!(!first.headers.contains_key("set-cookie"));
+    assert!(!p.cookies.contains_key(SESSION));
+}
+
+/// Checks a refused passkey sign-in and hands it back for comparison.
+fn refusal(r: Res) -> Res {
+    refused(&r);
+    r
 }
 
 /// Passkey sign-in turned off by the administrator: begin says so; a
@@ -1117,22 +1205,29 @@ async fn a_security_key_is_the_second_step_and_wrong_keys_count() {
 /// Wrong keys at the second step count towards the same lock as wrong codes.
 #[tokio::test]
 async fn wrong_keys_lock_the_second_step_like_wrong_codes() {
-    let s = server();
+    // Three free failures, then a lock of ten minutes.
+    let policies = Policies {
+        two_step_codes: BackoffPolicy {
+            free_failures: 3,
+            base: 600,
+            max: 600,
+            forget_after: 3600,
+        },
+        ..Policies::default()
+    };
+    let s = server_with(&policies);
     let _ = s.set_up().await;
-    let (_c, mut a, _) = person_with_passkey(&s, USER).await;
+    let (_c, mut a, codes) = person_with_passkey(&s, USER).await;
     let (_d, mut b, _) = person_with_passkey(&s, OTHER).await;
     let mut p = s.client();
     let r = p.login(USER, USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
     keep_csrf(&mut p, &r);
-    let mut locked = false;
-    for _ in 0..12 {
+    // Exactly three wrong keys are refused as wrong keys.
+    for _ in 0..3 {
         let r = p
             .post("/api/v1/auth/two-step/security-key/begin", &json!({}))
             .await;
-        if r.status == StatusCode::TOO_MANY_REQUESTS {
-            locked = true;
-            break;
-        }
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
         let r = p
             .post(
@@ -1140,26 +1235,36 @@ async fn wrong_keys_lock_the_second_step_like_wrong_codes() {
                 &json!({ "credential": b.get(&r.json()) }),
             )
             .await;
-        if r.status == StatusCode::TOO_MANY_REQUESTS {
-            locked = true;
-            break;
-        }
-        assert_eq!(r.code(), "key_refused");
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "key_refused"),
+            "{}",
+            r.body
+        );
     }
-    assert!(locked, "wrong keys lock the account's second step");
-    // Even the right key waits for the lock.
+    // Then the lock: begin still gives a challenge (it checks nothing), but
+    // the right key's answer is refused with 429 at finish.
     let r = p
         .post("/api/v1/auth/two-step/security-key/begin", &json!({}))
         .await;
-    if r.status == StatusCode::OK {
-        let r = p
-            .post(
-                "/api/v1/auth/two-step/security-key/finish",
-                &json!({ "credential": a.get(&r.json()) }),
-            )
-            .await;
-        assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
-    }
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = p
+        .post(
+            "/api/v1/auth/two-step/security-key/finish",
+            &json!({ "credential": a.get(&r.json()) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert!(r.headers.contains_key("retry-after"));
+    // The same lock holds for a recovery code: it is one lock per account.
+    let r = p
+        .post(
+            "/api/v1/auth/two-step/recovery-code",
+            &json!({ "code": codes[0] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert!(!p.cookies.contains_key(SESSION));
 }
 
 // ---------------------------------------------------------------------------
@@ -2116,4 +2221,725 @@ async fn device_tokens_reach_no_passkey_route() {
             .await;
         assert_eq!(res.status, StatusCode::UNAUTHORIZED, "{} {path}", r.method);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Fix pass after the security review (M1, M2, L1 to L9, test gaps)
+// ---------------------------------------------------------------------------
+
+const NEW_PASSWORD: &str = "Changed-Pa55phrase-Fern";
+
+/// Another session of an existing person, as if signed in with `method`.
+/// `fill` makes the 43-character token (one character repeated).
+async fn session_of<'a>(
+    s: &'a TestServer,
+    email: &'static str,
+    method: &'static str,
+    first_step: &'static str,
+    fill: &'static str,
+) -> Client<'a> {
+    let token = fill.repeat(43);
+    let hash = wemailit_server::crypto::hash_token(&token);
+    let now = s.clock.now();
+    s.state
+        .db()
+        .call(move |c| {
+            let id: i64 = c.query_row(
+                "SELECT id FROM users WHERE email = ?1",
+                wemailit_sql::params![email],
+                |r| r.get(0),
+            )?;
+            wemailit_server::store::insert_session(
+                c,
+                &wemailit_server::store::NewSession {
+                    token_hash: &hash,
+                    public_id: &format!("s-{fill}-{id}"),
+                    user_id: id,
+                    kind: wemailit_server::store::SessionKind::Standard,
+                    idle_timeout: 3600,
+                    expires_at: now + 36_000,
+                    client_ip: None,
+                    method,
+                    second_step: wemailit_server::store::SecondStep::None,
+                    first_step,
+                    passkey_id: None,
+                    label: "Test",
+                    verified_endpoint: None,
+                },
+                now,
+            )
+        })
+        .await
+        .unwrap();
+    let mut c = s.client();
+    c.cookies.insert(SESSION.into(), token);
+    let r = c.get("/api/v1/auth/session").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(&mut c, &r);
+    c
+}
+
+async fn review(c: &mut Client<'_>, body: &Value) -> Res {
+    c.post("/api/v1/account/passkeys/password-change-review", body)
+        .await
+}
+
+async fn change_password(c: &mut Client<'_>) {
+    let r = c
+        .post(
+            "/api/v1/auth/password",
+            &json!({ "currentPassword": USER_PASSWORD, "newPassword": NEW_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(c, &r);
+}
+
+/// The id of the person's key named `name`.
+async fn key_id(c: &mut Client<'_>, name: &str) -> String {
+    list(c).await["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["name"] == name)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// M1: only the one session Change Password opened may review the keys, and
+/// only once. A passkey, single sign-on, Mailbox Login or second password
+/// session opened in the window is refused.
+#[tokio::test]
+async fn only_the_session_a_password_change_opened_may_review_keys() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (mut c, mut a, _) = person_with_passkey(&s, USER).await;
+    change_password(&mut c).await;
+    let remove_all = json!({ "removeAll": true });
+
+    // A passkey sign-in right after the change (the attacker of D28).
+    let mut p = s.client();
+    assert_eq!(passkey_sign_in(&mut p, &mut a).await.status, StatusCode::OK);
+    assert_eq!(review(&mut p, &remove_all).await.code(), "confirm_required");
+    // A single sign-on and a Mailbox Login session opened in the window.
+    for (method, first, fill) in [
+        ("sso:example-sso", "single_sign_on", "s"),
+        ("mailbox_login", "mailbox_password", "m"),
+    ] {
+        let mut x = session_of(&s, USER, method, first, fill).await;
+        let r = review(&mut x, &remove_all).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "confirm_required"),
+            "{method}: {}",
+            r.body
+        );
+    }
+    // Another password sign-in after the change (with the key as the second
+    // step).
+    let mut q = s.client();
+    let r = q.login(USER, NEW_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut q, &r);
+    let r = q
+        .post("/api/v1/auth/two-step/security-key/begin", &json!({}))
+        .await;
+    let r = q
+        .post(
+            "/api/v1/auth/two-step/security-key/finish",
+            &json!({ "credential": a.get(&r.json()) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    q.csrf = r.json()["session"]["csrfToken"].as_str().map(str::to_owned);
+    assert!(q.csrf.is_some(), "{}", r.body);
+    assert_eq!(review(&mut q, &remove_all).await.code(), "confirm_required");
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NOT NULL"
+        ),
+        0,
+        "nothing was removed"
+    );
+
+    // The session the change opened: once.
+    let r = review(&mut c, &json!({ "remove": [] })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json(), json!({ "kept": 1, "removed": 0 }));
+    assert_eq!(review(&mut c, &remove_all).await.code(), "confirm_required");
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NOT NULL"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM sessions WHERE password_review_until IS NOT NULL"
+        ),
+        0,
+        "the marker is used up"
+    );
+}
+
+/// N2: the review keeps Remove's last-second-step rule; a refused review
+/// leaves the marker for a corrected request.
+#[tokio::test]
+async fn the_review_keeps_the_last_second_step_when_no_codes_are_left() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (mut c, _a, _) = person_with_passkey(&s, USER).await;
+    sql(
+        &s,
+        "DELETE FROM recovery_codes WHERE user_id = (SELECT id FROM users WHERE email = 'user@example.com')",
+    );
+    change_password(&mut c).await;
+    let r = review(&mut c, &json!({ "removeAll": true })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "conflict"),
+        "{}",
+        r.body
+    );
+    let r = review(&mut c, &json!({ "remove": [] })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        count(&s, "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NULL"),
+        1
+    );
+}
+
+/// M1: a stronger hash written at a password sign-in is not a password
+/// change: `changed_at` stays and the new session cannot review keys.
+#[tokio::test]
+async fn a_stronger_hash_at_sign_in_is_not_a_password_change() {
+    use argon2::password_hash::PasswordHasher as _;
+    let s = server();
+    let _ = s.set_up().await;
+    s.add_user(OTHER, USER_PASSWORD).await;
+    let old = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        argon2::Params::new(8192, 1, 1, Some(32)).unwrap(),
+    )
+    .hash_password_with_salt(USER_PASSWORD.as_bytes(), &[3u8; 16])
+    .unwrap()
+    .to_string();
+    assert!(!old.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    s.dir.sql(move |c| {
+        c.execute(
+            "UPDATE password_credentials SET phc = ?1, changed_at = 1
+              WHERE user_id = (SELECT id FROM users WHERE email = 'other@example.com')",
+            wemailit_sql::params![old],
+        )
+        .unwrap();
+    });
+    let mut c = signed_in(&s, OTHER).await;
+    let (phc, changed_at): (String, i64) = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT phc, changed_at FROM password_credentials
+              WHERE user_id = (SELECT id FROM users WHERE email = 'other@example.com')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert!(
+        phc.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
+        "rehashed"
+    );
+    assert_eq!(changed_at, 1, "a rehash is not a change");
+    assert_eq!(
+        review(&mut c, &json!({ "removeAll": true })).await.code(),
+        "confirm_required"
+    );
+}
+
+/// Signs in with the password and `a` as the second step, ticking "trust
+/// this browser".
+async fn trust_a_browser(s: &TestServer, email: &str, a: &mut Authn) {
+    let mut p = s.client();
+    let r = p.login(email, USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut p, &r);
+    let r = p
+        .post("/api/v1/auth/two-step/security-key/begin", &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = p
+        .post(
+            "/api/v1/auth/two-step/security-key/finish",
+            &json!({ "credential": a.get(&r.json()), "trustBrowser": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+fn trusted(s: &TestServer) -> i64 {
+    count(s, "SELECT COUNT(*) FROM trusted_browsers")
+}
+
+/// M2 (D8, D15): removing, replacing, pausing or an administrator removing a
+/// key, and turning keys as a second step off, forget the trusted browsers.
+#[tokio::test]
+async fn taking_a_key_away_forgets_the_trusted_browsers() {
+    let s = server();
+    let mut admin = s.set_up().await;
+    let (mut c, mut a, codes) = person_with_passkey(&s, USER).await;
+
+    // Remove.
+    let mut b = Authn::new();
+    assert_eq!(confirm_key(&mut c, &mut a).await.status, StatusCode::OK);
+    add_key(&mut c, &mut b, "Phone").await;
+    trust_a_browser(&s, USER, &mut b).await;
+    assert_eq!(trusted(&s), 1);
+    let b_id = key_id(&mut c, "Phone").await;
+    assert_eq!(confirm_key(&mut c, &mut a).await.status, StatusCode::OK);
+    let r = c
+        .post(
+            &format!("/api/v1/account/passkeys/{b_id}/remove"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(trusted(&s), 0, "remove");
+
+    // Replace.
+    trust_a_browser(&s, USER, &mut a).await;
+    assert_eq!(trusted(&s), 1);
+    let a_id = key_id(&mut c, "Laptop").await;
+    assert_eq!(confirm_key(&mut c, &mut a).await.status, StatusCode::OK);
+    let r = c
+        .post(
+            "/api/v1/account/passkeys/register/begin",
+            &json!({ "name": "New Laptop", "replaces": a_id }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut d = Authn::new();
+    let r = c
+        .post(
+            "/api/v1/account/passkeys/register/finish",
+            &json!({ "credential": d.create(&r.json(), true, false) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(trusted(&s), 0, "replace");
+
+    // Paused by the counter rule.
+    trust_a_browser(&s, USER, &mut d).await;
+    assert_eq!(trusted(&s), 1);
+    let mut q = s.client();
+    let options = passkey_begin(&mut q).await;
+    let copy = d.answer(options["challenge"].as_str().unwrap(), d.count);
+    refused(&passkey_finish(&mut q, &copy).await);
+    assert_eq!(
+        reasons(&s, "auth.passkey_refused").last().unwrap(),
+        "counter_regressed"
+    );
+    assert_eq!(trusted(&s), 0, "counter pause");
+
+    // Removed by an administrator.
+    let r = c
+        .post("/api/v1/account/confirm", &json!({ "code": codes[0] }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut f = Authn::new();
+    add_key(&mut c, &mut f, "Key F").await;
+    trust_a_browser(&s, USER, &mut f).await;
+    assert_eq!(trusted(&s), 1);
+    let f_id = key_id(&mut c, "Key F").await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
+    let r = admin
+        .post(
+            &format!("/api/v1/admin/people/{USER_ID}/passkeys/{f_id}/remove"),
+            &json!({ "reason": "Lost" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(trusted(&s), 0, "administrator remove");
+
+    // Keys as a second step turned off.
+    let r = c
+        .post("/api/v1/account/confirm", &json!({ "code": codes[1] }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut g = Authn::new();
+    add_key(&mut c, &mut g, "Key G").await;
+    trust_a_browser(&s, USER, &mut g).await;
+    assert_eq!(trusted(&s), 1);
+    let r = admin
+        .put(
+            "/api/v1/admin/passkeys",
+            &json!({ "signIn": true, "secondStep": false, "acknowledgeKeysOnly": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(trusted(&s), 0, "keys as a second step off");
+    let audit: Vec<String> = s.dir.sql(|c| {
+        c.query_map(
+            "SELECT details FROM audit_log WHERE action IN
+               ('passkey.removed', 'passkey.added', 'passkey.counter_regressed',
+                'passkey.removed_by_administrator', 'settings.passkeys.updated')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert!(audit
+        .iter()
+        .any(|d| d.contains("\"trustedBrowsersForgotten\":1")));
+}
+
+/// L1 (D29): one proof starts exactly one registration, even when two
+/// requests are sent together.
+#[tokio::test]
+async fn one_proof_starts_exactly_one_registration_even_when_sent_together() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (mut c, mut a, _) = person_with_passkey(&s, USER).await;
+    for _ in 0..3 {
+        assert_eq!(confirm_key(&mut c, &mut a).await.status, StatusCode::OK);
+        let mut c2 = s.client();
+        c2.cookies = c.cookies.clone();
+        c2.csrf = c.csrf.clone();
+        let body = json!({ "name": "Twin" });
+        let (r1, r2) = tokio::join!(
+            c.post("/api/v1/account/passkeys/register/begin", &body),
+            c2.post("/api/v1/account/passkeys/register/begin", &body),
+        );
+        let ok = [&r1, &r2]
+            .iter()
+            .filter(|r| r.status == StatusCode::OK)
+            .count();
+        assert_eq!(ok, 1, "{} / {}", r1.body, r2.body);
+        let other = if r1.status == StatusCode::OK {
+            &r2
+        } else {
+            &r1
+        };
+        assert_eq!(other.code(), "confirm_required");
+    }
+}
+
+/// L2 and L4: no key is stored when the session ended, or the switch went
+/// off, while the answer was on its way.
+#[tokio::test]
+async fn no_key_is_added_when_the_session_or_the_switch_went_away() {
+    let s = server();
+    let _ = s.set_up().await;
+    // The session ends between begin and finish.
+    s.add_user(USER, USER_PASSWORD).await;
+    let mut c = signed_in(&s, USER).await;
+    c.confirm_password(USER_PASSWORD).await;
+    let options = register_begin(&mut c, "Laptop").await;
+    sql(&s, "DELETE FROM sessions");
+    let mut a = Authn::new();
+    let r = c
+        .post(
+            "/api/v1/account/passkeys/register/finish",
+            &json!({ "credential": a.create(&options, true, false) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM passkeys"), 0);
+
+    // Keys as a second step turned off between begin and finish: a Mail
+    // Account session's second-step key is not stored.
+    let mut m = injected_session(&s, "mail@example.com", "mailbox_login", "mailbox_password").await;
+    let options = register_begin(&mut m, "Blue Key").await;
+    sql(
+        &s,
+        "UPDATE two_step_settings SET security_keys_second_step = FALSE",
+    );
+    let mut b = Authn::new();
+    let r = m
+        .post(
+            "/api/v1/account/passkeys/register/finish",
+            &json!({ "credential": b.create(&options, false, false) }),
+        )
+        .await;
+    assert_eq!(r.code(), "passkeys_unavailable");
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM passkeys"), 0);
+}
+
+/// L4: while Security Keys As A Second Step is off, a key that could be used
+/// for nothing is not added; the list says so. Sign-in keys of a person whose
+/// two-step verification is on may still be added, and `signInAllowed` tells
+/// the screens whether such a key signs in.
+#[tokio::test]
+async fn keys_that_could_be_used_for_nothing_are_not_added() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (mut on, _a, _) = person_with_passkey(&s, USER).await;
+    sql(
+        &s,
+        "UPDATE two_step_settings SET security_keys_second_step = FALSE",
+    );
+    // A Mail Account session adds second-step keys: refused.
+    let mut m = injected_session(&s, "mail@example.com", "mailbox_login", "mailbox_password").await;
+    let l = list(&mut m).await;
+    assert_eq!(l["addUse"], "second_step");
+    assert_eq!(l["addBlocked"], "unavailable");
+    let r = m
+        .post(
+            "/api/v1/account/passkeys/register/begin",
+            &json!({ "name": "Blue Key" }),
+        )
+        .await;
+    assert_eq!(r.code(), "passkeys_unavailable");
+    // A password session of a person whose two-step is off: the first key
+    // would turn it on with a second step that cannot be used. Refused.
+    s.add_user(OTHER, USER_PASSWORD).await;
+    let mut o = signed_in(&s, OTHER).await;
+    assert_eq!(list(&mut o).await["addBlocked"], "unavailable");
+    o.confirm_password(USER_PASSWORD).await;
+    let r = o
+        .post(
+            "/api/v1/account/passkeys/register/begin",
+            &json!({ "name": "Laptop" }),
+        )
+        .await;
+    assert_eq!(r.code(), "passkeys_unavailable");
+    // Two-step already on: a sign-in key may still be added.
+    let l = list(&mut on).await;
+    assert_eq!(l["addBlocked"], Value::Null);
+    assert_eq!(l["signInAllowed"], true);
+    assert_eq!(l["secondStepAllowed"], false);
+    // The open point of the builder, settled: with passkey sign-in off a
+    // sign-in key may still be added, and the list says it does not sign in
+    // now.
+    sql(
+        &s,
+        "UPDATE two_step_settings SET security_keys_second_step = TRUE, passkey_sign_in = FALSE",
+    );
+    let l = list(&mut on).await;
+    assert_eq!(l["addUse"], "sign_in");
+    assert_eq!(l["addBlocked"], Value::Null);
+    assert_eq!(l["signInAllowed"], false);
+}
+
+/// L3: for a person whose second step is keys only, a wrong recovery code at
+/// Confirm It Is You counts against the code lock.
+#[tokio::test]
+async fn wrong_recovery_codes_at_confirm_count_for_keys_only_people() {
+    let policies = Policies {
+        two_step_codes: BackoffPolicy {
+            free_failures: 2,
+            base: 600,
+            max: 600,
+            forget_after: 3600,
+        },
+        ..Policies::default()
+    };
+    let s = server_with(&policies);
+    let _ = s.set_up().await;
+    let (mut c, _a, codes) = person_with_passkey(&s, USER).await;
+    let wrong: String = codes[0].chars().rev().collect();
+    for _ in 0..2 {
+        let r = c
+            .post("/api/v1/account/confirm", &json!({ "code": wrong }))
+            .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_code"),
+            "{}",
+            r.body
+        );
+    }
+    let r = c
+        .post("/api/v1/account/confirm", &json!({ "code": codes[0] }))
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+}
+
+/// L5: two-step verification on with no recovery codes (the page that was to
+/// show them was closed) asks for new codes at the next key sign-in, as
+/// often as needed, instead of opening a session.
+#[tokio::test]
+async fn sign_ins_ask_for_codes_while_none_exist() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (_c, mut a, _) = person_with_passkey(&s, USER).await;
+    sql(
+        &s,
+        "DELETE FROM recovery_codes WHERE user_id = (SELECT id FROM users WHERE email = 'user@example.com')",
+    );
+    // A passkey sign-in: stage `codes`, every time until they are saved.
+    for _ in 0..2 {
+        let mut p = s.client();
+        let r = passkey_sign_in(&mut p, &mut a).await;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+        assert_eq!(r.json()["stage"], "codes");
+        assert_eq!(r.json()["codesReason"], "none_left");
+        assert!(!p.cookies.contains_key(SESSION));
+    }
+    // Password, then the key: stage `codes` as well.
+    let mut q = s.client();
+    let r = q.login(USER, USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut q, &r);
+    let r = q
+        .post("/api/v1/auth/two-step/security-key/begin", &json!({}))
+        .await;
+    let r = q
+        .post(
+            "/api/v1/auth/two-step/security-key/finish",
+            &json!({ "credential": a.get(&r.json()) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["session"], Value::Null);
+    assert_eq!(
+        q.get("/api/v1/auth/two-step").await.json()["stage"],
+        "codes"
+    );
+    let r = q
+        .post("/api/v1/auth/two-step/recovery-codes", &json!({}))
+        .await;
+    assert_eq!(r.json()["codes"].as_array().unwrap().len(), 10);
+    let r = q
+        .post(
+            "/api/v1/auth/two-step/finish",
+            &json!({ "savedCodes": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // With codes again, a passkey sign-in opens the session at once.
+    let mut p = s.client();
+    assert_eq!(passkey_sign_in(&mut p, &mut a).await.status, StatusCode::OK);
+}
+
+/// L6: the challenge cookie is sent again with a fresh lifetime at every
+/// begin, so an answer to a challenge fetched later still finds it.
+#[tokio::test]
+async fn the_challenge_cookie_lives_as_long_as_the_newest_challenge() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (_c, mut a, _) = person_with_passkey(&s, USER).await;
+    let mut p = s.client();
+    let r = p.post("/api/v1/auth/passkey/begin", &json!({})).await;
+    let first = p.cookies[CHALLENGE_COOKIE].clone();
+    assert!(set_cookie_of(&r, CHALLENGE_COOKIE).contains("Max-Age=300"));
+    s.clock.advance(240);
+    let r = p.post("/api/v1/auth/passkey/begin", &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let again = set_cookie_of(&r, CHALLENGE_COOKIE);
+    assert!(again.contains("Max-Age=300"), "{again}");
+    assert!(again.contains(&first), "the same browser token, renewed");
+    let options = r.json();
+    s.clock.advance(240);
+    assert_eq!(
+        passkey_finish(&mut p, &a.get(&options)).await.status,
+        StatusCode::OK
+    );
+}
+
+fn set_cookie_of(r: &Res, name: &str) -> String {
+    r.headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .find(|v| v.starts_with(&format!("{name}=")))
+        .unwrap_or_default()
+}
+
+/// Removed, paused, old-address keys, and keys while Security Keys As A
+/// Second Step is off, are refused at the second step and at Confirm It Is
+/// You, with the reason in the audit log only.
+#[tokio::test]
+async fn unusable_keys_are_refused_at_the_second_step_and_at_confirm() {
+    let policies = Policies {
+        two_step_codes: BackoffPolicy {
+            free_failures: 50,
+            base: 30,
+            max: 60,
+            forget_after: 3600,
+        },
+        ..Policies::default()
+    };
+    let s = server_with(&policies);
+    let _ = s.set_up().await;
+    let (mut c, mut a, _) = person_with_passkey(&s, USER).await;
+    let mut b = Authn::new();
+    assert_eq!(confirm_key(&mut c, &mut a).await.status, StatusCode::OK);
+    add_key(&mut c, &mut b, "Phone").await;
+    let breaks: [(&'static str, &'static str, &'static str); 4] = [
+        (
+            "UPDATE passkeys SET removed_at = 1, removed_by = 'test', removed_reason = 'removed' WHERE name = 'Phone'",
+            "UPDATE passkeys SET removed_at = NULL, removed_by = NULL, removed_reason = NULL WHERE name = 'Phone'",
+            "removed",
+        ),
+        (
+            "UPDATE passkeys SET paused = 'counter', paused_at = 1 WHERE name = 'Phone'",
+            "UPDATE passkeys SET paused = NULL, paused_at = NULL WHERE name = 'Phone'",
+            "paused",
+        ),
+        (
+            "UPDATE passkeys SET rp_id = 'old.example.com' WHERE name = 'Phone'",
+            "UPDATE passkeys SET rp_id = 'webmail.example.com' WHERE name = 'Phone'",
+            "old_address",
+        ),
+        (
+            "UPDATE two_step_settings SET security_keys_second_step = FALSE",
+            "UPDATE two_step_settings SET security_keys_second_step = TRUE",
+            "security_keys_off",
+        ),
+    ];
+    // At the second step: the challenge is given while the key works, then
+    // the key stops working before the answer.
+    let mut p = s.client();
+    let r = p.login(USER, USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut p, &r);
+    for (break_it, mend_it, reason) in breaks {
+        let r = p
+            .post("/api/v1/auth/two-step/security-key/begin", &json!({}))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        sql(&s, break_it);
+        let r = p
+            .post(
+                "/api/v1/auth/two-step/security-key/finish",
+                &json!({ "credential": b.get(&r.json()) }),
+            )
+            .await;
+        assert_eq!(r.code(), "key_refused", "{reason}: {}", r.body);
+        assert_eq!(reasons(&s, "passkey.refused").last().unwrap(), reason);
+        sql(&s, mend_it);
+    }
+    assert!(!p.cookies.contains_key(SESSION));
+    // At Confirm It Is You.
+    for (break_it, mend_it, reason) in breaks {
+        let r = c
+            .post("/api/v1/account/confirm/passkey/begin", &json!({}))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        sql(&s, break_it);
+        let r = c
+            .post(
+                "/api/v1/account/confirm/passkey/finish",
+                &json!({ "credential": b.get(&r.json()) }),
+            )
+            .await;
+        assert_eq!(r.code(), "key_refused", "{reason}: {}", r.body);
+        assert_eq!(reasons(&s, "passkey.refused").last().unwrap(), reason);
+        sql(&s, mend_it);
+    }
+    // While broken, begin offers only the usable key, or none.
+    sql(&s, breaks[0].0);
+    let r = c
+        .post("/api/v1/account/confirm/passkey/begin", &json!({}))
+        .await;
+    assert_eq!(r.json()["allowCredentials"].as_array().unwrap().len(), 1);
+    sql(&s, breaks[3].0);
+    let r = c
+        .post("/api/v1/account/confirm/passkey/begin", &json!({}))
+        .await;
+    assert_eq!(r.code(), "passkeys_unavailable");
 }

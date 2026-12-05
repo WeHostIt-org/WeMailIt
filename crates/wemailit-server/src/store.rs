@@ -1011,6 +1011,20 @@ pub fn set_password(conn: &Conn, user_id: i64, phc: &str, now: i64) -> Result<()
     Ok(())
 }
 
+/// Replaces a password hash with a stronger hash of the same password (an
+/// upgrade at sign-in). `changed_at` stays: the password did not change.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn rehash_password(conn: &Conn, user_id: i64, phc: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE password_credentials SET phc = ?2 WHERE user_id = ?1",
+        params![user_id, phc],
+    )?;
+    Ok(())
+}
+
 /// A user and their password hash, by normalised email.
 ///
 /// # Errors
@@ -1344,6 +1358,21 @@ pub fn set_session_confirmed_until(conn: &Conn, hash: &[u8], until: i64) -> Resu
     Ok(())
 }
 
+/// Uses up a session's "Confirm It Is You" proof with a guarded write:
+/// `true` only for the one request that found it still valid at `now`, so
+/// requests sent together cannot all spend the same proof.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn use_up_proof(conn: &Conn, hash: &[u8], now: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE sessions SET confirmed_until = 0
+          WHERE token_hash = ?1 AND confirmed_until > ?2",
+        params![hash, now],
+    )? == 1)
+}
+
 /// One entry of a person's own session list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionListEntry {
@@ -1566,20 +1595,41 @@ pub fn user_by_id(conn: &Conn, user_id: i64) -> Result<Option<User>> {
     row.map(build_user).transpose()
 }
 
-/// When a session was created (its sign-in, or the password change that
-/// replaced it).
+/// Marks the session a password change just opened: until `until` it may
+/// review the person's keys once (D28). Set only by Change Password.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn session_created_at(conn: &Conn, hash: &[u8]) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT created_at FROM sessions WHERE token_hash = ?1",
+pub fn set_password_review(conn: &Conn, hash: &[u8], until: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET password_review_until = ?2 WHERE token_hash = ?1",
+        params![hash, until],
+    )?;
+    Ok(())
+}
+
+/// Uses up the password-change review marker of a session: `true` when the
+/// session carried one that had not yet passed `now` (it is cleared either
+/// way, so the review runs at most once).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn take_password_review(conn: &Conn, hash: &[u8], now: i64) -> Result<bool> {
+    let live = conn.execute(
+        "UPDATE sessions SET password_review_until = NULL
+          WHERE token_hash = ?1 AND password_review_until IS NOT NULL
+            AND password_review_until >= ?2",
+        params![hash, now],
+    )? == 1;
+    if !live {
+        conn.execute(
+            "UPDATE sessions SET password_review_until = NULL WHERE token_hash = ?1",
             params![hash],
-            |r| r.get(0),
-        )
-        .optional()?)
+        )?;
+    }
+    Ok(live)
 }
 
 /// The sign-in method of a session.

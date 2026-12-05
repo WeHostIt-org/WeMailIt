@@ -553,6 +553,43 @@ pub fn end_sessions_of(conn: &Conn, ids: &[i64]) -> Result<usize> {
     Ok(ended)
 }
 
+/// Forgets every trusted browser of the people who own `ids` (M2 of the
+/// security review, D8, D15): a browser trusted after a key that was then
+/// removed, replaced or paused must ask for the second step again, as when an
+/// authenticator app is replaced. Returns how many were forgotten.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn forget_trusted_browsers_of(conn: &Conn, ids: &[i64]) -> Result<usize> {
+    let mut forgotten = 0;
+    for id in ids {
+        forgotten += conn.execute(
+            "DELETE FROM trusted_browsers
+              WHERE user_id = (SELECT user_id FROM passkeys WHERE id = ?1)",
+            params![id],
+        )?;
+    }
+    Ok(forgotten)
+}
+
+/// Forgets the trusted browsers of every person who has a key that is not
+/// removed (every key is a second step, D8; Security Keys As A Second Step
+/// turned off). Returns
+/// how many were forgotten.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn forget_trusted_browsers_of_key_holders(conn: &Conn) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM trusted_browsers t
+          WHERE EXISTS (SELECT 1 FROM passkeys k
+                         WHERE k.user_id = t.user_id AND k.removed_at IS NULL)",
+        [],
+    )?)
+}
+
 /// Ends every session (and pending sign-in) that a passkey opened
 /// (`first_step = passkey`; passkey sign-in turned off, D19). Returns how many
 /// sessions ended.

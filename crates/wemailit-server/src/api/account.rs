@@ -596,7 +596,10 @@ pub(super) async fn check_own_code(
                         now,
                     )?;
                     CodeOutcome::Accepted
-                } else if store::two_step_credential(&tx, u.id)?.is_none() {
+                } else if !store::two_step_on(&tx, u.id)? {
+                    // The stored fact (D9): a person whose second step is
+                    // keys only still has recovery codes, and a wrong one
+                    // counts against the lock (L3).
                     CodeOutcome::NotEnabled
                 } else {
                     CodeOutcome::Wrong

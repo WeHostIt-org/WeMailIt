@@ -20,9 +20,12 @@
 //! for adding a key. Finishing takes the record out **before** anything is
 //! checked, so it is used once even when two requests race, then checks the
 //! purpose, the owner, the browser cookie, and (sign-in) that the answer's user
-//! handle is the key's person. A challenge lives 5 minutes. At most
-//! [`MAX_WAITING_PER_ADDRESS`] wait per client address (a newer one drops the
-//! oldest) and [`MAX_CHALLENGES`] in all. An expired, evicted or unknown
+//! handle is the key's person. A challenge lives 5 minutes. Sign-in
+//! challenges (anyone may ask) and owned ones (second step, set-up, confirm,
+//! add a key) are kept apart, so one kind can never crowd out the other: for
+//! each kind at most [`MAX_WAITING_PER_ADDRESS`] wait per client address (a
+//! newer one drops the oldest of that kind) and [`MAX_CHALLENGES`] in all. An
+//! expired, evicted or unknown
 //! challenge is `409 challenge_expired`, never a failed sign-in (D17).
 //!
 //! # Refusals (D18, D31)
@@ -68,10 +71,10 @@ use crate::AppState;
 
 /// How long a challenge lives: 5 minutes (D17).
 pub const CHALLENGE_SECONDS: i64 = 300;
-/// Most challenges waiting per client address; a newer one drops the oldest
-/// (D17).
+/// Most challenges of one kind (sign-in, or owned) waiting per client
+/// address; a newer one drops the oldest of that kind (D17).
 pub const MAX_WAITING_PER_ADDRESS: usize = 50;
-/// Most challenges waiting in all (D23).
+/// Most challenges of one kind (sign-in, or owned) waiting in all (D23, L7).
 pub const MAX_CHALLENGES: usize = 10_000;
 /// The relying party name shown by the browser.
 pub const RP_NAME: &str = "WeMailIt";
@@ -177,10 +180,15 @@ impl Challenges {
         let mut guard = self.lock();
         let (map, seq) = &mut *guard;
         map.retain(|_, r| r.expires_at > now);
-        // At most 50 per address: the oldest of that address goes.
+        // L7: sign-in challenges and owned ones are counted apart, and a
+        // request only ever drops a challenge of its own kind.
+        let sign_in = purpose == Purpose::SignIn;
+        let same_kind = |r: &Record| (r.purpose == Purpose::SignIn) == sign_in;
+        // At most 50 of a kind per address: the oldest of that address and
+        // kind goes.
         let mine: Vec<([u8; CHALLENGE_BYTES], u64)> = map
             .iter()
-            .filter(|(_, r)| r.address == address)
+            .filter(|(_, r)| same_kind(r) && r.address == address)
             .map(|(k, r)| (*k, r.seq))
             .collect();
         if mine.len() >= MAX_WAITING_PER_ADDRESS {
@@ -188,7 +196,7 @@ impl Challenges {
                 map.remove(oldest);
             }
         }
-        if map.len() >= MAX_CHALLENGES {
+        if map.values().filter(|r| same_kind(r)).count() >= MAX_CHALLENGES {
             return Ok(None);
         }
         *seq += 1;
@@ -226,13 +234,23 @@ impl Challenges {
     }
 }
 
-/// The browser's challenge cookie: the one it has, or a new one to set.
+/// The browser's challenge cookie: the one it has, or a new one. Either way
+/// it is sent again with a fresh `Max-Age`, so it lives as long as the newest
+/// challenge (L6): an open page that asks again later can still answer.
 fn browser_token(
     state: &AppState,
     headers: &HeaderMap,
 ) -> anyhow::Result<([u8; 32], Option<HeaderValue>)> {
-    if let Some(t) = cookie(headers, challenge_cookie(state).name).filter(|t| t.len() == 43) {
-        return Ok((hash_token(&t), None));
+    let kept = cookie(headers, challenge_cookie(state).name).filter(|t| {
+        t.len() == 43
+            && t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
+    if let Some(t) = kept {
+        return Ok((
+            hash_token(&t),
+            Some(set_cookie(challenge_cookie(state), &t, CHALLENGE_SECONDS)),
+        ));
     }
     let t = Token::generate()?;
     Ok((
@@ -670,12 +688,19 @@ fn check_key_in(
         Ok(v) => v,
         Err(r) => return Ok(Err(r.reason())),
     };
+    // WebAuthn Level 3, 7.2: the backup-eligible flag never changes for a
+    // credential; an answer that says otherwise is refused (L8).
+    if verified.backup_eligible != key.backup_eligible {
+        return Ok(Err(webauthn::Refusal::BadBackupFlags.reason()));
+    }
     match webauthn::check_counter(counter_before, verified.sign_count) {
         CounterCheck::Regressed => {
-            // D16: refuse, pause (kept, Remove only), audit, end its sessions.
-            // Two-step verification stays on (D9).
+            // D16: refuse, pause (kept, Remove only), audit, end its sessions
+            // and forget the person's trusted browsers (M2). Two-step
+            // verification stays on (D9).
             pk::pause_for_counter(conn, key.id, now)?;
             let ended = pk::end_sessions_of(conn, &[key.id])?;
+            let forgotten = pk::forget_trusted_browsers_of(conn, &[key.id])?;
             let email = store::user_by_id(conn, key.user_id)?.map(|u| u.email);
             store::audit(
                 conn,
@@ -687,6 +712,7 @@ fn check_key_in(
                     details: serde_json::json!({
                         "keyId": key.public_id,
                         "sessionsEnded": ended,
+                        "trustedBrowsersForgotten": forgotten,
                     }),
                 },
                 now,
@@ -1171,12 +1197,24 @@ enum KeyFailure {
     NotChecked(AppError, bool),
 }
 
+/// What a key at the second step led to.
+enum Done {
+    /// The session opened.
+    Session(super::two_step::Completed),
+    /// Recovery codes come first (stage `codes`); `others_ended`: the
+    /// person's other sessions and pending sign-ins ended (two-step was
+    /// turned on just now).
+    Codes { others_ended: bool },
+}
+
 /// Finish the second step with a security key (stage `code`).
 ///
 /// Wrong keys count towards the same lock per account as wrong codes (D8).
 /// Opens the session (second step `security_key`). While two-step
 /// verification is off and must be on, the key turns it on instead and the
-/// pending sign-in moves to stage `codes` (D9).
+/// pending sign-in moves to stage `codes` (D9). While it is on and no
+/// recovery codes exist, the pending sign-in also moves to stage `codes`
+/// (reason `none_left`): new codes are saved before the session.
 #[utoipa::path(
     post,
     path = "/auth/two-step/security-key/finish",
@@ -1184,7 +1222,7 @@ enum KeyFailure {
     security(("pendingSignIn" = [], "csrf" = [])),
     request_body = SecurityKeyRequest,
     responses(
-        (status = 200, description = "Accepted; session cookie set unless two-step verification was just turned on", body = SecurityKeySignInResponse),
+        (status = 200, description = "Accepted; session cookie set unless recovery codes must be saved first (`session: null`, stage `codes`)", body = SecurityKeySignInResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 409, description = "`wrong_step`, `challenge_expired` or `passkeys_unavailable`", body = ApiError),
@@ -1265,7 +1303,31 @@ pub async fn second_step_finish(
                 tx.commit()?;
                 return Ok(Err(KeyFailure::Refused(r)));
             }
-            if store::two_step_on(&tx, pending.user.id)? {
+            let on = store::two_step_on(&tx, pending.user.id)?;
+            if on && store::recovery_codes_left(&tx, pending.user.id)? == 0 {
+                // L5: on, but no recovery codes exist (the page that was to
+                // show them was closed): new codes are made and saved before
+                // the session, at every sign-in until they are.
+                let until = now + crate::two_step::PENDING_SET_UP_SECONDS;
+                if !store::advance_pending_sign_in(
+                    &tx,
+                    &hash,
+                    PendingStage::Code,
+                    PendingStage::Codes,
+                    SecondStep::SecurityKey,
+                    Some(CodesReason::NoneLeft),
+                    until,
+                )? {
+                    return Ok(Err(KeyFailure::NotChecked(AppError::wrong_step(), false)));
+                }
+                store::set_pending_passkey(&tx, &hash, key.id)?;
+                tx.commit()?;
+                st.deferred_mailboxes().extend(&hash, until);
+                return Ok(Ok(Done::Codes {
+                    others_ended: false,
+                }));
+            }
+            if on {
                 let mut with_key = pending.clone();
                 with_key.passkey_id = Some(key.id);
                 match complete_in(
@@ -1281,7 +1343,7 @@ pub async fn second_step_finish(
                 )? {
                     Ok(done) => {
                         tx.commit()?;
-                        Ok(Ok(Some(done)))
+                        Ok(Ok(Done::Session(done)))
                     }
                     Err(e) => Ok(Err(KeyFailure::NotChecked(e, true))),
                 }
@@ -1298,12 +1360,12 @@ pub async fn second_step_finish(
                     now,
                 )?;
                 tx.commit()?;
-                Ok(Ok(None))
+                Ok(Ok(Done::Codes { others_ended: true }))
             }
         })
         .await?;
     match result {
-        Ok(Some(done)) => {
+        Ok(Done::Session(done)) => {
             code_accepted(&state, &attempt, now);
             let mut cookies = completed_cookies(&state, &done);
             cookies.push(clear_cookie(challenge_cookie(&state)));
@@ -1316,11 +1378,13 @@ pub async fn second_step_finish(
             )
                 .into_response())
         }
-        Ok(None) => {
+        Ok(Done::Codes { others_ended }) => {
             code_accepted(&state, &attempt, now);
-            state
-                .deferred_mailboxes()
-                .forget_user(p.user.id, Some(&hash));
+            if others_ended {
+                state
+                    .deferred_mailboxes()
+                    .forget_user(p.user.id, Some(&hash));
+            }
             Ok((
                 [(header::SET_COOKIE, clear_cookie(challenge_cookie(&state)))],
                 Json(SecurityKeySignInResponse { session: None }),
@@ -1831,7 +1895,10 @@ fn key_view(k: &Passkey, rp_id: Option<&str>) -> KeyView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AddBlocked {
-    /// Passkeys do not work here (not https), or both switches are off.
+    /// Passkeys do not work here (not https), both switches are off, or Security
+    /// Keys As A Second Step is off and the key could not be used (a
+    /// second-step key, or a first key that would turn two-step verification
+    /// on).
     Unavailable,
     /// The administrator recovery sign-in adds nothing (D13).
     RecoverySession,
@@ -1858,7 +1925,10 @@ pub struct PasskeysResponse {
     pub add_use: KeyUseView,
     /// Why no key can be added from this session now, else `null`.
     pub add_blocked: Option<AddBlocked>,
-    /// The administrator allows signing in with a passkey.
+    /// The administrator allows signing in with a passkey. While `false`, a
+    /// key with `use: signIn` is kept and works as a second step, and signs
+    /// in again when this is turned back on: screens must not call it a way
+    /// to sign in until then (D27).
     pub sign_in_allowed: bool,
     /// The administrator allows keys as the second step.
     pub second_step_allowed: bool,
@@ -1899,7 +1969,7 @@ pub async fn list(
     let session = current.session.clone();
     let uid = session.user.id;
     let rp_for = rp_id.clone();
-    let (keys, settings, left, asked) = state
+    let (keys, settings, left, asked, fact) = state
         .db()
         .call(move |c| {
             let ts_settings = store::two_step_settings(c)?;
@@ -1911,6 +1981,7 @@ pub async fn list(
                     &ts_settings,
                     crate::two_step::FirstStep::of_method(&session.method),
                 ),
+                store::two_step_on(c, uid)?,
             ))
         })
         .await?;
@@ -1920,7 +1991,11 @@ pub async fn list(
     let can_confirm = current.session.user.two_step_enabled
         || crate::two_step::FirstStep::of_method(&current.session.method)
             != crate::two_step::FirstStep::SingleSignOn;
-    let add_blocked = if rp_for.is_none() || !(settings.sign_in || settings.second_step) {
+    // As `register_begin` (L4): without keys as a second step, only a sign-in
+    // key of a person whose two-step verification is already on is useful.
+    let useless = !settings.second_step && (add == Some(KeyUse::SecondStep) || !fact);
+    let add_blocked = if rp_for.is_none() || !(settings.sign_in || settings.second_step) || useless
+    {
         Some(AddBlocked::Unavailable)
     } else if add.is_none() {
         Some(AddBlocked::RecoverySession)
@@ -1963,7 +2038,7 @@ pub async fn list(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`csrf_rejected`, `confirm_required`, or `forbidden` (the recovery sign-in adds no key)", body = ApiError),
         (status = 404, description = "`not_found`: no such key to replace", body = ApiError),
-        (status = 409, description = "`passkeys_unavailable`, or `conflict`: ten keys already", body = ApiError),
+        (status = 409, description = "`passkeys_unavailable` (also: a key that could not be used while keys as a second step are off), or `conflict`: ten keys already", body = ApiError),
         (status = 422, description = "`validation_failed`: `name`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
@@ -1998,6 +2073,15 @@ pub async fn register_begin(
             if !(s.sign_in || s.second_step) {
                 return Ok(Err(AppError::passkeys_unavailable()));
             }
+            // L4: a key that could be used for nothing is not added. A
+            // second-step key needs Security Keys As A Second Step; so does
+            // a first sign-in key, which would turn two-step verification on
+            // with a second step that cannot be used.
+            if !s.second_step
+                && (key_use == pk::KeyUse::SecondStep || !store::two_step_on(&tx, user.id)?)
+            {
+                return Ok(Err(AppError::passkeys_unavailable()));
+            }
             let replaces = match replaces {
                 Some(id) => match pk::by_public_id(&tx, user.id, &id)? {
                     Some(k) if k.removed_at.is_none() => Some(k.id),
@@ -2010,8 +2094,11 @@ pub async fn register_begin(
                     "You have 10 keys, the most allowed. Remove one to add another.",
                 )));
             }
-            // D29: starting a registration uses up the proof.
-            store::set_session_confirmed_until(&tx, &hash, 0)?;
+            // D29: starting a registration uses up the proof, with a
+            // guarded write: of requests sent together only one gets it (L1).
+            if !store::use_up_proof(&tx, &hash, now)? {
+                return Ok(Err(AppError::confirm_required()));
+            }
             let handle = pk::ensure_user_handle(&tx, user.id, now)?;
             let exclude = all_keys(&tx, user.id)?;
             tx.commit()?;
@@ -2116,6 +2203,24 @@ pub async fn register_finish(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // L2: the session may have ended, or the person been blocked,
+            // while the answer was on its way (Block Person, a password
+            // change, Reset): then no key is added. The switches are read
+            // again here too (L4).
+            if store::session_origin(&tx, &hash)?.is_none()
+                || store::user_by_id(&tx, u.id)?.is_none_or(|p| p.disabled)
+            {
+                return Ok(Err(AppError::unauthenticated()));
+            }
+            let s = pk::settings(&tx)?;
+            // Both off, or keys as a second step off and the key useless.
+            if !s.second_step
+                && (!s.sign_in
+                    || intent.key_use == KeyUse::SecondStep
+                    || !store::two_step_on(&tx, u.id)?)
+            {
+                return Ok(Err(AppError::passkeys_unavailable()));
+            }
             let Some(key_id) = insert_key(
                 &tx,
                 &u,
@@ -2136,14 +2241,17 @@ pub async fn register_finish(
                     now,
                 )?;
                 tx.commit()?;
-                return Ok(None);
+                return Ok(Ok(None));
             };
             let mut ended = 0;
             let mut replaced = None;
+            let mut forgotten_on_replace = 0;
             if let Some(old) = intent.replaces {
                 if let Some(k) = pk::by_id(&tx, old)? {
                     if k.user_id == u.id && pk::mark_removed(&tx, old, &u.email, "replaced", now)? {
                         ended += pk::end_sessions_of(&tx, &[old])?;
+                        // M2: as when an authenticator app is replaced.
+                        forgotten_on_replace = pk::forget_trusted_browsers_of(&tx, &[old])?;
                         replaced = Some(k.public_id);
                     }
                 }
@@ -2183,13 +2291,14 @@ pub async fn register_finish(
                     "addedBy": key.added_by_method,
                     "replaced": replaced,
                     "sessionsEnded": ended,
+                    "trustedBrowsersForgotten": forgotten_on_replace,
                 }),
                 now,
             )?;
             tx.commit()?;
-            Ok(Some((key, codes)))
+            Ok(Ok(Some((key, codes))))
         })
-        .await?;
+        .await??;
     let Some((key, codes)) = outcome else {
         return Err(AppError::key_refused());
     };
@@ -2273,7 +2382,7 @@ pub struct RemovedResponse {
 fn last_second_step_without_codes(
     conn: &Connection,
     user: &User,
-    key: &Passkey,
+    removing: &[i64],
     rp_id: Option<&str>,
 ) -> anyhow::Result<bool> {
     if !store::two_step_on(conn, user.id)? || store::recovery_codes_left(conn, user.id)? > 0 {
@@ -2282,10 +2391,16 @@ fn last_second_step_without_codes(
     if store::two_step_credential(conn, user.id)?.is_some() {
         return Ok(false);
     }
-    let others = pk::of_person(conn, user.id)?
+    let usable: Vec<i64> = pk::of_person(conn, user.id)?
         .into_iter()
-        .any(|k| k.id != key.id && k.usable_for(rp_id));
-    Ok(!others)
+        .filter(|k| k.usable_for(rp_id))
+        .map(|k| k.id)
+        .collect();
+    // Refused only when this takes away the last usable second step; a
+    // person who already had none is not made worse by removing more.
+    let others = usable.iter().any(|id| !removing.contains(id));
+    let takes_one = usable.iter().any(|id| removing.contains(id));
+    Ok(takes_one && !others)
 }
 
 /// Remove one of your keys.
@@ -2332,13 +2447,15 @@ pub async fn remove(
             else {
                 return Ok(Err(not_found()));
             };
-            if last_second_step_without_codes(&tx, &user, &key, rp_id.as_deref())? {
+            if last_second_step_without_codes(&tx, &user, &[key.id], rp_id.as_deref())? {
                 return Ok(Err(conflict(
                     "This is your last second step and no recovery codes are left. Replace it, or ask an administrator.",
                 )));
             }
             pk::mark_removed(&tx, key.id, &user.email, "removed", now)?;
             let ended = pk::end_sessions_of(&tx, &[key.id])?;
+            // M2: a browser trusted after this key asks again.
+            let forgotten = pk::forget_trusted_browsers_of(&tx, &[key.id])?;
             let left = store::recovery_codes_left(&tx, user.id)?;
             audit(
                 &tx,
@@ -2349,6 +2466,7 @@ pub async fn remove(
                     "keyId": key.public_id,
                     "use": key.key_use.as_str(),
                     "sessionsEnded": ended,
+                    "trustedBrowsersForgotten": forgotten,
                     "recoveryCodesLeft": left,
                 }),
                 now,
@@ -2390,12 +2508,15 @@ pub struct PasswordChangeReviewResponse {
 
 /// After changing the WeMailIt password: keep or remove each key (D28).
 ///
-/// Only in the session the password change opened, within 15 minutes of it;
-/// that change proved the password, so no other proof is asked. Removed keys
-/// are marked and kept, and their sessions end; the audit entry counts keys
-/// kept and removed. The last-second-step rule of Remove does not apply: the
-/// password was just changed, and a key an attacker added must always be
-/// removable.
+/// Only in the session the password change opened (it is marked when it is
+/// opened), within 15 minutes of it, and once: that change proved the
+/// password, so no other proof is asked. A session opened any other way (a
+/// passkey, single sign-on, Mailbox Login or another password sign-in) gets
+/// `confirm_required`, and so does a second review. Removed keys are marked
+/// and kept, their sessions end and the person's trusted browsers are
+/// forgotten; the audit entry counts keys kept and removed. Remove's
+/// last-second-step rule holds: with no recovery codes left, the last usable
+/// second step stays.
 #[utoipa::path(
     post,
     path = "/account/passkeys/password-change-review",
@@ -2405,8 +2526,9 @@ pub struct PasswordChangeReviewResponse {
     responses(
         (status = 200, description = "Done", body = PasswordChangeReviewResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`, or `confirm_required`: not the session a password change opened in the last 15 minutes", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, or `confirm_required`: not the session a password change opened in the last 15 minutes, or the review was already done", body = ApiError),
         (status = 404, description = "`not_found`: none of yours has one of these ids", body = ApiError),
+        (status = 409, description = "`conflict`: this would remove your last second step and no recovery codes are left", body = ApiError),
     )
 )]
 pub async fn password_change_review(
@@ -2419,20 +2541,23 @@ pub async fn password_change_review(
     let user = current.session.user.clone();
     let hash = current.token_hash;
     let ip_text = ip.to_string();
+    let rp_id = relying_party(&state).map(|rp| rp.id);
     let out = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let changed_at = store::password_facts(&tx, user.id)?.0;
-            let created_at = store::session_created_at(&tx, &hash)?;
-            let opened_by_change = matches!(
-                (changed_at, created_at),
-                (Some(ch), Some(cr)) if cr >= ch && now - ch <= PASSWORD_REVIEW_SECONDS
-            );
-            if !opened_by_change {
+            // M1: only the session Change Password opened carries the
+            // marker, and the review uses it up. A refusal below returns
+            // before the commit, so the marker stays for a corrected request.
+            if !store::take_password_review(&tx, &hash, now)? {
+                // The marker of a passed time is cleared for good.
+                tx.commit()?;
                 return Ok(Err(AppError::confirm_required()));
             }
-            let keys = pk::of_person(&tx, user.id)?;
+            let keys: Vec<Passkey> = pk::of_person(&tx, user.id)?
+                .into_iter()
+                .filter(|k| k.removed_at.is_none())
+                .collect();
             let mut chosen = Vec::new();
             for id in &body.remove {
                 match keys.iter().find(|k| &k.public_id == id) {
@@ -2445,10 +2570,23 @@ pub async fn password_change_review(
             }
             chosen.sort_unstable();
             chosen.dedup();
+            // N2: the last-second-step rule of Remove holds here too.
+            if last_second_step_without_codes(&tx, &user, &chosen, rp_id.as_deref())? {
+                return Ok(Err(conflict(
+                    "This would remove your last second step and no recovery codes are left. Make new recovery codes first.",
+                )));
+            }
             for id in &chosen {
                 pk::mark_removed(&tx, *id, &user.email, "password_changed", now)?;
             }
             let ended = pk::end_sessions_of(&tx, &chosen)?;
+            // M2: a browser trusted after one of these keys must not skip
+            // the second step any more.
+            let forgotten = if chosen.is_empty() {
+                0
+            } else {
+                store::delete_user_trusted_browsers(&tx, user.id)?
+            };
             let kept = keys.len() - chosen.len();
             audit(
                 &tx,
@@ -2459,6 +2597,7 @@ pub async fn password_change_review(
                     "kept": kept,
                     "removed": chosen.len(),
                     "sessionsEnded": ended,
+                    "trustedBrowsersForgotten": forgotten,
                 }),
                 now,
             )?;
@@ -2790,11 +2929,16 @@ pub async fn admin_put(
             };
             pk::put_settings(&tx, after, now)?;
             let mut ended = 0;
+            let mut forgotten = 0;
             if before.sign_in && !after.sign_in {
                 ended += pk::end_passkey_sign_in_sessions(&tx)?;
             }
             if before.second_step && !after.second_step {
                 ended += end_security_key_sessions(&tx)?;
+                // M2: a browser trusted after a key must not keep skipping
+                // the second step; the trusted browsers do not record which
+                // second step made them, so every key holder's are forgotten.
+                forgotten = pk::forget_trusted_browsers_of_key_holders(&tx)?;
             }
             audit(
                 &tx,
@@ -2805,6 +2949,7 @@ pub async fn admin_put(
                     "signIn": after.sign_in,
                     "secondStep": after.second_step,
                     "sessionsEnded": ended,
+                    "trustedBrowsersForgotten": forgotten,
                     "keysOnlyPeople": counts.keys_only,
                     "keysOnlyWithoutCodes": counts.keys_only_no_codes,
                 }),
@@ -2962,6 +3107,8 @@ pub async fn admin_remove(
             };
             pk::mark_removed(&tx, key.id, &admin.email, &reason, now)?;
             let ended = pk::end_sessions_of(&tx, &[key.id])?;
+            // M2: the person's trusted browsers ask for the second step again.
+            let forgotten = pk::forget_trusted_browsers_of(&tx, &[key.id])?;
             audit(
                 &tx,
                 Some(&admin),
@@ -2973,6 +3120,7 @@ pub async fn admin_remove(
                     "keyId": key.public_id,
                     "reason": crate::api::auth::audit_target(&reason),
                     "sessionsEnded": ended,
+                    "trustedBrowsersForgotten": forgotten,
                 }),
                 now,
             )?;
@@ -3011,4 +3159,77 @@ pub fn sweep_old_address(conn: &Connection, rp_id: Option<&str>) -> anyhow::Resu
         pk::end_old_address_sessions(conn, rp_id)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issue(c: &Challenges, purpose: Purpose, address: &str, now: i64) -> bool {
+        let owner = (purpose != Purpose::SignIn).then_some(([7u8; 32], 1));
+        c.issue(purpose, owner, [1u8; 32], address.to_owned(), None, now)
+            .unwrap()
+            .is_some()
+    }
+
+    /// L7 and the total cap (D23): sign-in challenges fill only their own
+    /// share; owned challenges still get through, and a sign-in request
+    /// never drops an owned one.
+    #[test]
+    fn the_total_cap_holds_per_kind() {
+        let c = Challenges::default();
+        let now = 1_000;
+        // One owned challenge from an address that then asks for many
+        // sign-in challenges.
+        assert!(issue(&c, Purpose::Register, "a0", now));
+        let per = MAX_WAITING_PER_ADDRESS;
+        let addresses = MAX_CHALLENGES / per;
+        for a in 0..addresses {
+            for _ in 0..per {
+                assert!(issue(&c, Purpose::SignIn, &format!("a{a}"), now));
+            }
+        }
+        assert_eq!(c.len(), MAX_CHALLENGES + 1);
+        // The sign-in share is full: a new address gets nothing.
+        assert!(!issue(&c, Purpose::SignIn, "new", now));
+        // An address at its own limit drops its oldest sign-in challenge.
+        assert!(issue(&c, Purpose::SignIn, "a1", now));
+        assert_eq!(c.len(), MAX_CHALLENGES + 1);
+        // "a0" asked for 50 sign-in challenges after its owned one: the owned
+        // one is still there (it was never counted with them).
+        let owned = c
+            .lock()
+            .0
+            .values()
+            .filter(|r| r.purpose != Purpose::SignIn)
+            .count();
+        assert_eq!(owned, 1);
+        // Owned challenges still get through.
+        for p in [
+            Purpose::SecondStep,
+            Purpose::SetUpKey,
+            Purpose::Confirm,
+            Purpose::Register,
+        ] {
+            assert!(issue(&c, p, "new", now));
+        }
+        // After five minutes everything is gone.
+        assert!(issue(&c, Purpose::SignIn, "new", now + CHALLENGE_SECONDS));
+        assert_eq!(c.len(), 1);
+    }
+
+    /// Owned challenges have their own cap too: they never take sign-in's.
+    #[test]
+    fn owned_challenges_have_their_own_cap() {
+        let c = Challenges::default();
+        let now = 1_000;
+        let per = MAX_WAITING_PER_ADDRESS;
+        for a in 0..MAX_CHALLENGES / per {
+            for _ in 0..per {
+                assert!(issue(&c, Purpose::Confirm, &format!("o{a}"), now));
+            }
+        }
+        assert!(!issue(&c, Purpose::SecondStep, "new", now));
+        assert!(issue(&c, Purpose::SignIn, "new", now));
+    }
 }
