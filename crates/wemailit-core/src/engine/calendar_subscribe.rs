@@ -249,14 +249,14 @@ impl FeedLimits {
 
 /// A person's turn in a set of [`Inner`] (one fetch, or one import read, at
 /// a time), given back when dropped.
-struct Turn {
+pub(super) struct Turn {
     inner: Arc<Inner>,
     owner: OwnerId,
     set: fn(&Inner) -> &Mutex<HashSet<OwnerId>>,
 }
 
 impl Turn {
-    fn take(
+    pub(super) fn take(
         inner: &Arc<Inner>,
         owner: &OwnerId,
         set: fn(&Inner) -> &Mutex<HashSet<OwnerId>>,

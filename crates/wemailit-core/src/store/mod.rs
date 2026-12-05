@@ -1545,6 +1545,33 @@ impl Store {
             .optional()?)
     }
 
+    /// The stored messages of `owner` in `folder` with one of `uids` (only
+    /// those that are stored; nothing for another owner's folder). For a
+    /// search on the mail server, which names its hits by UID: the caller
+    /// checks that the folder's stored `UIDVALIDITY` is the server's.
+    pub fn messages_by_uid(
+        &self,
+        owner: &OwnerId,
+        folder: FolderId,
+        uids: &[u32],
+    ) -> Result<Vec<MessageSummary>> {
+        let sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m JOIN accounts a ON a.id = m.account_id \
+             WHERE m.folder_id = ?1 AND a.owner = ?2 AND m.uid = ?3"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut out = Vec::with_capacity(uids.len());
+        for uid in uids {
+            if let Some(found) = stmt
+                .query_row(params![folder.0, owner.as_str(), *uid], message_from_row)
+                .optional()?
+            {
+                out.push(found);
+            }
+        }
+        Ok(out)
+    }
+
     /// The cached raw message of `owner`, if it was fetched before. Marks it as
     /// used (the cache evicts the least recently used bodies first).
     pub fn raw_body(&mut self, owner: &OwnerId, id: MessageId) -> Result<Option<Vec<u8>>> {
