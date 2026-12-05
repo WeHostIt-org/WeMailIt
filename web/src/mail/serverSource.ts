@@ -9,7 +9,9 @@ import type {
   MailLimits,
   PictureListWire,
   ReadOptions,
+  SaveAgain,
   SaveAllOutcome,
+  SaveAttachmentsProgressWire,
   SaveOutcome,
   SessionUser,
   SyncResult,
@@ -48,7 +50,7 @@ import type {
 import { NO_OUTCOME } from "./model.ts";
 import { sharedLimits } from "../api/sharedLimits.ts";
 import type { PeopleBook } from "../compose/peopleBook.ts";
-import type { MailSource } from "./source.ts";
+import type { MailSource, SaveAllAttachmentsOutcome } from "./source.ts";
 import { searchProblem } from "./searchText.ts";
 import { nestFolders } from "./folderTree.ts";
 
@@ -297,6 +299,11 @@ export class ServerMailSource implements MailSource {
 
   /** The desktop app's: saved with its own Save dialog. Absent on the web. */
   readonly saveAttachment?: (messageId: string, attachmentId: string) => Promise<SaveOutcome>;
+
+  /** Save All for attachments: the server's ZIP on the web, a folder on the desktop. */
+  get saveAllAttachmentsBy(): "zip" | "folder" {
+    return this.desktop ? "folder" : "zip";
+  }
 
   /** Tags: only with a client that has them (the server; the desktop app has none yet). */
   readonly setTag?: (
@@ -654,6 +661,30 @@ export class ServerMailSource implements MailSource {
     if (!this.client.pictureArchive) throw new Error("These pictures cannot be saved.");
     saveFile(await this.client.pictureArchive(messageId), "pictures.zip");
     return { outcome: "downloaded" };
+  }
+
+  async saveAllAttachments(
+    messageId: string,
+    again?: SaveAgain,
+  ): Promise<SaveAllAttachmentsOutcome> {
+    if (this.desktop) {
+      if (!this.client.saveAttachments) throw new Error("These attachments cannot be saved.");
+      return { kind: "saved", result: await this.client.saveAttachments(messageId, again) };
+    }
+    if (!this.client.attachmentArchive) throw new Error("These attachments cannot be saved.");
+    const archive = await this.client.attachmentArchive(messageId);
+    saveFile(archive.file, "attachments.zip");
+    return { kind: "downloaded", leftOut: archive.leftOut.map(String) };
+  }
+
+  saveAllAttachmentsProgress(messageId: string): Promise<SaveAttachmentsProgressWire> {
+    if (!this.client.saveAttachmentsProgress) return Promise.resolve({ running: false, files: [] });
+    return this.client.saveAttachmentsProgress(messageId);
+  }
+
+  stopSavingAttachments(messageId: string): Promise<boolean> {
+    if (!this.client.stopSavingAttachments) return Promise.resolve(false);
+    return this.client.stopSavingAttachments(messageId);
   }
 
   trustSender(messageId: string): Promise<TrustedSenderWire> {

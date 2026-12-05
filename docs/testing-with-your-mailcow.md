@@ -728,6 +728,47 @@ only before setup is finished, so run it only on a fresh test WeMailIt server.
 **Write down:**
 - Each of IMAP, SMTP, Sieve, CalDAV And CardDAV: **Found** / the reason shown
 
+### M23: Export A Calendar And Import The File Into SOGo
+
+**Checks:** that a file made by **Export As Calendar File…** opens in SOGo (or another
+calendar program) with the right times, time zones and repeating events. WeMailIt asks
+nothing of Mailcow to make the file; only SOGo's import writes, into a new calendar
+you make for the test.
+
+**Needs:** A in WeMailIt and in SOGo. In A's first calendar: one event in a time zone
+other than yours (in WeMailIt's editor, choose another zone, for example New York), one
+weekly event that repeats at least 4 times with one day moved, and one all-day event.
+Use events without other people, so an import can never invite anyone.
+
+1. In WeMailIt: the first calendar's **…** → **Export As Calendar File…**, **All
+   Events**, **Export**. Note the file name and the number of events the message gives.
+2. Export again with **Only These Dates**, dates that hold only one day of the weekly
+   event. Note the number of events.
+3. In SOGo as A: make a new calendar "M23 Test". Import the file from step 1 into it
+   (the calendar's menu, **Import**; the wording may differ by SOGo version). If your
+   SOGo has no import, use another calendar program (Thunderbird, Outlook, Apple
+   Calendar) and write which one.
+4. In "M23 Test": compare each event with the same event in the first calendar. Is the
+   other-zone event at the same time? Does the weekly event have all its days, with the
+   moved day where you moved it? Is the all-day event on the same day, all day?
+5. Optional, for the second file: open it in another calendar program, or import it
+   into a second new calendar. Does the weekly event come whole (all its days)?
+
+**Write down:**
+- Step 1 file name and events: the name / the number
+- Step 2 events: the number (1 is right: the weekly event, whole)
+- Step 3 imported: **Yes** / **No** / an error (write it) / the program used instead
+- Step 4 other-zone time right: **Yes** / **No** (what it showed)
+- Step 4 weekly event all days, moved day right: **Yes** / **No**
+- Step 4 all-day event right: **Yes** / **No**
+- Step 5 weekly event whole: **Yes** / **No** / **Did Not Run**
+
+**What WeMailIt does with it:** a wrong time in step 4 means a time zone in the file is
+written wrongly (the file keeps each event as SOGo stored it, and each time zone once;
+when two definitions of one name differ, the later is renamed, such as "Name (2)", in
+its own event); fixed from your notes. You can delete "M23 Test"
+in SOGo afterwards if you want; WeMailIt does not need it.
+
 ### M24: Tags In SOGo And SOGo's Own Labels
 
 **Checks:** that a tag put on mail in WeMailIt shows in SOGo, and that SOGo's own labels
@@ -886,6 +927,7 @@ test you skipped.
 | M20 New mail at once | First: ___ · After an hour: ___ | |
 | M21 Mailcow Control read-only | Key recognised: ___ · Mailboxes match: ___ · Wrong-key message: ___ | |
 | M22 Detect Settings (new server) | IMAP ___ · SMTP ___ · Sieve ___ · CalDAV/CardDAV ___ | |
+| M23 Export and import into SOGo | File / events: ___ / ___ · Dates export: ___ · Imported: ___ · Other-zone time: ___ · Weekly whole, moved day: ___ · All-day: ___ · Second file whole: ___ | |
 | M24 Tags in SOGo | Important in SOGo: ___ · Board Minutes in SOGo: ___ · SOGo label in WeMailIt: ___ | |
 | M25 Tags per folder | All 20 on: ___ · Greyed: ___ · Message: ___ | |
 | M26 Long and other-language names | All on: ___ · Kept after reload: ___ · SOGo shows: ___ · NIL and 2024 kept: ___ | |

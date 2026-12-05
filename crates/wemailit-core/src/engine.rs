@@ -59,6 +59,8 @@ use crate::mime::{
 mod actions;
 use actions::{check, timed_out};
 mod calendar;
+pub(crate) use calendar::viewer_zone as calendar_viewer_zone;
+mod calendar_export;
 mod calendar_freebusy;
 mod calendar_import;
 pub(crate) mod calendar_meeting;
@@ -1447,6 +1449,11 @@ const MAX_READERS: usize = 4;
 
 // Searches never hold every reader connection (code review H-2).
 const _: () = assert!(crate::calendar::search::SEARCHES_ENGINE_WIDE < MAX_READERS);
+// Nor do exports, with the searches together (calendar export review M2).
+const _: () = assert!(
+    crate::calendar::search::SEARCHES_ENGINE_WIDE + crate::calendar::export::EXPORTS_ENGINE_WIDE
+        < MAX_READERS
+);
 
 /// A PostgreSQL connection unused for this long is checked with `SELECT 1`
 /// before the next call uses it, so the first call after a database restart
@@ -2125,6 +2132,10 @@ struct Inner {
     /// ([`crate::calendar::search::SEARCHES_ENGINE_WIDE`], fewer than the
     /// reader connections, so searches never take every reader).
     search_slots: Arc<Semaphore>,
+    /// Calendar exports being made in all
+    /// ([`crate::calendar::export::EXPORTS_ENGINE_WIDE`]: with the searches,
+    /// fewer than the reader connections).
+    export_slots: Arc<Semaphore>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -2879,6 +2890,9 @@ impl Engine {
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
                 search_slots: Arc::new(Semaphore::new(
                     crate::calendar::search::SEARCHES_ENGINE_WIDE,
+                )),
+                export_slots: Arc::new(Semaphore::new(
+                    crate::calendar::export::EXPORTS_ENGINE_WIDE,
                 )),
                 connector,
                 smtp,
@@ -5094,6 +5108,32 @@ impl Scope {
             })
     }
 
+    pub(crate) async fn attachments_archive(
+        &self,
+        id: MessageId,
+    ) -> Result<crate::save_all::AttachmentsArchive> {
+        use crate::save_all::{archive_files, ARCHIVE_FILENAME};
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        // The ZIP's files together are never more than one attachment may be,
+        // so a ZIP holds no more of the server's memory than one download.
+        let limit = crate::pictures::MAX_ARCHIVE_BYTES
+            .min(self.inner().limits.max_attachment_download_size);
+        // The message is dropped with this closure, before the ZIP is built.
+        let files = blocking(move || archive_files(&raw, limit)).await?;
+        let entries = u32::try_from(files.files.len()).unwrap_or(u32::MAX);
+        let left_out = files.left_out;
+        let entries_files = files.files;
+        let data = blocking(move || crate::pictures::store_zip(&entries_files)).await?;
+        Ok(crate::save_all::AttachmentsArchive {
+            filename: ARCHIVE_FILENAME.to_owned(),
+            data,
+            entries,
+            left_out,
+        })
+    }
+
     pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
         self.render_frame_html(id, crate::pictures::FrameOptions::default())
             .await
@@ -6908,6 +6948,21 @@ owner_operations! {
     /// [`Attachment::index`]: crate::Attachment::index
     FetchAttachment => fn fetch_attachment(id: MessageId, index: u32) -> AttachmentContent;
 
+    /// Save All on the web: a ZIP that stores the listed attachments of
+    /// message `id` ([`crate::save_all`]: no compression, safe unique names),
+    /// at most [`crate::save_all::MAX_ARCHIVE_FILES`] files and
+    /// [`EngineLimits::max_attachment_download_size`] (and
+    /// [`crate::pictures::MAX_ARCHIVE_BYTES`]) together. An attachment whose
+    /// bytes do not fit is left out and named. Takes the message like
+    /// [`OwnerHandle::fetch_attachment`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_attachment`] and for a
+    /// message without listed attachments; [`ErrorCode::TooLarge`] past the
+    /// limits (checked on the listed sizes before anything is decoded).
+    AttachmentsArchive => fn attachments_archive(id: MessageId) -> crate::save_all::AttachmentsArchive;
+
     /// The message's HTML part, sanitised for display (see `html.rs` and
     /// `docs/development.md`, "HTML Mail"): only inert formatting, links to
     /// `http`, `https` and `mailto` only, inline (`cid:`) and `data:` images
@@ -7802,6 +7857,21 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] when no such file is kept for the person
     /// (never read, forgotten already, expired, or another person's).
     ForgetCalendarImport => fn forget_calendar_import(token: String) -> ();
+
+    /// Exports `calendar` (one of the owner's own or shared with the owner,
+    /// read only too) as one calendar file made from the stored copy
+    /// ([`crate::calendar::export`]): every event, or with `dates` only those
+    /// with a day between them (a repeating event whole). Nothing is asked of
+    /// the mail server; nothing changes. No events: `count` 0 and no file.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar;
+    /// [`ErrorCode::Refused`] for a subscribed one; [`ErrorCode::TooLarge`]
+    /// past [`crate::calendar::export::MAX_EXPORT_BYTES`];
+    /// [`ErrorCode::InvalidInput`] for dates that are not days, in the wrong
+    /// order or too far apart, or a zone that is not IANA.
+    ExportCalendar => fn export_calendar(calendar: DavCollectionId, dates: Option<crate::calendar::export::ExportDates>) -> crate::calendar::export::CalendarExport;
 
     /// The person's choice for an open move (`id`, from
     /// [`OwnerHandle::open_calendar_transfers`]).

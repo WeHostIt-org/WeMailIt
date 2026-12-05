@@ -196,6 +196,11 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/calendars/imports/{token}/events" {
         return Some(json!({ "calendarId": ids["calendarId"], "uids": ["x"] }));
     }
+    // Export As Calendar File: valid dates, so only the calendar can be what
+    // is refused.
+    if path == "/mail/calendars/{calendarId}/export" {
+        return Some(json!({ "from": "2026-01-01", "to": "2026-12-31", "timeZone": "UTC" }));
+    }
     // The meeting answers and invitation actions: valid ones.
     // Answer As chosen (review M1): it never gets past the session or the ids.
     if path == "/mail/calendars/events/{eventId}/answer" {
@@ -226,21 +231,13 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/messages/{messageId}/draft/save-to-sent" {
         return Some(json!({ "idempotencyKey": "spy-1" }));
     }
-    let targets = json!({
+    if let Some(body) = tag_body(path) {
+        return Some(body);
+    }
+    let mut body = json!({
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
     });
-    // Tags: a valid change of the list, and a tag put on the messages.
-    if path == "/mail/tags" {
-        return Some(json!({ "name": "Spy" }));
-    }
-    if path == "/mail/tags/adopt" {
-        return Some(json!({ "keyword": "spy" }));
-    }
-    if path == "/mail/tags/{tagId}" {
-        return Some(json!({ "name": "Spy", "color": "pink" }));
-    }
-    let mut body = targets;
     if path.ends_with("/flags") {
         body["seen"] = json!(true);
     } else if path == "/mail/folders/{folderId}/tags" {
@@ -252,6 +249,17 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
         return None;
     }
     Some(body)
+}
+
+/// Tags: a valid change of the person's tag list (the tag put on messages is
+/// built with the other message changes in [`action_body`]).
+fn tag_body(path: &str) -> Option<Value> {
+    match path {
+        "/mail/tags" => Some(json!({ "name": "Spy" })),
+        "/mail/tags/adopt" => Some(json!({ "keyword": "spy" })),
+        "/mail/tags/{tagId}" => Some(json!({ "name": "Spy", "color": "pink" })),
+        _ => None,
+    }
 }
 
 /// Every mail route that takes an id (reading, syncing, sending, Sent-copy
@@ -585,6 +593,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/accounts/{accountId}/send",
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
         "/mail/messages/{messageId}/attachments/{index}",
+        "/mail/messages/{messageId}/attachment-archive",
         "/mail/folders/{folderId}/flags",
         "/mail/folders/{folderId}/move",
         "/mail/address-books/{bookId}/contacts",
@@ -624,6 +633,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/calendars/imports/{token}/preview",
         "/mail/calendars/imports/{token}/events",
         "/mail/calendars/imports/{token}",
+        "/mail/calendars/{calendarId}/export",
         "/mail/tags",
         "/mail/tags/adopt",
         "/mail/tags/common",
@@ -637,6 +647,277 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }
+}
+
+/// A message whose attachment names try every unsafe trick (Save All).
+fn unsafe_names_mail() -> String {
+    "From: Mallory <mallory@example.net>\r\n\
+To: ada@example.com, bea@example.org\r\n\
+Subject: Unsafe Names\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <unsafe-names@example.net>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+Files.\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"../../../../Users/Public/evil.bat\"\r\n\
+\r\n\
+one\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename*=UTF-8''..%5C..%5CWindows%5CSystem32%5Cx.dll\r\n\
+\r\n\
+two\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"AUX.txt\"\r\n\
+\r\n\
+three\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename*=UTF-8''a%01b%1Fc%7F%E2%80%AEtxt.exe\r\n\
+\r\n\
+four\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"..\"\r\n\
+\r\n\
+five\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"C:evil.txt\"\r\n\
+\r\n\
+six\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"LONGNAME.pdf\"\r\n\
+\r\n\
+seven\r\n\
+--b--\r\n"
+        .replace("LONGNAME", &"y".repeat(300))
+}
+
+/// The id of the message with the unsafe names, in this person's own copy.
+async fn unsafe_message(c: &mut Client<'_>) -> String {
+    message_with_subject(c, "Unsafe Names").await
+}
+
+/// The id of the Inbox message with `subject`, in this person's own copy.
+async fn message_with_subject(c: &mut Client<'_>, subject: &str) -> String {
+    let ids = ids_of(c).await;
+    let inbox = &ids["folderId"];
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    for item in page["items"].as_array().unwrap() {
+        let conv = c
+            .get(&format!(
+                "/api/v1/mail/conversations/{}",
+                item["id"].as_str().unwrap()
+            ))
+            .await
+            .json();
+        for m in conv["messages"].as_array().unwrap() {
+            if m["subject"] == subject {
+                return m["id"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+    panic!("the message {subject:?} is listed")
+}
+
+/// A message with `count` small attachments, `f0.txt` …
+fn many_attachments_mail(subject: &str, count: usize) -> String {
+    let mut raw = String::from("From: Sam <sam@example.org>\r\nTo: ada@example.com\r\nSubject: ");
+    raw.push_str(subject);
+    raw.push_str("\r\nDate: Mon, 03 Jun 2024 12:00:00 +0000\r\nMessage-ID: <");
+    raw.push_str(&subject.replace(' ', "-"));
+    raw.push_str(
+        "@example.org>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nMany.\r\n",
+    );
+    for i in 0..count {
+        raw.push_str(
+            "--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"f",
+        );
+        raw.push_str(&i.to_string());
+        raw.push_str(".txt\"\r\n\r\nx\r\n");
+    }
+    raw.push_str("--b--\r\n");
+    raw
+}
+
+/// Save All takes at most 100 files: 100 make one ZIP of 100 entries; 101 are
+/// refused with `413 message_too_large` before anything is decoded or sent,
+/// with no file name and no slot left taken. (No test here produces
+/// `x-attachments-left-out`: see the core test
+/// `listed_sizes_match_the_decoded_bytes_for_malformed_bodies`, which shows the
+/// listed sizes are exact with this parser, so that header is a defence only.)
+#[tokio::test]
+async fn save_all_takes_at_most_100_files() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message(
+        "INBOX",
+        many_attachments_mail("Hundred Files", 100).as_bytes(),
+    );
+    fake.add_raw_message(
+        "INBOX",
+        many_attachments_mail("Hundred And One Files", 101).as_bytes(),
+    );
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let hundred = message_with_subject(&mut ada, "Hundred Files").await;
+    let over = message_with_subject(&mut ada, "Hundred And One Files").await;
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&hundred)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(common::zip_entries(&r.bytes).len(), 100);
+    assert_eq!(r.headers.get("x-attachments-left-out"), None);
+
+    let r = ada.get(&path(&over)).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+        "{}",
+        r.body
+    );
+    assert_eq!(r.headers.get("content-disposition"), None);
+    assert_eq!(s.state.downloads_running(), 0, "no slot is left taken");
+}
+
+/// Save All (`GET /mail/messages/{messageId}/attachment-archive`): the
+/// owner's Mailbox Login and WeMailIt-password sessions get the ZIP; another
+/// person's message reads exactly like a missing one (no ZIP, no file name);
+/// recovery and single sign-on sessions are refused by the sweep above; a
+/// browser request from outside the app is refused before anything is looked
+/// up; and entry names from the sender are made safe. The limits are in
+/// `save_all_keeps_the_download_limits` (size, slot, rate) and
+/// `save_all_takes_at_most_100_files`.
+#[tokio::test]
+async fn save_all_is_only_for_the_owner_and_names_are_made_safe() {
+    let (fake, s) = mailfake::start().await;
+    s.add_user(ADA, USER_PASSWORD).await;
+    fake.add_raw_message("INBOX", unsafe_names_mail().as_bytes());
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let ada_id = unsafe_message(&mut ada).await;
+    let bea_id = unsafe_message(&mut bea).await;
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&ada_id)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.headers.get("content-disposition").unwrap(),
+        "attachment; filename=\"attachments.zip\"; filename*=UTF-8''attachments.zip"
+    );
+    let names: Vec<String> = common::zip_entries(&r.bytes)
+        .into_iter()
+        .map(|(n, _, method)| {
+            assert_eq!(method, 0, "stored only");
+            n
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "_.._.._.._Users_Public_evil.bat",
+            "_.._Windows_System32_x.dll",
+            "_AUX.txt",
+            "a_b_c__txt.exe",
+            "attachment",
+            "C_evil.txt",
+            format!("{}.pdf", "y".repeat(116)).as_str(),
+        ]
+    );
+    for name in &names {
+        assert!(!name.contains(['/', '\\', ':']), "{name}");
+        assert!(
+            !name.chars().any(|c| c.is_control() || c == '\u{202E}'),
+            "{name}"
+        );
+        assert!(name != ".." && !name.starts_with('.'), "{name}");
+    }
+
+    // Ada's WeMailIt-password session reads her own mail too.
+    let mut local = s.client();
+    assert_eq!(local.login(ADA, USER_PASSWORD).await.status, StatusCode::OK);
+    assert_eq!(local.get(&path(&ada_id)).await.status, StatusCode::OK);
+
+    // Bea's copy, named by Ada: exactly what a missing message gets.
+    let foreign = ada.get(&path(&bea_id)).await;
+    let missing = ada.get(&path("987654321")).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, missing.body);
+    assert_eq!(foreign.headers.get("content-disposition"), None);
+    // Bea's own works.
+    assert_eq!(bea.get(&path(&bea_id)).await.status, StatusCode::OK);
+
+    // A link in a message or on another site: refused before anything is read.
+    for site in ["cross-site", "same-site", "none"] {
+        let r = ada
+            .send(
+                Method::GET,
+                &path(&ada_id),
+                None,
+                &[("sec-fetch-site", site), ("sec-fetch-mode", "navigate")],
+            )
+            .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{site}"
+        );
+        assert_eq!(r.headers.get("content-disposition"), None);
+    }
+}
+
+/// Save All holds no more of the server than one attachment download: a ZIP
+/// over the one-attachment limit is refused before anything is sent, and it
+/// takes a download slot and counts towards the download rate.
+#[tokio::test]
+async fn save_all_keeps_the_download_limits() {
+    let (_fakes, s) = mailfake::start_with(
+        FakeSmtpOptions::default(),
+        |mut o| {
+            o.limits.max_attachment_download_size = 8;
+            o
+        },
+        |b| {
+            let mut policies = Policies::default();
+            policies.mail_download.max = 2;
+            b.throttle(&policies)
+        },
+    )
+    .await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let id = own_message(&mut ada).await.unwrap();
+    let path = format!("/api/v1/mail/messages/{id}/attachment-archive");
+    // `a.pdf` is 9 bytes: over the limit of 8.
+    for _ in 0..2 {
+        let r = ada.get(&path).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+            "{}",
+            r.body
+        );
+    }
+    // Both counted as downloads: the third is over the rate.
+    let r = ada.get(&path).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        r.body
+    );
+    assert_eq!(s.state.downloads_running(), 0, "no slot is left taken");
 }
 
 /// Two fake IMAP servers: the real Mail Server, where Bea has her mailbox and a
@@ -1737,6 +2018,126 @@ async fn ids_in_the_body_are_checked_for_a_caller_with_mail_of_her_own() {
         "the Add check runs for this caller"
     );
     body_ids_not_found(&mut b, &a_ids).await;
+}
+
+/// Export As Calendar File: another person's calendar is the same `404` as
+/// none, before the body is read or a download counted; a subscribed
+/// calendar is refused (its site publishes its own file); the body is
+/// small, and exports count towards the rate limits.
+#[tokio::test]
+async fn calendar_exports_are_the_owners_never_a_subscription_and_limited() {
+    use common::feed_site::{start, FeedSite};
+    const DAYS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Team//EN\r\n\
+X-WR-CALNAME:Team Days\r\nBEGIN:VEVENT\r\nUID:fair-1\r\nDTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261110T090000Z\r\nDTEND:20261110T120000Z\r\nSUMMARY:Holiday Fair\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let dav = wemailit_core::testing::FakeContacts::start(ADA, ADA_PASSWORD).await;
+    let work = dav.add_calendar("work", "Work", None);
+    dav.put_event(
+        &work,
+        "board.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\n\
+DTSTART:20261126T130000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let site = FeedSite::start(DAYS).await;
+    let (_fakes, s) = start(&dav, Some(&site)).await;
+    let mut a = s.client();
+    assert_eq!(
+        a.login_mailbox(ADA, ADA_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let account = a.first_account().await;
+    let sync = format!("/api/v1/mail/accounts/{account}/calendars/sync");
+    assert_eq!(
+        a.send(Method::POST, &sync, None, &[]).await.status,
+        StatusCode::OK
+    );
+    a.sync_finished(&sync).await;
+    let list = a.get("/api/v1/mail/calendars").await.json();
+    let work = list["accounts"][0]["calendars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Work")
+        .unwrap_or_else(|| panic!("{list}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.post(
+        &format!("/api/v1/mail/calendars/{work}/shown"),
+        &json!({ "shown": true }),
+    )
+    .await;
+    assert_eq!(
+        a.send(Method::POST, &sync, None, &[]).await.status,
+        StatusCode::OK
+    );
+    a.sync_finished(&sync).await;
+    let r = a
+        .post(
+            &format!("/api/v1/mail/accounts/{account}/calendars/subscriptions"),
+            &json!({ "address": site.address() }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "subscribed", "{}", r.body);
+    let subscribed = r.json()["calendar"]["id"].as_str().unwrap().to_owned();
+    let export = |id: &str| format!("/api/v1/mail/calendars/{id}/export");
+
+    // Ada's own: a file.
+    let r = a.post(&export(&work), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["count"], 1, "{}", r.body);
+    // Her subscription: refused, nothing in the answer.
+    let r = a.post(&export(&subscribed), &json!({})).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["code"], "mail_action_refused", "{}", r.body);
+    assert!(
+        !r.body.contains("Holiday Fair") && !r.body.contains("BEGIN:"),
+        "{}",
+        r.body
+    );
+
+    // Bea: Ada's calendar and Ada's subscription are the same 404 as none,
+    // also with a body Bea may not send (the calendar is looked up first).
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let none = b.post(&export("987654321"), &json!({})).await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND, "{}", none.body);
+    for id in [&work, &subscribed] {
+        for body in [json!({}), json!({ "spy": true })] {
+            let r = b.post(&export(id), &body).await;
+            assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+            assert_eq!(r.body, none.body);
+        }
+    }
+
+    // The body is small (a few dates): a large one is refused unread.
+    let big = json!({ "from": "x".repeat(70 * 1024) });
+    let r = a.post(&export(&work), &big).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
+
+    // Exports count: at most 60 a minute (calendar changes and exports,
+    // downloads), then 429. Every request counts, so an answer whose
+    // download slot is not given back yet (`mail_busy`, two per person) only
+    // delays the limit, never hides it.
+    let mut limited = None;
+    for done in 0..130 {
+        let r = a.post(&export(&work), &json!({})).await;
+        if r.status == StatusCode::OK {
+            continue;
+        }
+        if r.code() == "mail_busy" {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            continue;
+        }
+        limited = Some((done, r.status, r.code()));
+        break;
+    }
+    let (done, status, code) = limited.expect("exports are rate limited");
+    assert!(done <= 60, "{done} exports before the limit");
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
 }
 
 /// The earlier read and flag state a flag change reports (`wasSeen`,

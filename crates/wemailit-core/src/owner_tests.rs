@@ -321,6 +321,10 @@ async fn attempt(
             handle.fetch_attachment(ids.cached, 0).await.map(drop),
             handle.fetch_attachment(ids.message, 0).await.map(drop),
         ],
+        Operation::AttachmentsArchive => vec![
+            handle.attachments_archive(ids.cached).await.map(drop),
+            handle.attachments_archive(ids.message).await.map(drop),
+        ],
         Operation::HtmlStatus => vec![
             handle.html_status(ids.cached).await.map(drop),
             handle.html_status(ids.message).await.map(drop),
@@ -821,6 +825,28 @@ async fn attempt(
             )
             .await
             .map(drop)],
+        Operation::ExportCalendar => vec![
+            handle
+                .export_calendar(ids.dav_collection, None)
+                .await
+                .map(drop),
+            // Another person's subscription is not found, never "refused".
+            handle
+                .export_calendar(ids.subscription, None)
+                .await
+                .map(drop),
+            handle
+                .export_calendar(
+                    ids.dav_collection,
+                    Some(crate::calendar::export::ExportDates {
+                        from: "2026-01-01".into(),
+                        to: "2026-12-31".into(),
+                        time_zone: "UTC".into(),
+                    }),
+                )
+                .await
+                .map(drop),
+        ],
         Operation::PreviewCalendarImport => vec![handle
             .preview_calendar_import("token".to_owned(), ids.dav_collection)
             .await

@@ -967,7 +967,7 @@ async fn blocking_removes_the_stored_mail_password_and_mailbox_login() {
         c.execute(
             "INSERT INTO mail_secrets (owner, user_id, account, kind, key_id, algorithm, nonce,
                                        ciphertext, updated_at)
-             VALUES ('o', ?1, 1, 'password', 'k', 'AES-256-GCM', '\\x00'::bytea, '\\x00'::bytea, 1)",
+             VALUES ('o', ?1, 1, 'imap-password', 'k', 'AES-256-GCM', '\\x00'::bytea, '\\x00'::bytea, 1)",
             wemailit_sql::params![id],
         )
         .unwrap();

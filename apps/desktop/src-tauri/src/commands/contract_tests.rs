@@ -429,6 +429,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         204,
     ),
     (
+        "mail_calendar_export",
+        "post",
+        "/mail/calendars/{calendarId}/export",
+        200,
+    ),
+    (
         "mail_calendar_event_answer",
         "post",
         "/mail/calendars/events/{eventId}/answer",
@@ -847,6 +853,11 @@ fn summary(full: bool) -> ConversationSummaryView {
         has_attachments: full,
         latest_date: full.then_some(1_700_000_000),
         snippet: full.then(|| "Hi".into()),
+        keywords: if full {
+            vec!["finance".into()]
+        } else {
+            Vec::new()
+        },
         draft: full.then(|| DraftEntryView {
             message_id: "15".into(),
             subject: Some("Plans".into()),
@@ -886,6 +897,11 @@ fn message(full: bool) -> MailMessageView {
             flagged: full,
             draft: false,
             forwarded: full,
+            keywords: if full {
+                vec!["finance".into()]
+            } else {
+                Vec::new()
+            },
         },
         has_attachments: full,
         has_invitation: full.then_some(true),
@@ -910,6 +926,11 @@ fn search_page(full: bool) -> SearchPageView {
             has_attachments: false,
             latest_date: full.then_some(1_700_000_000),
             snippet: full.then(|| "Hi".into()),
+            keywords: if full {
+                vec!["finance".into()]
+            } else {
+                Vec::new()
+            },
         }],
         total: 1,
         offset: 0,
@@ -955,6 +976,7 @@ fn action_report(full: bool) -> ActionReportView {
             // filled here so its shape is checked against the contract.
             was_seen: full.then_some(false),
             was_flagged: full.then_some(true),
+            was_tagged: full.then_some(false),
         }],
     }
 }
@@ -2181,6 +2203,17 @@ fn subscribe_arguments() -> Vec<(&'static str, Value)> {
             "mail_calendar_import_forget",
             to_value(csb::TokenArgs {
                 token: "0123456789abcdef0123456789abcdef".into(),
+            }),
+        ),
+        (
+            "mail_calendar_export",
+            to_value(cwr::CalendarRequestArgs {
+                calendar_id: 7,
+                request: super::calendar_export::CalendarExportRequest {
+                    from: Some("2026-01-01".into()),
+                    to: Some("2026-12-31".into()),
+                    time_zone: Some("Europe/Berlin".into()),
+                },
             }),
         ),
     ]
@@ -4019,6 +4052,7 @@ fn errors() -> Vec<CommandError> {
     ];
     all.extend(super::accounts::example_errors());
     all.extend(super::pictures::example_errors());
+    all.extend(super::save_all::example_errors());
     for code in [
         C::NotFound,
         C::InvalidInput,
@@ -4181,6 +4215,10 @@ fn every_result_matches_the_contract_and_has_every_field() {
     // server's 204).
     covered.insert("mail_calendar_subscription_remove");
     covered.insert("mail_calendar_import_forget");
+    // A calendar export answers `{ saved, fileName, count, skipped }` (the
+    // file is saved by the app); see
+    // `calendar_export_answers_what_the_server_view_counts`.
+    covered.insert("mail_calendar_export");
     // A sender removed answers `null` (the server's 204).
     covered.insert("mail_remove_trusted_sender");
     assert_eq!(
@@ -4202,6 +4240,35 @@ fn export_answers_what_the_server_view_counts() {
     });
     assert_eq!(saved, json!({ "saved": true, "count": 3, "skipped": 1 }));
     for key in ["count", "skipped"] {
+        assert_clean(&checker.check(&saved[key], &schema["properties"][key], key, true));
+    }
+}
+
+#[test]
+fn calendar_export_answers_what_the_server_view_counts() {
+    let checker = Checker::new();
+    let reference = json!({ "$ref": "#/components/schemas/CalendarExportView" });
+    let schema = checker.resolve(&reference);
+    let saved = to_value(super::calendar_export::CalendarExportSavedView {
+        saved: true,
+        file_name: "Work.ics".into(),
+        count: 3,
+        skipped: 1,
+        folder: Some("Downloads".into()),
+    });
+    // `folder` is the desktop app's own (the folder's name only, for the
+    // toast); the rest is the server view's.
+    assert_eq!(
+        saved,
+        json!({
+            "saved": true,
+            "fileName": "Work.ics",
+            "count": 3,
+            "skipped": 1,
+            "folder": "Downloads"
+        })
+    );
+    for key in ["fileName", "count", "skipped"] {
         assert_clean(&checker.check(&saved[key], &schema["properties"][key], key, true));
     }
 }
@@ -4310,6 +4377,10 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_calendar_event_answer" => {
             serde_json::from_value::<mtg::EventAnswerRequest>(args["request"].clone()).map(drop)
         }
+        "mail_calendar_export" => serde_json::from_value::<
+            cwr::CalendarRequestArgs<super::calendar_export::CalendarExportRequest>,
+        >(args.clone())
+        .map(drop),
         "mail_message_invitation_answer" => {
             serde_json::from_value::<mtg::InvitationAnswerRequest>(args["request"].clone())
                 .map(drop)
@@ -4400,6 +4471,10 @@ fn the_smallest_arguments_match_too() {
         ("mail_calendar_search", json!({ "request": {} })),
         (
             "mail_calendar_free_busy",
+            json!({ "calendarId": 7, "request": {} }),
+        ),
+        (
+            "mail_calendar_export",
             json!({ "calendarId": 7, "request": {} }),
         ),
         (

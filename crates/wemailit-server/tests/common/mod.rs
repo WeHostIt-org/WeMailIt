@@ -418,6 +418,39 @@ pub struct Res {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: String,
+    /// The body as it came (downloads and ZIPs are binary).
+    pub bytes: Vec<u8>,
+}
+
+/// The entries of a stored (uncompressed) ZIP, from its central directory:
+/// (name, bytes, compression method), in order. Panics on anything that is not
+/// a well-formed ZIP.
+pub fn zip_entries(zip: &[u8]) -> Vec<(String, Vec<u8>, u16)> {
+    let u16_at = |at: usize| u16::from_le_bytes([zip[at], zip[at + 1]]);
+    let u32_at =
+        |at: usize| u32::from_le_bytes([zip[at], zip[at + 1], zip[at + 2], zip[at + 3]]) as usize;
+    let end = zip.len() - 22;
+    assert_eq!(u32_at(end), 0x0605_4b50, "an end of central directory");
+    let count = usize::from(u16_at(end + 10));
+    let mut at = u32_at(end + 16);
+    let mut out = Vec::new();
+    for _ in 0..count {
+        assert_eq!(u32_at(at), 0x0201_4b50, "a central directory entry");
+        let method = u16_at(at + 10);
+        let size = u32_at(at + 20);
+        let name_len = usize::from(u16_at(at + 28));
+        let extra = usize::from(u16_at(at + 30));
+        let comment = usize::from(u16_at(at + 32));
+        let local = u32_at(at + 42);
+        let name = String::from_utf8(zip[at + 46..at + 46 + name_len].to_vec()).unwrap();
+        assert_eq!(u32_at(local), 0x0403_4b50, "a local header");
+        let local_name = usize::from(u16_at(local + 26));
+        let local_extra = usize::from(u16_at(local + 28));
+        let data_at = local + 30 + local_name + local_extra;
+        out.push((name, zip[data_at..data_at + size].to_vec(), method));
+        at += 46 + name_len + extra + comment;
+    }
+    out
 }
 
 impl Res {
@@ -669,6 +702,7 @@ impl Client<'_> {
             status,
             headers,
             body,
+            bytes: bytes.to_vec(),
         }
     }
 

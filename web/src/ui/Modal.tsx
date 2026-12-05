@@ -11,6 +11,8 @@ interface ModalProps {
   wide?: boolean;
   /** `alertdialog` for a question that needs an answer. */
   role?: "dialog" | "alertdialog";
+  /** Id of what describes the dialog (read when it opens). */
+  describedBy?: string | undefined;
   children: ReactNode;
 }
 
@@ -19,7 +21,14 @@ interface ModalProps {
  * with `data-autofocus`), Tab stays inside, Escape closes it, and focus returns to where
  * it was when it closes.
  */
-export function Modal({ titleId, onClose, wide = false, role = "dialog", children }: ModalProps) {
+export function Modal({
+  titleId,
+  onClose,
+  wide = false,
+  role = "dialog",
+  describedBy,
+  children,
+}: ModalProps) {
   const box = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   useEffect(() => {
@@ -69,6 +78,7 @@ export function Modal({ titleId, onClose, wide = false, role = "dialog", childre
         role={role}
         aria-modal="true"
         aria-labelledby={titleId}
+        {...(describedBy ? { "aria-describedby": describedBy } : {})}
         onKeyDown={onKeyDown}
       >
         {children}

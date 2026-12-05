@@ -130,8 +130,11 @@ export const FAKE_LIMITS: MailLimits = {
 /** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
 export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 
-/** See `FakeServer.nextDownloads`. */
-export type FakeDownloadTrouble = "busy" | "unavailable";
+/**
+ * See `FakeServer.nextDownloads`. `too_large`: the administrator's limit is lower than the
+ * page knows (Save All's ZIP answers 413 whatever the sizes).
+ */
+export type FakeDownloadTrouble = "busy" | "unavailable" | "too_large";
 
 /**
  * See `FakeServer.nextFilterSaves`: what the next filter saves meet. The outcomes are the
@@ -1098,6 +1101,11 @@ export class FakeServer implements ApiClients {
    * `429 mail_busy` (too many downloads at once), `unavailable` `502`.
    */
   readonly nextDownloads: FakeDownloadTrouble[] = [];
+  /**
+   * Attachments (`messageId/index`) Save All's ZIP cannot read: left out and named in
+   * `x-attachments-left-out`, as the server does.
+   */
+  readonly unreadableAttachments = new Set<string>();
   /**
    * What the next flag changes and moves meet, one entry per request: `refused` is
    * `422 mail_action_refused` (a read-only folder), `busy` `429 mail_busy`, `unavailable`
@@ -5429,7 +5437,7 @@ export class FakeServer implements ApiClients {
       });
     if (trouble === "unavailable")
       return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
-    if (meta.size > FAKE_MAX_DOWNLOAD_BYTES)
+    if (trouble === "too_large" || meta.size > FAKE_MAX_DOWNLOAD_BYTES)
       return err(413, "message_too_large", "This attachment is larger than this server downloads.");
     const file = box.files.get(`${messageId}/${index}`) ?? new Uint8Array(meta.size);
     return {
@@ -5442,6 +5450,75 @@ export class FakeServer implements ApiClients {
         "Cache-Control": "no-store",
         "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
         "Cross-Origin-Resource-Policy": "same-origin",
+      },
+    };
+  }
+
+  /**
+   * GET /mail/messages/{id}/attachment-archive like the server's Save All: the listed
+   * attachments (not the pictures shown in the text) as one `attachments.zip`; 404 with none
+   * (or another person's message), 413 above 40 MB together or 100 files. Attachments named
+   * in `unreadableAttachments` (`messageId/index`) are left out and named in
+   * `x-attachments-left-out`. `nextDownloads` applies as for one attachment.
+   */
+  private attachmentArchive(box: FakeMailbox, messageId: string): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    const body = message?.body as
+      | {
+          attachments?: {
+            index: number;
+            size: number;
+            inline?: boolean;
+            contentType?: string;
+            contentId?: string | null;
+          }[];
+        }
+      | undefined;
+    const listed = (body?.attachments ?? []).filter(
+      (a) =>
+        !(
+          a.inline === true &&
+          (a.contentType ?? "").toLowerCase().startsWith("image/") &&
+          typeof a.contentId === "string" &&
+          a.contentId !== ""
+        ),
+    );
+    if (listed.length === 0) return notFound;
+    const trouble = this.nextDownloads.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    const total = listed.reduce((sum, a) => sum + a.size, 0);
+    if (trouble === "too_large" || listed.length > 100 || total > FAKE_MAX_DOWNLOAD_BYTES)
+      return err(
+        413,
+        "message_too_large",
+        "These attachments are larger together than this server hands out at once.",
+      );
+    const leftOut = listed
+      .filter((a) => this.unreadableAttachments.has(`${messageId}/${String(a.index)}`))
+      .map((a) => a.index);
+    // Not a real ZIP: the page only hands the bytes to the browser.
+    const file = new TextEncoder().encode(
+      `PK\u0003\u0004${String(listed.length - leftOut.length)}`,
+    );
+    return {
+      status: 200,
+      file,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="attachments.zip"`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        ...(leftOut.length > 0 ? { "x-attachments-left-out": leftOut.join(",") } : {}),
       },
     };
   }
@@ -5789,6 +5866,26 @@ export class FakeServer implements ApiClients {
       unknown,
       results,
     });
+  }
+
+  /**
+   * Tests: replaces the attachments of a synced message (by its id) and the bytes each
+   * download answers (`files`, by index; zeros of the listed size otherwise).
+   */
+  setAttachments(
+    email: string,
+    messageId: string,
+    attachments: FakeAttachment[],
+    files: Record<number, Uint8Array<ArrayBuffer>> = {},
+  ): void {
+    const box = this.mailboxes.get(email);
+    const message = box?.conversations
+      .flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!box || !message) throw new Error(`no message ${messageId} for ${email}`);
+    (message.body as { attachments: FakeAttachment[] }).attachments = attachments;
+    for (const [index, bytes] of Object.entries(files))
+      box.files.set(`${messageId}/${index}`, bytes);
   }
 
   /**
@@ -6623,6 +6720,8 @@ export class FakeServer implements ApiClients {
       parts[2] === "attachments"
     )
       return this.download(box, id, parts[3] ?? "");
+    if (method === "GET" && parts.length === 3 && route === "GET messages/{id}/attachment-archive")
+      return this.attachmentArchive(box, id);
     if (
       parts[0] === "trusted-senders" ||
       (parts[0] === "messages" && parts[2]?.startsWith("pictur"))
