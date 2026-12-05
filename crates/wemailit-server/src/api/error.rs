@@ -176,6 +176,17 @@ pub enum ErrorCode {
     /// Mailcow control: the connection broke after the change was sent, so it
     /// **may have been made** (502). Read the item again before trying again.
     MailcowOutcomeUnknown,
+    /// Passkeys: the challenge is gone (expired after 5 minutes, used, replaced
+    /// by a newer one, or the server restarted). Fetch a new one and try again
+    /// without telling the person; this never counts as a failed sign-in (409).
+    ChallengeExpired,
+    /// Passkeys: passkeys and security keys cannot be used here: the public
+    /// address is not `https`, or the administrator turned this use off (409).
+    PasskeysUnavailable,
+    /// Passkeys: the key's answer could not be checked or the key cannot be
+    /// used for this (422). One answer for every reason; the reason is only in
+    /// the audit log.
+    KeyRefused,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }
@@ -319,6 +330,33 @@ impl AppError {
             StatusCode::CONFLICT,
             ErrorCode::WrongStep,
             "This step does not fit the sign-in's current stage. Reload the page.",
+        )
+    }
+
+    /// 409 `challenge_expired`.
+    pub fn challenge_expired() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::ChallengeExpired,
+            "That took too long. Try again.",
+        )
+    }
+
+    /// 409 `passkeys_unavailable`.
+    pub fn passkeys_unavailable() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::PasskeysUnavailable,
+            "Passkeys and security keys cannot be used here.",
+        )
+    }
+
+    /// 422 `key_refused`, identical for every reason.
+    pub fn key_refused() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::KeyRefused,
+            "That key could not be checked.",
         )
     }
 

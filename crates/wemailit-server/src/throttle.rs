@@ -258,6 +258,14 @@ pub struct Policies {
     /// Single sign-on self-link starts and unlinks (`POST
     /// /account/sso/{providerId}/link` and `.../unlink`) per signed-in person.
     pub sso_self_link: WindowLimit,
+    /// Passkey sign-in challenges (`POST /auth/passkey/begin`, the button and
+    /// the browser's autofill list) per client address
+    /// (design/mockups/passkeys.html, D17). Their own bucket: an autofill
+    /// challenge is taken on every sign-in page load.
+    pub passkey_challenges_ip: WindowLimit,
+    /// Passkey requests of a signed-in person (starting a registration or a
+    /// Confirm It Is You with a key, renaming, removing).
+    pub passkey_requests: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -443,6 +451,11 @@ impl Default for Policies {
                 max: 10,
                 window: 15 * 60,
             },
+            passkey_challenges_ip: WindowLimit::per_minute(60),
+            passkey_requests: WindowLimit {
+                max: 30,
+                window: 15 * 60,
+            },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
             max_entries: MAX_ENTRIES,
@@ -556,6 +569,10 @@ pub enum Scope {
     MailboxLinkRequests,
     /// Single sign-on self-link starts and unlinks per signed-in person.
     SsoSelfLink,
+    /// Passkey sign-in challenges per address.
+    PasskeyChallengeIp,
+    /// Passkey requests per signed-in person.
+    PasskeyRequests,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }
