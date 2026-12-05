@@ -90,24 +90,31 @@ async fn contact_of(c: &mut Client<'_>, account: &str) -> String {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     // Under load a sync can take a while: up to 30 s, and it must have finished.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
+    let sync = loop {
         let sync = c
             .get(&format!("/api/v1/mail/accounts/{account}/contacts/sync"))
             .await
             .json();
         if sync["state"] == "finished" {
-            assert_eq!(sync["outcome"], "synced", "{sync}");
-            break;
+            break sync;
         }
         assert!(
             std::time::Instant::now() < deadline,
             "the contacts sync did not finish: {sync}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    };
+    // The whole view on failure (outcome, complete, contacts stored), so a
+    // failure here says which step came up short.
+    assert_eq!(sync["outcome"], "synced", "{sync}");
+    assert_eq!(sync["complete"], true, "{sync}");
+    assert!(sync["contacts"].as_u64().unwrap_or(0) > 0, "{sync}");
     let page = c.post("/api/v1/mail/contacts/query", &json!({})).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    page.json()["items"][0]["id"].as_str().unwrap().to_owned()
+    page.json()["items"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no contact after the sync {sync}: {}", page.body))
+        .to_owned()
 }
 
 /// The id of the first address book of the first account (after a contacts
