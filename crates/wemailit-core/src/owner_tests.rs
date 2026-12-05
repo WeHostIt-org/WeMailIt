@@ -1034,7 +1034,12 @@ async fn attempt(
                         keyword: crate::tags::Keyword::new("finance").unwrap(),
                         add,
                     };
-                    out.push(handle.set_keyword(selection.clone(), change).await.map(drop));
+                    out.push(
+                        handle
+                            .set_keyword(selection.clone(), change)
+                            .await
+                            .map(drop),
+                    );
                 }
             }
             out

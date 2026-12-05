@@ -13,9 +13,7 @@
 //! the same name again brings that row back.
 
 use anyhow::Result;
-use wemailit_core::tags::{
-    Keyword, TagColor, COMMON_TAGS, MAX_TAGS, RECENTLY_REMOVED_SECONDS,
-};
+use wemailit_core::tags::{Keyword, TagColor, COMMON_TAGS, MAX_TAGS, RECENTLY_REMOVED_SECONDS};
 use wemailit_sql::{params, Conn, OptionalExt};
 
 /// One tag of the person.

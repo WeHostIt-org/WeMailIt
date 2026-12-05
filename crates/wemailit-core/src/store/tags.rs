@@ -16,7 +16,9 @@ use crate::model::{
     AccountId, ConversationId, FolderId, MessageId, Paging, SearchPage, SearchResult,
 };
 use crate::owner::OwnerId;
-use crate::tags::{is_system_keyword, KeywordCount, KeywordFolder, KeywordPlaces, MAX_KEYWORD_PLACES};
+use crate::tags::{
+    is_system_keyword, KeywordCount, KeywordFolder, KeywordPlaces, MAX_KEYWORD_PLACES,
+};
 
 /// The most keywords listed for one conversation.
 const MAX_KEYWORDS_PER_ROW: usize = 100;

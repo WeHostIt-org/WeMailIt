@@ -1393,15 +1393,27 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         .mail(Method::GET, "/mail/tags", mail_tags::list_tags)
         .mail(Method::POST, "/mail/tags", mail_tags::create_tag)
         .mail(Method::POST, "/mail/tags/adopt", mail_tags::adopt_tag)
-        .mail(Method::POST, "/mail/tags/common", mail_tags::add_common_tags)
+        .mail(
+            Method::POST,
+            "/mail/tags/common",
+            mail_tags::add_common_tags,
+        )
         .mail(Method::PUT, "/mail/tags/{tagId}", mail_tags::change_tag)
         .mail(
             Method::GET,
             "/mail/tags/{tagId}/conversations",
             mail_tags::tag_conversations,
         )
-        .mail(Method::GET, "/mail/tags/{tagId}/places", mail_tags::tag_places)
-        .mail(Method::POST, "/mail/tags/{tagId}/remove", mail_tags::remove_tag)
+        .mail(
+            Method::GET,
+            "/mail/tags/{tagId}/places",
+            mail_tags::tag_places,
+        )
+        .mail(
+            Method::POST,
+            "/mail/tags/{tagId}/remove",
+            mail_tags::remove_tag,
+        )
         .mail(
             Method::POST,
             "/mail/tags/{tagId}/restore",

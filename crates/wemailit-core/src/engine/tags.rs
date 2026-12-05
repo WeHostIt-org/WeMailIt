@@ -100,7 +100,12 @@ impl Scope {
         let account = source.folder.account_id;
         self.run_detached(account, move |scope, access| async move {
             access
-                .interruptible(scope.set_keyword_locked(&access.account, &source, &targets, &change))
+                .interruptible(scope.set_keyword_locked(
+                    &access.account,
+                    &source,
+                    &targets,
+                    &change,
+                ))
                 .await
         })
         .await
@@ -208,7 +213,11 @@ impl Scope {
                     ActionOutcome::Failed
                 }
             } else if present.contains(&t.uid) {
-                updates.push((t.uid, with_keyword(t.flags.clone(), keyword, change.add), None));
+                updates.push((
+                    t.uid,
+                    with_keyword(t.flags.clone(), keyword, change.add),
+                    None,
+                ));
                 ActionOutcome::Done
             } else {
                 gone.push(t.uid);

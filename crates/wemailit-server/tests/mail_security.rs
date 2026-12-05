@@ -1851,7 +1851,12 @@ async fn other_peoples_tags_are_not_found() {
                 &[],
             )
             .await;
-        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{method} {rest}: {}", foreign.body);
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{method} {rest}: {}",
+            foreign.body
+        );
         assert_eq!(foreign.body, absent.body, "{method} {rest}");
     }
 
@@ -1861,7 +1866,8 @@ async fn other_peoples_tags_are_not_found() {
     let uid = fake.uids("INBOX")[0];
     let before = fake.flags("INBOX", uid);
     for add in [true, false] {
-        let body = |tag: &str| json!({ "messageIds": [a_ids["messageId"]], "tagId": tag, "add": add });
+        let body =
+            |tag: &str| json!({ "messageIds": [a_ids["messageId"]], "tagId": tag, "add": add });
         let foreign = a.post(&a_tags, &body(&b_tag)).await;
         let absent = a.post(&a_tags, &body("AAAAAAAAAAAAAAAA")).await;
         let malformed = a.post(&a_tags, &body("../../x")).await;
@@ -1890,7 +1896,10 @@ async fn other_peoples_tags_are_not_found() {
     let found = b.get("/api/v1/mail/tags").await.json();
     assert_eq!(found["found"][0]["keyword"], "bearsonly", "{found}");
     let r = a
-        .post("/api/v1/mail/tags/adopt", &json!({ "keyword": "bearsonly" }))
+        .post(
+            "/api/v1/mail/tags/adopt",
+            &json!({ "keyword": "bearsonly" }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
     assert_eq!(r.json()["fields"][0]["code"], "not_found", "{}", r.body);

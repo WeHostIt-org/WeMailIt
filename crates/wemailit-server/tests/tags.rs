@@ -113,7 +113,12 @@ async fn a_tag_is_made_put_on_mail_taken_off_removed_and_restored() {
         (&"é".repeat(41)[..], "too_long"),
     ] {
         let r = create(&mut c, name).await;
-        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{name:?}: {}", r.body);
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{name:?}: {}",
+            r.body
+        );
         assert_eq!(field_error(&r), ("name".into(), code.into()), "{name:?}");
     }
     let r = create(&mut c, &"é".repeat(40)).await;
@@ -190,13 +195,21 @@ async fn a_tag_is_made_put_on_mail_taken_off_removed_and_restored() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["results"][0]["wasTagged"], true, "{}", r.body);
-    assert!(!fake.flags("INBOX", uid).unwrap().iter().any(|f| f == "finance"));
+    assert!(!fake
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|f| f == "finance"));
 
     // Removed from the list: under Recently Removed, never deleted (D16).
     let r = c.post(&format!("{TAGS}/{id}/remove"), &json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let list = &r.json()["list"];
-    assert!(list["tags"].as_array().unwrap().iter().all(|t| t["id"] != id));
+    assert!(list["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["id"] != id));
     assert_eq!(list["recentlyRemoved"][0]["id"], id.as_str(), "{list}");
     let removed_at = list["recentlyRemoved"][0]["removedAt"].as_i64().unwrap();
     assert_eq!(
@@ -206,7 +219,10 @@ async fn a_tag_is_made_put_on_mail_taken_off_removed_and_restored() {
     // A removed tag cannot be put on mail, changed or removed again, but it
     // can still be taken off.
     let r = c
-        .post(&tags_path, &json!({ "messageIds": [message], "tagId": id, "add": true }))
+        .post(
+            &tags_path,
+            &json!({ "messageIds": [message], "tagId": id, "add": true }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     let r = c.put(&path, &json!({ "color": "pink" })).await;
@@ -214,7 +230,10 @@ async fn a_tag_is_made_put_on_mail_taken_off_removed_and_restored() {
     let r = c.post(&format!("{TAGS}/{id}/remove"), &json!({})).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     let r = c
-        .post(&tags_path, &json!({ "messageIds": [message], "tagId": id, "add": false }))
+        .post(
+            &tags_path,
+            &json!({ "messageIds": [message], "tagId": id, "add": false }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 
@@ -222,7 +241,10 @@ async fn a_tag_is_made_put_on_mail_taken_off_removed_and_restored() {
     let r = c.post(&format!("{TAGS}/{id}/restore"), &json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let tag = tag_of(&r.json()["list"], &id).clone();
-    assert_eq!((&tag["name"], &tag["color"]), (&json!("Money"), &json!("amber")));
+    assert_eq!(
+        (&tag["name"], &tag["color"]),
+        (&json!("Money"), &json!("amber"))
+    );
     assert_eq!(r.json()["list"]["recentlyRemoved"], json!([]));
 }
 
@@ -278,7 +300,11 @@ async fn a_tag_name_never_reaches_imap_as_text() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
-    assert!(!fake.flags("INBOX", uid).unwrap().iter().any(|f| f == "\\Deleted"));
+    assert!(!fake
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|f| f == "\\Deleted"));
 }
 
 #[tokio::test]
@@ -336,7 +362,11 @@ async fn a_folder_that_keeps_no_new_keywords_is_refused_before_anything_changes(
         .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
     assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
-    assert!(!fake.flags("INBOX", uid).unwrap().iter().any(|f| f == "legal"));
+    assert!(!fake
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|f| f == "legal"));
     let rules = c
         .get(&format!("/api/v1/mail/folders/{inbox}/tag-rules"))
         .await
@@ -364,7 +394,12 @@ async fn keywords_from_other_programs_can_be_added_to_the_list() {
         let r = c
             .post(&format!("{TAGS}/adopt"), &json!({ "keyword": keyword }))
             .await;
-        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{keyword}: {}", r.body);
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{keyword}: {}",
+            r.body
+        );
         assert_eq!(field_error(&r), ("keyword".into(), "not_found".into()));
     }
     let r = c

@@ -159,7 +159,11 @@ pub fn is_system_keyword(keyword: &str) -> bool {
 /// the characters IMAP gives a meaning (`( ) { } % * " \ [ ]`) and without a
 /// space.
 const fn keyword_byte(b: u8) -> bool {
-    matches!(b, 0x21..=0x7e) && !matches!(b, b'(' | b')' | b'{' | b'}' | b'%' | b'*' | b'"' | b'\\' | b'[' | b']')
+    matches!(b, 0x21..=0x7e)
+        && !matches!(
+            b,
+            b'(' | b')' | b'{' | b'}' | b'%' | b'*' | b'"' | b'\\' | b'[' | b']'
+        )
 }
 
 /// Why a text is not a tag keyword.
@@ -237,7 +241,11 @@ impl Keyword {
     pub fn for_name(name: &str, taken: impl Fn(&str) -> bool) -> Self {
         let pieces = pieces_of(name.trim());
         let base = joined(&pieces, MAX_KEYWORD_BYTES);
-        let base = if base.is_empty() { "tag".to_owned() } else { base };
+        let base = if base.is_empty() {
+            "tag".to_owned()
+        } else {
+            base
+        };
         if !taken(&base) {
             if let Ok(k) = Self::new(&base) {
                 return k;
@@ -278,7 +286,11 @@ fn pieces_of(name: &str) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     for c in name.chars().flat_map(char::to_lowercase) {
         if c.is_ascii() {
-            out.push(Piece::Ascii(if c.is_ascii_alphanumeric() { c } else { '_' }));
+            out.push(Piece::Ascii(if c.is_ascii_alphanumeric() {
+                c
+            } else {
+                '_'
+            }));
         } else if c.is_control() {
             out.push(Piece::Ascii('_'));
         } else if let Some(Piece::Run(run)) = out.last_mut() {
@@ -412,7 +424,11 @@ pub struct KeywordRules {
 impl KeywordRules {
     /// Whether the folder keeps `keyword`.
     pub fn accepts(&self, keyword: &str) -> bool {
-        self.any_new || self.keywords.iter().any(|k| k.eq_ignore_ascii_case(keyword))
+        self.any_new
+            || self
+                .keywords
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(keyword))
     }
 }
 
@@ -463,7 +479,15 @@ mod tests {
 
     #[test]
     fn keywords_are_checked_atoms() {
-        for ok in ["finance", "project_harbor", "$label1", "$Label5", "todo", "a&APw-b", "x.y-z"] {
+        for ok in [
+            "finance",
+            "project_harbor",
+            "$label1",
+            "$Label5",
+            "todo",
+            "a&APw-b",
+            "x.y-z",
+        ] {
             assert_eq!(Keyword::new(ok).unwrap().as_str(), ok);
         }
         assert_eq!(Keyword::new(""), Err(KeywordProblem::Empty));
@@ -475,8 +499,19 @@ mod tests {
             assert_eq!(Keyword::new(bad), Err(KeywordProblem::NotAnAtom), "{bad:?}");
         }
         for bad in [
-            "\\Seen", "\\Deleted", "$Forwarded", "$JUNK", "$NotJunk", "Junk", "NonJunk", "$MDNSent",
-            "$Phishing", "$label6", "$Important", "$Submitted", "$MailFlagBit1",
+            "\\Seen",
+            "\\Deleted",
+            "$Forwarded",
+            "$JUNK",
+            "$NotJunk",
+            "Junk",
+            "NonJunk",
+            "$MDNSent",
+            "$Phishing",
+            "$label6",
+            "$Important",
+            "$Submitted",
+            "$MailFlagBit1",
         ] {
             assert!(Keyword::new(bad).is_err(), "{bad:?}");
         }
@@ -494,10 +529,16 @@ mod tests {
             Keyword::for_name("Waiting For Reply", none).as_str(),
             "waiting_for_reply"
         );
-        assert_eq!(Keyword::for_name("$Money (2026)", none).as_str(), "_money__2026_");
+        assert_eq!(
+            Keyword::for_name("$Money (2026)", none).as_str(),
+            "_money__2026_"
+        );
         assert_eq!(Keyword::for_name("Entwürfe", none).as_str(), "entw&APw-rfe");
         assert_eq!(Keyword::for_name("台北", none).as_str(), "&U,BTFw-");
-        assert_eq!(Keyword::for_name("Ünïcode", none).as_str(), "&APw-n&AO8-code");
+        assert_eq!(
+            Keyword::for_name("Ünïcode", none).as_str(),
+            "&APw-n&AO8-code"
+        );
         // Never longer than 50 bytes, never a cut UTF-7 run.
         let long = Keyword::for_name(&"日本語".repeat(14), none);
         assert!(long.as_str().len() <= MAX_KEYWORD_BYTES);
@@ -505,7 +546,15 @@ mod tests {
         let ascii = Keyword::for_name(&"words ".repeat(10), none);
         assert_eq!(ascii.as_str().len(), MAX_KEYWORD_BYTES);
         // Whatever the name, the result is a keyword.
-        for name in ["\\Seen", "$Junk", "Junk", "a\u{7}b", "   x   ", "(*)", "\"quoted\""] {
+        for name in [
+            "\\Seen",
+            "$Junk",
+            "Junk",
+            "a\u{7}b",
+            "   x   ",
+            "(*)",
+            "\"quoted\"",
+        ] {
             let k = Keyword::for_name(name, none);
             assert!(Keyword::new(k.as_str()).is_ok(), "{name:?} gave {k}");
         }
@@ -514,7 +563,9 @@ mod tests {
     #[test]
     fn a_taken_keyword_gets_a_number() {
         let taken = ["finance", "finance_2"];
-        let k = Keyword::for_name("Finance", |k| taken.iter().any(|t| t.eq_ignore_ascii_case(k)));
+        let k = Keyword::for_name("Finance", |k| {
+            taken.iter().any(|t| t.eq_ignore_ascii_case(k))
+        });
         assert_eq!(k.as_str(), "finance_3");
         let long = "x".repeat(60);
         let first = Keyword::for_name(&long, |_| false);

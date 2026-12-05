@@ -27,7 +27,10 @@ async fn a_tag_goes_on_and_off_with_the_earlier_state_for_undo() {
 
         let report = f
             .engine
-            .set_keyword(conversations(inbox.id, &[conversation]), tag("finance", true))
+            .set_keyword(
+                conversations(inbox.id, &[conversation]),
+                tag("finance", true),
+            )
             .await
             .unwrap();
         // "Plan" and "Re: Plan" are in the Inbox; the reply in Sent is not
@@ -46,9 +49,15 @@ async fn a_tag_goes_on_and_off_with_the_earlier_state_for_undo() {
         );
         let stores: Vec<String> = changing(&f.commands());
         assert_eq!(stores.len(), 1, "{name}: {stores:?}");
-        assert!(stores[0].ends_with("+FLAGS (finance)"), "{name}: {stores:?}");
+        assert!(
+            stores[0].ends_with("+FLAGS (finance)"),
+            "{name}: {stores:?}"
+        );
         // Stored as confirmed, shown in the listing of the folder.
-        assert!(has(&f.message("INBOX", "Plan").await.flags.keywords, "finance"));
+        assert!(has(
+            &f.message("INBOX", "Plan").await.flags.keywords,
+            "finance"
+        ));
         let page = f
             .engine
             .list_conversations(inbox.id, Paging::first(10))
@@ -96,7 +105,10 @@ async fn undo_keeps_a_message_that_already_had_the_tag() {
     f.server.set_flags("INBOX", plan.uid, &["Finance"]);
     let report = f
         .engine
-        .set_keyword(messages(inbox.id, &[plan.id, lunch.id]), tag("finance", true))
+        .set_keyword(
+            messages(inbox.id, &[plan.id, lunch.id]),
+            tag("finance", true),
+        )
         .await
         .unwrap();
     let before: Vec<Option<bool>> = report
@@ -153,8 +165,10 @@ async fn a_read_only_folder_and_a_refusal_change_nothing() {
     let f = setup(FakeConfig::default()).await;
     let inbox = f.folder("INBOX").await;
     let plan = f.message("INBOX", "Plan").await;
-    f.server
-        .with(|s| s.fail.push(("UID STORE".into(), "NO [NOPERM] Denied".into())));
+    f.server.with(|s| {
+        s.fail
+            .push(("UID STORE".into(), "NO [NOPERM] Denied".into()));
+    });
     let err = f
         .engine
         .set_keyword(messages(inbox.id, &[plan.id]), tag("finance", true))
@@ -165,7 +179,12 @@ async fn a_read_only_folder_and_a_refusal_change_nothing() {
         f.message("INBOX", "Plan").await.flags.keywords,
         Vec::<String>::new()
     );
-    assert!(f.server.flags("INBOX", plan.uid).unwrap().iter().all(|k| k != "finance"));
+    assert!(f
+        .server
+        .flags("INBOX", plan.uid)
+        .unwrap()
+        .iter()
+        .all(|k| k != "finance"));
 }
 
 #[tokio::test]

@@ -619,7 +619,9 @@ END:VCARD
             Some(json!({ "color": "blue" }))
         } else if path == "/mail/folders/{folderId}/tags" {
             // B's own tag on B's message (before it is moved to Trash).
-            Some(json!({ "messageIds": [b_ids["messageId"]], "tagId": b_ids["tagId"], "add": true }))
+            Some(
+                json!({ "messageIds": [b_ids["messageId"]], "tagId": b_ids["tagId"], "add": true }),
+            )
         } else if path.ends_with("/flags") {
             Some(json!({ "messageIds": [b_ids["messageId"]], "seen": true }))
         } else if path.ends_with("/move") {

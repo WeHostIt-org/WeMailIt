@@ -291,9 +291,7 @@ fn checked_name(name: &str) -> ApiResult<String> {
         TagNameProblem::TooLong(n) => problem(
             "name",
             "too_long",
-            &format!(
-                "Use at most {MAX_TAG_NAME_CHARS} characters. This name has {n}."
-            ),
+            &format!("Use at most {MAX_TAG_NAME_CHARS} characters. This name has {n}."),
         ),
         TagNameProblem::Control => problem(
             "name",

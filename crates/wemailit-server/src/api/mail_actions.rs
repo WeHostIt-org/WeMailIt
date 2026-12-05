@@ -271,7 +271,10 @@ pub(super) fn selection(
 /// The person's folder with this id and its account; a malformed, unknown or
 /// someone else's id is "not found". Checked before the body is looked at, like
 /// the send route, so every caller without the folder gets the same answer.
-pub(super) async fn own_folder(mail: &MailAccess, folder: &str) -> ApiResult<(FolderId, AccountId)> {
+pub(super) async fn own_folder(
+    mail: &MailAccess,
+    folder: &str,
+) -> ApiResult<(FolderId, AccountId)> {
     let folder = FolderId(parse_id(folder)?);
     let accounts = mail.mail().accounts().await.map_err(|e| mail_error(&e))?;
     for account in accounts {
@@ -288,7 +291,11 @@ pub(super) async fn own_folder(mail: &MailAccess, folder: &str) -> ApiResult<(Fo
 }
 
 /// Maps an engine error of a mail action to the answer.
-pub(super) async fn action_error(mail: &MailAccess, account: AccountId, err: &MailError) -> AppError {
+pub(super) async fn action_error(
+    mail: &MailAccess,
+    account: AccountId,
+    err: &MailError,
+) -> AppError {
     match err.code {
         MailCode::AuthenticationFailed => mail.password_rejected(account, err).await,
         // Engine texts only (no server or message data): safe to show.
