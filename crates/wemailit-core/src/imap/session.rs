@@ -23,6 +23,7 @@ use super::conn::{
     parse_tagged, top_level_uid, Command, Connection, CopyUid, Limits, Tagged, TaggedStatus,
     Untagged, MAX_NESTING,
 };
+use super::search::{Newest, SearchAnswer, SearchProgram};
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
 use crate::error::{server_text, Error, Result};
@@ -536,10 +537,53 @@ pub(crate) fn credentials_refused(status: TaggedStatus, code: Option<&str>) -> b
     status == TaggedStatus::No && code == Some("AUTHENTICATIONFAILED")
 }
 
+/// Where [`parse_search`] puts the UIDs it reads.
+trait SearchSink {
+    /// One UID.
+    fn uid(&mut self, uid: u32) -> Result<()>;
+    /// The UIDs `a` to `b`, `a <= b`.
+    fn range(&mut self, a: u32, b: u32) -> Result<()>;
+}
+
+/// Every UID, at most [`MAX_SEARCH_RESULTS`].
+impl SearchSink for Vec<u32> {
+    fn uid(&mut self, uid: u32) -> Result<()> {
+        self.push(uid);
+        if self.len() > MAX_SEARCH_RESULTS {
+            return Err(too_many_results());
+        }
+        Ok(())
+    }
+
+    fn range(&mut self, a: u32, b: u32) -> Result<()> {
+        let count = usize::try_from(b - a)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1);
+        if self.len().saturating_add(count) > MAX_SEARCH_RESULTS {
+            return Err(too_many_results());
+        }
+        self.extend(a..=b);
+        Ok(())
+    }
+}
+
+/// Only the newest UIDs and the count ([`crate::imap::search::Newest`]).
+impl SearchSink for Newest {
+    fn uid(&mut self, uid: u32) -> Result<()> {
+        Newest::uid(self, uid);
+        Ok(())
+    }
+
+    fn range(&mut self, a: u32, b: u32) -> Result<()> {
+        Newest::range(self, a, b);
+        Ok(())
+    }
+}
+
 /// Parses an untagged `SEARCH` or `ESEARCH` response that `imap-proto` rejected:
 /// `* SEARCH 2 5 (MODSEQ 917)` (CONDSTORE) and `* ESEARCH (TAG "W3") UID ALL 1:3,7`
 /// (RFC 4731). Returns `Ok(false)` if `raw` is not a search response.
-fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
+fn parse_search(raw: &[u8], out: &mut impl SearchSink) -> Result<bool> {
     let bad = || Error::protocol("could not parse a SEARCH response from the server");
     let text = String::from_utf8_lossy(raw);
     let Some(rest) = text.trim_end().strip_prefix("* ") else {
@@ -560,10 +604,7 @@ fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
                 }
                 break;
             }
-            out.push(token.parse().map_err(|_| bad())?);
-            if out.len() > MAX_SEARCH_RESULTS {
-                return Err(too_many_results());
-            }
+            out.uid(token.parse().map_err(|_| bad())?)?;
         }
         return Ok(true);
     }
@@ -591,14 +632,7 @@ fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
             let (a, b) = part.split_once(':').unwrap_or((part, part));
             let a: u32 = a.parse().map_err(|_| bad())?;
             let b: u32 = b.parse().map_err(|_| bad())?;
-            let (a, b) = (a.min(b), a.max(b));
-            let count = usize::try_from(b - a)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1);
-            if out.len().saturating_add(count) > MAX_SEARCH_RESULTS {
-                return Err(too_many_results());
-            }
-            out.extend(a..=b);
+            out.range(a.min(b), a.max(b))?;
         }
     }
     Ok(true)
@@ -1025,6 +1059,66 @@ impl Session {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
+    }
+
+    /// Runs `program` in the selected mailbox (`UID SEARCH`, with
+    /// `RETURN (ALL)` only when the server lists `ESEARCH`) and keeps only the
+    /// newest `keep` UIDs and the number that matched
+    /// ([`crate::imap::search`]). A refusal is an answer, not an error:
+    /// `NO [BADCHARSET]` (also when the server refuses the literal before
+    /// it is sent) is [`SearchAnswer::BadCharset`], any other `NO` / `BAD`
+    /// [`SearchAnswer::Refused`] with its code only. Fails if a `SEARCH` /
+    /// `ESEARCH` response cannot be parsed (after the completion was read,
+    /// so the session stays usable) or the connection fails.
+    pub async fn search_newest(
+        &mut self,
+        program: &SearchProgram,
+        keep: usize,
+    ) -> Result<SearchAnswer> {
+        let cmd = program.command(self.has("ESEARCH"));
+        let mut newest = Newest::new(keep);
+        let mut error = None;
+        let result = self
+            .run(&cmd, |u| match u {
+                Untagged::Parsed(Response::MailboxData(MailboxDatum::Search(found))) => {
+                    for uid in found {
+                        newest.uid(uid);
+                    }
+                }
+                Untagged::Raw(raw) => {
+                    if let Err(e) = parse_search(raw, &mut newest) {
+                        error.get_or_insert(e);
+                    }
+                }
+                Untagged::Parsed(_) => {}
+            })
+            .await;
+        let refused = |code: Option<String>| {
+            if code.as_deref() == Some("BADCHARSET") {
+                SearchAnswer::BadCharset
+            } else {
+                SearchAnswer::Refused { code }
+            }
+        };
+        let done = match result {
+            Ok(done) => done,
+            // The server refused the literal before it was sent: the command
+            // is over (its completion was read).
+            Err(Error::CommandFailed {
+                command: "literal",
+                code,
+                ..
+            }) => return Ok(refused(code)),
+            Err(e) => return Err(e),
+        };
+        if done.status != TaggedStatus::Ok {
+            return Ok(refused(done.code));
+        }
+        if let Some(e) = error {
+            return Err(e);
+        }
+        let (newest, matched) = newest.finish();
+        Ok(SearchAnswer::Found { newest, matched })
     }
 
     /// Which of `uids` (ascending, no duplicates) are still in the selected
@@ -2270,6 +2364,42 @@ mod tests {
             parse_search(b"* ESEARCH UID ALL 1:4294967295", &mut out).is_err(),
             "over the result budget"
         );
+    }
+
+    #[test]
+    fn hostile_search_answers_keep_only_the_newest() {
+        use crate::imap::search::Newest;
+        let mut newest = Newest::new(3);
+        // Every UID there is, then reversed and overlapping ranges with UID
+        // 0, then a plain list with repeats: a few steps each.
+        for line in [
+            &b"* ESEARCH (TAG \"A1\") UID ALL 1:4294967295"[..],
+            b"* ESEARCH UID ALL 9:2,0,5:5,4:6",
+            b"* SEARCH 0 7 7 7",
+            b"* ESEARCH UID ALL 1:4294967295",
+        ] {
+            assert!(parse_search(line, &mut newest).unwrap());
+        }
+        let (uids, matched) = newest.finish();
+        assert_eq!(uids, [4_294_967_293, 4_294_967_294, 4_294_967_295]);
+        // Counted as the server said (the engine caps it at EXISTS).
+        assert_eq!(matched, 2 * 4_294_967_295 + 8 + 1 + 3 + 3);
+        for bad in [
+            &b"* ESEARCH UID ALL *"[..],
+            b"* ESEARCH UID ALL 1:*",
+            b"* ESEARCH UID ALL 4294967296",
+            b"* ESEARCH UID ALL -1",
+            b"* ESEARCH UID ALL",
+            b"* ESEARCH ALL 1:3",
+            b"* SEARCH *",
+        ] {
+            let mut newest = Newest::new(3);
+            assert!(
+                parse_search(bad, &mut newest).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
     }
 
     #[test]
