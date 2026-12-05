@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -493,14 +493,32 @@ impl LinkEvents for FakeEvents {
     }
 }
 
+/// A new, empty folder of its own for one app. Never one named after the
+/// process id and a counter: a folder an earlier run left behind (its files
+/// still open when it ended) was found again by a later process that got the
+/// same id, with that run's link file in it, and the app started linked
+/// ("This app is linked", 409).
 fn test_dir(name: &str) -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
     let base = std::env::var_os("WEMAILIT_DESKTOP_TEST_DIR").map_or_else(
         || std::env::temp_dir().join("wemailit-desktop-tests"),
         PathBuf::from,
     );
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    base.join(format!("link-{name}-{}-{n}", std::process::id()))
+    std::fs::create_dir_all(&base).unwrap();
+    tempfile::Builder::new()
+        .prefix(&format!("link-{name}-"))
+        .tempdir_in(&base)
+        .unwrap()
+        .keep()
+}
+
+/// Removes an app's folder once everything that had its files open is gone
+/// (the last field of [`App`], so dropped after the engine and the hosts).
+struct RemoveDir(PathBuf);
+
+impl Drop for RemoveDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 struct App {
@@ -513,7 +531,9 @@ struct App {
     events: Arc<FakeEvents>,
     pace: Pace,
     dir: PathBuf,
-    engine: Option<EngineHost>,
+    _engine: EngineHost,
+    /// Last: removes `dir` after the fields above closed its files.
+    _remove: RemoveDir,
 }
 
 /// So many starts in a row that only the pacing test meets the limit.
@@ -521,13 +541,6 @@ const NO_PACE: Pace = Pace {
     burst: 1000,
     every: Duration::from_millis(1),
 };
-
-impl Drop for App {
-    fn drop(&mut self) {
-        drop(self.engine.take());
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
 
 impl App {
     /// A desktop app with a real (empty) mail engine on a temporary folder.
@@ -567,8 +580,9 @@ impl App {
             confirm: Arc::new(FakeConfirm::default()),
             events: Arc::new(FakeEvents::default()),
             pace,
+            _remove: RemoveDir(dir.clone()),
             dir,
-            engine: Some(engine),
+            _engine: engine,
         };
         app.host = app.open_host();
         app

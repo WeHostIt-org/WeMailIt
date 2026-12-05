@@ -566,8 +566,11 @@ describe("Contacts on a phone", () => {
     show(client, { phone: true });
     fireEvent.click(await screen.findByText("Mira Okafor"));
     const card = await screen.findByRole("article", { name: "Mira Okafor" });
-    // The card's heading has the focus; the list is hidden (kept for Back).
-    expect(within(card).getByRole("heading", { level: 2, name: "Mira Okafor" })).toHaveFocus();
+    // The card's heading has the focus (moved in an effect after the card is shown, which
+    // can run a moment later); the list is hidden (kept for Back).
+    await waitFor(() => {
+      expect(within(card).getByRole("heading", { level: 2, name: "Mira Okafor" })).toHaveFocus();
+    });
     expect(screen.queryByRole("searchbox", { name: "Search Contacts" })).toBeNull();
     // A browser on a phone hands numbers to the phone (not the desktop app).
     expect(within(card).getByRole("link", { name: "Call" }).getAttribute("href")).toBe(
