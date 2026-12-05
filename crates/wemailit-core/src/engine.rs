@@ -4328,12 +4328,11 @@ impl Scope {
             .await?
             .ok_or_else(too_many)?;
         let saved = async {
-            let _held = match held {
-                Some(held) => held,
-                None => {
-                    let gate = self.engine.gate(id)?;
-                    (gate.gate.life.clone().write_owned().await, gate)
-                }
+            let _held = if let Some(held) = held {
+                held
+            } else {
+                let gate = self.engine.gate(id)?;
+                (gate.gate.life.clone().write_owned().await, gate)
             };
             // Never inherit secrets stored under this id before (a secret store
             // can outlive the database).
