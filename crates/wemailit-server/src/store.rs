@@ -135,7 +135,8 @@ pub const CONNECT_BACKOFF: Duration = Duration::from_secs(2);
 const IDLE_CHECK: Duration = Duration::from_secs(10);
 
 /// The server database cannot take the call now. Inside an [`anyhow::Error`]
-/// (find it with `downcast_ref`); the API answers it as any database failure.
+/// (find it with `downcast_ref`); the API answers it `503 server_busy` (see
+/// `AppError::calm`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseUnavailable {
     /// The wait for the connection passed [`CALL_WAIT`].

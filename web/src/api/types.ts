@@ -18,6 +18,12 @@ import type { MailcowClient } from "./mailcow.ts";
 import type { PasskeysClient } from "./passkeyTypes.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 
+/**
+ * `503`: the server is busy for a moment (`server_busy`, or a proxy's own 503). Said the
+ * same way everywhere, so the person knows to try again rather than that something broke.
+ */
+export const SERVER_BUSY = "The server is busy right now. Wait a moment and try again.";
+
 /** A request the server could not answer, or answered with an unexpected status. */
 export class ApiError extends Error {
   /** HTTP status, or 0 when the server could not be reached at all. */
@@ -34,6 +40,16 @@ export class ApiError extends Error {
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/**
+ * What to say when a sign-in request failed without an answer to show: busy for a `503`,
+ * otherwise that the server could not be reached.
+ */
+export function signInFailureText(err: unknown): string {
+  return err instanceof ApiError && err.status === 503
+    ? SERVER_BUSY
+    : "Cannot reach the server. Check your connection and try again.";
 }
 
 /** One problem with one field of a request (wire: `FieldError`). */

@@ -63,6 +63,24 @@ describe("start gating (web)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("says the server is busy (503) and that trying again helps", async () => {
+    const fetchMock = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: "server_busy", message: "x", retryAfterSeconds: 5 }), {
+          status: 503,
+          headers: { "Content-Type": "application/json", "Retry-After": "5" },
+        }),
+      ),
+    );
+    const clients = createHttpClients({ fetch: fetchMock, origin: "https://x.test" });
+    render(<App clients={clients} runtime="web" loadEngineInfo={engineOk} />);
+    expect(
+      await screen.findByText("The server is busy right now. Wait a moment and try again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/HTTP 503/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try Again" })).toBeInTheDocument();
+  });
+
   it("continues a sign-in waiting for its second step even while a session is open", async () => {
     // The server keeps the browser's session until the new sign-in has finished.
     const fake = new FakeServer({ start: "signedIn" });

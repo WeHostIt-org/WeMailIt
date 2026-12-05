@@ -106,7 +106,7 @@ fn respond(status: StatusCode, html: String) -> Response {
 
 /// An error shown inside the frame: its status, and its fixed message as text.
 fn error_document(err: AppError) -> Response {
-    match err {
+    match err.calm() {
         AppError::Api { status, body } => respond(status, notice_document(&body.message)),
         AppError::Internal(err) => {
             tracing::error!(error = %format!("{err:#}"), "request failed");

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createHttpClients } from "./http.ts";
-import { ApiError, type SetupCompleteRequest } from "./types.ts";
+import { ApiError, SERVER_BUSY, signInFailureText, type SetupCompleteRequest } from "./types.ts";
 
 type Handler = (path: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -94,6 +94,33 @@ describe("HTTP setup client", () => {
     const err: unknown = await clients.setup.getStatus().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(0);
+  });
+
+  it("says the server is busy on 503, never the bare status", async () => {
+    const { clients } = setup(() => apiError(503, "server_busy", { retryAfterSeconds: 5 }));
+    // A read the app starts with, a sign-in, an account change and a mail read.
+    const failures = await Promise.all([
+      clients.setup.getStatus().catch((e: unknown) => e),
+      clients.auth.login("local", "ada@x.test", "pw").catch((e: unknown) => e),
+      clients.auth.changePassword("old", "a new long password").catch((e: unknown) => e),
+      clients.mail.accounts().catch((e: unknown) => e),
+    ]);
+    for (const err of failures) {
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        status: 503,
+        code: "server_busy",
+        message: SERVER_BUSY,
+      });
+    }
+    // A proxy's own 503 page (no WeMailIt body) reads the same.
+    const proxy = setup(() => new Response("<html>busy</html>", { status: 503 }));
+    await expect(proxy.clients.setup.getStatus()).rejects.toMatchObject({
+      status: 503,
+      message: SERVER_BUSY,
+    });
+    expect(signInFailureText(failures[1])).toBe(SERVER_BUSY);
+    expect(signInFailureText(new ApiError("x", 0))).toMatch(/^Cannot reach the server/);
   });
 
   it("maps Setup Code answers", async () => {

@@ -225,6 +225,7 @@ import {
   type SentCopyWire,
   type SyncResult,
   type SessionUser,
+  SERVER_BUSY,
   type SetupClient,
   type SetupCompleteRequest,
   type SetupSessionResult,
@@ -642,7 +643,7 @@ function retryAfter(reply: Reply): number {
 
 function unexpected(reply: Reply, what: string): ApiError {
   return new ApiError(
-    `${what} failed with HTTP ${String(reply.status)}`,
+    reply.status === 503 ? SERVER_BUSY : `${what} failed with HTTP ${String(reply.status)}`,
     reply.status,
     errorCode(reply.body),
   );
@@ -1270,6 +1271,8 @@ function accountFailure(reply: Reply, what: string): ApiError {
         return `${what} is not possible right now. Reload the page and try again.`;
       case 429:
         return "Too many requests. Wait a moment and try again.";
+      case 503:
+        return SERVER_BUSY;
       default:
         return `${what} failed with HTTP ${String(reply.status)}.`;
     }
@@ -2193,6 +2196,8 @@ export function mailFailure(
         return "Too many requests. Wait a moment and try again.";
       case 502:
         return "The mail server cannot be reached right now. Try again later.";
+      case 503:
+        return SERVER_BUSY;
       case 504:
         return "The mail server did not answer in time. Try again later.";
       default:

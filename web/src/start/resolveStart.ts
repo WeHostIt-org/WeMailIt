@@ -17,6 +17,7 @@
 
 import {
   ApiError,
+  SERVER_BUSY,
   type ApiClients,
   type PendingSignIn,
   type SessionUser,
@@ -49,6 +50,7 @@ function describe(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 0) return "The server did not answer.";
     if (err.status === 404) return "The server does not offer First Time Setup (HTTP 404).";
+    if (err.status === 503) return SERVER_BUSY;
     return `The server answered with HTTP ${String(err.status)}.`;
   }
   return "The server sent an answer WeMailIt does not understand.";

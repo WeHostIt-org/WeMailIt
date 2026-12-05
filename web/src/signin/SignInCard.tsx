@@ -1,6 +1,11 @@
 import { useEffect, useId, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 
-import type { LoginKind, LoginResult, SignInMethods } from "../api/types.ts";
+import {
+  signInFailureText,
+  type LoginKind,
+  type LoginResult,
+  type SignInMethods,
+} from "../api/types.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -129,9 +134,9 @@ export function SignInCard({
     let result: LoginResult;
     try {
       result = await onSignIn(activeKind, email.trim(), password);
-    } catch {
+    } catch (err: unknown) {
       setBusy(false);
-      setFormError("Cannot reach the server. Check your connection and try again.");
+      setFormError(signInFailureText(err));
       return;
     }
     setBusy(false);
