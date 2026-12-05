@@ -39,6 +39,15 @@ export type UndoRequest =
       messageIds: string[];
       conversationIds: string[];
       change: { seen?: boolean; flagged?: boolean };
+    }
+  | {
+      kind: "tags";
+      folderId: string;
+      messageIds: string[];
+      conversationIds: string[];
+      tagId: string;
+      /** Put the tag back on (it was taken off) or take it off again (it was added). */
+      add: boolean;
     };
 
 /** Read and flag state of a row before a change, as the list showed it. */
@@ -49,7 +58,7 @@ export interface RowState {
 
 /** What Undo does, and what it says. */
 export interface UndoPlan {
-  kind: "move" | "flags";
+  kind: "move" | "flags" | "tags";
   requests: UndoRequest[];
   /** The conversations the change covered, in list order (chosen again after Undo). */
   conversationIds: string[];
@@ -67,6 +76,8 @@ export interface UndoPlan {
   rows?: ReadonlyMap<string, RowState>;
   /** What the change set (flags only): read state or flag. */
   field?: "seen" | "flagged";
+  /** Tags only: the tag each row had before the change (`rows` by conversation). */
+  tag?: { id: string; had: ReadonlyMap<string, boolean> };
 }
 
 /** "1 Conversation", "3 Conversations". */
@@ -199,6 +210,67 @@ export function planFlagUndo(
     rows,
     field: key,
   };
+}
+
+/**
+ * Undo of a tag change (tags.html D15): per folder, the messages the change altered, from
+ * whether each had the tag before (`wasTagged`). A message that already was as asked, or
+ * whose earlier state was not reported, is left alone, so Undo never takes off a tag it
+ * did not put on (or puts back one it did not take off). Null when nothing changed.
+ * `had`: whether each row showed the tag before.
+ */
+export function planTagUndo(
+  groups: readonly ChangedGroup[],
+  tagId: string,
+  add: boolean,
+  had: ReadonlyMap<string, boolean>,
+): UndoPlan | null {
+  const requests: UndoRequest[] = [];
+  const conversationIds: string[] = [];
+  let messages = 0;
+  for (const g of groups) {
+    const back = (done(g.outcome) ?? []).filter(
+      (r) => r.wasTagged !== undefined && r.wasTagged !== add,
+    );
+    if (back.length === 0) continue;
+    requests.push({
+      kind: "tags",
+      folderId: g.folderId,
+      messageIds: back.map((r) => r.messageId),
+      conversationIds: g.conversationIds,
+      tagId,
+      add: !add,
+    });
+    messages += back.length;
+    conversationIds.push(...g.conversationIds);
+  }
+  if (requests.length === 0) return null;
+  const rows = new Map<string, boolean>();
+  for (const id of conversationIds) rows.set(id, had.get(id) ?? !add);
+  return {
+    kind: "tags",
+    requests,
+    conversationIds,
+    messages,
+    label: `Put ${conversationsWord(conversationIds.length)} Back As They Were`,
+    backTo: "",
+    now: "",
+    tag: { id: tagId, had: rows },
+  };
+}
+
+/** The note's first line after a tag change: "Finance Added To 3 Conversations." */
+export function tagTitle(name: string, n: number, add: boolean, created = false): string {
+  return add
+    ? `${created ? "New Tag " : ""}${name} Added To ${conversationsWord(n)}.`
+    : `${name} Taken Off ${conversationsWord(n)}.`;
+}
+
+/** While a tag change is under way: "Adding Finance To 3 Conversations…" */
+export function taggingTitle(name: string, n: number, add: boolean): string {
+  return add
+    ? `Adding ${name} To ${conversationsWord(n)}…`
+    : `Taking ${name} Off ${conversationsWord(n)}…`;
 }
 
 /** The note's first line after a move: "3 Conversations Moved To Archive." */

@@ -190,6 +190,12 @@ import {
   type SyncChoice,
   type SyncSettingsWire,
   type SyncStatusWire,
+  type FolderTagRulesWire,
+  type TagColorWire,
+  type TagListChangeWire,
+  type TagListWire,
+  type TagMailRequestWire,
+  type TagPlacesWire,
   type MessageBodyWire,
   type MessageHtmlWire,
   type PictureFailureWire,
@@ -403,6 +409,67 @@ export function parseTrustedSender(value: unknown): TrustedSenderWire | null {
   const address = str(value.address);
   if (!id || !accountId || !address) return null;
   return { id, accountId, address, addedAt: count(value.addedAt) };
+}
+
+const TAG_COLORS: readonly string[] = ["cyan", "green", "blue", "amber", "pink", "grey"];
+
+function tagColorOf(value: unknown): TagColorWire {
+  return typeof value === "string" && TAG_COLORS.includes(value) ? (value as TagColorWire) : "grey";
+}
+
+/** `TagListView`, with entries that are not tags left out; `null` when it is no list. */
+export function tagListOf(value: unknown): TagListWire | null {
+  if (!isObject(value)) return null;
+  const tags = objects(value.tags);
+  const removed = objects(value.recentlyRemoved);
+  const found = objects(value.found);
+  if (!tags || !removed || !found) return null;
+  const list: TagListWire = {
+    tags: [],
+    recentlyRemoved: [],
+    found: [],
+    maxTags: count(value.maxTags) || 20,
+    maxNameLength: count(value.maxNameLength) || 40,
+  };
+  for (const t of tags) {
+    const id = str(t.id);
+    const name = str(t.name);
+    const keyword = str(t.keyword);
+    if (!id || name === undefined || !keyword) continue;
+    list.tags.push({
+      id,
+      name,
+      color: tagColorOf(t.color),
+      keyword,
+      conversationCount: count(t.conversationCount),
+      messageCount: count(t.messageCount),
+    });
+  }
+  for (const t of removed) {
+    const id = str(t.id);
+    const name = str(t.name);
+    const keyword = str(t.keyword);
+    if (!id || name === undefined || !keyword) continue;
+    list.recentlyRemoved.push({
+      id,
+      name,
+      color: tagColorOf(t.color),
+      keyword,
+      removedAt: count(t.removedAt),
+      restoreUntil: count(t.restoreUntil),
+    });
+  }
+  for (const f of found) {
+    const keyword = str(f.keyword);
+    if (!keyword) continue;
+    list.found.push({
+      keyword,
+      name: str(f.name) ?? keyword,
+      conversationCount: count(f.conversationCount),
+      messageCount: count(f.messageCount),
+    });
+  }
+  return list;
 }
 
 /** `?large=true&inside=true` for the frame document (nothing for the defaults). */
@@ -2437,6 +2504,18 @@ export interface MailExchange {
   removeTrustedSender?(senderId: string): Promise<Reply>;
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
   moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply>;
+  /** Tags; exchanges without them answer `501` (the desktop app for now). */
+  tags?(): Promise<Reply>;
+  createTag?(request: { name: string; color?: TagColorWire }): Promise<Reply>;
+  changeTag?(tagId: string, request: { name?: string; color?: TagColorWire }): Promise<Reply>;
+  removeTag?(tagId: string): Promise<Reply>;
+  restoreTag?(tagId: string): Promise<Reply>;
+  adoptTag?(request: { keyword: string; color?: TagColorWire }): Promise<Reply>;
+  addCommonTags?(): Promise<Reply>;
+  tagMail?(folderId: string, request: TagMailRequestWire): Promise<Reply>;
+  folderTagRules?(folderId: string): Promise<Reply>;
+  tagConversations?(tagId: string, page: { offset: number; limit: number }): Promise<Reply>;
+  tagPlaces?(tagId: string): Promise<Reply>;
   limits(): Promise<Reply>;
   /** Throws when the request may or may not have reached the engine. */
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
@@ -2665,6 +2744,64 @@ class HttpMailExchange implements MailExchange {
       "session",
       request,
     );
+  }
+
+  tags(): Promise<Reply> {
+    return this.http.request("GET", "/mail/tags", "session");
+  }
+
+  createTag(request: { name: string; color?: TagColorWire }): Promise<Reply> {
+    return this.http.request("POST", "/mail/tags", "session", request);
+  }
+
+  changeTag(tagId: string, request: { name?: string; color?: TagColorWire }): Promise<Reply> {
+    return this.http.request("PUT", `/mail/tags/${encodeURIComponent(tagId)}`, "session", request);
+  }
+
+  removeTag(tagId: string): Promise<Reply> {
+    return this.http.request("POST", `/mail/tags/${encodeURIComponent(tagId)}/remove`, "session");
+  }
+
+  restoreTag(tagId: string): Promise<Reply> {
+    return this.http.request("POST", `/mail/tags/${encodeURIComponent(tagId)}/restore`, "session");
+  }
+
+  adoptTag(request: { keyword: string; color?: TagColorWire }): Promise<Reply> {
+    return this.http.request("POST", "/mail/tags/adopt", "session", request);
+  }
+
+  addCommonTags(): Promise<Reply> {
+    return this.http.request("POST", "/mail/tags/common", "session");
+  }
+
+  tagMail(folderId: string, request: TagMailRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/folders/${encodeURIComponent(folderId)}/tags`,
+      "session",
+      request,
+    );
+  }
+
+  folderTagRules(folderId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/folders/${encodeURIComponent(folderId)}/tag-rules`,
+      "session",
+    );
+  }
+
+  tagConversations(tagId: string, page: { offset: number; limit: number }): Promise<Reply> {
+    const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
+    return this.http.request(
+      "GET",
+      `/mail/tags/${encodeURIComponent(tagId)}/conversations?${query}`,
+      "session",
+    );
+  }
+
+  tagPlaces(tagId: string): Promise<Reply> {
+    return this.http.request("GET", `/mail/tags/${encodeURIComponent(tagId)}/places`, "session");
   }
 
   limits(): Promise<Reply> {
@@ -3626,6 +3763,145 @@ export class ReplyMailClient implements MailClient {
    */
   async moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire> {
     return this.action(this.exchange.moveMessages(folderId, request), "Moving the messages");
+  }
+
+  /** GET /mail/tags → 200 `TagListView`. */
+  async tags(): Promise<TagListWire> {
+    const body = await this.get(this.exchange.tags?.() ?? notAvailable(), "Loading your tags");
+    const list = tagListOf(body);
+    if (!list) throw new ApiError("Unexpected tags from the server", 200);
+    return list;
+  }
+
+  /** POST /mail/tags `NewTagRequest` → 200 `TagListChangeView`; 422 is a `FieldsError`. */
+  async createTag(name: string, color?: TagColorWire): Promise<TagListChangeWire> {
+    const request: { name: string; color?: TagColorWire } = { name };
+    if (color !== undefined) request.color = color;
+    return this.tagChange(this.exchange.createTag?.(request), "Creating the tag");
+  }
+
+  /** PUT /mail/tags/{id} `ChangeTagRequest` → 200; 404 not (or no longer) yours. */
+  async changeTag(
+    tagId: string,
+    change: { name?: string; color?: TagColorWire },
+  ): Promise<TagListChangeWire> {
+    const request: { name?: string; color?: TagColorWire } = {};
+    if (change.name !== undefined) request.name = change.name;
+    if (change.color !== undefined) request.color = change.color;
+    return this.tagChange(this.exchange.changeTag?.(tagId, request), "Changing the tag");
+  }
+
+  /** POST /mail/tags/{id}/remove → 200 (kept 30 days under Recently Removed). */
+  async removeTag(tagId: string): Promise<TagListChangeWire> {
+    return this.tagChange(this.exchange.removeTag?.(tagId), "Removing the tag");
+  }
+
+  /** POST /mail/tags/{id}/restore → 200. */
+  async restoreTag(tagId: string): Promise<TagListChangeWire> {
+    return this.tagChange(this.exchange.restoreTag?.(tagId), "Restoring the tag");
+  }
+
+  /** POST /mail/tags/adopt `AdoptTagRequest` → 200. */
+  async adoptTag(keyword: string, color?: TagColorWire): Promise<TagListChangeWire> {
+    const request: { keyword: string; color?: TagColorWire } = { keyword };
+    if (color !== undefined) request.color = color;
+    return this.tagChange(this.exchange.adoptTag?.(request), "Adding the tag");
+  }
+
+  /** POST /mail/tags/common → 200 (`added` says how many of the five were new). */
+  async addCommonTags(): Promise<TagListChangeWire> {
+    return this.tagChange(this.exchange.addCommonTags?.(), "Adding the common tags");
+  }
+
+  /**
+   * POST /mail/folders/{id}/tags `TagMailRequest` → 200 `ActionReportView`, read like a
+   * flag change. A folder that keeps no new tags is `422 mail_action_refused`.
+   */
+  async tagMail(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire> {
+    return this.action(
+      this.exchange.tagMail?.(folderId, request) ?? notAvailable(),
+      "Changing the tags",
+    );
+  }
+
+  /** GET /mail/folders/{id}/tag-rules → 200 `FolderTagRulesView`. */
+  async folderTagRules(folderId: string): Promise<FolderTagRulesWire> {
+    const body = await this.get(
+      this.exchange.folderTagRules?.(folderId) ?? notAvailable(),
+      "Loading the folder",
+    );
+    if (
+      !isObject(body) ||
+      typeof body.known !== "boolean" ||
+      typeof body.anyNew !== "boolean" ||
+      !Array.isArray(body.notAcceptedTagIds)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      known: body.known,
+      anyNew: body.anyNew,
+      notAcceptedTagIds: body.notAcceptedTagIds.filter((s): s is string => typeof s === "string"),
+    };
+  }
+
+  /** GET /mail/tags/{id}/conversations?offset&limit → 200 `SearchPageView`. */
+  async tagConversations(
+    tagId: string,
+    page: { offset: number; limit: number },
+  ): Promise<SearchPageWire> {
+    const body = await this.get(
+      this.exchange.tagConversations?.(tagId, page) ?? notAvailable(),
+      "Loading the tag",
+    );
+    if (!isObject(body) || objects(body.items) === null)
+      throw new ApiError("Unexpected conversations from the server", 200);
+    return body as unknown as SearchPageWire;
+  }
+
+  /** GET /mail/tags/{id}/places → 200 `TagPlacesView`. */
+  async tagPlaces(tagId: string): Promise<TagPlacesWire> {
+    const body = await this.get(
+      this.exchange.tagPlaces?.(tagId) ?? notAvailable(),
+      "Finding the tag",
+    );
+    if (!isObject(body) || objects(body.folders) === null || typeof body.more !== "boolean")
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body as unknown as TagPlacesWire;
+  }
+
+  /** A change to the tag list: 422 a `FieldsError` with the server's own text. */
+  private async tagChange(
+    request: Promise<Reply> | undefined,
+    what: string,
+  ): Promise<TagListChangeWire> {
+    const reply = await (request ?? notAvailable());
+    if (reply.status === 200) {
+      const body = reply.body;
+      const list = isObject(body) ? tagListOf(body.list) : null;
+      if (!isObject(body) || !list || typeof body.added !== "number")
+        throw new ApiError("Unexpected answer from the server", 200);
+      const change: TagListChangeWire = { added: body.added, list };
+      if (typeof body.tagId === "string") change.tagId = body.tagId;
+      return change;
+    }
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed") {
+      const fields = errorFields(reply.body);
+      throw new FieldsError(
+        fields[0]?.message ?? `${what} failed: the server refused the request.`,
+        422,
+        "validation_failed",
+        fields,
+      );
+    }
+    if (reply.status === 404)
+      throw new ApiError(
+        "This tag is no longer on your list. Reload the page to see the list as it is now.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status === 429)
+      throw new ApiError("Too many changes in a short time. Wait a moment and try again.", 429);
+    throw mailFailure(reply, what, this.texts);
   }
 
   /**

@@ -323,10 +323,12 @@ describe("mail actions with server mail", () => {
 
   it("the actions without a route stay not available", async () => {
     await serverMail();
-    for (const name of ["Tag", "Open in New Window"]) {
+    for (const name of ["Open in New Window"]) {
       expect(action(name), name).toHaveAttribute("aria-disabled", "true");
       expect(action(name), name).toHaveAccessibleDescription("Not Available Yet");
     }
+    // Tag has its routes now (design/mockups/tags.html).
+    expect(action("Tag")).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("More: Create Rule From This Message saves a rule from the open message", async () => {

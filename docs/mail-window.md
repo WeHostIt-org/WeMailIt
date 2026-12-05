@@ -574,6 +574,7 @@ when you have chosen several (see
 | **Move To** (V)                                     | Opens a list of the account's folders under the button (see [Move To](#move-to)).                                                                                                                                                                     |
 | **Mark Unread** (Shift+U) / **Mark Read** (Shift+I) | One button beside Flag; its icon and name say what it will do (an unread conversation shows Mark Read). A conversation you mark unread stays unread while it is open.                                                                                 |
 | **Flag**                                            | Flags the conversation, or removes the flag (**Remove Flag**). The button shows whether it is flagged.                                                                                                                                                |
+| **Tag** (T)                                         | Opens your tag list under the button, to put tags on the conversation or take them off (see [Tags](#tags)). Web client with a WeMailIt server; desktop app planned.                                                                                    |
 
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
@@ -624,14 +625,14 @@ when you have chosen several (see
   [Filters](filters.md#create-rule-from-this-message)). It is also the last item of a
   conversation's right-click menu, greyed (**Works On One Message**) with several
   conversations chosen. With sample data More is not available yet.
-- **Not available yet:** Tag, **Open in New Window**, and Reply, Reply All and Forward
-  on several conversations at once. See [Mail Sync](mail-sync.md#changing-mail) for how
+- **Not available yet:** **Open in New Window**, Tag in the desktop app, and Reply,
+  Reply All and Forward on several conversations at once. See [Mail Sync](mail-sync.md#changing-mail) for how
   changes are made on the mail server.
 
 ### Undo
 
 Every change you make by hand can be taken back: Archive, Delete, Junk, Not Junk, Move
-To, Mark Read, Mark Unread, Flag and Remove Flag, for one conversation or several
+To, Mark Read, Mark Unread, Flag, Remove Flag and tag changes, for one conversation or several
 (design/mockups/mail-actions-more.html).
 
 - **The note.** While a move is under way a note at the bottom of the reading pane says
@@ -739,11 +740,52 @@ Messages can only be moved to a folder of their own account, so Move To is greye
 the chosen conversations come from two accounts; pointing at it (or focusing it) says
 "Choose conversations from one account to move them to a folder."
 
+### Tags
+
+Tags mark mail across folders, for example everything about one project
+(design/mockups/tags.html). They work in the web client with a WeMailIt server; the
+desktop app is planned. You have one list of up to 20 tags for all your mail accounts.
+
+- **Where tags are kept.** A tag is stored on the messages themselves, as a keyword on
+  the mail server, so Thunderbird, SOGo and other mail programs can see it. Each tag's
+  keyword is made from its name when you create it ("Board Minutes" becomes
+  `board_minutes`) and never changes, so renaming a tag or changing its colour only
+  changes your list, not the mail. The keyword is shown in Settings → Tags.
+- **Putting tags on mail.** **Tag** in the reading pane's toolbar, **Tag…** in the
+  right-click menu, or **T** opens the tag list for the chosen conversations, or the
+  open one. A tick means a tag is on all of them, a dash on some of them. Click a tag
+  (or press **Enter**) to put it on or take it off and close the list; **Space** or
+  **1** to **9** do the same and keep the list open. Typing finds a tag; if none has
+  that name, **Create Tag "…"** makes it and puts it on at once. Like Flag, a tag
+  changes the conversation's messages in the folder you are looking at.
+- **Folders that keep no new tags.** Some mail servers limit the keywords one folder can
+  hold. A tag the folder does not accept is greyed with **Not Accepted Here**.
+- **Seeing tags.** A conversation in the list shows up to two tags, then "+2" for the
+  rest (one on a phone). The reading pane shows all of them under the subject: × takes
+  one off, **Add Tag** opens the list. The folder pane's **Tags** section lists your
+  tags; choose one to see every conversation with it, in every folder except Junk and
+  Trash. **Tag** above the list shows only the conversations with one tag; × on it clears
+  the filter.
+- **Undo.** The note says, for example, "Finance Added To 3 Conversations." with
+  **Undo**, which puts each message back as it was.
+- **Settings → Tags** (also **Manage Tags…** in the folder pane and the tag list): create
+  a tag (a name of up to 40 characters in any language, and one of six colours), rename
+  it, change its colour, or remove it from your list. **Found In Your Mail** lists
+  keywords other mail programs put on your messages; **Add To My Tags** makes one a tag,
+  without changing the mail. With no tags yet, **Add The Five Common Tags** adds
+  Important, Work, Personal, To Do and Later, the ones Thunderbird and SOGo already know.
+- **Removing a tag** asks first. **Keep It On The Mail** (chosen first) only takes the
+  tag off your list: the messages keep it, so other mail programs still show it. **Also
+  Take It Off N Conversations** takes it off the messages too, in every folder except
+  Trash, folder by folder; no mail is moved or deleted. Both have **Undo** on the note
+  for a short while. A removed tag stays under **Recently Removed** for 30 days, with
+  **Restore**.
+
 ### The Right-Click Menu
 
 Right-click a row (or press the **Menu** key or **Shift+F10** on the focused row) for
 the same actions: Reply, Reply All, Forward; Mark Read or Mark Unread, Flag or Remove
-Flag; Archive, Delete, Junk or Not Junk, and Move To. Right-clicking a row that is not
+Flag, Tag… (web client); Archive, Delete, Junk or Not Junk, and Move To. Right-clicking a row that is not
 chosen changes only that row and does not open it; an outline shows which row it is.
 Right-clicking a chosen row changes every chosen conversation ("3 Conversations" at the
 top; screen readers hear it in the menu's name, "Conversation Actions, 3
@@ -866,14 +908,14 @@ Filters**, for example by date or by sender only).
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
 client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
-junk, move, mark read or unread and flag conversations (one or several at once, from the
-toolbar, the right-click menu or the keyboard), load a message's remote images (and always
+junk, move, mark read or unread, flag and tag conversations (one or several at once, from the
+toolbar, the right-click menu or the keyboard; tags in the web client), load a message's remote images (and always
 load them from a sender your mail server confirmed), see, open and save the pictures sent
 inside a message, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Tag, More Actions (with sample data), Open in New Window, Save All and previewing attachments, contact actions, and
+Tag in the desktop app, More Actions (with sample data), Open in New Window, Save All and previewing attachments, contact actions, and
 reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
@@ -964,7 +1006,12 @@ storage (for example in a private window), the choice applies until you close th
 | Ctrl+Click, Shift+Click                  | Add or remove one row; choose a range of rows                                                                                                                                       |
 | Menu, Shift+F10                          | Open the right-click menu for the focused conversation; Up and Down move, Enter chooses, Escape closes                                                                              |
 | Up, Down, Enter, Escape in Move To       | Choose a folder (Recent Folders, then All Folders; greyed ones are skipped), move there, close the list                                                                             |
-| Z, Ctrl+Z                                | Undo the last change while its note (or the red strip's Undo) shows; not in a text field                                                                                            |
+| T                                        | Open the tag list for the chosen conversations, or the open one (not while typing; web client)                                                                                      |
+| 1 to 9 in the tag list                   | Put the first nine tags on or take them off, while the field is empty; the list stays open                                                                                          |
+| Up, Down, Enter in the tag list          | Move through the tags; Enter puts the highlighted one on or takes it off and closes, or creates the typed tag                                                                       |
+| Space in the tag list                    | Put the highlighted tag on or take it off and keep the list open                                                                                                                    |
+| Escape in the tag list                   | Close it; the focus goes back to the Tag button or the row                                                                                                                          |
+| Z, Ctrl+Z                                | Undo the last change (also a tag change) while its note (or the red strip's Undo) shows; not in a text field                                                                        |
 | Ctrl+1 to Ctrl+5                         | Switch to Mail, Calendar, Contacts, Tasks or Notes                                                                                                                                  |
 | Ctrl+K                                   | Go to the search box; in the composer's message text, Insert Link                                                                                                                   |
 | Enter in the search box                  | Search now, without waiting                                                                                                                                                         |

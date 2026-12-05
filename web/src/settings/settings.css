@@ -149,3 +149,156 @@
     margin: var(--space-0);
   }
 }
+
+/* ---------- Settings → Tags (design/mockups/tags.html, views 5 and 6) ---------- */
+.tags-head {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.tags-full {
+  padding: var(--space-0) var(--space-7);
+}
+
+.tag-rows {
+  display: grid;
+}
+
+.tag-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-7);
+  border-top: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-sm);
+}
+
+.tag-row.editing {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  background: var(--color-surface-sunken);
+}
+
+.tag-row__who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  min-width: var(--space-0);
+}
+
+.tag-row__kw,
+.tag-row__cnt {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.tag-row__acts,
+.tags-edit-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tags-lbl {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.tags-palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tags-palette button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+}
+
+.tags-palette button[aria-checked="true"] {
+  border-color: var(--color-accent);
+  box-shadow: inset var(--space-0) var(--space-0) var(--space-0) var(--border-width)
+    var(--color-accent);
+}
+
+.tags-palette .tag-swatch {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.tags-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  font-size: var(--font-size-sm);
+}
+
+.tags-note > span {
+  flex: 1;
+  min-width: var(--space-0);
+}
+
+.tags-note.busy svg.icon {
+  color: var(--color-text-muted);
+}
+
+.tags-empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-4);
+  padding: var(--space-7);
+}
+
+.tags-empty__icon {
+  color: var(--color-text-muted);
+}
+
+.tags-starter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tags-skeleton {
+  height: var(--control-h);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+
+.tags-skeleton + .tags-skeleton {
+  margin-top: var(--space-3);
+}
+
+.tags-remove-choices {
+  display: grid;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.tags-save-error {
+  margin: var(--space-0);
+}
+
+/* Phone: each tag's actions go under its name. */
+.app[data-layout="phone"] .tag-row {
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--space-4) var(--space-5);
+}
+
+.app[data-layout="phone"] .tag-row__acts .btn {
+  min-height: var(--touch-min);
+}

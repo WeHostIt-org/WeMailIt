@@ -10,6 +10,8 @@ interface FolderPaneProps {
   overview: MailboxOverview;
   view: MailboxView;
   onSelect: (view: MailboxView) => void;
+  /** Manage Tags… under the tags (Settings → Tags); without it the row is not shown. */
+  onManageTags?: (() => void) | undefined;
 }
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
@@ -96,7 +98,7 @@ function Section({
   );
 }
 
-export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
+export function FolderPane({ overview, view, onSelect, onManageTags }: FolderPaneProps) {
   // Accounts that are not syncing (background-sync.html, view 3): a key or alert mark.
   const marks = useAccountMarks();
   const inboxUnread = overview.folders
@@ -222,6 +224,15 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
                 {...row({ kind: "tag", tagId: tag.id })}
               />
             ))}
+            {onManageTags && (
+              <FolderRow
+                label="Manage Tags…"
+                icon={<Icon name="settings" size="sm" />}
+                className="manage"
+                current={false}
+                onClick={onManageTags}
+              />
+            )}
           </ul>
         </Section>
       )}

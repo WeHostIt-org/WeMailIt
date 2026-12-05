@@ -834,6 +834,12 @@ export interface ConversationSummaryWire {
   hasAttachments: boolean;
   latestDate?: number | null;
   snippet?: string | null;
+  /**
+   * Tags: the IMAP keywords of its messages in this folder (tags, and other programs'
+   * marks), without system flags. The app shows those that are keywords of the person's
+   * tags (compared without case). Absent from older servers.
+   */
+  keywords?: string[];
   /** In a Drafts folder: the conversation's newest draft. Left out elsewhere. */
   draft?: DraftEntryWire | null;
 }
@@ -882,8 +888,18 @@ export interface MailMessageWire {
   from: MailAddressWire[];
   to: MailAddressWire[];
   cc: MailAddressWire[];
-  /** `answered`: replied to (`\Answered`); `forwarded`: the `$Forwarded` keyword. */
-  flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean; forwarded: boolean };
+  /**
+   * `answered`: replied to (`\Answered`); `forwarded`: the `$Forwarded` keyword; `keywords`:
+   * its IMAP keywords (tags), absent from older servers.
+   */
+  flags: {
+    seen: boolean;
+    answered: boolean;
+    flagged: boolean;
+    draft: boolean;
+    forwarded: boolean;
+    keywords?: string[];
+  };
   hasAttachments: boolean;
   /**
    * Round three: the message holds a calendar invitation (a `text/calendar` part, from the
@@ -1121,6 +1137,80 @@ export interface ActionResultWire {
   wasSeen?: boolean | null;
   /** After a flag change: flagged before it (for Undo). Absent from older servers and moves. */
   wasFlagged?: boolean | null;
+  /** After a tag change: whether it had the tag before it (for Undo). */
+  wasTagged?: boolean | null;
+}
+
+/** Wire: `TagColorView`, one of the six tag colours (D6). */
+export type TagColorWire = "cyan" | "green" | "blue" | "amber" | "pink" | "grey";
+
+/** Wire: `TagView`, one tag on the person's list. */
+export interface TagWire {
+  id: string;
+  name: string;
+  color: TagColorWire;
+  /** Its fixed IMAP keyword: messages whose `keywords` hold it (no case) carry the tag. */
+  keyword: string;
+  conversationCount: number;
+  messageCount: number;
+}
+
+/** Wire: `RemovedTagView`, removed in the last 30 days (D16). */
+export interface RemovedTagWire {
+  id: string;
+  name: string;
+  color: TagColorWire;
+  keyword: string;
+  removedAt: number;
+  restoreUntil: number;
+}
+
+/** Wire: `FoundKeywordView`, a keyword another program put on the mail (D4). */
+export interface FoundKeywordWire {
+  keyword: string;
+  name: string;
+  conversationCount: number;
+  messageCount: number;
+}
+
+/** Wire: `TagListView`. */
+export interface TagListWire {
+  tags: TagWire[];
+  recentlyRemoved: RemovedTagWire[];
+  found: FoundKeywordWire[];
+  maxTags: number;
+  maxNameLength: number;
+}
+
+/** Wire: `TagListChangeView`: the tag a change was about and the list after it. */
+export interface TagListChangeWire {
+  tagId?: string;
+  added: number;
+  list: TagListWire;
+}
+
+/** Wire: `TagMailRequest`, the body of `POST /mail/folders/{folderId}/tags`. */
+export interface TagMailRequestWire {
+  messageIds?: string[];
+  conversationIds?: string[];
+  /** The tag by id, never a keyword (D22). */
+  tagId: string;
+  add: boolean;
+}
+
+/** Wire: `FolderTagRulesView` (D8). */
+export interface FolderTagRulesWire {
+  known: boolean;
+  anyNew: boolean;
+  notAcceptedTagIds: string[];
+}
+
+/** Wire: `TagPlacesView`, where a tag is (every folder except Trash). */
+export interface TagPlacesWire {
+  folders: { folderId: string; accountId: string; messageIds: string[] }[];
+  conversationCount: number;
+  messageCount: number;
+  more: boolean;
 }
 
 /** Wire: `ActionReportView`. */
@@ -1958,6 +2048,38 @@ export interface MailClient
    * Archive folder, a read-only folder, a server that cannot move safely) too.
    */
   moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire>;
+  /**
+   * Tags (design/mockups/tags.html). The person's tag list with counts, Recently Removed
+   * and keywords found in the mail. Throws an `ApiError` whose message can be shown as it
+   * is. Clients without these have no tags (the desktop app for now).
+   */
+  tags?(): Promise<TagListWire>;
+  /** Creates a tag (its keyword is made from the name). Throws a `FieldsError` for `422`. */
+  createTag?(name: string, color?: TagColorWire): Promise<TagListChangeWire>;
+  /** Renames a tag or changes its colour (the keyword stays). */
+  changeTag?(
+    tagId: string,
+    change: { name?: string; color?: TagColorWire },
+  ): Promise<TagListChangeWire>;
+  /** Removes a tag from the list (kept 30 days under Recently Removed). */
+  removeTag?(tagId: string): Promise<TagListChangeWire>;
+  /** Puts a recently removed tag back. */
+  restoreTag?(tagId: string): Promise<TagListChangeWire>;
+  /** Adds a keyword found in the mail to the list. */
+  adoptTag?(keyword: string, color?: TagColorWire): Promise<TagListChangeWire>;
+  /** Adds the five common tags (D3). */
+  addCommonTags?(): Promise<TagListChangeWire>;
+  /** Puts a tag on messages of one folder or takes it off. Throws like `setFlags`. */
+  tagMail?(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire>;
+  /** What is known of whether a folder keeps new tags (D8). */
+  folderTagRules?(folderId: string): Promise<FolderTagRulesWire>;
+  /** A tag's own list: conversations in every folder but Junk and Trash, newest first. */
+  tagConversations?(
+    tagId: string,
+    page: { offset: number; limit: number },
+  ): Promise<SearchPageWire>;
+  /** Where a tag is on the mail (every folder except Trash), message by message. */
+  tagPlaces?(tagId: string): Promise<TagPlacesWire>;
   /**
    * How often mail syncs by itself, and what can be chosen. Throws an `ApiError` whose
    * message can be shown as it is. Clients without it have no Settings → Mail page.
