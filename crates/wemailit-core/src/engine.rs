@@ -29,8 +29,10 @@
 //!   account's secrets, then its data, and drops the gate.
 //! - [`OwnerHandle::add_account`] takes the new account's lifecycle lock
 //!   **exclusively** before the account is committed and keeps it until the
-//!   password is stored: an operation started as soon as the account is listed
-//!   waits for the password instead of finding none.
+//!   password is stored, or the account removed again after a failure: an
+//!   operation started as soon as the account is listed waits for the password
+//!   instead of finding none. This part runs in a task of its own, so a caller
+//!   that goes away cannot cut it short.
 //! - Ids are never reused (the store uses `AUTOINCREMENT`), so nothing that still
 //!   holds an old id can reach a newer account, and a write that lands after a
 //!   removal fails on the store's foreign keys.
@@ -4300,21 +4302,46 @@ impl Scope {
             .map_err(Error::connect("SMTP"))?;
         let folders = Box::pin(self.check_login(&config, &password)).await?;
 
+        // From the insert to the stored password (or the removal after a
+        // failure) runs in a task of its own: a caller that goes away (a
+        // dropped request) cannot cut it in two and leave an account listed
+        // without its password, or a password written after its account was
+        // removed.
+        let scope = self.clone();
         let stored = config.clone();
+        let id =
+            tokio::spawn(async move { scope.store_account(stored, folders, password, max).await })
+                .await
+                .map_err(|e| Error::Internal(format!("background task failed: {e}")))??
+                .ok_or_else(too_many)?;
+        tracing::info!(owner = %self.owner, account = %id, "account added");
+        Ok(Account { id, config })
+    }
+
+    /// The store part of [`Self::add_account`]: stores the account, its folders
+    /// and its password, or nothing (`None` when the owner has the most
+    /// accounts allowed). Run in a task of its own, so it is never cut short.
+    async fn store_account(
+        &self,
+        config: AccountConfig,
+        folders: Vec<RemoteFolder>,
+        password: Secret,
+        max: u32,
+    ) -> Result<Option<AccountId>> {
         let owner = self.owner.clone();
         let engine = self.engine.clone();
-        let (id, held) = self
+        let inserted = self
             .db()
             .call(move |s| {
                 // The new account's gate is held exclusively from before the
                 // account is committed (visible to anyone) until its password
-                // is stored: an operation started as soon as the account is
-                // listed (a Sync right after a sign-in added it) waits for the
-                // password instead of finding none and failing as if it had
-                // been refused or deleted, and a removal cannot leave the
-                // password behind. A fresh gate is always free; should one be
-                // held anyway, it is waited for below.
-                let Some((id, held)) = s.insert_account_then(&owner, &stored, max, |id| {
+                // is stored, or the account removed again: an operation started
+                // as soon as the account is listed (a Sync right after a
+                // sign-in added it) waits for the password instead of finding
+                // none and failing as if it had been refused or deleted, and a
+                // removal cannot leave the password behind. A fresh gate is
+                // always free; should one be held anyway, it is waited for below.
+                let Some((id, held)) = s.insert_account_then(&owner, &config, max, |id| {
                     let gate = engine.gate(id).ok()?;
                     let life = gate.gate.life.clone().try_write_owned().ok()?;
                     Some((life, gate))
@@ -4322,18 +4349,37 @@ impl Scope {
                 else {
                     return Ok(None);
                 };
-                s.replace_folders(id, &folders)?;
-                Ok(Some((id, held)))
+                // The account is committed: a failure from here on removes it
+                // again (below), under its gate.
+                let folders = s.replace_folders(id, &folders).map(drop);
+                Ok(Some((id, held, folders)))
             })
-            .await?
-            .ok_or_else(too_many)?;
-        let saved = async {
-            let _held = if let Some(held) = held {
-                held
+            .await?;
+        let Some((id, held, folders)) = inserted else {
+            return Ok(None);
+        };
+        debug_assert!(held.is_some(), "the new account's gate was held already");
+        // Lock order: the gate's lock is released before the gate reference.
+        let held = if held.is_some() {
+            held
+        } else {
+            // Not reachable today (nothing takes the gate of an account that
+            // is not committed yet); if it ever is, the account is visible
+            // before its gate is held, which this must not hide.
+            tracing::warn!(account = %id, "the new account's gate was held already");
+            if let Ok(gate) = self.engine.gate(id) {
+                Some((gate.gate.life.clone().write_owned().await, gate))
             } else {
-                let gate = self.engine.gate(id)?;
-                (gate.gate.life.clone().write_owned().await, gate)
-            };
+                None
+            }
+        };
+        let saved = async {
+            if held.is_none() {
+                return Err(Error::Internal(
+                    "the new account's gate could not be taken".into(),
+                ));
+            }
+            folders?;
             // Never inherit secrets stored under this id before (a secret store
             // can outlive the database).
             self.secrets_delete_account(id).await?;
@@ -4342,14 +4388,17 @@ impl Scope {
         }
         .await;
         if let Err(err) = saved {
-            // Do not leave an account without credentials behind.
+            // Do not leave an account without credentials behind; still under
+            // its gate, so an operation waiting for it finds the account gone,
+            // not one without a password.
             let _ = self.secrets_delete_account(id).await;
             let owner = self.owner.clone();
             let _ = self.db().call(move |s| s.delete_account(&owner, id)).await;
+            drop(held);
             return Err(err);
         }
-        tracing::info!(owner = %self.owner, account = %id, "account added");
-        Ok(Account { id, config })
+        drop(held);
+        Ok(Some(id))
     }
 
     pub(crate) async fn accounts(&self) -> Result<Vec<Account>> {
