@@ -19,7 +19,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { clean, timeText } from "./calendarModel.ts";
-import { exportedText, plannedExportName, syncedWords } from "./feedWords.ts";
+import { exportedText, leftOutText, plannedExportName, syncedWords } from "./feedWords.ts";
 import { writeErrorText } from "./writeHelpers.ts";
 
 /** The export method of the client (web: a file to download; desktop: saved by the app). */
@@ -29,7 +29,7 @@ export type ExportCalendar = (
 ) => Promise<CalendarExportWire>;
 
 type Problem =
-  | { kind: "empty"; dates: boolean }
+  | { kind: "empty"; dates: boolean; skipped: number }
   | { kind: "large" }
   | { kind: "invalid"; text: string }
   | { kind: "failed"; text: string };
@@ -83,11 +83,12 @@ export function ExportDialog({
 
   const datesBad =
     only && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from);
-  // At most 10 years apart (the server's rule): the same day 10 years on is the last.
+  // At most 10 years with the last day included (the server's rule): the day before the
+  // same day 10 years on is the last.
   const tooFar =
     only &&
     !datesBad &&
-    to > `${String(Number(from.slice(0, 4)) + 10).padStart(4, "0")}${from.slice(4)}`;
+    to >= `${String(Number(from.slice(0, 4)) + 10).padStart(4, "0")}${from.slice(4)}`;
   const offline = !online && !desktop;
   const can = !busy && !offline && !datesBad && !tooFar;
   const fileName = plannedExportName(name, only ? { from, to } : null);
@@ -104,12 +105,13 @@ export function ExportDialog({
       const got = await exportCalendar(cal.id, only ? { from, to, timeZone: zone } : {});
       if (!alive.current) return;
       if (got.count === 0) {
-        setProblem({ kind: "empty", dates: only });
+        setProblem({ kind: "empty", dates: only, skipped: got.skipped });
         return;
       }
       if (got.kind === "saved") {
         // Cancel in the Save dialog: back here, nothing written, the dates can change.
-        if (got.saved) onDone(exportedText(got.fileName, "saved", got.count, got.skipped));
+        if (got.saved)
+          onDone(exportedText(got.fileName, "saved", got.count, got.skipped, got.folder));
         return;
       }
       saveFile(new Blob([got.ics], { type: "text/calendar;charset=utf-8" }), got.fileName);
@@ -226,7 +228,7 @@ export function ExportDialog({
         </div>
       </div>
       <p className="export-file">
-        <Icon name="calendar" size="sm" />
+        <Icon name="file" size="sm" />
         <span>
           File: <b>{fileName}</b>
           {desktop ? " · you choose where to save it" : " · saved by your browser"}
@@ -256,10 +258,13 @@ export function ExportDialog({
           <div>
             <p>
               <b>
-                {problem.dates
-                  ? "No events between these dates."
-                  : `${name} has no events to export.`}
+                {problem.skipped > 0
+                  ? "No event could be exported."
+                  : problem.dates
+                    ? "No events between these dates."
+                    : `${name} has no events to export.`}
               </b>{" "}
+              {problem.skipped > 0 && `${leftOutText(problem.skipped)} `}
               Nothing was saved.
             </p>
           </div>

@@ -12822,7 +12822,7 @@
             }
           },
           "413": {
-            "description": "`payload_too_large`: the events are over 16 MB together, or the body is too large",
+            "description": "`payload_too_large`: the events are over 16 MB together (or 32 MB once escaped in this JSON answer), or the body is too large",
             "content": {
               "application/json": {
                 "schema": {
@@ -12852,7 +12852,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (60 calendar changes and exports, or 60 downloads, a minute) or `mail_busy` (too many downloads at once)",
+            "description": "`rate_limited` (60 calendar changes and exports, or 60 downloads, a minute) or `mail_busy` (too many downloads, or another calendar file being made on the server)",
             "content": {
               "application/json": {
                 "schema": {

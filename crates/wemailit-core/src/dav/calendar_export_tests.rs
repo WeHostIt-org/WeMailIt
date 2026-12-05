@@ -262,3 +262,81 @@ async fn a_deleted_event_is_not_exported_while_it_waits_under_recently_deleted()
     assert_eq!(file.count, 2);
     assert!(!file.ics.contains("UID:dentist"));
 }
+
+#[tokio::test]
+async fn a_calendar_of_many_pages_is_exported_whole_and_by_dates() {
+    use crate::calendar::export::{EXPORT_PAGE_ITEMS, EXPORT_PAGE_ROWS};
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    // More items than a page of items and more index rows than a page of
+    // rows: every page is read, each in turn.
+    let n = EXPORT_PAGE_ROWS + 2 * EXPORT_PAGE_ITEMS + 3;
+    for i in 0..n {
+        env.dav.put_item(
+            &work,
+            &format!("e{i}.ics"),
+            &single(&format!("e{i}"), "20260310T080000Z", ""),
+        );
+    }
+    sync_calendars_now(&env).await;
+    let list = env.handle.calendars().await.unwrap();
+    let id = list.accounts[0].calendars[0].id;
+    let file = env.handle.export_calendar(id, None).await.unwrap();
+    assert_eq!(file.count as usize, n);
+    let file = env
+        .handle
+        .export_calendar(id, dates("2026-03-10", "2026-03-10"))
+        .await
+        .unwrap();
+    assert_eq!(file.count as usize, n);
+    for i in 0..n {
+        assert!(file.ics.contains(&format!("UID:e{i}\r\n")));
+    }
+}
+
+#[tokio::test]
+async fn only_these_dates_keeps_events_the_index_could_not_read() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav
+        .put_item(&work, "dated.ics", &single("dated", "20260310T080000Z", ""));
+    // No start: the index has no row for it, yet All Events holds it, so
+    // Only These Dates does too (one event too many beats one silently
+    // missing).
+    env.dav.put_item(
+        &work,
+        "nostart.ics",
+        &ics("BEGIN:VEVENT\r\nUID:nostart\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:x\r\nEND:VEVENT\r\n"),
+    );
+    sync_calendars_now(&env).await;
+    let list = env.handle.calendars().await.unwrap();
+    let id = list.accounts[0].calendars[0].id;
+    let all = env.handle.export_calendar(id, None).await.unwrap();
+    assert_eq!(all.count, 2);
+    let file = env
+        .handle
+        .export_calendar(id, dates("2026-07-01", "2026-07-31"))
+        .await
+        .unwrap();
+    assert_eq!(file.count, 1, "{}", file.ics);
+    assert!(file.ics.contains("UID:nostart"));
+    assert!(!file.ics.contains("UID:dated"));
+}
+
+#[tokio::test]
+async fn exports_never_take_every_reader_and_wait_briefly_then_are_busy() {
+    let env = env(DavState::default()).await;
+    let (work, _, _) = calendars(&env).await;
+    let held = env.scope.hold_export_turns();
+    let started = std::time::Instant::now();
+    let err = env.handle.export_calendar(work, None).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy);
+    assert!(started.elapsed() >= crate::calendar::export::EXPORT_WAIT);
+    // Other reads go on meanwhile.
+    env.handle.calendars().await.unwrap();
+    drop(held);
+    assert_eq!(
+        env.handle.export_calendar(work, None).await.unwrap().count,
+        3
+    );
+}

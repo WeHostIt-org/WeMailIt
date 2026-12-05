@@ -1814,14 +1814,21 @@ DTSTART:20261126T130000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
 
     // Exports count: at most 60 a minute (calendar changes and exports,
-    // downloads), then 429.
+    // downloads), then 429. Every request counts, so an answer whose
+    // download slot is not given back yet (`mail_busy`, two per person) only
+    // delays the limit, never hides it.
     let mut limited = None;
     for done in 0..130 {
         let r = a.post(&export(&work), &json!({})).await;
-        if r.status != StatusCode::OK {
-            limited = Some((done, r.status, r.code()));
-            break;
+        if r.status == StatusCode::OK {
+            continue;
         }
+        if r.code() == "mail_busy" {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            continue;
+        }
+        limited = Some((done, r.status, r.code()));
+        break;
     }
     let (done, status, code) = limited.expect("exports are rate limited");
     assert!(done <= 60, "{done} exports before the limit");

@@ -96,7 +96,7 @@ fn wemailits_own_lines_are_left_out_wherever_they_are() {
 }
 
 #[test]
-fn each_time_zone_is_written_once_and_the_first_definition_wins() {
+fn each_time_zone_is_written_once_and_a_different_one_of_the_same_name_is_renamed() {
     let other_berlin = BERLIN.replace("+0200\r\nTZOFFSETTO:+0100", "+0300\r\nTZOFFSETTO:+0100");
     let tokyo = "BEGIN:VTIMEZONE\r\nTZID:Asia/Tokyo\r\nBEGIN:STANDARD\r\n\
                  DTSTART:19700101T000000\r\nTZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900\r\n\
@@ -107,17 +107,171 @@ fn each_time_zone_is_written_once_and_the_first_definition_wins() {
             item(&format!("{BERLIN}{}", event("a", ""))),
             item(&format!("{BERLIN}{}", event("b", ""))),
             item(&format!("{other_berlin}{tokyo}{}", event("c", ""))),
+            // The same other definition again: written once, under the
+            // name it got the first time.
+            item(&format!("{other_berlin}{}", event("d", ""))),
         ],
     );
-    assert_eq!(out.count, 3);
-    assert_eq!(out.zone_clashes, 1, "the second Berlin rule is dropped");
+    assert_eq!(out.count, 4);
+    assert_eq!(out.zone_clashes, 1, "the other Berlin rule is renamed once");
+    // Exact duplicates are merged.
     assert_eq!(out.text.matches("TZID:Europe/Berlin\r\n").count(), 1);
     assert!(out.text.contains(BERLIN));
-    assert!(!out.text.contains("+0300"));
+    // The other definition is kept under a name of its own…
+    assert_eq!(out.text.matches("TZID:Europe/Berlin (2)\r\n").count(), 1);
+    assert!(out.text.contains("+0300"));
+    // …and the events of its items name it; the others are untouched.
+    assert!(out.text.contains(&event("a", "")));
+    assert!(out.text.contains(&event("b", "")));
+    for uid in ["c", "d"] {
+        assert!(out
+            .text
+            .contains(&event(uid, "").replace("TZID=Europe/Berlin:", "TZID=Europe/Berlin (2):")));
+    }
     assert_eq!(out.text.matches("TZID:Asia/Tokyo\r\n").count(), 1);
     // Every zone comes before the first event.
     let last_zone = out.text.rfind("END:VTIMEZONE").unwrap();
     assert!(last_zone < out.text.find("BEGIN:VEVENT").unwrap());
+    // WeMailIt's own import reads the file back.
+    let read = crate::calendar::file::split(out.text.as_bytes()).unwrap();
+    assert_eq!(read.items.len(), 4);
+}
+
+#[test]
+fn two_customized_time_zones_from_outlook_both_survive_with_their_times() {
+    // Outlook names many different zones "Customized Time Zone"; parameters
+    // may quote the name, and DTSTART, DTEND, EXDATE and RECURRENCE-ID all
+    // name it.
+    let zone = |offset: &str| {
+        format!(
+            "BEGIN:VTIMEZONE\r\nTZID:Customized Time Zone\r\nBEGIN:STANDARD\r\n\
+             DTSTART:16010101T000000\r\nTZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\n\
+             END:STANDARD\r\nEND:VTIMEZONE\r\n"
+        )
+    };
+    let meeting = |uid: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\n\
+             DTSTART;TZID=\"Customized Time Zone\":20260310T090000\r\n\
+             DTEND;VALUE=DATE-TIME;TZID=Customized Time Zone:20260310T100000\r\n\
+             RRULE:FREQ=DAILY;COUNT=3\r\n\
+             EXDATE;TZID=Customized Time Zone:20260311T090000\r\n\
+             SUMMARY:{uid}\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\n\
+             RECURRENCE-ID;TZID=Customized Time Zone:20260312T090000\r\n\
+             DTSTART;TZID=Customized Time Zone:20260312T110000\r\n\
+             DURATION:PT1H\r\nSUMMARY:{uid} moved\r\nEND:VEVENT\r\n"
+        )
+    };
+    let tokyo = format!("{}{}", zone("+0900"), meeting("tokyo"));
+    let new_york = format!("{}{}", zone("-0500"), meeting("new-york"));
+    let out = join("Work", &[item(&tokyo), item(&new_york)]);
+    assert_eq!((out.count, out.skipped, out.zone_clashes), (2, 0, 1));
+    // Both definitions survive, each under its own name.
+    assert!(out.text.contains(&zone("+0900")));
+    assert!(out.text.contains(
+        &zone("-0500").replace("TZID:Customized Time Zone", "TZID:Customized Time Zone (2)")
+    ));
+    // The first item is as stored; every zone parameter of the second names
+    // its own zone, so no time shifts.
+    assert!(out.text.contains(&meeting("tokyo")));
+    let second = &out.text[out.text.find("UID:new-york").unwrap()..];
+    assert_eq!(second.matches("TZID=Customized Time Zone (2):").count(), 5);
+    assert!(!second.contains("TZID=Customized Time Zone:"));
+    assert!(!second.contains("TZID=\"Customized Time Zone\""));
+    assert!(second.contains("DTEND;VALUE=DATE-TIME;TZID=Customized Time Zone (2):20260310T100000"));
+    // WeMailIt's own import reads the file back.
+    let read = crate::calendar::file::split(out.text.as_bytes()).unwrap();
+    assert_eq!(read.items.len(), 2);
+}
+
+#[test]
+fn a_renamed_zone_with_a_name_that_needs_quotes_is_quoted() {
+    let zone = |offset: &str| {
+        format!(
+            "BEGIN:VTIMEZONE\r\nTZID:(UTC+01:00) Amsterdam\\, Berlin\r\nBEGIN:STANDARD\r\n\
+             DTSTART:16010101T000000\r\nTZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\n\
+             END:STANDARD\r\nEND:VTIMEZONE\r\n"
+        )
+    };
+    let ev = "BEGIN:VEVENT\r\nUID:q\r\n\
+              DTSTART;TZID=\"(UTC+01:00) Amsterdam\\, Berlin\":20260310T090000\r\n\
+              END:VEVENT\r\n";
+    let out = join(
+        "Work",
+        &[
+            item(&format!("{}{ev}", zone("+0100"))),
+            item(&format!(
+                "{}{}",
+                zone("+0200"),
+                ev.replace("UID:q", "UID:r")
+            )),
+        ],
+    );
+    assert_eq!(out.zone_clashes, 1);
+    assert!(out
+        .text
+        .contains("DTSTART;TZID=\"(UTC+01:00) Amsterdam\\, Berlin (2)\":20260310T090000\r\n"));
+}
+
+#[test]
+fn only_alarms_may_be_inside_an_event_and_no_calendar_inside_another() {
+    let good = item(&event(
+        "ok",
+        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\n",
+    ));
+    // A second calendar inside an event, carrying an invitation: the file
+    // would end early for readers that stop at its END:VCALENDAR.
+    let smuggled = item(&event(
+        "inner",
+        "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x\r\nEND:VEVENT\r\n\
+         END:VCALENDAR\r\n",
+    ));
+    // A calendar beside the events, and other components inside an event,
+    // a zone or an alarm.
+    let beside = item(&format!(
+        "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n{}",
+        event("beside", "")
+    ));
+    let odd = item(&event("odd", "BEGIN:X-THING\r\nX:1\r\nEND:X-THING\r\n"));
+    let in_alarm = item(&event(
+        "deep",
+        "BEGIN:VALARM\r\nBEGIN:VEVENT\r\nEND:VEVENT\r\nEND:VALARM\r\n",
+    ));
+    let in_zone = item(&format!(
+        "{}{}",
+        BERLIN.replace(
+            "BEGIN:DAYLIGHT",
+            "BEGIN:VEVENT\r\nEND:VEVENT\r\nBEGIN:DAYLIGHT"
+        ),
+        event("zone", "")
+    ));
+    let out = join("Work", &[good, smuggled, beside, odd, in_alarm, in_zone]);
+    assert_eq!((out.count, out.skipped), (1, 5));
+    assert_eq!(out.text.matches("BEGIN:VCALENDAR").count(), 1);
+    assert_eq!(out.text.matches("END:VCALENDAR").count(), 1);
+    assert!(!out.text.contains("METHOD"));
+    assert!(out.text.contains("BEGIN:VALARM\r\nACTION:DISPLAY\r\n"));
+}
+
+#[test]
+fn the_file_is_also_bounded_as_escaped_in_json() {
+    // Control characters take 6 bytes each in the server's JSON answer.
+    let controls = "\u{1}".repeat(400);
+    let noisy = item(&event("noisy", &format!("DESCRIPTION:{controls}\r\n")));
+    let mut j = Joiner::new("Work", 1000);
+    assert!(json_len(&String::from_utf8(noisy.clone()).unwrap()) > 2000);
+    assert!(
+        String::from_utf8(noisy.clone()).unwrap().len() < 1000,
+        "small as a file"
+    );
+    assert!(!j.push(&noisy), "too large once escaped");
+    assert_eq!(j.finish().count, 0);
+    assert_eq!(json_len("a\"\\\r\n\u{1}é"), 1 + 2 + 2 + 2 + 2 + 6 + 2);
+    assert_eq!(
+        json_len("a\"\\\r\n\u{1}é"),
+        serde_json::to_string("a\"\\\r\n\u{1}é").unwrap().len() - 2
+    );
 }
 
 #[test]
@@ -251,7 +405,8 @@ fn dates_are_whole_days_in_the_zone_given() {
         ("2026-01-01", "31.12.2026", "to"),
         ("2026-02-30", "2026-12-31", "from"),
         ("2026-12-31", "2026-01-01", "to"),
-        ("2026-01-01", "2036-01-02", "to"),
+        // 10 years and a day, the last day included.
+        ("2026-01-01", "2036-01-01", "to"),
     ] {
         match window_of(&d(from, to), &berlin) {
             Err(crate::error::Error::InvalidConfig { field: f, .. }) => {
@@ -260,5 +415,18 @@ fn dates_are_whole_days_in_the_zone_given() {
             other => panic!("{from} {to}: {other:?}"),
         }
     }
-    assert!(window_of(&d("2026-01-01", "2036-01-01"), &berlin).is_ok());
+    assert!(window_of(&d("2026-01-01", "2035-12-31"), &berlin).is_ok());
+    // The server checks the same before an export counts as a download.
+    assert_eq!(export_dates_problem(&d("2026-01-01", "2035-12-31")), None);
+    assert_eq!(
+        export_dates_problem(&d("2026-01-01", "2036-01-01")),
+        Some("to")
+    );
+    assert_eq!(
+        export_dates_problem(&ExportDates {
+            time_zone: "Mars/Olympus".into(),
+            ..d("2026-01-01", "2026-01-02")
+        }),
+        Some("timeZone")
+    );
 }

@@ -9,7 +9,8 @@
 //!   `mail_calendar_write` rate limit first, then the calendar in the path is
 //!   looked up, and only then is the body read: another person's calendar, a
 //!   missing or hidden one and a malformed id all give the same `404`.
-//! - **A download.** Once the request is known to be good it counts towards
+//! - **A download.** Once the request is known to be good (the dates and
+//!   the zone checked too) it counts towards
 //!   the person's `mail_download` rate limit and takes a download slot, held
 //!   until the answer has been sent (or its sending deadline passed), so a
 //!   person cannot keep many 16 MB answers in memory at once.
@@ -17,9 +18,11 @@
 //!   server and nothing is changed. Subscriptions are refused (`422`): the
 //!   site publishes its own file. Recently Deleted is never included.
 //! - **At most 16 MB**
-//!   ([`MAX_EXPORT_BYTES`](wemailit_core::calendar::export::MAX_EXPORT_BYTES)):
-//!   more is `413`, and nothing is
-//!   sent.
+//!   ([`MAX_EXPORT_BYTES`](wemailit_core::calendar::export::MAX_EXPORT_BYTES)),
+//!   and at most 32 MB once escaped in the JSON answer: more is `413`, and
+//!   nothing is sent. One export is made at a time in the engine (it holds
+//!   a reader connection while it reads); another waits briefly, then gets
+//!   `429 mail_busy`.
 //! - **Audit.** `mail.calendar_exported` records the person, the account,
 //!   the calendar, the counts and whether dates were chosen, never a name or
 //!   anything of an event.
@@ -36,7 +39,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use wemailit_core::calendar::export::{CalendarExport, ExportDates};
+use wemailit_core::calendar::export::{export_dates_problem, CalendarExport, ExportDates};
 use wemailit_core::{DavCollectionId, ErrorCode as MailCode, MailError};
 
 use super::calendar_write::{write_error, MAX_SMALL_BODY_BYTES};
@@ -77,15 +80,22 @@ pub struct CalendarExportView {
     pub skipped: u32,
 }
 
-/// The dates of a request: none, or all three.
+/// The dates of a request: none, or all three, and good ones (checked here,
+/// before the export counts as a download).
 fn dates_of(request: CalendarExportRequest) -> ApiResult<Option<ExportDates>> {
     match (request.from, request.to, request.time_zone) {
         (None, None, None) => Ok(None),
-        (Some(from), Some(to), Some(time_zone)) => Ok(Some(ExportDates {
-            from,
-            to,
-            time_zone,
-        })),
+        (Some(from), Some(to), Some(time_zone)) => {
+            let dates = ExportDates {
+                from,
+                to,
+                time_zone,
+            };
+            match export_dates_problem(&dates) {
+                Some(field) => Err(field_error(field)),
+                None => Ok(Some(dates)),
+            }
+        }
         (from, to, _) => {
             let field = if from.is_none() {
                 "from"
@@ -128,9 +138,16 @@ fn export_error(err: &MailError) -> AppError {
             _ => field_error("request"),
         },
         MailCode::Refused => write_error(err),
+        // Another export holds the engine's turn (exports never hold every
+        // reader connection).
+        MailCode::Busy => super::send::mail_busy(EXPORT_BUSY),
         _ => mail_error(err),
     }
 }
+
+/// The `429 mail_busy` message of an export that found no turn.
+const EXPORT_BUSY: &str =
+    "Other calendar files are being made on the server right now. Wait a moment and try again.";
 
 /// Exports a calendar as one calendar file (`.ics`): every event, or only
 /// the events with a day between two dates (a repeating event comes whole).
@@ -153,10 +170,10 @@ fn export_error(err: &MailError) -> AppError {
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such calendar of yours (or it is hidden)", body = ApiError),
-        (status = 413, description = "`payload_too_large`: the events are over 16 MB together, or the body is too large", body = ApiError),
+        (status = 413, description = "`payload_too_large`: the events are over 16 MB together (or 32 MB once escaped in this JSON answer), or the body is too large", body = ApiError),
         (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
         (status = 422, description = "`validation_failed` (`from`, `to`, `timeZone`: only some of them, not days, `to` before `from` or more than 10 years later, an unknown zone) or `mail_action_refused` (a subscribed calendar)", body = ApiError),
-        (status = 429, description = "`rate_limited` (60 calendar changes and exports, or 60 downloads, a minute) or `mail_busy` (too many downloads at once)", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes and exports, or 60 downloads, a minute) or `mail_busy` (too many downloads, or another calendar file being made on the server)", body = ApiError),
     )
 )]
 pub async fn export_calendar(
@@ -290,5 +307,39 @@ mod tests {
             let err = dates_of(req).unwrap_err();
             assert!(format!("{err:?}").contains(field), "{field}");
         }
+        // Bad dates are refused here, before the export counts as a
+        // download.
+        let bad = CalendarExportRequest {
+            from: Some("2026-01-01".into()),
+            to: Some("2036-01-01".into()),
+            time_zone: Some("Europe/Berlin".into()),
+        };
+        assert!(format!("{:?}", dates_of(bad).unwrap_err()).contains("\"to\""));
+        let zone = CalendarExportRequest {
+            from: Some("2026-01-01".into()),
+            to: Some("2026-01-02".into()),
+            time_zone: Some("Mars/Olympus".into()),
+        };
+        assert!(format!("{:?}", dates_of(zone).unwrap_err()).contains("timeZone"));
+    }
+
+    #[test]
+    fn a_busy_export_is_mail_busy() {
+        let err = MailError {
+            code: MailCode::Busy,
+            message: "engine text".into(),
+            field: None,
+            rejected: Vec::new(),
+            auth: None,
+            forward: Vec::new(),
+            retry_after: None,
+            picture: None,
+        };
+        let AppError::Api { status, body } = export_error(&err) else {
+            panic!("an API error");
+        };
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body.code, ErrorCode::MailBusy);
+        assert_eq!(body.message, EXPORT_BUSY);
     }
 }

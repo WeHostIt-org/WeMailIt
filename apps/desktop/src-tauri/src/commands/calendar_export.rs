@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use wemailit_core::calendar::export::{ExportDates, MAX_EXPORT_BYTES};
+use wemailit_core::calendar::export::{export_dates_problem, ExportDates, MAX_EXPORT_BYTES};
 use wemailit_core::{DavCollectionId, ErrorCode as MailCode, MailError};
 
 use super::attachments::{save_name, write_file, SaveDialog, WriteError, WRITE_CHUNK_BYTES};
@@ -55,17 +55,27 @@ pub struct CalendarExportSavedView {
     pub count: u32,
     /// Stored events left out because they could not be read.
     pub skipped: u32,
+    /// The name of the folder it was saved in (such as `Downloads`), for
+    /// the toast; only when saved.
+    pub folder: Option<String>,
 }
 
-/// The dates of a request: none, or all three (the server's `dates_of`).
+/// The dates of a request: none, or all three, and good ones (the server's
+/// `dates_of`: checked before the export counts as a download).
 fn dates_of(request: CalendarExportRequest) -> Result<Option<ExportDates>, CommandError> {
     match (request.from, request.to, request.time_zone) {
         (None, None, None) => Ok(None),
-        (Some(from), Some(to), Some(time_zone)) => Ok(Some(ExportDates {
-            from,
-            to,
-            time_zone,
-        })),
+        (Some(from), Some(to), Some(time_zone)) => {
+            let dates = ExportDates {
+                from,
+                to,
+                time_zone,
+            };
+            match export_dates_problem(&dates) {
+                Some(field) => Err(field_error(field)),
+                None => Ok(Some(dates)),
+            }
+        }
         (from, to, _) => Err(field_error(if from.is_none() {
             "from"
         } else if to.is_none() {
@@ -148,6 +158,7 @@ pub(super) async fn export(
             file_name: name,
             count,
             skipped,
+            folder: None,
         });
     }
     let dialog: Arc<dyn SaveDialog> = host.save_dialog()?;
@@ -161,8 +172,15 @@ pub(super) async fn export(
             file_name: name,
             count,
             skipped,
+            folder: None,
         });
     };
+    // The folder's own name only (never the whole path), for the toast.
+    let folder = target
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .map(|f| f.to_string_lossy().into_owned())
+        .filter(|f| !f.is_empty());
     let policy = host.policy();
     let deadline = Instant::now() + policy.download_send_time;
     let guard = host.in_flight().start();
@@ -184,6 +202,7 @@ pub(super) async fn export(
             file_name: name,
             count,
             skipped,
+            folder,
         }),
         Err(err) => {
             tracing::warn!(

@@ -764,8 +764,9 @@ Use events without other people, so an import can never invite anyone.
 - Step 5 weekly event whole: **Yes** / **No** / **Did Not Run**
 
 **What WeMailIt does with it:** a wrong time in step 4 means a time zone in the file is
-written wrongly (the file keeps each event as SOGo stored it, and each time zone once:
-the first definition when two differ); fixed from your notes. You can delete "M23 Test"
+written wrongly (the file keeps each event as SOGo stored it, and each time zone once;
+when two definitions of one name differ, the later is renamed, such as "Name (2)", in
+its own event); fixed from your notes. You can delete "M23 Test"
 in SOGo afterwards if you want; WeMailIt does not need it.
 
 ---

@@ -59,6 +59,7 @@ use crate::mime::{
 mod actions;
 use actions::{check, timed_out};
 mod calendar;
+pub(crate) use calendar::viewer_zone as calendar_viewer_zone;
 mod calendar_export;
 mod calendar_freebusy;
 mod calendar_import;
@@ -1447,6 +1448,11 @@ const MAX_READERS: usize = 4;
 
 // Searches never hold every reader connection (code review H-2).
 const _: () = assert!(crate::calendar::search::SEARCHES_ENGINE_WIDE < MAX_READERS);
+// Nor do exports, with the searches together (calendar export review M2).
+const _: () = assert!(
+    crate::calendar::search::SEARCHES_ENGINE_WIDE + crate::calendar::export::EXPORTS_ENGINE_WIDE
+        < MAX_READERS
+);
 
 /// A PostgreSQL connection unused for this long is checked with `SELECT 1`
 /// before the next call uses it, so the first call after a database restart
@@ -2125,6 +2131,10 @@ struct Inner {
     /// ([`crate::calendar::search::SEARCHES_ENGINE_WIDE`], fewer than the
     /// reader connections, so searches never take every reader).
     search_slots: Arc<Semaphore>,
+    /// Calendar exports being made in all
+    /// ([`crate::calendar::export::EXPORTS_ENGINE_WIDE`]: with the searches,
+    /// fewer than the reader connections).
+    export_slots: Arc<Semaphore>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -2877,6 +2887,9 @@ impl Engine {
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
                 search_slots: Arc::new(Semaphore::new(
                     crate::calendar::search::SEARCHES_ENGINE_WIDE,
+                )),
+                export_slots: Arc::new(Semaphore::new(
+                    crate::calendar::export::EXPORTS_ENGINE_WIDE,
                 )),
                 connector,
                 smtp,

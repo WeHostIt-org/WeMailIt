@@ -4237,10 +4237,19 @@ fn calendar_export_answers_what_the_server_view_counts() {
         file_name: "Work.ics".into(),
         count: 3,
         skipped: 1,
+        folder: Some("Downloads".into()),
     });
+    // `folder` is the desktop app's own (the folder's name only, for the
+    // toast); the rest is the server view's.
     assert_eq!(
         saved,
-        json!({ "saved": true, "fileName": "Work.ics", "count": 3, "skipped": 1 })
+        json!({
+            "saved": true,
+            "fileName": "Work.ics",
+            "count": 3,
+            "skipped": 1,
+            "folder": "Downloads"
+        })
     );
     for key in ["fileName", "count", "skipped"] {
         assert_clean(&checker.check(&saved[key], &schema["properties"][key], key, true));

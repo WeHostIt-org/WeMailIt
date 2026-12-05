@@ -19,12 +19,21 @@
 //!   left out. An item that is not UTF-8 text or cannot be split is left out
 //!   and counted (`skipped`); one without an event (a task) is not an event
 //!   and is neither exported nor counted.
-//! - **Two definitions of one zone name**: the first one met is kept, the
-//!   later ones are dropped (the mockup's "What I Could Not Check": each
-//!   calendar server writes the same zone from the same rules, so this loses
-//!   nothing in practice; a real Mailcow test should confirm it). How many
-//!   were dropped is logged, never which.
-//! - **Size** (D6): at most [`MAX_EXPORT_BYTES`] of file; more is refused as
+//! - **Only known components inside**: a `VEVENT` may hold `VALARM`s and a
+//!   `VTIMEZONE` its `STANDARD` and `DAYLIGHT` rules, nothing else; an item
+//!   with any other component inside them, or a `VCALENDAR` anywhere inside
+//!   its calendar, is left out and counted (`skipped`), so the file stays
+//!   one valid `VCALENDAR` and no stored text can start another.
+//! - **Two definitions of one zone name** (Outlook writes `Customized Time
+//!   Zone` for many zones): exact duplicates are written once; a later
+//!   definition that differs is renamed within its own item (`Customized
+//!   Time Zone (2)`: its `TZID` line and every `TZID=` parameter of that
+//!   item's events), so no event's time shifts. Those lines are then
+//!   written anew (folded at 75 octets), not byte for byte. How many zones
+//!   were renamed is logged, never which.
+//! - **Size** (D6): at most [`MAX_EXPORT_BYTES`] of file, and at most
+//!   [`MAX_EXPORT_JSON_BYTES`] once escaped as a JSON string (the server's
+//!   answer: a control character takes 6 bytes there); more is refused as
 //!   too large (choose fewer dates), never cut short.
 //! - **The name** (D5): the calendar's name by the app's rule for names
 //!   offered for saving ([`crate::file_name::safe_filename`]), with the dates
@@ -32,7 +41,7 @@
 //!
 //! Nothing is asked of the mail server and nothing is changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -40,6 +49,23 @@ use super::edit::PRODID;
 
 /// Largest file made: 16 MB (D6).
 pub const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
+/// Largest file made, counted as escaped in a JSON string (the server's
+/// answer): twice [`MAX_EXPORT_BYTES`].
+pub const MAX_EXPORT_JSON_BYTES: usize = 2 * MAX_EXPORT_BYTES;
+/// Exports being made at once in the whole engine. Each holds one reader
+/// connection while it reads; with the searches' turns this stays below the
+/// engine's readers, so exports and searches never take them all.
+pub const EXPORTS_ENGINE_WIDE: usize = 1;
+/// The longest an export waits for its turn, then busy.
+pub const EXPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Stored items read at once (each at most 2 MB): what an export holds of
+/// the stored copy beyond the file itself, on either store.
+pub(crate) const EXPORT_PAGE_ITEMS: usize = 8;
+/// Index rows read at once (each at most 32 KB) to choose the items of
+/// Only These Dates.
+pub(crate) const EXPORT_PAGE_ROWS: usize = 64;
+/// Most renamed copies of one zone name in a file (`Name (2)` …).
+const MAX_ZONE_COPIES: usize = 100;
 /// Furthest apart the two dates of an export may be, in years (D3).
 pub const MAX_EXPORT_YEARS: i16 = 10;
 /// The name of a file whose calendar name leaves nothing usable.
@@ -96,10 +122,12 @@ pub(crate) fn window_of(
     if to < from {
         return Err(Error::invalid_config("to", "must not be before from"));
     }
+    // The last day is included: the same day 10 years on would make 10
+    // years and a day.
     let furthest = from
         .checked_add(jiff::Span::new().years(MAX_EXPORT_YEARS))
         .map_err(|_| Error::invalid_config("to", "the dates are too far apart"))?;
-    if to > furthest {
+    if to >= furthest {
         return Err(Error::invalid_config("to", "the dates are too far apart"));
     }
     let after = to
@@ -116,6 +144,30 @@ pub(crate) fn window_of(
         .timestamp()
         .as_second();
     Ok((start, end))
+}
+
+/// The zone of `dates` and its days as the instants `[from, to)`.
+///
+/// # Errors
+///
+/// As [`window_of`], and field `timeZone` for a zone that is not IANA.
+pub(crate) fn window_in_zone(
+    dates: &ExportDates,
+) -> crate::error::Result<(i64, i64, jiff::tz::TimeZone)> {
+    let viewer = crate::engine::calendar_viewer_zone(&dates.time_zone)?;
+    let (from, to) = window_of(dates, &viewer)?;
+    Ok((from, to, viewer))
+}
+
+/// The field of `dates` the engine would refuse (`from`, `to` or
+/// `timeZone`), or `None` when they are good: for the server to check them
+/// before an export counts as a download.
+pub fn export_dates_problem(dates: &ExportDates) -> Option<&'static str> {
+    match window_in_zone(dates) {
+        Ok(_) => None,
+        Err(crate::error::Error::InvalidConfig { field, .. }) => Some(field),
+        Err(_) => Some("to"),
+    }
 }
 
 /// The file name of an export of the calendar named `name` (D5):
@@ -229,8 +281,9 @@ fn logical_lines(text: &str) -> Vec<Logical<'_>> {
 enum Part {
     /// A `VEVENT` (with what it holds, such as `VALARM`).
     Event(String),
-    /// A `VTIMEZONE`: its `TZID`, its text unfolded (to compare two
-    /// definitions) and its text as written.
+    /// A `VTIMEZONE`: its `TZID`, its text unfolded without its `TZID`
+    /// line (to compare two definitions whatever their names) and its text
+    /// as written.
     Zone {
         tzid: String,
         unfolded: String,
@@ -238,9 +291,26 @@ enum Part {
     },
 }
 
+/// Whether component `child` may be read inside top-level component `top`
+/// (`depth` is 3 for a component directly inside it): `VALARM` in a
+/// `VEVENT`, `STANDARD` and `DAYLIGHT` in a `VTIMEZONE`, nothing deeper;
+/// anything inside the components that are not exported; never a
+/// `VCALENDAR`.
+fn allowed_inside(top: &str, child: &str, depth: usize) -> bool {
+    if child == "VCALENDAR" {
+        return false;
+    }
+    match top {
+        "VEVENT" => depth == 3 && child == "VALARM",
+        "VTIMEZONE" => depth == 3 && matches!(child, "STANDARD" | "DAYLIGHT"),
+        _ => true,
+    }
+}
+
 /// The events and time zones of item `item` (see the module docs), or
 /// `None` when it cannot be split: no `VCALENDAR`, `BEGIN` and `END` that do
-/// not match, or nesting deeper than [`MAX_DEPTH`].
+/// not match, nesting deeper than [`MAX_DEPTH`], a `VCALENDAR` inside it or
+/// a component an event or zone may not hold ([`allowed_inside`]).
 fn parts_of(item: &str) -> Option<Vec<Part>> {
     let mut parts = Vec::new();
     let mut stack: Vec<String> = Vec::new();
@@ -261,7 +331,10 @@ fn parts_of(item: &str) -> Option<Vec<Part>> {
                     stack.push(value);
                     continue;
                 }
-                if stack.len() >= MAX_DEPTH {
+                if stack.len() >= MAX_DEPTH || value == "VCALENDAR" {
+                    return None;
+                }
+                if stack.len() >= 2 && !allowed_inside(&stack[1], &value, stack.len() + 1) {
                     return None;
                 }
                 stack.push(value.clone());
@@ -308,10 +381,14 @@ fn parts_of(item: &str) -> Option<Vec<Part>> {
             continue;
         }
         if let Some((_, text, unfolded, tzid)) = current.as_mut() {
-            if name == "TZID" && stack.len() == 2 && tzid.is_empty() {
-                line.value().clone_into(tzid);
-            }
             line.write(text);
+            if name == "TZID" && stack.len() == 2 {
+                // The zone's name: not part of its definition.
+                if tzid.is_empty() {
+                    line.value().clone_into(tzid);
+                }
+                continue;
+            }
             unfolded.push_str(&line.text);
             unfolded.push('\n');
         }
@@ -351,6 +428,117 @@ fn push_folded(out: &mut String, line: &str) {
     out.push_str("\r\n");
 }
 
+/// The length of `text` once escaped in a JSON string (as `serde_json`
+/// writes it: `\"`, `\\` and the short escapes take 2 bytes, any other
+/// control character 6).
+fn json_len(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if u32::from(c) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
+}
+
+/// `value` as a parameter value: quoted when it holds `;`, `:` or `,`
+/// (RFC 5545 3.1; a zone name never holds a double quote that an event
+/// could name).
+fn param_value(value: &str) -> String {
+    if value.contains([';', ':', ',']) {
+        format!("\"{}\"", value.replace('"', ""))
+    } else {
+        value.to_owned()
+    }
+}
+
+/// Logical line `text` with each `TZID=` parameter naming a zone in
+/// `renames` changed to its new name, or `None` when it names none.
+fn retzid_line(text: &str, renames: &HashMap<String, String>) -> Option<String> {
+    // The parameters end at the first `:` outside quotes; each starts after
+    // a `;` outside quotes.
+    let mut quoted = false;
+    let mut cuts = Vec::new();
+    let mut colon = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => cuts.push(i),
+            ':' if !quoted => {
+                colon = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let colon = colon?;
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut changed = false;
+    let mut at = 0usize;
+    for (n, &start) in cuts.iter().enumerate() {
+        let end = cuts.get(n + 1).copied().unwrap_or(colon);
+        let param = &text[start + 1..end];
+        let new_name = param.split_once('=').and_then(|(key, value)| {
+            let value = value.trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            (key.trim().eq_ignore_ascii_case("TZID"))
+                .then(|| renames.get(value))
+                .flatten()
+        });
+        if let Some(new) = new_name {
+            out.push_str(&text[at..=start]);
+            out.push_str("TZID=");
+            out.push_str(&param_value(new));
+            at = end;
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&text[at..]);
+    Some(out)
+}
+
+/// Component text `text` with the zone names in `renames` changed in every
+/// `TZID=` parameter (lines changed are written anew, folded).
+fn retzid_text(text: &str, renames: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    for line in logical_lines(text) {
+        match retzid_line(&line.text, renames) {
+            Some(changed) => push_folded(&mut out, &changed),
+            None => line.write(&mut out),
+        }
+    }
+    out
+}
+
+/// `VTIMEZONE` text `text` with its own `TZID` line naming `name`.
+fn renamed_zone(text: &str, name: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut done = false;
+    for line in logical_lines(text) {
+        if !done && line.name() == "TZID" {
+            push_folded(&mut out, &format!("TZID:{name}"));
+            done = true;
+        } else {
+            line.write(&mut out);
+        }
+    }
+    out
+}
+
+/// Where a zone of an item goes in the file.
+enum Placed {
+    /// The file already has this definition under this name.
+    Known(String),
+    /// A new zone under this name.
+    New(String),
+}
+
 /// A calendar file being joined from stored items (D4): the header, the
 /// time zones once each, the events, the end.
 #[derive(Debug)]
@@ -358,12 +546,16 @@ pub(crate) struct Joiner {
     header: String,
     zones: String,
     events: String,
-    /// The zones written, by `TZID`, with their text unfolded.
+    /// The zones written, by name, with their definition (unfolded, without
+    /// the name).
     zone_ids: HashMap<String, String>,
     max_bytes: usize,
+    /// The file's length once escaped in a JSON string, its end included.
+    json: usize,
+    max_json: usize,
     count: u32,
     skipped: u32,
-    /// Later definitions of a zone name that differ from the first, dropped.
+    /// Zones renamed because another definition had their name.
     zone_clashes: u32,
 }
 
@@ -381,7 +573,8 @@ pub(crate) struct Joined {
 }
 
 impl Joiner {
-    /// A file for the calendar named `name`, at most `max_bytes`.
+    /// A file for the calendar named `name`, at most `max_bytes` (and twice
+    /// that escaped as a JSON string).
     pub(crate) fn new(name: &str, max_bytes: usize) -> Self {
         let mut header = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
         push_folded(&mut header, &format!("PRODID:{PRODID}"));
@@ -393,12 +586,15 @@ impl Joiner {
                 &format!("X-WR-CALNAME:{}", escape_text(name.trim())),
             );
         }
+        let json = json_len(&header) + json_len(FOOTER);
         Self {
             header,
             zones: String::new(),
             events: String::new(),
             zone_ids: HashMap::new(),
             max_bytes,
+            json,
+            max_json: max_bytes.saturating_mul(2),
             count: 0,
             skipped: 0,
             zone_clashes: 0,
@@ -408,6 +604,35 @@ impl Joiner {
     /// The file's size so far, its end included.
     fn size(&self) -> usize {
         self.header.len() + self.zones.len() + self.events.len() + FOOTER.len()
+    }
+
+    /// The name zone `tzid` with definition `def` gets in the file: its own
+    /// when free or holding the same definition, else the first free
+    /// `tzid (2)`, `tzid (3)` … (or one holding the same definition);
+    /// `None` past [`MAX_ZONE_COPIES`].
+    fn place_zone(
+        &self,
+        tzid: &str,
+        def: &str,
+        adding: &[(String, String, String)],
+    ) -> Option<Placed> {
+        for copy in 1..=MAX_ZONE_COPIES {
+            let name = if copy == 1 {
+                tzid.to_owned()
+            } else {
+                format!("{tzid} ({copy})")
+            };
+            let known = self
+                .zone_ids
+                .get(&name)
+                .or_else(|| adding.iter().find(|z| z.0 == name).map(|z| &z.1));
+            match known {
+                Some(same) if same == def => return Some(Placed::Known(name)),
+                Some(_) => {}
+                None => return Some(Placed::New(name)),
+            }
+        }
+        None
     }
 
     /// Adds stored item `raw`; `false` when the file would pass its size
@@ -424,34 +649,61 @@ impl Joiner {
         if !parts.iter().any(|p| matches!(p, Part::Event(_))) {
             return true;
         }
-        // What this item adds: its events, and its zones not written yet.
+        // What this item adds: its events, and its zones not in the file
+        // yet (name, definition, text), a clashing name renamed.
         let mut zones: Vec<(String, String, String)> = Vec::new();
-        let mut events = String::new();
+        let mut events: Vec<String> = Vec::new();
+        let mut renames: HashMap<String, String> = HashMap::new();
+        let mut names_here: HashSet<String> = HashSet::new();
         let mut clashes = 0u32;
         for part in parts {
             match part {
-                Part::Event(text) => events.push_str(&text),
+                Part::Event(text) => events.push(text),
                 Part::Zone {
                     tzid,
                     unfolded,
                     text,
                 } => {
-                    let known = self
-                        .zone_ids
-                        .get(&tzid)
-                        .or_else(|| zones.iter().find(|z| z.0 == tzid).map(|z| &z.1));
-                    match known {
-                        Some(first) if *first == unfolded => {}
-                        Some(_) => clashes += 1,
-                        None => zones.push((tzid, unfolded, text)),
+                    // Two zones of one name in one item: its events name
+                    // the first.
+                    if !names_here.insert(tzid.clone()) {
+                        continue;
+                    }
+                    match self.place_zone(&tzid, &unfolded, &zones) {
+                        Some(Placed::Known(name)) => {
+                            if name != tzid {
+                                renames.insert(tzid, name);
+                            }
+                        }
+                        Some(Placed::New(name)) if name == tzid => {
+                            zones.push((name, unfolded, text));
+                        }
+                        Some(Placed::New(name)) => {
+                            clashes += 1;
+                            zones.push((name.clone(), unfolded, renamed_zone(&text, &name)));
+                            renames.insert(tzid, name);
+                        }
+                        None => {
+                            self.skipped = self.skipped.saturating_add(1);
+                            return true;
+                        }
                     }
                 }
             }
         }
+        let events: String = if renames.is_empty() {
+            events.concat()
+        } else {
+            events.iter().map(|e| retzid_text(e, &renames)).collect()
+        };
         let added = events.len() + zones.iter().map(|z| z.2.len()).sum::<usize>();
-        if self.size().saturating_add(added) > self.max_bytes {
+        let added_json = json_len(&events) + zones.iter().map(|z| json_len(&z.2)).sum::<usize>();
+        if self.size().saturating_add(added) > self.max_bytes
+            || self.json.saturating_add(added_json) > self.max_json
+        {
             return false;
         }
+        self.json += added_json;
         for (tzid, unfolded, text) in zones {
             self.zones.push_str(&text);
             self.zone_ids.insert(tzid, unfolded);

@@ -8054,7 +8054,8 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
 
 "Subscribe And Import" (`design/mockups/calendar-next.html`, view 5, decisions 12 to 15):
 a calendar read from an `https` address and kept by WeMailIt only, and an `.ics` file
-imported into one of the person's calendars. Export (`.ics`) is not built.
+imported into one of the person's calendars. Export As Calendar File
+(`calendar-export-save-all.html`) is described with the server's routes below.
 
 - **Fetching** (`crates/wemailit-core/src/calendar_feed.rs`, `FeedFetcher` in
   `Inner.feeds`): the server fetches for the web client, the desktop app for itself; the
@@ -8275,25 +8276,42 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
 
   | Route | Body → answer |
   |---|---|
-  | `POST /mail/calendars/{id}/export` | `{}` (every event) or `{from, to, timeZone}` (days `YYYY-MM-DD` in that zone, at most 10 years apart; all three or none) → `CalendarExportView` `{fileName, ics, count, skipped}` (`count` 0: an empty `ics`) |
+  | `POST /mail/calendars/{id}/export` | `{}` (every event) or `{from, to, timeZone}` (days `YYYY-MM-DD` in that zone, at most 10 years with the last day included; all three or none) → `CalendarExportView` `{fileName, ics, count, skipped}` (`count` 0: an empty `ics`) |
 
   Counted towards `mail_calendar_write`, then the calendar is looked up (another
-  person's, a hidden or a missing one: `404`), then the body is read (at most 8 KiB),
-  then it counts as a download (`mail_download` and a download slot, held until the
-  answer is sent, `Connection: close`, `Cache-Control: no-store`). A subscribed calendar
-  is `422 mail_action_refused`; over 16 MB (`calendar::export::MAX_EXPORT_BYTES`)
+  person's, a hidden or a missing one: `404`), then the body is read (at most 8 KiB) and
+  the dates checked (`calendar::export::export_dates_problem`), then it counts as a
+  download (`mail_download` and a download slot, held until the answer is sent,
+  `Connection: close`, `Cache-Control: no-store`). A subscribed calendar is
+  `422 mail_action_refused`; over 16 MB (`calendar::export::MAX_EXPORT_BYTES`), or over
+  32 MB once escaped in the JSON answer (`MAX_EXPORT_JSON_BYTES`),
   `413 payload_too_large`; bad dates `422 validation_failed` on `from`, `to` or
-  `timeZone`. The engine (`calendar/export.rs`, `engine/calendar_export.rs`,
-  `store/calendar_export.rs`) reads only the stored copy, never the mail server and never
-  `calendar_deleted`; joins the stored items into one `VCALENDAR` (each `VEVENT` as
-  stored, `X-WEMAILIT-` lines left out, each `VTIMEZONE` once, the first when two of the
-  same `TZID` differ, lone CR and LF written as CRLF); with dates it keeps the items with
-  an occurrence in the window (expanded from the index; an item whose days cannot all be
-  worked out is kept). Audit: `mail.calendar_exported` with the calendar, the counts and
-  whether dates were chosen, never a name. Tests: the engine's `calendar/export_tests.rs`
-  and `dav/calendar_export_tests.rs`, `tests/calendar_export.rs`, and the route is in
-  `tests/routes.rs`, `tests/mail.rs` and `tests/mail_security.rs` (another person's 404,
-  a subscription refused, the body and rate limits). No migration.
+  `timeZone`; no export turn within 2 seconds `429 mail_busy`. The engine
+  (`calendar/export.rs`, `engine/calendar_export.rs`, `store/calendar_export.rs`) reads
+  only the stored copy, never the mail server and never `calendar_deleted`:
+  - One export at a time in the engine (`EXPORTS_ENGINE_WIDE`; a compile-time assert
+    keeps it and the searches' turns below the 4 reader connections).
+  - The stored items are read 8 at a time by id (`EXPORT_PAGE_ITEMS`, each item at most
+    2 MB) and the index rows 64 at a time, so memory stays bounded on PostgreSQL too,
+    whose cursor would otherwise fetch 256 rows at once.
+  - One `VCALENDAR`: each `VEVENT` as stored, `X-WEMAILIT-` lines left out, lone CR and
+    LF written as CRLF. Only `VALARM` may be inside a `VEVENT` and only
+    `STANDARD`/`DAYLIGHT` inside a `VTIMEZONE`; an item with anything else there, or a
+    `VCALENDAR` inside its calendar, is skipped and counted.
+  - Each `VTIMEZONE` once. A different definition under a name already written is
+    renamed `Name (2)` within its own item (its `TZID` line and every `TZID=` parameter
+    of that item), so times never shift; the count renamed is logged.
+  - With dates it keeps the items with an occurrence in the window (expanded from the
+    index), and also those whose index row cannot be read, series past what the index
+    keeps (`rule_unsupported`) that start before the last day, and items with no index
+    row.
+
+  Audit: `mail.calendar_exported` with the calendar, the counts and whether dates were
+  chosen, never a name. Tests: the engine's `calendar/export_tests.rs` and
+  `dav/calendar_export_tests.rs` (pages, busy turns, the zone renaming, nested
+  components), `tests/calendar_export.rs` (also over 16 MB, a hidden calendar), and the
+  route is in `tests/routes.rs`, `tests/mail.rs` and `tests/mail_security.rs` (another
+  person's 404, a subscription refused, the body and rate limits). No migration.
 - **Desktop commands** (`commands/calendar_subscribe.rs`, table above): the server's
   shapes and order; the file is sent as text in the arguments; `contract_tests.rs`
   checks them against `api/openapi.json` (a `text` argument is the `text/calendar` body).

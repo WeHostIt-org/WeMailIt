@@ -36,12 +36,25 @@ const reject = (error: unknown) => new Rejection(error);
 describe("Export As Calendar File in the desktop app", () => {
   it("asks the app, which saves the file itself and works offline", async () => {
     const { invoke, calls } = fakeInvoke({
-      mail_calendar_export: { saved: true, fileName: "Work.ics", count: 3, skipped: 1 },
+      mail_calendar_export: {
+        saved: true,
+        fileName: "Work.ics",
+        count: 3,
+        skipped: 1,
+        folder: "Downloads",
+      },
     });
     const mail = new TauriMailClient(invoke);
     expect(
       await mail.exportCalendar("7", { from: "2026-01-01", to: "2026-12-31", timeZone: "UTC" }),
-    ).toEqual({ kind: "saved", saved: true, fileName: "Work.ics", count: 3, skipped: 1 });
+    ).toEqual({
+      kind: "saved",
+      saved: true,
+      fileName: "Work.ics",
+      count: 3,
+      skipped: 1,
+      folder: "Downloads",
+    });
     expect(calls).toEqual([
       {
         command: "mail_calendar_export",

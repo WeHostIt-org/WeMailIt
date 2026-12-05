@@ -33,11 +33,34 @@ DTSTART:20261126T130000Z\r\nDTEND:20261126T140000Z\r\n\
 ORGANIZER:mailto:mira@example.com\r\nATTENDEE:mailto:someone@example.com\r\n\
 END:VEVENT\r\nEND:VCALENDAR\r\n";
 
+/// A one-hour event on `day` (`YYYYMMDD`), `pad` bytes of description.
+fn plain(uid: &str, day: &str, pad: usize) -> Vec<u8> {
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+         DTSTAMP:20260101T000000Z\r\nSUMMARY:{uid}\r\nDTSTART:{day}T090000Z\r\n\
+         DURATION:PT1H\r\nDESCRIPTION:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "x".repeat(pad)
+    )
+    .into_bytes()
+}
+
+/// More events than one page the engine reads at once (8), on either
+/// store.
+const MORE_THAN_A_PAGE: usize = 10;
+
 async fn service() -> (FakeContacts, String) {
     let f = FakeContacts::start(ADA, ADA_PASSWORD).await;
     let work = f.add_calendar("work", "Work: Plans", None);
     f.put_event(&work, "standup.ics", STANDUP);
     f.put_event(&work, "board.ics", BOARD);
+    let many = f.add_calendar("many", "Many", None);
+    for i in 0..MORE_THAN_A_PAGE {
+        f.put_event(
+            &many,
+            &format!("m{i}.ics"),
+            &plain(&format!("m{i}"), "20260310", 10),
+        );
+    }
     let team = f.add_calendar("team", "Team", None);
     f.set_read_only(&team);
     f.put_event(&team, "board.ics", BOARD);
@@ -215,4 +238,84 @@ async fn a_calendar_is_exported_whole_or_by_dates_from_the_stored_copy() {
     for secret in ["Work", "Plans", "Standup", "Board", "someone@", "mira@"] {
         assert!(!all.contains(secret), "{secret} in {all}");
     }
+}
+
+#[tokio::test]
+async fn every_page_is_read_and_a_hidden_calendar_is_not_found() {
+    let (f, _) = service().await;
+    let (_fakes, s) = start(&f, None).await;
+    let (mut c, list) = signed_in(&s).await;
+    let team = calendar_id(&list, "Team");
+
+    // More events than one page of the stored copy: every page is read
+    // (on PostgreSQL too), whole and by dates.
+    let many = calendar_id(&list, "Many");
+    let r = c
+        .post(&format!("{CALENDARS}/{many}/export"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["count"], MORE_THAN_A_PAGE, "{}", r.body);
+    let r = c
+        .post(
+            &format!("{CALENDARS}/{many}/export"),
+            &json!({ "from": "2026-03-10", "to": "2026-03-10", "timeZone": "Europe/Berlin" }),
+        )
+        .await;
+    assert_eq!(r.json()["count"], MORE_THAN_A_PAGE, "{}", r.body);
+
+    // A hidden calendar holds nothing: the same 404 as one that does not
+    // exist, before the body is read.
+    let none = c
+        .post(&format!("{CALENDARS}/987654321/export"), &json!({}))
+        .await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND, "{}", none.body);
+    let r = c
+        .post(
+            &format!("{CALENDARS}/{team}/shown"),
+            &json!({ "shown": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for body in [json!({}), json!({ "spy": true })] {
+        let r = c.post(&format!("{CALENDARS}/{team}/export"), &body).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+        assert_eq!(r.body, none.body);
+    }
+}
+
+#[tokio::test]
+async fn a_calendar_over_16_mb_is_refused_and_its_download_slot_comes_back() {
+    // About 18 MB of events (each under the 2 MB a stored item may be).
+    let f = FakeContacts::start(ADA, ADA_PASSWORD).await;
+    let big = f.add_calendar("big", "Big", None);
+    for i in 0..10 {
+        f.put_event(
+            &big,
+            &format!("b{i}.ics"),
+            &plain(&format!("b{i}"), "20260310", 1_800_000),
+        );
+    }
+    let small = f.add_calendar("small", "Small", None);
+    f.put_event(&small, "s.ics", &plain("s", "20260310", 10));
+    let (_fakes, s) = start(&f, None).await;
+    let (mut c, list) = signed_in(&s).await;
+    let big = calendar_id(&list, "Big");
+    let small = calendar_id(&list, "Small");
+    // Each refusal gives its download slot back (two per person): a third
+    // in a row is refused for its size again, never "busy".
+    for _ in 0..3 {
+        let r = c
+            .post(&format!("{CALENDARS}/{big}/export"), &json!({}))
+            .await;
+        assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
+        assert_eq!(r.json()["code"], "payload_too_large", "{}", r.body);
+        assert!(!r.body.contains("BEGIN:"), "nothing of the file is sent");
+    }
+    let r = c
+        .post(&format!("{CALENDARS}/{small}/export"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["count"], 1, "{}", r.body);
+    // Only the export that was made is audited.
+    assert_eq!(audit(&s).await.len(), 1);
 }

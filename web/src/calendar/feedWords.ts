@@ -121,18 +121,25 @@ export function syncedWords(
     : `on ${shortDate(at, now)} at ${clock(d)}`;
 }
 
-/** The toast once a file was downloaded or saved: "Work.ics downloaded: 412 events." */
+/** "2 events could not be read and were left out." */
+export function leftOutText(skipped: number): string {
+  return `${count(skipped, "event", "events")} could not be read and ${skipped === 1 ? "was" : "were"} left out.`;
+}
+
+/**
+ * The toast once a file was downloaded or saved: "Work.ics downloaded: 412 events.", or
+ * "Work.ics saved in Downloads: 412 events." when the folder is known.
+ */
 export function exportedText(
   fileName: string,
   verb: "downloaded" | "saved",
   n: number,
   skipped: number,
+  folder: string | null = null,
 ): string {
-  const left =
-    skipped > 0
-      ? ` ${count(skipped, "event", "events")} could not be read and ${skipped === 1 ? "was" : "were"} left out.`
-      : "";
-  return `${fileName} ${verb}: ${count(n, "event", "events")}.${left}`;
+  const left = skipped > 0 ? ` ${leftOutText(skipped)}` : "";
+  const where = folder ? ` in ${clean(folder)}` : "";
+  return `${fileName} ${verb}${where}: ${count(n, "event", "events")}.${left}`;
 }
 
 /** The file name shown before exporting (as the server names it: the name, then the dates). */

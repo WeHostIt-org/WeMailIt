@@ -2508,7 +2508,15 @@ export type ContactsExportTarget = { ids: string[] } | { bookId: string };
  */
 export type CalendarExportWire =
   | { kind: "file"; fileName: string; ics: string; count: number; skipped: number }
-  | { kind: "saved"; saved: boolean; fileName: string; count: number; skipped: number };
+  | {
+      kind: "saved";
+      saved: boolean;
+      fileName: string;
+      count: number;
+      skipped: number;
+      /** The name of the folder it was saved in (such as "Downloads"), when saved. */
+      folder: string | null;
+    };
 
 /**
  * Wire: `CalendarExportRequest`. Every event (no fields), or only the events with a day

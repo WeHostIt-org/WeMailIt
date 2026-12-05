@@ -90,6 +90,10 @@ describe("Export As Calendar File: the words", () => {
     expect(exportedText("Work.ics", "saved", 3, 1)).toBe(
       "Work.ics saved: 3 events. 1 event could not be read and was left out.",
     );
+    // The desktop app names the folder it saved in.
+    expect(exportedText("Work.ics", "saved", 412, 0, "Downloads")).toBe(
+      "Work.ics saved in Downloads: 412 events.",
+    );
   });
 
   it("says when the copy was synced", () => {
@@ -192,6 +196,39 @@ describe("Export As Calendar File", () => {
       expect(document.activeElement).toBe(within(dialog).getByLabelText("From"));
     });
     expect(downloads).toEqual([]);
+  });
+
+  it("says when every event was left out, and keeps the dates within 10 years", async () => {
+    const { client, now } = await signedIn();
+    vi.spyOn(client as Required<CalendarClient>, "exportCalendar").mockResolvedValue({
+      kind: "file",
+      fileName: "Personal Calendar.ics",
+      ics: "",
+      count: 0,
+      skipped: 2,
+    });
+    show(client, now);
+    await loaded();
+    fireEvent.click(
+      within(menuOf("Personal Calendar")).getByRole("menuitem", {
+        name: "Export As Calendar File…",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Export “Personal Calendar”" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Export" }));
+    const none = await within(dialog).findByText("No event could be exported.");
+    expect(none.closest("p")?.textContent).toBe(
+      "No event could be exported. 2 events could not be read and were left out. Nothing was saved.",
+    );
+    expect(downloads).toEqual([]);
+
+    // 10 years with the last day included is the most; a day more is refused.
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Only These Dates/ }));
+    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2026-01-01" } });
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2035-12-31" } });
+    expect(within(dialog).queryByText("Choose dates at most 10 years apart.")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2036-01-01" } });
+    expect(within(dialog).getByText("Choose dates at most 10 years apart.")).toBeTruthy();
   });
 
   it("needs a connection on the web", async () => {

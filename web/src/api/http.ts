@@ -5106,8 +5106,10 @@ export class ReplyMailClient implements MailClient {
       throw new ApiError("Unexpected answer from the server", 200);
     const skipped = typeof body.skipped === "number" ? body.skipped : 0;
     const fileName = icsName(body.fileName);
-    if (typeof body.saved === "boolean")
-      return { kind: "saved", saved: body.saved, fileName, count: body.count, skipped };
+    if (typeof body.saved === "boolean") {
+      const folder = typeof body.folder === "string" && body.folder ? body.folder : null;
+      return { kind: "saved", saved: body.saved, fileName, count: body.count, skipped, folder };
+    }
     if (typeof body.ics !== "string") throw new ApiError("Unexpected answer from the server", 200);
     return { kind: "file", fileName, ics: body.ics, count: body.count, skipped };
   }
