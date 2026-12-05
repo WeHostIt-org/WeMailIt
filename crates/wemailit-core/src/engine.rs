@@ -27,6 +27,10 @@
 //!   interruptible operation of the account at its next await point (queued ones
 //!   included), then takes the lifecycle lock **exclusively**, deletes the
 //!   account's secrets, then its data, and drops the gate.
+//! - [`OwnerHandle::add_account`] takes the new account's lifecycle lock
+//!   **exclusively** before the account is committed and keeps it until the
+//!   password is stored: an operation started as soon as the account is listed
+//!   waits for the password instead of finding none.
 //! - Ids are never reused (the store uses `AUTOINCREMENT`), so nothing that still
 //!   holds an old id can reach a newer account, and a write that lands after a
 //!   removal fails on the store's foreign keys.
@@ -3367,10 +3371,20 @@ impl Engine {
         smtp: SmtpConnector,
         limits: EngineLimits,
     ) -> Scope {
+        Self::with_secrets(connector, smtp, limits, Arc::new(MemorySecretStore::new()))
+    }
+
+    /// [`Self::with_limits`] with its passwords kept in `secrets`.
+    pub(crate) fn with_secrets(
+        connector: Connector,
+        smtp: SmtpConnector,
+        limits: EngineLimits,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Scope {
         assert!(limits.validate().is_ok(), "invalid test limits");
         Self::build(
             Db::new(StoreLocation::InMemory),
-            Arc::new(MemorySecretStore::new()),
+            secrets,
             connector,
             smtp,
             None,
@@ -4288,33 +4302,46 @@ impl Scope {
 
         let stored = config.clone();
         let owner = self.owner.clone();
-        let id = self
+        let engine = self.engine.clone();
+        let (id, held) = self
             .db()
             .call(move |s| {
-                let Some(id) = s.insert_account(&owner, &stored, max)? else {
+                // The new account's gate is held exclusively from before the
+                // account is committed (visible to anyone) until its password
+                // is stored: an operation started as soon as the account is
+                // listed (a Sync right after a sign-in added it) waits for the
+                // password instead of finding none and failing as if it had
+                // been refused or deleted, and a removal cannot leave the
+                // password behind. A fresh gate is always free; should one be
+                // held anyway, it is waited for below.
+                let Some((id, held)) = s.insert_account_then(&owner, &stored, max, |id| {
+                    let gate = engine.gate(id).ok()?;
+                    let life = gate.gate.life.clone().try_write_owned().ok()?;
+                    Some((life, gate))
+                })?
+                else {
                     return Ok(None);
                 };
                 s.replace_folders(id, &folders)?;
-                Ok(Some(id))
+                Ok(Some((id, held)))
             })
             .await?
             .ok_or_else(too_many)?;
-        // Under the gate, so a concurrent removal of the new id cannot leave the
-        // password behind.
-        let saved = match self.access(id, Access::Uninterruptible).await {
-            Ok(_access) => {
-                // Never inherit secrets stored under this id before (a secret store
-                // can outlive the database).
-                match self.secrets_delete_account(id).await {
-                    Ok(()) => {
-                        self.secret_set(id, SecretKind::ImapPassword, password)
-                            .await
-                    }
-                    Err(err) => Err(err),
+        let saved = async {
+            let _held = match held {
+                Some(held) => held,
+                None => {
+                    let gate = self.engine.gate(id)?;
+                    (gate.gate.life.clone().write_owned().await, gate)
                 }
-            }
-            Err(err) => Err(err),
-        };
+            };
+            // Never inherit secrets stored under this id before (a secret store
+            // can outlive the database).
+            self.secrets_delete_account(id).await?;
+            self.secret_set(id, SecretKind::ImapPassword, password)
+                .await
+        }
+        .await;
         if let Err(err) = saved {
             // Do not leave an account without credentials behind.
             let _ = self.secrets_delete_account(id).await;

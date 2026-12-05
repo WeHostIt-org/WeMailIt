@@ -584,3 +584,97 @@ async fn a_filter_server_set_during_a_server_check_is_kept() {
         Some(custom)
     );
 }
+
+/// A secret store whose first IMAP password write says it started and then
+/// waits until it is let go: the moment between an account being stored and
+/// its password being stored, held open.
+#[derive(Debug)]
+struct HeldSecrets {
+    store: crate::secret::MemorySecretStore,
+    started: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl crate::secret::SecretStore for HeldSecrets {
+    fn get(&self, key: &SecretKey) -> crate::error::Result<Option<Secret>> {
+        self.store.get(key)
+    }
+
+    fn set(&self, key: &SecretKey, secret: Secret) -> crate::error::Result<()> {
+        let started = self.started.lock().unwrap().take();
+        if let Some(started) = started {
+            started.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+        }
+        self.store.set(key, secret)
+    }
+
+    fn delete(&self, key: &SecretKey) -> crate::error::Result<()> {
+        self.store.delete(key)
+    }
+
+    fn delete_account(
+        &self,
+        owner: &crate::owner::OwnerId,
+        account: crate::model::AccountId,
+    ) -> crate::error::Result<()> {
+        self.store.delete_account(owner, account)
+    }
+}
+
+/// An account is listed as soon as it is stored, before its password is: a
+/// sync started in that moment (a Sync right after the sign-in that added the
+/// mailbox) waits for the password and succeeds; before, it found no password
+/// and failed as "password needed", which the server answered as a changed
+/// mailbox password ("Your mailbox password has changed").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_right_after_an_account_is_added_waits_for_its_password() {
+    let imap = FakeServer::start(FakeConfig::default()).await;
+    let smtp = FakeSmtpServer::start(FakeSmtpConfig::default()).await;
+    let dns = FixedDns::new();
+    dns.set("imap.example.org", &[local()]);
+    dns.set("smtp.example.org", &[local()]);
+    let dialer = Dialer::with_resolver(ConnectPolicy::desktop(), Resolver::Fixed(dns));
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let secrets = Arc::new(HeldSecrets {
+        store: crate::secret::MemorySecretStore::new(),
+        started: std::sync::Mutex::new(Some(started_tx)),
+        release: std::sync::Mutex::new(release_rx),
+    });
+    let engine = Engine::with_secrets(
+        Connector::for_tests(TlsSource::Platform, true).with_dialer(dialer.clone()),
+        SmtpConnector::for_tests(TlsSource::Platform, true).with_dialer(dialer),
+        EngineLimits::default(),
+        secrets,
+    );
+    let mut config = AccountConfig::mailcow("Ada Lovelace", USER, "imap.example.org");
+    config.imap = plain("imap.example.org", imap.port);
+    config.smtp = plain("smtp.example.org", smtp.port);
+    let add = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.add_account(config, Secret::from(PASSWORD)).await }
+    });
+    // The account is stored; its password is being stored.
+    tokio::task::spawn_blocking(move || started.recv().unwrap())
+        .await
+        .unwrap();
+    let accounts = engine.accounts().await.unwrap();
+    assert_eq!(accounts.len(), 1, "the account is listed already");
+    let id = accounts[0].id;
+    let mut sync = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.sync_account(id).await }
+    });
+    // It does not go on without the password (before, it failed at once).
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut sync).await;
+    assert!(
+        early.is_err(),
+        "the sync ended before the password was stored: {:?}",
+        early.map(|r| r.map(|r| r.map(drop)))
+    );
+    release.send(()).unwrap();
+    add.await.unwrap().unwrap();
+    sync.await.unwrap().unwrap();
+    assert_eq!(imap.with(|s| s.logins), 2, "the add's check, then the sync");
+}
