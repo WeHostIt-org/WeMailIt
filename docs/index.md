@@ -58,6 +58,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 - [Releases](releases.md): what a release contains (the web client image and its tags,
   the Windows desktop app, release notes, source code), when one is made, and how to
   use it.
+- [Testing With Your Mailcow](testing-with-your-mailcow.md): a list of tests to run by
+  hand against your own Mailcow and SOGo, with a results table to send back; several
+  features wait for these answers.
 - [Development](development.md): set up a development environment, run checks,
   update the API contract.
 
@@ -65,7 +68,8 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 
 "Available" means built and checked by the project's automated tests, which use fake
 mail, calendar and Mailcow servers. Nothing has been tried against a real Mailcow
-server yet.
+server yet; [Testing With Your Mailcow](testing-with-your-mailcow.md) lists the tests to
+run by hand.
 
 | Feature | Status |
 |---|---|
