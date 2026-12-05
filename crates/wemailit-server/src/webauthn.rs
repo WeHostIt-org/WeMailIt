@@ -24,7 +24,7 @@
 //!   and `authData` (bytes), with nothing after it.
 //! - The signature (sign-in, second step, Confirm It Is You): over
 //!   `authenticatorData || SHA-256(clientDataJSON)` with the stored key: ES256
-//!   (P-256, ASN.1 DER signature), EdDSA (Ed25519) or RS256 (RSASSA-PKCS1-v1_5
+//!   (P-256, ASN.1 DER signature), `EdDSA` (Ed25519) or RS256 (`RSASSA-PKCS1-v1_5`
 //!   with SHA-256, 2048 to 4096 bit keys).
 //! - The signature counter rule (D16) is [`check_counter`]; the caller writes
 //!   the new value with a guarded `UPDATE … WHERE sign_count < new`.
@@ -375,8 +375,12 @@ impl CoseKey {
             labels.push((label, v));
         }
         let get = |label: i64| labels.iter().find(|(l, _)| *l == label).map(|(_, v)| *v);
-        let kty = get(1).and_then(cbor::Item::as_int).ok_or(Refusal::Malformed)?;
-        let alg = get(3).and_then(cbor::Item::as_int).ok_or(Refusal::Malformed)?;
+        let kty = get(1)
+            .and_then(cbor::Item::as_int)
+            .ok_or(Refusal::Malformed)?;
+        let alg = get(3)
+            .and_then(cbor::Item::as_int)
+            .ok_or(Refusal::Malformed)?;
         let bytes = |label: i64| match get(label) {
             Some(cbor::Item::Bytes(b)) => Ok(b.as_slice()),
             _ => Err(Refusal::Malformed),
@@ -934,13 +938,13 @@ mod tests {
         if n < 24 {
             out.push(m | u8::try_from(n).unwrap());
         } else if n <= 0xff {
-            out.push(m | 24);
+            out.push(m | 0x18);
             out.push(u8::try_from(n).unwrap());
         } else if n <= 0xffff {
-            out.push(m | 25);
+            out.push(m | 0x19);
             out.extend_from_slice(&u16::try_from(n).unwrap().to_be_bytes());
         } else {
-            out.push(m | 26);
+            out.push(m | 0x1a);
             out.extend_from_slice(&u32::try_from(n).unwrap().to_be_bytes());
         }
     }
@@ -1103,7 +1107,12 @@ mod tests {
 
     fn register(key: &Key, flags: u8) -> Result<NewCredential, Refusal> {
         let cose = key.cose();
-        let ad = auth_data("webmail.example.com", flags | FLAG_AT, 0, Some((&CRED, &cose)));
+        let ad = auth_data(
+            "webmail.example.com",
+            flags | FLAG_AT,
+            0,
+            Some((&CRED, &cose)),
+        );
         let cd = client_data("webauthn.create", &CH, "https://webmail.example.com", "");
         verify_registration(&rp(), &CH, &cd, &attestation(&ad))
     }
@@ -1298,9 +1307,9 @@ mod tests {
             assert_with(&key, &cd, &no_uv, |_| {}),
             Err(Refusal::UserNotVerified)
         );
-        let no_up = auth_data("webmail.example.com", FLAG_UV, 1, None);
+        let not_present = auth_data("webmail.example.com", FLAG_UV, 1, None);
         assert_eq!(
-            assert_with(&key, &cd, &no_up, |_| {}),
+            assert_with(&key, &cd, &not_present, |_| {}),
             Err(Refusal::UserNotPresent)
         );
         let bs_only = auth_data("webmail.example.com", OK | FLAG_BS, 1, None);
@@ -1341,10 +1350,7 @@ mod tests {
         );
         let mut big = good_ad(1);
         big.resize(MAX_AUTH_DATA + 1, 0);
-        assert_eq!(
-            assert_with(&key, &cd, &big, |_| {}),
-            Err(Refusal::TooLarge)
-        );
+        assert_eq!(assert_with(&key, &cd, &big, |_| {}), Err(Refusal::TooLarge));
     }
 
     #[test]
@@ -1364,7 +1370,8 @@ mod tests {
                 Err(Refusal::BadSignature)
             );
             assert_eq!(
-                assert_with(&key, &good_cd(), &good_ad(1), |s| s.resize(MAX_SIGNATURE + 1, 0)),
+                assert_with(&key, &good_cd(), &good_ad(1), |s| s
+                    .resize(MAX_SIGNATURE + 1, 0)),
                 Err(Refusal::TooLarge)
             );
         }
@@ -1586,7 +1593,12 @@ mod tests {
             assert_eq!(decode_exact(&bad), Err(Refusal::Malformed), "{bad:x?}");
         }
         // Truncated items and lengths beyond the buffer.
-        for bad in [vec![0x18], vec![0x42, 0x00], vec![0x82, 0x00], vec![0x5a, 0xff, 0xff, 0xff, 0xff]] {
+        for bad in [
+            vec![0x18],
+            vec![0x42, 0x00],
+            vec![0x82, 0x00],
+            vec![0x5a, 0xff, 0xff, 0xff, 0xff],
+        ] {
             assert_eq!(decode_exact(&bad), Err(Refusal::Malformed), "{bad:x?}");
         }
         // Invalid UTF-8 in a text string, duplicate map keys, trailing bytes.

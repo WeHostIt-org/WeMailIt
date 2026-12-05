@@ -545,6 +545,7 @@ fn signed_in_action(kind: SessionKind) -> &'static str {
 /// # Errors
 ///
 /// Database, crypto or random number generator failures.
+#[allow(clippy::too_many_lines)] // one decision: session, pending, or codes first (D9)
 pub fn open_after_first_step(
     conn: &Connection,
     keys: &Keyring,
@@ -705,7 +706,8 @@ struct PendingAt {
 }
 
 /// Stores a pending sign-in at `stage` and records it.
-#[allow(clippy::too_many_arguments)]
+// `settings` is handed on to `pending_body`, which takes it by value.
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 fn store_pending(
     conn: &Connection,
     keys: &Keyring,
@@ -1444,7 +1446,12 @@ enum CodeFailure {
 
 /// After a Mailbox Login sign-in finished its second step: adds the mailbox that
 /// was waiting for it.
-pub(super) async fn add_deferred_mailbox(state: &AppState, p: &PendingSignIn, hash: &[u8; 32], now: i64) {
+pub(super) async fn add_deferred_mailbox(
+    state: &AppState,
+    p: &PendingSignIn,
+    hash: &[u8; 32],
+    now: i64,
+) {
     let Some(d) = state.deferred_mailboxes().take(hash, now) else {
         return;
     };

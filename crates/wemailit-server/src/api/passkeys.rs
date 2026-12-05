@@ -157,9 +157,7 @@ impl std::fmt::Debug for Challenges {
 }
 
 impl Challenges {
-    fn lock(
-        &self,
-    ) -> std::sync::MutexGuard<'_, (HashMap<[u8; CHALLENGE_BYTES], Record>, u64)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (HashMap<[u8; CHALLENGE_BYTES], Record>, u64)> {
         self.map
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -211,7 +209,10 @@ impl Challenges {
 
     /// Takes a challenge out (used once), if it has not expired.
     fn take(&self, challenge: &[u8; CHALLENGE_BYTES], now: i64) -> Option<Record> {
-        self.lock().0.remove(challenge).filter(|r| r.expires_at > now)
+        self.lock()
+            .0
+            .remove(challenge)
+            .filter(|r| r.expires_at > now)
     }
 
     /// How many are waiting (tests and diagnostics).
@@ -226,14 +227,21 @@ impl Challenges {
 }
 
 /// The browser's challenge cookie: the one it has, or a new one to set.
-fn browser_token(state: &AppState, headers: &HeaderMap) -> anyhow::Result<([u8; 32], Option<HeaderValue>)> {
+fn browser_token(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> anyhow::Result<([u8; 32], Option<HeaderValue>)> {
     if let Some(t) = cookie(headers, challenge_cookie(state).name).filter(|t| t.len() == 43) {
         return Ok((hash_token(&t), None));
     }
     let t = Token::generate()?;
     Ok((
         t.hash,
-        Some(set_cookie(challenge_cookie(state), &t.value, CHALLENGE_SECONDS)),
+        Some(set_cookie(
+            challenge_cookie(state),
+            &t.value,
+            CHALLENGE_SECONDS,
+        )),
     ))
 }
 
@@ -407,7 +415,7 @@ pub struct PubKeyCredParam {
     /// Always `public-key`.
     #[serde(rename = "type")]
     pub kind: String,
-    /// COSE algorithm: -7 (ES256), -8 (EdDSA), -257 (RS256).
+    /// COSE algorithm: -7 (`ES256`), -8 (`EdDSA`), -257 (`RS256`).
     pub alg: i64,
 }
 
@@ -434,7 +442,7 @@ pub struct CreationOptions {
     pub user: UserEntity,
     /// 32 random bytes, base64url; used once, for 5 minutes.
     pub challenge: String,
-    /// ES256, EdDSA, RS256.
+    /// `ES256`, `EdDSA`, `RS256`.
     pub pub_key_cred_params: Vec<PubKeyCredParam>,
     /// Milliseconds.
     pub timeout: i64,
@@ -462,7 +470,11 @@ fn descriptor(k: &Passkey) -> CredentialDescriptor {
     }
 }
 
-fn request_options(rp: &RelyingParty, challenge: &[u8], allow: Vec<CredentialDescriptor>) -> RequestOptions {
+fn request_options(
+    rp: &RelyingParty,
+    challenge: &[u8],
+    allow: Vec<CredentialDescriptor>,
+) -> RequestOptions {
     RequestOptions {
         challenge: b64url(challenge),
         timeout: CHALLENGE_SECONDS * 1000,
@@ -692,10 +704,10 @@ fn check_key_in(
 
 /// The person's state that refuses every use of their keys (D31): blocked or
 /// (for signing in) provisional.
-fn person_refused(user: &User, use_: Use) -> Option<Reason> {
+fn person_refused(user: &User, wanted: Use) -> Option<Reason> {
     if user.disabled {
         Some("blocked")
-    } else if use_ == Use::SignIn && user.provisional {
+    } else if wanted == Use::SignIn && user.provisional {
         Some("provisional")
     } else {
         None
@@ -747,8 +759,10 @@ fn available(rp: Option<RelyingParty>) -> ApiResult<RelyingParty> {
 }
 
 fn with_cookie<T: Serialize>(body: T, cookie: Option<HeaderValue>) -> Response {
-    let cookies: Vec<(header::HeaderName, HeaderValue)> =
-        cookie.into_iter().map(|c| (header::SET_COOKIE, c)).collect();
+    let cookies: Vec<(header::HeaderName, HeaderValue)> = cookie
+        .into_iter()
+        .map(|c| (header::SET_COOKIE, c))
+        .collect();
     (AppendHeaders(cookies), Json(body)).into_response()
 }
 
@@ -766,11 +780,7 @@ fn valid_name(name: &str) -> ApiResult<String> {
     let n = name.chars().count();
     if n == 0 || n > pk::MAX_NAME_CHARS || name.chars().any(char::is_control) {
         let mut e = Errors::default();
-        e.add(
-            "name",
-            "invalid",
-            "Use 1 to 64 characters on one line.",
-        );
+        e.add("name", "invalid", "Use 1 to 64 characters on one line.");
         return Err(AppError::validation(e.into_vec()));
     }
     Ok(name.to_owned())
@@ -789,8 +799,13 @@ fn limit_person(state: &AppState, user_id: i64, now: i64) -> ApiResult<()> {
 
 fn limit_address(state: &AppState, ip: std::net::IpAddr, now: i64) -> ApiResult<()> {
     let t = state.throttle();
-    t.hit_ip(Scope::PasskeyChallengeIp, ip, t.policies.passkey_challenges_ip, now)
-        .map_err(|crate::throttle::RetryAfter(s)| AppError::rate_limited(s))
+    t.hit_ip(
+        Scope::PasskeyChallengeIp,
+        ip,
+        t.policies.passkey_challenges_ip,
+        now,
+    )
+    .map_err(|crate::throttle::RetryAfter(s)| AppError::rate_limited(s))
 }
 
 fn busy() -> AppError {
@@ -855,7 +870,10 @@ pub async fn sign_in_begin(
             now,
         )?
         .ok_or_else(busy)?;
-    Ok(with_cookie(request_options(&rp, &challenge, Vec::new()), set))
+    Ok(with_cookie(
+        request_options(&rp, &challenge, Vec::new()),
+        set,
+    ))
 }
 
 /// A passkey's answer.
@@ -1270,7 +1288,15 @@ pub async fn second_step_finish(
             } else {
                 // D9: off and required, with a usable key: the key turns it
                 // on; recovery codes are made and saved before the session.
-                turn_on_at_pending(&tx, &pending, &hash, PendingStage::Code, key.id, &ip_for_tx, now)?;
+                turn_on_at_pending(
+                    &tx,
+                    &pending,
+                    &hash,
+                    PendingStage::Code,
+                    key.id,
+                    &ip_for_tx,
+                    now,
+                )?;
                 tx.commit()?;
                 Ok(Ok(None))
             }
@@ -1292,7 +1318,9 @@ pub async fn second_step_finish(
         }
         Ok(None) => {
             code_accepted(&state, &attempt, now);
-            state.deferred_mailboxes().forget_user(p.user.id, Some(&hash));
+            state
+                .deferred_mailboxes()
+                .forget_user(p.user.id, Some(&hash));
             Ok((
                 [(header::SET_COOKIE, clear_cookie(challenge_cookie(&state)))],
                 Json(SecurityKeySignInResponse { session: None }),
@@ -1471,16 +1499,22 @@ pub async fn set_up_begin(
         )?
         .ok_or_else(busy)?;
     Ok(with_cookie(
-        creation_options(&rp, &p.user, &handle, &challenge, exclude, KeyUse::SecondStep),
+        creation_options(
+            &rp,
+            &p.user,
+            &handle,
+            &challenge,
+            exclude,
+            KeyUse::SecondStep,
+        ),
         set,
     ))
 }
 
 /// Every key of a person, removed ones too (for `excludeCredentials`).
 fn all_keys(conn: &Connection, user_id: i64) -> anyhow::Result<Vec<CredentialDescriptor>> {
-    let mut stmt = conn.prepare(
-        "SELECT credential_id, transports FROM passkeys WHERE user_id = ?1 ORDER BY id",
-    )?;
+    let mut stmt = conn
+        .prepare("SELECT credential_id, transports FROM passkeys WHERE user_id = ?1 ORDER BY id")?;
     let rows = stmt
         .query_map(wemailit_sql::params![user_id], |r| {
             Ok((r.get::<Vec<u8>>(0)?, r.get::<String>(1)?))
@@ -1528,6 +1562,7 @@ pub struct RegistrationRequest {
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // one transaction: the stage, the key, two-step on
 pub async fn set_up_finish(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -1550,13 +1585,14 @@ pub async fn set_up_finish(
         return Err(AppError::challenge_expired());
     };
     let ip_text = ip.to_string();
-    let (new, transports, discoverable) = match check_registration(&rp, &challenge, &body.credential) {
-        Ok(x) => x,
-        Err(r) => {
-            log_key_refused(&state, &p.user, r.reason(), &ip_text, now).await?;
-            return Err(AppError::key_refused());
-        }
-    };
+    let (new, transports, discoverable) =
+        match check_registration(&rp, &challenge, &body.credential) {
+            Ok(x) => x,
+            Err(r) => {
+                log_key_refused(&state, &p.user, r.reason(), &ip_text, now).await?;
+                return Err(AppError::key_refused());
+            }
+        };
     let pending = p.clone();
     let ip_for_tx = ip_text.clone();
     let rp_id = rp.id.clone();
@@ -1568,7 +1604,8 @@ pub async fn set_up_finish(
                 Some(fresh) if fresh.stage == PendingStage::SetUp => {}
                 _ => return Ok(Err(AppError::wrong_step())),
             }
-            if relink_gone(&tx, &pending, &hash, now)? || provisional_gone(&tx, &pending, &hash, now)?
+            if relink_gone(&tx, &pending, &hash, now)?
+                || provisional_gone(&tx, &pending, &hash, now)?
             {
                 tx.commit()?;
                 return Ok(Err(AppError::unauthenticated()));
@@ -1576,8 +1613,25 @@ pub async fn set_up_finish(
             if store::two_step_on(&tx, pending.user.id)? || !pk::settings(&tx)?.second_step {
                 return Ok(Err(AppError::wrong_step()));
             }
-            let Some(key_id) = insert_key(&tx, &pending.user, &new, &rp_id, &intent, &transports, discoverable, now)? else {
-                audit(&tx, Some(&pending.user), "passkey.refused", &ip_for_tx, serde_json::json!({ "reason": "duplicate_or_limit" }), now)?;
+            let Some(key_id) = insert_key(
+                &tx,
+                &pending.user,
+                &new,
+                &rp_id,
+                &intent,
+                &transports,
+                discoverable,
+                now,
+            )?
+            else {
+                audit(
+                    &tx,
+                    Some(&pending.user),
+                    "passkey.refused",
+                    &ip_for_tx,
+                    serde_json::json!({ "reason": "duplicate_or_limit" }),
+                    now,
+                )?;
                 tx.commit()?;
                 return Ok(Err(AppError::key_refused()));
             };
@@ -1589,14 +1643,24 @@ pub async fn set_up_finish(
                 serde_json::json!({ "use": KeyUse::SecondStep.as_str(), "atSignIn": true }),
                 now,
             )?;
-            turn_on_at_pending(&tx, &pending, &hash, PendingStage::SetUp, key_id, &ip_for_tx, now)?;
+            turn_on_at_pending(
+                &tx,
+                &pending,
+                &hash,
+                PendingStage::SetUp,
+                key_id,
+                &ip_for_tx,
+                now,
+            )?;
             tx.commit()?;
             Ok(Ok(()))
         })
         .await?;
     match outcome {
         Ok(()) => {
-            state.deferred_mailboxes().forget_user(p.user.id, Some(&hash));
+            state
+                .deferred_mailboxes()
+                .forget_user(p.user.id, Some(&hash));
             Ok((
                 StatusCode::NO_CONTENT,
                 [(header::SET_COOKIE, clear_cookie(challenge_cookie(&state)))],
@@ -1973,7 +2037,14 @@ pub async fn register_begin(
         )?
         .ok_or_else(busy)?;
     Ok(with_cookie(
-        creation_options(&rp, &current.session.user, &handle, &challenge, exclude, key_use),
+        creation_options(
+            &rp,
+            &current.session.user,
+            &handle,
+            &challenge,
+            exclude,
+            key_use,
+        ),
         set,
     ))
 }
@@ -2030,13 +2101,14 @@ pub async fn register_finish(
         return Err(AppError::challenge_expired());
     };
     let ip_text = ip.to_string();
-    let (new, transports, discoverable) = match check_registration(&rp, &challenge, &body.credential) {
-        Ok(x) => x,
-        Err(r) => {
-            log_key_refused(&state, &user, r.reason(), &ip_text, now).await?;
-            return Err(AppError::key_refused());
-        }
-    };
+    let (new, transports, discoverable) =
+        match check_registration(&rp, &challenge, &body.credential) {
+            Ok(x) => x,
+            Err(r) => {
+                log_key_refused(&state, &user, r.reason(), &ip_text, now).await?;
+                return Err(AppError::key_refused());
+            }
+        };
     let st = state.clone();
     let rp_id = rp.id.clone();
     let u = user.clone();
@@ -2044,8 +2116,25 @@ pub async fn register_finish(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let Some(key_id) = insert_key(&tx, &u, &new, &rp_id, &intent, &transports, discoverable, now)? else {
-                audit(&tx, Some(&u), "passkey.refused", &ip_text, serde_json::json!({ "reason": "duplicate_or_limit" }), now)?;
+            let Some(key_id) = insert_key(
+                &tx,
+                &u,
+                &new,
+                &rp_id,
+                &intent,
+                &transports,
+                discoverable,
+                now,
+            )?
+            else {
+                audit(
+                    &tx,
+                    Some(&u),
+                    "passkey.refused",
+                    &ip_text,
+                    serde_json::json!({ "reason": "duplicate_or_limit" }),
+                    now,
+                )?;
                 tx.commit()?;
                 return Ok(None);
             };
@@ -2140,6 +2229,7 @@ pub struct RenameRequest {
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: none of yours has this id", body = ApiError),
         (status = 422, description = "`validation_failed`: `name`", body = ApiError),
+        (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
 pub async fn rename(
@@ -2150,6 +2240,7 @@ pub async fn rename(
 ) -> ApiResult<StatusCode> {
     let name = valid_name(&body.name)?;
     let uid = current.session.user.id;
+    limit_person(&state, uid, state.clock().now())?;
     let found = state
         .db()
         .call(move |c| {
@@ -2217,6 +2308,7 @@ fn last_second_step_without_codes(
         (status = 403, description = "`csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict`: your last second step, and no recovery codes are left", body = ApiError),
+        (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
 pub async fn remove(
@@ -2228,6 +2320,7 @@ pub async fn remove(
 ) -> ApiResult<Json<RemovedResponse>> {
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
+    limit_person(&state, current.session.user.id, now)?;
     let user = current.session.user.clone();
     let rp_id = relying_party(&state).map(|rp| rp.id);
     let ip_text = ip.to_string();
@@ -2267,7 +2360,9 @@ pub async fn remove(
             }))
         })
         .await??;
-    state.deferred_mailboxes().forget_user(current.session.user.id, None);
+    state
+        .deferred_mailboxes()
+        .forget_user(current.session.user.id, None);
     Ok(Json(out))
 }
 
@@ -2773,7 +2868,8 @@ pub async fn admin_person_keys(
             let Some(user) = person_by_public_id(c, &user_id)? else {
                 return Ok(None);
             };
-            let mut stmt = c.prepare("SELECT public_id FROM passkeys WHERE user_id = ?1 ORDER BY id")?;
+            let mut stmt =
+                c.prepare("SELECT public_id FROM passkeys WHERE user_id = ?1 ORDER BY id")?;
             let ids = stmt
                 .query_map(wemailit_sql::params![user.id], |r| r.get::<String>(0))?
                 .collect::<wemailit_sql::Result<Vec<_>>>()?;
@@ -2787,7 +2883,13 @@ pub async fn admin_person_keys(
         })
         .await?;
     keys.map(|keys| Json(PersonKeysResponse { keys }))
-        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "No such person."))
+        .ok_or_else(|| {
+            AppError::new(
+                StatusCode::NOT_FOUND,
+                ErrorCode::NotFound,
+                "No such person.",
+            )
+        })
 }
 
 /// Why an administrator removes someone's key.
@@ -2837,7 +2939,11 @@ pub async fn admin_remove(
         || reason.chars().any(char::is_control)
     {
         let mut e = Errors::default();
-        e.add("reason", "invalid", "Give a reason of 1 to 200 characters on one line.");
+        e.add(
+            "reason",
+            "invalid",
+            "Give a reason of 1 to 200 characters on one line.",
+        );
         return Err(AppError::validation(e.into_vec()));
     }
     let admin = current.session.user.clone();
@@ -2849,7 +2955,8 @@ pub async fn admin_remove(
             let Some(user) = person_by_public_id(&tx, &user_id)? else {
                 return Ok(None);
             };
-            let Some(key) = pk::by_public_id(&tx, user.id, &key_id)?.filter(|k| k.removed_at.is_none())
+            let Some(key) =
+                pk::by_public_id(&tx, user.id, &key_id)?.filter(|k| k.removed_at.is_none())
             else {
                 return Ok(None);
             };
@@ -2874,7 +2981,11 @@ pub async fn admin_remove(
         })
         .await?;
     let Some(target) = target else {
-        return Err(AppError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "No such key."));
+        return Err(AppError::new(
+            StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "No such key.",
+        ));
     };
     state.deferred_mailboxes().forget_user(target, None);
     Ok(StatusCode::NO_CONTENT)

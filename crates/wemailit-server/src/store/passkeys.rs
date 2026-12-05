@@ -139,7 +139,15 @@ const COLS: &str = "id, public_id, user_id, credential_id, public_key, algorithm
 
 type Raw = (
     (i64, String, i64, Vec<u8>, Vec<u8>, String, String),
-    (Option<String>, String, String, String, Option<bool>, bool, bool),
+    (
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<bool>,
+        bool,
+        bool,
+    ),
     (String, i64, i64, Option<i64>, Option<String>),
     (Option<i64>, Option<String>, Option<String>),
 );

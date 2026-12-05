@@ -29,9 +29,11 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         return;
     };
     let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
+    // On this branch: 5 entries. Passkeys are migration 6; when the tags
+    // branch (migration 5, `MAIL_TAGS`) is merged this becomes 6.
     assert_eq!(
-        migrations, 4,
-        "the baseline, People And Devices, Mailcow control, and Link Mailbox"
+        migrations, 5,
+        "the baseline, People And Devices, Mailcow control, Link Mailbox, and passkeys"
     );
     assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(
@@ -43,9 +45,9 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
     assert_eq!(
-        tables, 33,
+        tables, 35,
         "24 baseline tables, 3 of People And Devices, 4 of Mailcow control, 1 of Link Mailbox, \
-         and schema_version"
+         2 of passkeys (passkeys, passkey_people), and schema_version"
     );
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);

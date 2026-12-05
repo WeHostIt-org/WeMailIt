@@ -19,6 +19,14 @@ async fn security_headers_on_api_and_ui_responses() {
         assert_eq!(h["referrer-policy"], "no-referrer", "{path}");
         assert_eq!(h["cross-origin-opener-policy"], "same-origin", "{path}");
         assert_eq!(h["strict-transport-security"], "max-age=31536000", "{path}");
+        // Passkeys D3: WebAuthn on our own origin only, never in a frame of
+        // another site.
+        let pp = h["permissions-policy"].to_str().unwrap();
+        assert!(
+            pp.contains("publickey-credentials-get=(self)")
+                && pp.contains("publickey-credentials-create=(self)"),
+            "{path}: {pp}"
+        );
         let csp = h["content-security-policy"].to_str().unwrap();
         assert!(csp.contains("frame-ancestors 'none'"), "{path}: {csp}");
         if path.starts_with("/api/") {

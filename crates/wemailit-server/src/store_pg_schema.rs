@@ -668,7 +668,9 @@ CREATE TABLE mail_account_links (
 CREATE INDEX mail_account_links_by_user ON mail_account_links (user_id);
 ";
 
-/// Migration 5: passkeys and security keys (design/mockups/passkeys.html,
+/// Migration 6 (after the tags branch's migration 5, `MAIL_TAGS`, which is
+/// not on this branch yet: when both are merged, `PG_MIGRATIONS` lists
+/// `MAIL_TAGS` and then `PASSKEYS`): passkeys and security keys (design/mockups/passkeys.html,
 /// D9, D19, D22). Nothing in it is secret: a credential id and a public key
 /// open nothing without the authenticator's private key, which never leaves
 /// it. They are still never shown or logged.
@@ -776,5 +778,7 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[PEOPLE_AND_DEVICES],
     &[MAILCOW_CONTROL],
     &[LINK_MAILBOX],
+    // Migration 5 is the tags branch's `MAIL_TAGS`; it goes here, before
+    // `PASSKEYS`, when that branch is merged (passkeys are migration 6).
     &[PASSKEYS],
 ];
