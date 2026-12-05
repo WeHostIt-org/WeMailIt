@@ -804,8 +804,7 @@ async fn mailbox_user(s: &common::TestServer) -> common::Client<'_> {
     let mut c = s.client();
     let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    for a in accounts.as_array().unwrap() {
+    for a in c.mail_accounts().await {
         let path = format!("/api/v1/mail/accounts/{}/sync", a["id"].as_str().unwrap());
         let r = c.send(Method::POST, &path, None, &[]).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);

@@ -14,8 +14,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Cli
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    for a in accounts.as_array().unwrap() {
+    for a in c.mail_accounts().await {
         let id = a["id"].as_str().unwrap();
         let path = format!("/api/v1/mail/accounts/{id}/sync");
         let r = c.send(Method::POST, &path, None, &[]).await;
@@ -366,6 +365,22 @@ async fn requests_are_validated_before_the_mail_server_is_contacted() {
     assert_eq!(r.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{}", r.body);
 
     assert!(!fake.received("STORE") && !fake.received("MOVE") && !fake.received("COPY"));
+}
+
+/// The sign-in may answer before the mailbox is added (on a loaded machine it
+/// waits for that at most `auto_add_wait`, here not at all): the helpers wait
+/// for the account and sync it, so the tests never go on with an account that
+/// is not there yet or not synced ("no inbox folder: []" before).
+#[tokio::test]
+async fn the_helpers_wait_for_a_mailbox_added_after_the_sign_in_answered() {
+    let (_fake, s) = mailfake::start_with_mail(|mut o| {
+        o.auto_add_wait = std::time::Duration::ZERO;
+        o
+    })
+    .await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let inbox = folder(&mut c, "inbox").await;
+    assert!(first_message(&mut c, &inbox).await.is_some());
 }
 
 #[tokio::test]

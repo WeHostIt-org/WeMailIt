@@ -43,7 +43,10 @@ describe("search", () => {
     const { source, calls } = spySource();
     await renderApp({ source });
     box().focus();
-    vi.useFakeTimers();
+    // Only the pause before the search waits on a fake clock that the test moves (as in
+    // actions.test.tsx). Dates, intervals and animation frames stay real: anything else
+    // the app schedules while the clock is held then still runs after it is handed back.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     type("i");
     type("inv");
     type("invoice");

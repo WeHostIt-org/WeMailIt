@@ -22,8 +22,7 @@ async fn signed_in<'a>(s: &'a TestServer, email: &str, password: &str) -> (Clien
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let account = c.first_account().await;
     let r = c
         .send(
             axum::http::Method::POST,

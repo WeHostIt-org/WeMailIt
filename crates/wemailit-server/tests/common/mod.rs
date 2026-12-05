@@ -39,6 +39,11 @@ pub const CLIENT_SECRET: &str = "Client-Secret-Value-7f3a9b";
 pub const API_KEY: &str = "Mailcow-Api-Key-Value-0c1d2e";
 pub const USER_PASSWORD: &str = "User-Pa55phrase-Otter-Lamp";
 
+/// How long the helpers wait for something the server does in the background
+/// (an account added at sign-in, a contacts or calendar sync) before failing:
+/// on a loaded machine these take seconds, never this long unless broken.
+pub const SYNC_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The request path for a route-table path: `/api/v1` plus the path with every
 /// `{param}` replaced by `value`.
 pub fn concrete(path: &str, value: &str) -> String {
@@ -719,6 +724,59 @@ impl Client<'_> {
             self.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
         }
         r
+    }
+
+    /// The person's mail accounts, once Mailbox Login has added at least one.
+    ///
+    /// The sign-in adds the mailbox in a task of its own and waits for it at
+    /// most `MailOptions::auto_add_wait` (8 s); on a loaded machine it answers
+    /// before the account exists, and a test that read the accounts at once
+    /// went on with none (`mail_actions`: "no inbox folder: []"). So this waits
+    /// for one, up to [`SYNC_DEADLINE`], and fails clearly otherwise.
+    pub async fn mail_accounts(&mut self) -> Vec<Value> {
+        let deadline = std::time::Instant::now() + SYNC_DEADLINE;
+        loop {
+            let r = self.get("/api/v1/mail/accounts").await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+            if let Some(accounts) = r.json().as_array().filter(|a| !a.is_empty()) {
+                return accounts.clone();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Mailbox Login added no mail account within {SYNC_DEADLINE:?}: {}",
+                r.body
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The id of the person's first mail account ([`Self::mail_accounts`]).
+    pub async fn first_account(&mut self) -> String {
+        let accounts = self.mail_accounts().await;
+        accounts[0]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("an account without an id: {accounts:?}"))
+            .to_owned()
+    }
+
+    /// Polls the sync state at `path` (a contacts or calendar sync) until it
+    /// has finished, up to [`SYNC_DEADLINE`]; returns the last state. Fails
+    /// with that state, never carries on with a sync that is still running.
+    pub async fn sync_finished(&mut self, path: &str) -> Value {
+        let deadline = std::time::Instant::now() + SYNC_DEADLINE;
+        loop {
+            let r = self.get(path).await;
+            assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
+            let state = r.json();
+            if state["state"] == "finished" {
+                return state;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the sync at {path} did not finish within {SYNC_DEADLINE:?}: {state}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     pub fn session_cookie(&self) -> Option<String> {

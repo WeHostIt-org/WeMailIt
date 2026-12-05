@@ -54,8 +54,8 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    (c, accounts[0]["id"].as_str().unwrap().to_owned())
+    let id = c.first_account().await;
+    (c, id)
 }
 
 /// Syncs the account's calendars (showing every one) and returns the list.
@@ -64,15 +64,7 @@ async fn synced(c: &mut Client<'_>, account: &str) -> Value {
     for round in 0..2 {
         let r = c.send(Method::POST, &path, None, &[]).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        let mut finished = false;
-        for _ in 0..400 {
-            if c.get(&path).await.json()["state"] == "finished" {
-                finished = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        assert!(finished, "the calendar sync never finished");
+        c.sync_finished(&path).await;
         if round == 0 {
             let list = c.get(CALENDARS).await.json();
             for cal in list["accounts"][0]["calendars"].as_array().unwrap() {
