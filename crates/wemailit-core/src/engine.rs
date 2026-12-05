@@ -59,6 +59,7 @@ use crate::mime::{
 mod actions;
 use actions::{check, timed_out};
 mod calendar;
+mod calendar_export;
 mod calendar_freebusy;
 mod calendar_import;
 pub(crate) mod calendar_meeting;
@@ -7762,6 +7763,21 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] when no such file is kept for the person
     /// (never read, forgotten already, expired, or another person's).
     ForgetCalendarImport => fn forget_calendar_import(token: String) -> ();
+
+    /// Exports `calendar` (one of the owner's own or shared with the owner,
+    /// read only too) as one calendar file made from the stored copy
+    /// ([`crate::calendar::export`]): every event, or with `dates` only those
+    /// with a day between them (a repeating event whole). Nothing is asked of
+    /// the mail server; nothing changes. No events: `count` 0 and no file.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar;
+    /// [`ErrorCode::Refused`] for a subscribed one; [`ErrorCode::TooLarge`]
+    /// past [`crate::calendar::export::MAX_EXPORT_BYTES`];
+    /// [`ErrorCode::InvalidInput`] for dates that are not days, in the wrong
+    /// order or too far apart, or a zone that is not IANA.
+    ExportCalendar => fn export_calendar(calendar: DavCollectionId, dates: Option<crate::calendar::export::ExportDates>) -> crate::calendar::export::CalendarExport;
 
     /// The person's choice for an open move (`id`, from
     /// [`OwnerHandle::open_calendar_transfers`]).

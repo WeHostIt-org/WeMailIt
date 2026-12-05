@@ -17,6 +17,7 @@
 
 mod actions;
 mod calendar;
+mod calendar_export;
 mod calendar_subscriptions;
 mod calendar_transfer;
 mod calendar_write;

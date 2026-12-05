@@ -1697,3 +1697,18 @@ async fn people_hidden_behind_a_lone_carriage_return_are_never_sent_anything() {
     }
     assert!(!lunch.replace("\r\n", "").contains(['\r', '\n']));
 }
+
+#[tokio::test]
+async fn a_subscribed_calendar_is_never_exported() {
+    let env = env(DavState::default()).await;
+    let _ = cals(&env, &[]).await;
+    let site = site().await;
+    feeds(&env, &site);
+    let cal = subscribed(&env, &site).await;
+    let err = env.handle.export_calendar(cal.id, None).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused);
+    // Another person is not told it exists.
+    let bea = other_person(&env).await;
+    let err = bea.export_calendar(cal.id, None).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}

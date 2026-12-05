@@ -33,6 +33,34 @@ class Rejection {
 }
 const reject = (error: unknown) => new Rejection(error);
 
+describe("Export As Calendar File in the desktop app", () => {
+  it("asks the app, which saves the file itself and works offline", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_export: { saved: true, fileName: "Work.ics", count: 3, skipped: 1 },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.exportCalendar("7", { from: "2026-01-01", to: "2026-12-31", timeZone: "UTC" }),
+    ).toEqual({ kind: "saved", saved: true, fileName: "Work.ics", count: 3, skipped: 1 });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_export",
+        args: {
+          calendarId: 7,
+          request: { from: "2026-01-01", to: "2026-12-31", timeZone: "UTC" },
+        },
+      },
+    ]);
+    // Too large: the app's 413 reads as the server's.
+    const large = fakeInvoke({
+      mail_calendar_export: reject(commandError(413, "payload_too_large")),
+    });
+    await expect(new TauriMailClient(large.invoke).exportCalendar("7", {})).rejects.toMatchObject({
+      status: 413,
+    });
+  });
+});
+
 const page = { items: [], total: 0, offset: 0, limit: 50 };
 const report = { folderId: "3", done: 1, failed: 0, unknown: 0, results: [] };
 const sendRequest: SendRequestWire = {

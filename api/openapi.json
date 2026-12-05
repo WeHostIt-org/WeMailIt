@@ -12734,6 +12734,142 @@
         ]
       }
     },
+    "/mail/calendars/{calendarId}/export": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Exports a calendar as one calendar file (`.ics`): every event, or only\nthe events with a day between two dates (a repeating event comes whole).\nFor your own calendars and calendars shared with you, read-only ones\ntoo; never a subscribed calendar. Made from WeMailIt's stored copy:\nnothing is asked of the mail server and nothing is changed. Counted as a\ndownload.",
+        "operationId": "export_calendar",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The file (`count` 0 and an empty `ics` when no event is in it)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarExportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours (or it is hidden)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: the events are over 16 MB together, or the body is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`from`, `to`, `timeZone`: only some of them, not days, `to` before `from` or more than 10 years later, an unknown zone) or `mail_action_refused` (a subscribed calendar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes and exports, or 60 downloads, a minute) or `mail_busy` (too many downloads at once)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/{calendarId}/free-busy": {
       "post": {
         "tags": [
@@ -21270,6 +21406,66 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix seconds, within `from` and `to`."
+          }
+        }
+      },
+      "CalendarExportRequest": {
+        "type": "object",
+        "description": "What to export: every event (no fields), or only the events with a day\nbetween two dates (all three fields).",
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first day, `YYYY-MM-DD`."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The IANA time zone the days are in, such as `Europe/Berlin`."
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last day, `YYYY-MM-DD`, at most 10 years after `from`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CalendarExportView": {
+        "type": "object",
+        "description": "A calendar file.",
+        "required": [
+          "fileName",
+          "ics",
+          "count",
+          "skipped"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Events (a repeating event with its changed days counts once).",
+            "minimum": 0
+          },
+          "fileName": {
+            "type": "string",
+            "description": "The file name WITH `.ics`: the calendar's name (and the dates, if\nchosen), already cleaned with the app's rule for names offered for\nsaving, or `calendar.ics`."
+          },
+          "ics": {
+            "type": "string",
+            "description": "The file: one `VCALENDAR` with each event as stored (WeMailIt's own\n`X-WEMAILIT-` lines left out) and each time zone once. Empty when\n`count` is 0."
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Stored events left out because they could not be read.",
+            "minimum": 0
           }
         }
       },

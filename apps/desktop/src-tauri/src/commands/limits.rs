@@ -134,7 +134,8 @@ pub struct Policy {
     /// `mail_message_invitation_answer`, `_update`, `_remove`,
     /// `mail_calendar_subscribe`, `mail_calendar_subscription_refresh`,
     /// `_update`, `_remove`, `_restore`, `mail_calendar_import_read`,
-    /// `mail_calendar_import_events`), counted
+    /// `mail_calendar_import_events`, `mail_calendar_export`, which also
+    /// counts as a download), counted
     /// before anything is looked at. Server: 60 per minute
     /// (`mail_calendar_write`). The answers (and a delete that sends a
     /// decline) also check `sends` and `send_recipients` first and count one

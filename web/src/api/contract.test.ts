@@ -401,7 +401,8 @@ describe("contract with api/openapi.json", () => {
     // subscribing, refreshing, changing and removing one (kept 30 days, to put back) change
     // only WeMailIt's own copy. Importing a file reads it first (nothing written), then adds
     // the events chosen as the person's own, without people, so nobody is sent anything;
-    // forgetting a file read only drops WeMailIt's copy of it.
+    // forgetting a file read only drops WeMailIt's copy of it. Exporting a calendar is a POST
+    // like the contacts' export: it reads the stored copy and changes nothing.
     expect(mail.sort()).toEqual([
       "DELETE /mail/calendars/imports/{token}",
       "DELETE /mail/calendars/{calendarId}/subscription",
@@ -427,6 +428,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/search",
       "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
+      "POST /mail/calendars/{calendarId}/export",
       "POST /mail/calendars/{calendarId}/free-busy",
       "POST /mail/calendars/{calendarId}/import",
       "POST /mail/calendars/{calendarId}/shown",
@@ -3652,6 +3654,22 @@ describe("contract with api/openapi.json", () => {
     });
     // Forgetting again is quiet (the window may close twice).
     await mail.forgetImport?.(preview.token);
+    // Export As Calendar File: every event, or those between two dates; never a subscription.
+    expect(await mail.exportCalendar?.("k1", {})).toMatchObject({
+      kind: "file",
+      fileName: "Personal Calendar.ics",
+    });
+    const march = await mail.exportCalendar?.("k1", {
+      from: "2027-03-01",
+      to: "2027-03-31",
+      timeZone: "UTC",
+    });
+    expect(march?.count).toBe(2);
+    expect(march?.kind === "file" && march.ics.includes("SUMMARY:Offsite")).toBe(true);
+    await expect(mail.exportCalendar?.(cal.id, {})).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.exportCalendar?.("k1", { from: "2027-03-31", to: "2027-03-01", timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
     expectContract(fake);
 
     // Another person: the same ids are not found.
@@ -3665,6 +3683,7 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.removeSubscription?.(cal.id)).rejects.toMatchObject(notFound);
     await expect(mail.restoreSubscription?.(cal.id)).rejects.toMatchObject(notFound);
     await expect(mail.readCalendarFile?.("k1", "a.ics", file)).rejects.toMatchObject(notFound);
+    await expect(mail.exportCalendar?.("k1", {})).rejects.toMatchObject(notFound);
     await expect(
       mail.subscribeCalendar?.("a1", { address: "https://x.example.org/a.ics" }),
     ).rejects.toMatchObject(notFound);

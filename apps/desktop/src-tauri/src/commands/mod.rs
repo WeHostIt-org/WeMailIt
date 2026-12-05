@@ -57,6 +57,7 @@
 pub mod accounts;
 pub mod attachments;
 pub mod calendar;
+pub mod calendar_export;
 pub mod calendar_freebusy;
 pub mod calendar_meeting;
 pub mod calendar_subscribe;
@@ -173,6 +174,7 @@ pub const COMMANDS: &[&str] = &[
     "mail_calendar_import_preview",
     "mail_calendar_import_events",
     "mail_calendar_import_forget",
+    "mail_calendar_export",
     "mail_calendar_event_answer",
     "mail_calendar_free_busy",
     "mail_message_invitation",
@@ -360,6 +362,7 @@ mail_commands!(
     mail_calendar_import_preview,
     mail_calendar_import_events,
     mail_calendar_import_forget,
+    mail_calendar_export,
     mail_calendar_event_answer,
     mail_calendar_free_busy,
     mail_message_invitation,

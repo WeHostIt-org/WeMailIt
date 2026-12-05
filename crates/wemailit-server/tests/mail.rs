@@ -544,6 +544,9 @@ END:VCARD
                 json!({ "people": ["lee@example.org"], "from": 1_736_121_600,
                 "to": 1_736_208_000 }),
             )
+        } else if path == "/mail/calendars/{calendarId}/export" {
+            // Every event of B's calendar.
+            Some(json!({}))
         } else if path == "/mail/calendars/transfers/{transferId}" {
             // B's open split is left as it is (forgotten).
             Some(json!({ "choice": "keep_both" }))
@@ -784,6 +787,21 @@ END:VCARD
         };
         if let Some(status) = picture_status {
             assert_eq!(own.status, status, "{} {}: {}", r.method, r.path, own.body);
+            checked += 1;
+            continue;
+        }
+        // B's own calendar exported: a file, nothing changed
+        // (tests/calendar_export.rs covers it in full).
+        if r.path == "/mail/calendars/{calendarId}/export" {
+            assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+            assert!(
+                own.json()["fileName"]
+                    .as_str()
+                    .and_then(|n| n.rsplit_once('.'))
+                    .is_some_and(|(_, ext)| ext == "ics"),
+                "{}",
+                own.body
+            );
             checked += 1;
             continue;
         }

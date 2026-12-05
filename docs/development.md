@@ -2501,6 +2501,7 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_import_preview` | `{token, request: {calendarId}}` | `ImportPreviewView` | `POST /mail/calendars/imports/{token}/preview` |
 | `mail_calendar_import_events` | `{token, request: {calendarId, uids}}` | `ImportAddedView` | `POST /mail/calendars/imports/{token}/events` |
 | `mail_calendar_import_forget` | `{token}` | `null` | `DELETE /mail/calendars/imports/{token}` (204) |
+| `mail_calendar_export` | `{calendarId, request: CalendarExportRequest}` | `{saved, fileName, count, skipped}` (the app's Save dialog writes the file; no dialog when `count` is 0; works offline) | `POST /mail/calendars/{id}/export` |
 | `mail_calendar_event_answer` | `{eventId, request: EventAnswerRequest}` | `EventAnswerView` | `POST /mail/calendars/events/{id}/answer` |
 | `mail_message_invitation` | `{messageId}` | `MessageInvitationView` | `GET /mail/messages/{id}/invitation` |
 | `mail_message_invitation_answer` | `{messageId, request: InvitationAnswerRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/answer` |
@@ -8178,6 +8179,30 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   real subscription) and `tests/mail_security.rs`. The engine's
   `dav/calendar_subscribe_tests.rs` and `owner_tests.rs` try another owner against a
   real subscription too.
+
+  Export As Calendar File (`api/calendar_export.rs`, calendar-export-save-all.html):
+
+  | Route | Body → answer |
+  |---|---|
+  | `POST /mail/calendars/{id}/export` | `{}` (every event) or `{from, to, timeZone}` (days `YYYY-MM-DD` in that zone, at most 10 years apart; all three or none) → `CalendarExportView` `{fileName, ics, count, skipped}` (`count` 0: an empty `ics`) |
+
+  Counted towards `mail_calendar_write`, then the calendar is looked up (another
+  person's, a hidden or a missing one: `404`), then the body is read (at most 8 KiB),
+  then it counts as a download (`mail_download` and a download slot, held until the
+  answer is sent, `Connection: close`, `Cache-Control: no-store`). A subscribed calendar
+  is `422 mail_action_refused`; over 16 MB (`calendar::export::MAX_EXPORT_BYTES`)
+  `413 payload_too_large`; bad dates `422 validation_failed` on `from`, `to` or
+  `timeZone`. The engine (`calendar/export.rs`, `engine/calendar_export.rs`,
+  `store/calendar_export.rs`) reads only the stored copy, never the mail server and never
+  `calendar_deleted`; joins the stored items into one `VCALENDAR` (each `VEVENT` as
+  stored, `X-WEMAILIT-` lines left out, each `VTIMEZONE` once, the first when two of the
+  same `TZID` differ, lone CR and LF written as CRLF); with dates it keeps the items with
+  an occurrence in the window (expanded from the index; an item whose days cannot all be
+  worked out is kept). Audit: `mail.calendar_exported` with the calendar, the counts and
+  whether dates were chosen, never a name. Tests: the engine's `calendar/export_tests.rs`
+  and `dav/calendar_export_tests.rs`, `tests/calendar_export.rs`, and the route is in
+  `tests/routes.rs`, `tests/mail.rs` and `tests/mail_security.rs` (another person's 404,
+  a subscription refused, the body and rate limits). No migration.
 - **Desktop commands** (`commands/calendar_subscribe.rs`, table above): the server's
   shapes and order; the file is sent as text in the arguments; `contract_tests.rs`
   checks them against `api/openapi.json` (a `text` argument is the `text/calendar` body).

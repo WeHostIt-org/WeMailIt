@@ -854,9 +854,41 @@ ends. **Import N Events** adds them.
   refresh.
 - A file read is kept by WeMailIt for 30 minutes (at most two per person), then forgotten;
   closing the dialog forgets it at once.
-- **Export (.ics)** is not offered yet.
 
-On a phone, Subscribe, Change Subscription and Import are full-screen forms.
+### Export A Calendar To A File
+
+**…** on a calendar → **Export As Calendar File…** saves its events as one calendar file
+(`.ics`) that other calendar programs can open. It is offered for your own calendars and
+for calendars shared with you (read only: their **…** holds only Export). It is not
+offered for subscribed calendars (the site already publishes its own file) and never
+for Recently Deleted.
+
+- **All Events** (every event, past and future) or **Only These Dates** (**From** and
+  **To**, days in your calendar time zone, at most 10 years apart). A repeating event
+  comes whole, with all its days, when any of its days falls between the dates.
+- The file is made from WeMailIt's copy of the calendar, as last synced (the dialog says
+  when); nothing is asked of the mail server and nothing is changed. Each event is
+  written exactly as the mail server stored it, inside one calendar, with each time zone
+  once. WeMailIt's own bookkeeping lines (`X-WEMAILIT-…`) are left out. When two events
+  define a time zone of the same name differently, the first definition is kept. An
+  event that cannot be read is left out and the message says how many.
+- The file is named after the calendar (`Work.ics`), with the dates when chosen
+  (`Work 2026-01-01 to 2026-12-31.ics`).
+- **The file holds everything in the events**: titles, places, notes, the people invited
+  and their addresses, and meeting links. Anyone who has the file can read it; it is not
+  protected. The dialog says so every time.
+- Up to 16 MB of events per file (about 20,000 ordinary events). Above that, choose fewer
+  dates and export the rest as a second file. Exports count with the calendar changes
+  (60 a minute) and as a download. WeMailIt's own Import takes 5 MB per file, so a very
+  large export goes back into WeMailIt only in parts.
+- A calendar with no events (or no events between the dates) makes no file.
+- In the web client the browser downloads the file, and Export needs a connection. In
+  the desktop app Windows' **Save** dialog asks where to save it (**Cancel** there keeps
+  the Export dialog open); it works offline too, from the copy on the computer, and says
+  when that was synced.
+- A hidden calendar is not synced, so show it first to export it.
+
+On a phone, Subscribe, Change Subscription, Import and Export are full-screen forms.
 
 ## Settings → Calendar
 
@@ -895,7 +927,9 @@ removing or putting back a subscription, and of importing a file, say which cale
 how many events, never the address, the name, the file's name or anything in its events.
 A refused subscription is recorded too, with why it was refused only. The name of an
 imported file travels in a request header (`X-File-Name`), never in the request's address,
-so it stays out of access logs.
+so it stays out of access logs. Exporting a calendar is recorded with which calendar, how
+many events and whether dates were chosen, never the calendar's name or anything in its
+events.
 
 ## Not Supported Yet
 
@@ -916,7 +950,8 @@ so it stays out of access logs.
 - In the Scheduling Assistant: optional people (everyone invited counts as required),
   busy times of people with another domain on the same Mailcow, and more than one day at
   a time.
-- Exporting a calendar as an `.ics` file.
+- Exporting a subscribed calendar, several calendars into one file, or a file without
+  people and notes.
 - Subscribing with a user name and password, or to an address on another port or on a
   private network.
 - Searching events further than two years back or ahead, or searching hidden calendars

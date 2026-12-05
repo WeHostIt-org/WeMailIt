@@ -133,7 +133,7 @@ pub fn send_time(base: Duration, rate: u64, length: usize) -> Duration {
 /// holds the slot until the last frame is taken or the deadline passes,
 /// whichever is first; at the deadline it is released even if nobody polls the
 /// body (a timer task).
-struct DeadlineBody {
+pub(super) struct DeadlineBody {
     data: Bytes,
     slot: Arc<Mutex<Option<DownloadSlot>>>,
     deadline: Pin<Box<tokio::time::Sleep>>,
@@ -141,7 +141,7 @@ struct DeadlineBody {
 }
 
 impl DeadlineBody {
-    fn new(data: Bytes, slot: Option<DownloadSlot>, at: tokio::time::Instant) -> Self {
+    pub(super) fn new(data: Bytes, slot: Option<DownloadSlot>, at: tokio::time::Instant) -> Self {
         let expiry = slot.is_some();
         let slot = Arc::new(Mutex::new(slot));
         let held = slot.clone();
