@@ -132,6 +132,8 @@ pub use engine::{
     SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation, TestHooks, TrashedCopy,
     VerifyFailure, VerifyFailureKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL,
     MANUAL_LARGE_DRAFT_INTERVAL, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW,
+    SERVER_SEARCH_DEFAULT_RESULTS, SERVER_SEARCH_FOLDERS, SERVER_SEARCH_FOLDER_TIME,
+    SERVER_SEARCH_MAX_RESULTS, SERVER_SEARCH_TIME,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
@@ -181,7 +183,9 @@ pub use model::{
     EmailAddress, FlagChange, FlagState, Folder, FolderFailure, FolderId, FolderRole,
     FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
     MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
-    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
+    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, ServerFolderOutcome, ServerSearch,
+    ServerSearchField, ServerSearchFolder, ServerSearchHit, ServerSearchResults, SyncOutcome,
+    SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
@@ -214,6 +218,8 @@ mod owner_tests;
 mod pictures_writing_tests;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod server_search_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -76,10 +76,19 @@ mod inbox_watch;
 mod mail_settings;
 pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
+mod server_search;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
     DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind,
     SavedToSent, TrashedCopy, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+};
+#[cfg(test)]
+pub(crate) use server_search::{
+    ServerSearchCaps, HIT_ADDRESSES, HIT_ADDRESS_CHARS, HIT_SNIPPET_CHARS, HIT_SUBJECT_CHARS,
+};
+pub use server_search::{
+    SERVER_SEARCH_DEFAULT_RESULTS, SERVER_SEARCH_FOLDERS, SERVER_SEARCH_FOLDER_TIME,
+    SERVER_SEARCH_MAX_RESULTS, SERVER_SEARCH_TIME,
 };
 
 use crate::model::{
@@ -88,7 +97,7 @@ use crate::model::{
     DraftSentState, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
     FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
     MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport,
-    SentCopy, SyncOutcome, FORWARDED_KEYWORD,
+    SentCopy, ServerSearch, ServerSearchResults, SyncOutcome, FORWARDED_KEYWORD,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -2099,6 +2108,9 @@ struct Inner {
     /// Limits on looking up mail settings from an address
     /// ([`mail_settings::LookupLimits`]).
     lookup_limits: mail_settings::LookupLimits,
+    /// Owners with a search on the mail server running: one per person at a
+    /// time ([`server_search`]).
+    server_search_turns: Mutex<HashSet<OwnerId>>,
     /// Calendar files read for an import, per owner, until imported or
     /// [`crate::calendar::subscribe::IMPORT_KEEP_SECS`] old
     /// ([`calendar_import`]).
@@ -2858,6 +2870,7 @@ impl Engine {
                 feed_turns: Mutex::new(HashSet::new()),
                 feed_limits: calendar_subscribe::FeedLimits::default(),
                 lookup_limits: mail_settings::LookupLimits::default(),
+                server_search_turns: Mutex::new(HashSet::new()),
                 imports: Mutex::new(HashMap::new()),
                 range_turns: Mutex::new(HashMap::new()),
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
@@ -6817,6 +6830,29 @@ owner_operations! {
     /// search takes longer than [`EngineLimits::search_timeout`],
     /// [`ErrorCode::Internal`] if the store fails.
     Search => fn search(query: SearchQuery) -> SearchPage;
+
+    /// Searches one account's folder, or its folders except Junk and Trash
+    /// (unless asked), **on the mail server** with IMAP `UID SEARCH`, for mail
+    /// that is not downloaded too (`engine/server_search.rs` describes every
+    /// step and bound). The hits, newest received first, at most
+    /// [`ServerSearch::limit`] (default 50, at most 100), name downloaded
+    /// messages by their local ids; the others are listed from what the
+    /// server sends and **not stored**. Read-only on the server (`EXAMINE`,
+    /// `BODY.PEEK`). One per person at a time; per folder 20 s, in all 60 s,
+    /// at most 25 folders: what was not searched is said per folder
+    /// ([`ServerSearchResults::folders`], [`ServerSearchResults::complete`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] (field `search.text`, `search.since`,
+    /// `search.before` or `folder`) before anything is contacted;
+    /// [`ErrorCode::NotFound`] for an unknown account or a folder of another
+    /// account; [`ErrorCode::Busy`] while this person has a server search
+    /// running, or at the connection limits; when no folder could be
+    /// searched: [`ErrorCode::Timeout`], [`ErrorCode::Refused`] (the server
+    /// refused, or cannot search this text), and the connection and sign-in
+    /// errors of a sync.
+    SearchServer => fn search_server(query: ServerSearch) -> ServerSearchResults;
 
     /// A conversation with all its messages (across folders), oldest first.
     ///
