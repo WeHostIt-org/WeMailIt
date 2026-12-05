@@ -221,6 +221,9 @@ pub struct PersonSummary {
     pub role: Role,
     /// How they sign in.
     pub signs_in_with: Vec<SignInMethodView>,
+    /// They have a passkey that signs in (the "Passkey" tag of the Sign-In
+    /// column; second-step-only keys do not count, passkeys.html D27).
+    pub passkey: bool,
     /// Two-step verification is on.
     pub two_step_enabled: bool,
     /// The Mailcow Mailbox column.
@@ -779,6 +782,7 @@ fn summary(p: &PersonRow, mailboxes: Option<&mc::MailcowMailboxes>) -> PersonSum
         email: p.user.email.clone(),
         role: p.user.role,
         signs_in_with: how,
+        passkey: p.passkey_sign_in,
         two_step_enabled: p.user.two_step_enabled,
         mailbox,
         devices: p.devices,

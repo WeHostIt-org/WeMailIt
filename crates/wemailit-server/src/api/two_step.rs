@@ -230,6 +230,7 @@ pub struct PendingUser {
 /// A pending sign-in: the password was accepted, a second step is needed.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // a JSON view: independent facts
 pub struct PendingSignInResponse {
     /// `code`: enter a code or a recovery code; `set_up`: two-step verification
     /// must be set up first; `codes`: save the recovery codes, then finish.
@@ -256,6 +257,11 @@ pub struct PendingSignInResponse {
     /// verification is on). `false` while it is off and must be turned on
     /// with the person's key (D9).
     pub code_offered: bool,
+    /// Stage `code`: the person has an authenticator app, so a code from it can
+    /// pass. With `codeOffered` and without it, only a recovery code passes
+    /// (no app, and no key usable now: passkeys.html, D9); the page offers
+    /// the code field only when this is `true`.
+    pub app_offered: bool,
     /// When the pending sign-in ends (Unix seconds); sign in again after that.
     pub expires_at: i64,
     /// Send this in `X-CSRF-Token` on the `/auth/two-step` POST requests. Keep it
@@ -503,16 +509,23 @@ pub(crate) fn key_offered(
     })
 }
 
+/// Whether the person has an authenticator app, at stage `code` (see
+/// [`PendingSignInResponse::app_offered`]).
+pub(crate) fn app_offered(conn: &Connection, p: &PendingSignIn) -> anyhow::Result<bool> {
+    Ok(p.stage == PendingStage::Code && store::two_step_credential(conn, p.user.id)?.is_some())
+}
+
 fn pending_body(
     keys: &Keyring,
     token: &str,
     p: &PendingSignIn,
     settings: TwoStepSettings,
-    security_key_offered: bool,
+    (security_key_offered, app): (bool, bool),
 ) -> PendingSignInResponse {
     PendingSignInResponse {
         security_key_offered,
         code_offered: p.stage == PendingStage::Code && p.user.two_step_enabled,
+        app_offered: app,
         stage: p.stage,
         user: PendingUser {
             name: p.user.name.clone(),
@@ -827,7 +840,10 @@ fn store_pending(
         first_step: first_step.to_owned(),
         passkey_id: first.passkey_id,
     };
-    let offered = key_offered(conn, &pending, first.rp_id.as_deref())?;
+    let offered = (
+        key_offered(conn, &pending, first.rp_id.as_deref())?,
+        app_offered(conn, &pending)?,
+    );
     let body = pending_body(keys, &token.value, &pending, settings, offered);
     Ok(Opened::Pending {
         token: token.value,
@@ -1520,7 +1536,7 @@ pub async fn get_pending(
         .call(move |c| {
             Ok((
                 store::two_step_settings(c)?,
-                key_offered(c, &p, rp_id.as_deref())?,
+                (key_offered(c, &p, rp_id.as_deref())?, app_offered(c, &p)?),
             ))
         })
         .await?;

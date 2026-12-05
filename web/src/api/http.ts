@@ -236,6 +236,34 @@ import type {
   SsoLinkProof,
   SsoLinkResult,
 } from "./peopleTypes.ts";
+import type {
+  AdminRemoveResult,
+  KeyConfirmBegin,
+  KeyConfirmResult,
+  KeyStepBegin,
+  KeyStepResult,
+  PasskeyAdmin,
+  PasskeyList,
+  PasskeySettingsInput,
+  PasskeySignInResult,
+  PasskeysClient,
+  PasskeyView,
+  RegisterBegin,
+  RegisterResult,
+  RemoveResult,
+  RenameResult,
+  ReviewResult,
+  SavePasskeySettingsResult,
+  SetUpKeyBegin,
+  SetUpKeyResult,
+  SignInBegin,
+} from "./passkeyTypes.ts";
+import type {
+  AssertionJSON,
+  CreationOptionsJSON,
+  RegistrationJSON,
+  RequestOptionsJSON,
+} from "../passkeys/wire.ts";
 
 export const API_BASE = "/api/v1";
 
@@ -647,7 +675,14 @@ const SESSION_METHODS: readonly SessionMethod[] = [
   "single_sign_on",
   "recovery",
 ];
-const SECOND_STEPS: readonly SecondStep[] = ["none", "code", "recovery_code", "trusted_browser"];
+const SECOND_STEPS: readonly SecondStep[] = [
+  "none",
+  "code",
+  "recovery_code",
+  "trusted_browser",
+  "passkey",
+  "security_key",
+];
 
 function oneOf<T extends string>(values: readonly T[], value: unknown, fallback: T): T {
   return values.find((v) => v === value) ?? fallback;
@@ -691,6 +726,9 @@ export function parsePending(body: unknown): PendingSignIn | null {
     trustBrowserOffered: body.trustBrowserOffered === true && body.kind !== "recovery",
     requiredFor: requiredFor ?? null,
     codesReason: codesReason ?? null,
+    securityKeyOffered: body.securityKeyOffered === true,
+    codeOffered: body.codeOffered === true,
+    appOffered: body.appOffered === true,
     expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : 0,
   };
 }
@@ -1301,9 +1339,17 @@ class HttpAccountClient implements AccountClient {
     return { kind: "ok", codes };
   }
 
-  /** POST /account/two-step/disable {} → 204 [needs proof]; 403 `two_step_required`. */
-  async disable(): Promise<ProofResult<object> | { kind: "required" }> {
-    const reply = await this.http.request("POST", "/account/two-step/disable", "session", {});
+  /**
+   * POST /account/two-step/disable { alsoRemovePasskeys? } → 204 [needs proof]; 403
+   * `two_step_required`.
+   */
+  async disable(alsoRemovePasskeys = false): Promise<ProofResult<object> | { kind: "required" }> {
+    const reply = await this.http.request(
+      "POST",
+      "/account/two-step/disable",
+      "session",
+      alsoRemovePasskeys ? { alsoRemovePasskeys: true } : {},
+    );
     if (reply.status === 204) return { kind: "ok" };
     if (this.needsProof(reply)) return { kind: "confirmRequired" };
     if (reply.status === 403 && errorCode(reply.body) === "two_step_required")
@@ -6615,6 +6661,428 @@ function syncSettingsOf(body: unknown): SyncSettingsWire {
   return body as unknown as SyncSettingsWire;
 }
 
+// ---------------------------------------------------------------- passkeys
+
+/** `RequestOptions`, checked; null for anything else. */
+function requestOptionsOf(body: unknown): RequestOptionsJSON | null {
+  if (
+    !isObject(body) ||
+    typeof body.challenge !== "string" ||
+    typeof body.rpId !== "string" ||
+    typeof body.timeout !== "number" ||
+    typeof body.userVerification !== "string" ||
+    objects(body.allowCredentials) === null
+  )
+    return null;
+  return body as unknown as RequestOptionsJSON;
+}
+
+/** `CreationOptions`, checked; null for anything else. */
+function creationOptionsOf(body: unknown): CreationOptionsJSON | null {
+  if (
+    !isObject(body) ||
+    typeof body.challenge !== "string" ||
+    !isObject(body.rp) ||
+    !isObject(body.user) ||
+    typeof body.user.id !== "string" ||
+    !isObject(body.authenticatorSelection) ||
+    objects(body.pubKeyCredParams) === null ||
+    objects(body.excludeCredentials) === null
+  )
+    return null;
+  return body as unknown as CreationOptionsJSON;
+}
+
+const KEY_STATES = ["usable", "paused", "old_address", "removed"] as const;
+
+/** `KeyView`, checked; null for anything else. */
+function keyViewOf(value: unknown): PasskeyView | null {
+  if (
+    !isObject(value) ||
+    typeof value.id !== "string" ||
+    typeof value.name !== "string" ||
+    (value.label !== "passkey" && value.label !== "security_key") ||
+    (value.use !== "sign_in" && value.use !== "second_step") ||
+    typeof value.synced !== "boolean" ||
+    typeof value.createdAt !== "number" ||
+    !(value.lastUsedAt === null || typeof value.lastUsedAt === "number") ||
+    !KEY_STATES.some((s) => s === value.state)
+  )
+    return null;
+  return value as unknown as PasskeyView;
+}
+
+function keyListOf(value: unknown): PasskeyView[] | null {
+  const list = objects(value);
+  if (!list) return null;
+  const keys = list.map(keyViewOf);
+  return keys.every((k): k is PasskeyView => k !== null) ? keys : null;
+}
+
+function passkeyAdminOf(body: unknown): PasskeyAdmin {
+  if (
+    !isObject(body) ||
+    typeof body.available !== "boolean" ||
+    typeof body.signIn !== "boolean" ||
+    typeof body.secondStep !== "boolean" ||
+    typeof body.keysOnlyPeople !== "number"
+  )
+    throw new ApiError("Unexpected passkey settings from the server", 200);
+  return body as unknown as PasskeyAdmin;
+}
+
+/**
+ * Passkeys and security keys (passkeyTypes.ts). Every `…/begin` answer also sets the
+ * `__Host-wemailit_webauthn` challenge cookie, which the browser sends back with the
+ * matching `…/finish`. The options and answers are passed through and never kept.
+ */
+class HttpPasskeysClient implements PasskeysClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  private code(reply: Reply): string | undefined {
+    return errorCode(reply.body);
+  }
+
+  private throttled(reply: Reply): { kind: "throttled"; retryAfterSeconds: number } | null {
+    return reply.status === 429 ? { kind: "throttled", retryAfterSeconds: retryAfter(reply) } : null;
+  }
+
+  private unavailable(reply: Reply): boolean {
+    return reply.status === 409 && this.code(reply) === "passkeys_unavailable";
+  }
+
+  private challengeExpired(reply: Reply): boolean {
+    return reply.status === 409 && this.code(reply) === "challenge_expired";
+  }
+
+  /** The pending sign-in's stage problems: `409 wrong_step`, `401` (it ended). */
+  private stage(reply: Reply): { kind: "wrongStep" } | { kind: "expired" } | null {
+    if (reply.status === 401) {
+      this.http.forget("pending");
+      return { kind: "expired" };
+    }
+    if (reply.status === 409 && this.code(reply) === "wrong_step") return { kind: "wrongStep" };
+    return null;
+  }
+
+  /** POST /auth/passkey/begin {} → 200 `RequestOptions`; 409 `passkeys_unavailable`; 429. */
+  async signInBegin(): Promise<SignInBegin> {
+    const reply = await this.http.request("POST", "/auth/passkey/begin", "none", {});
+    const options = reply.status === 200 ? requestOptionsOf(reply.body) : null;
+    if (options) return { kind: "ok", options };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const busy = this.throttled(reply);
+    if (busy) return busy;
+    throw unexpected(reply, "Starting a passkey sign-in");
+  }
+
+  /**
+   * POST /auth/passkey/finish { credential } → 200 `SessionResponse`, 202
+   * `PendingSignInResponse` (stage `codes`); 401 the uniform refusal; 409
+   * `challenge_expired` / `passkeys_unavailable`; 429.
+   */
+  async signInFinish(credential: AssertionJSON): Promise<PasskeySignInResult> {
+    const reply = await this.http.request("POST", "/auth/passkey/finish", "none", { credential });
+    const signedIn = this.http.signedIn(reply);
+    if (signedIn) return signedIn;
+    if (reply.status === 401) return { kind: "refused" };
+    if (this.challengeExpired(reply)) return { kind: "challengeExpired" };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const busy = this.throttled(reply);
+    if (busy) return busy;
+    throw unexpected(reply, "Signing in with a passkey");
+  }
+
+  /** POST /auth/two-step/security-key/begin {} → 200 `RequestOptions` (stage `code`). */
+  async secondStepBegin(): Promise<KeyStepBegin> {
+    const reply = await this.http.request(
+      "POST",
+      "/auth/two-step/security-key/begin",
+      "pending",
+      {},
+    );
+    const options = reply.status === 200 ? requestOptionsOf(reply.body) : null;
+    if (options) return { kind: "ok", options };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const problem = this.stage(reply) ?? this.throttled(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Starting the security key");
+  }
+
+  /**
+   * POST /auth/two-step/security-key/finish { credential, trustBrowser } → 200 `{ session }`
+   * (null: save recovery codes first); 422 `key_refused`; 409; 429; 401.
+   */
+  async secondStepFinish(credential: AssertionJSON, trustBrowser: boolean): Promise<KeyStepResult> {
+    const reply = await this.http.request(
+      "POST",
+      "/auth/two-step/security-key/finish",
+      "pending",
+      trustBrowser ? { credential, trustBrowser } : { credential },
+    );
+    if (reply.status === 200 && isObject(reply.body)) {
+      if (reply.body.session === null) return { kind: "ok", user: null };
+      const user = parseSession(reply.body.session);
+      if (!user) throw unexpected(reply, "Checking the security key");
+      this.http.forget("pending");
+      this.http.remember("session", reply.body.session);
+      return { kind: "ok", user };
+    }
+    if (reply.status === 422 && this.code(reply) === "key_refused") return { kind: "refused" };
+    if (this.challengeExpired(reply)) return { kind: "challengeExpired" };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const problem = this.stage(reply) ?? this.throttled(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Checking the security key");
+  }
+
+  /** POST /auth/two-step/setup/security-key/begin { name } → 200 `CreationOptions` (D30). */
+  async setUpBegin(name: string): Promise<SetUpKeyBegin> {
+    const reply = await this.http.request(
+      "POST",
+      "/auth/two-step/setup/security-key/begin",
+      "pending",
+      { name },
+    );
+    const options = reply.status === 200 ? creationOptionsOf(reply.body) : null;
+    if (options) return { kind: "ok", options };
+    if (reply.status === 422)
+      return { kind: "invalid", message: errorFields(reply.body)[0]?.message ?? "Check the name." };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const problem = this.stage(reply) ?? this.throttled(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Starting the security key");
+  }
+
+  /** POST /auth/two-step/setup/security-key/finish { credential } → 204 (stage `codes`). */
+  async setUpFinish(credential: RegistrationJSON): Promise<SetUpKeyResult> {
+    const reply = await this.http.request(
+      "POST",
+      "/auth/two-step/setup/security-key/finish",
+      "pending",
+      { credential },
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    if (reply.status === 422 && this.code(reply) === "key_refused") return { kind: "refused" };
+    if (this.challengeExpired(reply)) return { kind: "challengeExpired" };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const problem = this.stage(reply) ?? this.throttled(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Adding the security key");
+  }
+
+  /** GET /account/passkeys → 200 `PasskeysResponse`. */
+  async list(): Promise<PasskeyList> {
+    const reply = await this.http.request("GET", "/account/passkeys", "none");
+    if (reply.status !== 200 || !isObject(reply.body))
+      throw accountFailure(reply, "Loading your passkeys");
+    const keys = keyListOf(reply.body.keys);
+    if (!keys || typeof reply.body.maxKeys !== "number")
+      throw new ApiError("Unexpected passkeys from the server", 200);
+    return { ...(reply.body as unknown as PasskeyList), keys };
+  }
+
+  /**
+   * POST /account/passkeys/register/begin { name, replaces? } → 200 `CreationOptions` [uses
+   * up the proof]; 403 `confirm_required` / `forbidden`; 404; 409; 422 `name`; 429.
+   */
+  async registerBegin(name: string, replaces?: string): Promise<RegisterBegin> {
+    const reply = await this.http.request(
+      "POST",
+      "/account/passkeys/register/begin",
+      "session",
+      replaces === undefined ? { name } : { name, replaces },
+    );
+    const options = reply.status === 200 ? creationOptionsOf(reply.body) : null;
+    if (options) return { kind: "ok", options };
+    const code = this.code(reply);
+    if (reply.status === 403 && code === "confirm_required") return { kind: "confirmRequired" };
+    if (reply.status === 403 && code === "forbidden") return { kind: "recoverySession" };
+    if (reply.status === 404) return { kind: "notFound" };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    if (reply.status === 409) return { kind: "limit", message: errorMessage(reply.body) };
+    if (reply.status === 422)
+      return { kind: "invalid", message: errorFields(reply.body)[0]?.message ?? "Check the name." };
+    const busy = this.throttled(reply);
+    if (busy) return busy;
+    throw accountFailure(reply, "Adding a key");
+  }
+
+  /** POST /account/passkeys/register/finish { credential } → 200 `{ key, recoveryCodes }`. */
+  async registerFinish(credential: RegistrationJSON): Promise<RegisterResult> {
+    const reply = await this.http.request(
+      "POST",
+      "/account/passkeys/register/finish",
+      "session",
+      { credential },
+    );
+    if (reply.status === 200 && isObject(reply.body)) {
+      const key = keyViewOf(reply.body.key);
+      const codes = reply.body.recoveryCodes;
+      const recoveryCodes = codes === null ? null : stringList(codes);
+      if (key && (codes === null || recoveryCodes)) return { kind: "ok", key, recoveryCodes };
+      throw new ApiError("Unexpected key from the server", 200);
+    }
+    if (reply.status === 422 && this.code(reply) === "key_refused") return { kind: "refused" };
+    if (this.challengeExpired(reply)) return { kind: "challengeExpired" };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    throw accountFailure(reply, "Adding a key");
+  }
+
+  /** PUT /account/passkeys/{id} { name } → 204; 404; 422 `name`; 429. */
+  async rename(id: string, name: string): Promise<RenameResult> {
+    const reply = await this.http.request(
+      "PUT",
+      `/account/passkeys/${encodeURIComponent(id)}`,
+      "session",
+      { name },
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    if (reply.status === 404) return { kind: "notFound" };
+    if (reply.status === 422)
+      return { kind: "invalid", message: errorFields(reply.body)[0]?.message ?? "Check the name." };
+    const busy = this.throttled(reply);
+    if (busy) return busy;
+    throw accountFailure(reply, "Renaming the key");
+  }
+
+  /** POST /account/passkeys/{id}/remove {} → 200 [needs proof]; 404; 409 last second step. */
+  async remove(id: string): Promise<RemoveResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/account/passkeys/${encodeURIComponent(id)}/remove`,
+      "session",
+      {},
+    );
+    if (
+      reply.status === 200 &&
+      isObject(reply.body) &&
+      typeof reply.body.recoveryCodesLeft === "number" &&
+      typeof reply.body.sessionsEnded === "number"
+    )
+      return {
+        kind: "ok",
+        recoveryCodesLeft: reply.body.recoveryCodesLeft,
+        sessionsEnded: reply.body.sessionsEnded,
+      };
+    if (reply.status === 403 && this.code(reply) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 404) return { kind: "notFound" };
+    if (reply.status === 409) return { kind: "lastSecondStep" };
+    const busy = this.throttled(reply);
+    if (busy) return busy;
+    throw accountFailure(reply, "Removing the key");
+  }
+
+  /** POST /account/passkeys/password-change-review { remove } | { removeAll } → 200. */
+  async passwordReview(remove: string[] | "all"): Promise<ReviewResult> {
+    const reply = await this.http.request(
+      "POST",
+      "/account/passkeys/password-change-review",
+      "session",
+      remove === "all" ? { removeAll: true } : { remove },
+    );
+    if (
+      reply.status === 200 &&
+      isObject(reply.body) &&
+      typeof reply.body.kept === "number" &&
+      typeof reply.body.removed === "number"
+    )
+      return { kind: "ok", kept: reply.body.kept, removed: reply.body.removed };
+    if (reply.status === 403 && this.code(reply) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 404) return { kind: "notFound" };
+    if (reply.status === 409) return { kind: "lastSecondStep" };
+    throw accountFailure(reply, "Checking your keys");
+  }
+
+  /** POST /account/confirm/passkey/begin {} → 200 `RequestOptions`; 409; 429. */
+  async confirmBegin(): Promise<KeyConfirmBegin> {
+    const reply = await this.http.request("POST", "/account/confirm/passkey/begin", "session", {});
+    const options = reply.status === 200 ? requestOptionsOf(reply.body) : null;
+    if (options) return { kind: "ok", options };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const busy = this.throttled(reply);
+    if (busy) return busy;
+    throw accountFailure(reply, "Confirming it is you");
+  }
+
+  /** POST /account/confirm/passkey/finish { credential } → 200 { confirmedUntil }; 422. */
+  async confirmFinish(credential: AssertionJSON): Promise<KeyConfirmResult> {
+    const reply = await this.http.request("POST", "/account/confirm/passkey/finish", "session", {
+      credential,
+    });
+    if (
+      reply.status === 200 &&
+      isObject(reply.body) &&
+      typeof reply.body.confirmedUntil === "number"
+    )
+      return { kind: "ok", confirmedUntil: reply.body.confirmedUntil };
+    if (reply.status === 422 && this.code(reply) === "key_refused") return { kind: "refused" };
+    if (this.challengeExpired(reply)) return { kind: "challengeExpired" };
+    if (this.unavailable(reply)) return { kind: "unavailable" };
+    const busy = this.throttled(reply);
+    if (busy) return busy;
+    throw accountFailure(reply, "Confirming it is you");
+  }
+
+  /** GET /admin/passkeys → 200 `PasskeyAdminResponse`. */
+  async adminSettings(): Promise<PasskeyAdmin> {
+    const reply = await this.http.request("GET", "/admin/passkeys", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading the passkey settings");
+    return passkeyAdminOf(reply.body);
+  }
+
+  /** PUT /admin/passkeys → 200 [needs proof]; 422 `acknowledgeKeysOnly`. */
+  async saveAdminSettings(input: PasskeySettingsInput): Promise<SavePasskeySettingsResult> {
+    const body: PasskeySettingsInput = {
+      signIn: input.signIn,
+      secondStep: input.secondStep,
+      ...(input.acknowledgeKeysOnly === true ? { acknowledgeKeysOnly: true } : {}),
+    };
+    const reply = await this.http.request("PUT", "/admin/passkeys", "session", body);
+    if (reply.status === 200) return { kind: "ok", admin: passkeyAdminOf(reply.body) };
+    if (reply.status === 403 && this.code(reply) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 422) return { kind: "needsAcknowledge" };
+    throw accountFailure(reply, "Saving the passkey settings");
+  }
+
+  /** GET /admin/people/{id}/passkeys → 200 `{ keys }` (removed ones too); 404. */
+  async personKeys(userId: string): Promise<PasskeyView[] | null> {
+    const reply = await this.http.request(
+      "GET",
+      `/admin/people/${encodeURIComponent(userId)}/passkeys`,
+      "none",
+    );
+    if (reply.status === 404) return null;
+    const keys = reply.status === 200 && isObject(reply.body) ? keyListOf(reply.body.keys) : null;
+    if (!keys) throw accountFailure(reply, "Loading their passkeys");
+    return keys;
+  }
+
+  /** POST /admin/people/{id}/passkeys/{key}/remove { reason } → 204 [needs proof]. */
+  async removeForPerson(userId: string, keyId: string, reason: string): Promise<AdminRemoveResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/people/${encodeURIComponent(userId)}/passkeys/${encodeURIComponent(keyId)}/remove`,
+      "session",
+      { reason },
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    if (reply.status === 403 && this.code(reply) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 404) return { kind: "notFound" };
+    if (reply.status === 422)
+      return { kind: "invalid", message: errorFields(reply.body)[0]?.message ?? "Check the reason." };
+    throw accountFailure(reply, "Removing the key");
+  }
+}
+
 export function createHttpClients(options: HttpOptions = {}): ApiClients {
   const transport = new Transport(options.fetch ?? ((input, init) => fetch(input, init)));
   return {
@@ -6637,5 +7105,6 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
       transport.request(method, path, csrf, body),
     ),
     people: new HttpPeopleClient(transport),
+    passkeys: new HttpPasskeysClient(transport),
   };
 }

@@ -38,6 +38,8 @@ import {
 } from "./fake.ts";
 import { mondayOf } from "./fakeCalendar.ts";
 import { FAKE_LINK_PASSWORD } from "./fakeLinks.ts";
+import { createPasskey, getPasskey } from "../passkeys/webauthn.ts";
+import { FakeAuthenticator, seedKey } from "../test/fakeAuthenticator.ts";
 import { FieldsError, type FilterRuleWire, type MailServerInput } from "./types.ts";
 
 type Schema = Record<string, unknown>;
@@ -343,6 +345,23 @@ describe("contract with api/openapi.json", () => {
       "/device-links/{requestId}/deny",
       "/device/check-in",
       "/device/sign-in-requests",
+      "/auth/passkey/begin",
+      "/auth/passkey/finish",
+      "/auth/two-step/security-key/begin",
+      "/auth/two-step/security-key/finish",
+      "/auth/two-step/setup/security-key/begin",
+      "/auth/two-step/setup/security-key/finish",
+      "/account/passkeys",
+      "/account/passkeys/register/begin",
+      "/account/passkeys/register/finish",
+      "/account/passkeys/{keyId}",
+      "/account/passkeys/{keyId}/remove",
+      "/account/passkeys/password-change-review",
+      "/account/confirm/passkey/begin",
+      "/account/confirm/passkey/finish",
+      "/admin/passkeys",
+      "/admin/people/{userId}/passkeys",
+      "/admin/people/{userId}/passkeys/{keyId}/remove",
     ])
       expect(spec.paths[path], path).toBeDefined();
   });
@@ -4459,6 +4478,211 @@ describe("contract with api/openapi.json", () => {
     await fake.auth.getMethods();
     expectContract(fake);
     expect(fake.exchanges[0]?.status).toBe(403);
+  });
+
+  it("passkeys: add, sign in, confirm, rename, remove, review and the second step match", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const authenticator = new FakeAuthenticator();
+    authenticator.install();
+    try {
+      const { passkeys, account, auth, twoStep } = fake;
+      await auth.getSession();
+      const email = FAKE_ADMIN.email;
+      expect(await passkeys.list()).toMatchObject({
+        keys: [],
+        maxKeys: 10,
+        addUse: "sign_in",
+        addBlocked: null,
+        twoStepOn: false,
+      });
+      // Each key needs its own fresh proof, used up when the registration starts (D29).
+      expect(await passkeys.registerBegin("Edge On Windows")).toEqual({ kind: "confirmRequired" });
+      expect(await passkeys.registerBegin("")).toMatchObject({ kind: "invalid" });
+      await account.confirm({ password: FAKE_ADMIN.password });
+      const begun = await passkeys.registerBegin("Edge On Windows");
+      if (begun.kind !== "ok") throw new Error(begun.kind);
+      expect(await passkeys.registerBegin("Again")).toEqual({ kind: "confirmRequired" });
+      const added = await passkeys.registerFinish(await createPasskey(begun.options));
+      expect(added).toMatchObject({
+        kind: "ok",
+        key: { name: "Edge On Windows", label: "passkey", use: "sign_in", state: "usable" },
+      });
+      if (added.kind !== "ok") throw new Error(added.kind);
+      expect(added.recoveryCodes).toHaveLength(10);
+      expect(await passkeys.rename(added.key.id, "Work Laptop")).toEqual({ kind: "ok" });
+      expect(await passkeys.rename("pk-none", "X")).toEqual({ kind: "notFound" });
+      expect(await account.security()).toMatchObject({
+        twoStep: { enabled: true, enabledAt: null, recoveryCodesLeft: 10 },
+        confirm: { kind: "code", passkeyOffered: true },
+      });
+      await auth.logout();
+
+      // Signing in with it; a used answer is a challenge that expired, never a refusal.
+      const start = await passkeys.signInBegin();
+      if (start.kind !== "ok") throw new Error(start.kind);
+      expect(start.options.allowCredentials).toEqual([]);
+      const assertion = await getPasskey(start.options);
+      expect(await passkeys.signInFinish(assertion)).toMatchObject({
+        kind: "ok",
+        user: { email, secondStep: "passkey" },
+      });
+      expect(await passkeys.signInFinish(assertion)).toEqual({ kind: "challengeExpired" });
+      expect((await account.security()).sessions[0]).toMatchObject({ current: true, passkey: true });
+
+      // Confirm It Is You with a key; then a second key, and removing the first.
+      const confirmStart = await passkeys.confirmBegin();
+      if (confirmStart.kind !== "ok") throw new Error(confirmStart.kind);
+      expect(await passkeys.confirmFinish(await getPasskey(confirmStart.options))).toMatchObject({
+        kind: "ok",
+      });
+      const second = await passkeys.registerBegin("Blue USB Key");
+      if (second.kind !== "ok") throw new Error(second.kind);
+      authenticator.device = "usb";
+      const secondAdded = await passkeys.registerFinish(await createPasskey(second.options));
+      expect(secondAdded).toMatchObject({ kind: "ok", recoveryCodes: null });
+      expect(await passkeys.remove(added.key.id)).toEqual({ kind: "confirmRequired" });
+      await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" });
+      expect(await passkeys.remove(added.key.id)).toMatchObject({ kind: "ok", sessionsEnded: 1 });
+      // This browser signed in with it, so it was signed out too.
+      expect(await auth.getSession()).toBeNull();
+
+      // A removed key gets the uniform refusal.
+      authenticator.choose = (all) => all[0];
+      const again = await passkeys.signInBegin();
+      if (again.kind !== "ok") throw new Error(again.kind);
+      expect(await passkeys.signInFinish(await getPasskey(again.options))).toEqual({
+        kind: "refused",
+      });
+
+      // A security key as the second step after the password, trusting the browser.
+      authenticator.choose = null;
+      const pending = await auth.login("local", email, FAKE_ADMIN.password);
+      expect(pending).toMatchObject({
+        kind: "twoStep",
+        pending: { stage: "code", securityKeyOffered: true, codeOffered: true, appOffered: false },
+      });
+      const keyStart = await passkeys.secondStepBegin();
+      if (keyStart.kind !== "ok") throw new Error(keyStart.kind);
+      expect(keyStart.options.allowCredentials).toHaveLength(1);
+      expect(await passkeys.secondStepFinish(await getPasskey(keyStart.options), true)).toMatchObject(
+        { kind: "ok", user: { secondStep: "security_key" } },
+      );
+
+      // After a password change the keys can be reviewed once, in that session (D28).
+      expect(await passkeys.passwordReview([])).toEqual({ kind: "confirmRequired" });
+      await auth.changePassword(FAKE_ADMIN.password, "a new long password");
+      expect(await passkeys.passwordReview(["pk-none"])).toEqual({ kind: "notFound" });
+      expect(await passkeys.passwordReview([])).toEqual({ kind: "ok", kept: 1, removed: 0 });
+      expect(await passkeys.passwordReview("all")).toEqual({ kind: "confirmRequired" });
+
+      // Turning two-step verification off removes second-step keys, and passkeys when asked.
+      await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" });
+      expect(await account.disable(true)).toEqual({ kind: "ok" });
+      expect((await passkeys.list()).keys).toEqual([]);
+      void twoStep;
+      expectContract(fake);
+    } finally {
+      authenticator.uninstall();
+    }
+  });
+
+  it("passkeys: a first key at the set-up stage, no usable key, and refusals match", async () => {
+    const fake = new FakeServer({ start: "signedOut", twoStep: { policy: "administrators_only" } });
+    const authenticator = new FakeAuthenticator();
+    authenticator.install();
+    try {
+      const { passkeys, auth, twoStep } = fake;
+      const email = FAKE_ADMIN.email;
+      expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+        kind: "twoStep",
+        pending: { stage: "set_up", securityKeyOffered: true },
+      });
+      expect(await passkeys.secondStepBegin()).toEqual({ kind: "wrongStep" });
+      expect(await passkeys.setUpBegin("")).toMatchObject({ kind: "invalid" });
+      const begun = await passkeys.setUpBegin("YubiKey 5C");
+      if (begun.kind !== "ok") throw new Error(begun.kind);
+      expect(begun.options.authenticatorSelection.residentKey).toBe("discouraged");
+      expect(await passkeys.setUpFinish(await createPasskey(begun.options))).toEqual({ kind: "ok" });
+      expect(await twoStep.getPending()).toMatchObject({ stage: "codes", codesReason: "set_up" });
+      expect(await twoStep.newRecoveryCodes()).toMatchObject({ kind: "ok" });
+      expect(await twoStep.finish()).toMatchObject({
+        kind: "ok",
+        user: { twoStepEnabled: true, secondStep: "security_key" },
+      });
+      await auth.logout();
+
+      // Keys off as a second step: only a recovery code passes (No Usable Key).
+      fake.passkeyState.secondStep = false;
+      expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+        pending: { stage: "code", securityKeyOffered: false, codeOffered: true, appOffered: false },
+      });
+      expect(await passkeys.secondStepBegin()).toEqual({ kind: "unavailable" });
+      fake.passkeyState.secondStep = true;
+      // A key that is not on the account is refused and counted with wrong codes.
+      const start = await passkeys.secondStepBegin();
+      if (start.kind !== "ok") throw new Error(start.kind);
+      authenticator.add({ id: "c29tZW9uZS1lbHNl", userHandle: "aGFuZGxl", discoverable: true });
+      authenticator.choose = (all) => all[all.length - 1];
+      const foreign = await getPasskey({ ...start.options, allowCredentials: [] });
+      expect(await passkeys.secondStepFinish(foreign, false)).toEqual({ kind: "refused" });
+      await twoStep.cancel();
+
+      // Passkey sign-in is off: the button is not offered.
+      fake.passkeyState.signIn = false;
+      expect(await passkeys.signInBegin()).toEqual({ kind: "unavailable" });
+      expectContract(fake);
+    } finally {
+      authenticator.uninstall();
+    }
+  });
+
+  it("passkeys: the administrator's settings and a person's keys match", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const authenticator = new FakeAuthenticator();
+    authenticator.install();
+    try {
+      const { passkeys, account, people } = fake;
+      await fake.auth.getSession();
+      seedKey(fake, authenticator, FAKE_USER.email, { name: "Pixel 8", synced: true });
+      seedKey(fake, authenticator, FAKE_USER.email, { name: "Old Phone", rpId: "old.example.test" });
+      expect(await passkeys.adminSettings()).toEqual({
+        available: true,
+        rpId: "webmail.example.test",
+        signIn: true,
+        secondStep: true,
+        peopleWithKeys: 1,
+        keys: 2,
+        keysOnlyPeople: 1,
+        keysOnlyWithoutCodes: 0,
+        oldAddressKeys: 1,
+      });
+      const off = { signIn: true, secondStep: false };
+      expect(await passkeys.saveAdminSettings(off)).toEqual({ kind: "confirmRequired" });
+      await account.confirm({ password: FAKE_ADMIN.password });
+      expect(await passkeys.saveAdminSettings(off)).toEqual({ kind: "needsAcknowledge" });
+      expect(
+        await passkeys.saveAdminSettings({ ...off, acknowledgeKeysOnly: true }),
+      ).toMatchObject({ kind: "ok", admin: { secondStep: false } });
+      const page = await people.people();
+      const user = page.people.find((p) => p.email === FAKE_USER.email);
+      expect(user).toMatchObject({ passkey: true, twoStepEnabled: true });
+      const keys = await passkeys.personKeys(user?.id ?? "");
+      expect(keys).toHaveLength(2);
+      expect(await passkeys.personKeys("no-such-person")).toBeNull();
+      const pixel = keys?.find((k) => k.name === "Pixel 8");
+      expect(await passkeys.removeForPerson(user?.id ?? "", pixel?.id ?? "", "")).toMatchObject({
+        kind: "invalid",
+      });
+      expect(
+        await passkeys.removeForPerson(user?.id ?? "", pixel?.id ?? "", "Phone lost"),
+      ).toEqual({ kind: "ok" });
+      expect(await passkeys.personKeys(user?.id ?? "")).toContainEqual(
+        expect.objectContaining({ name: "Pixel 8", state: "removed", removedReason: "Phone lost" }),
+      );
+      expectContract(fake);
+    } finally {
+      authenticator.uninstall();
+    }
   });
 
   it("the checker itself catches drift", () => {

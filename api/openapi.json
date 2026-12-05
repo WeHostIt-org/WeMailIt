@@ -32428,10 +32428,15 @@
           "trustBrowserOffered",
           "securityKeyOffered",
           "codeOffered",
+          "appOffered",
           "expiresAt",
           "csrfToken"
         ],
         "properties": {
+          "appOffered": {
+            "type": "boolean",
+            "description": "Stage `code`: the person has an authenticator app, so a code from it can\npass. With `codeOffered` and without it, only a recovery code passes\n(no app, and no key usable now: passkeys.html, D9); the page offers\nthe code field only when this is `true`."
+          },
           "codeOffered": {
             "type": "boolean",
             "description": "Stage `code`: a code or a recovery code is accepted (two-step\nverification is on). `false` while it is off and must be turned on\nwith the person's key (D9)."
@@ -32802,6 +32807,7 @@
           "email",
           "role",
           "signsInWith",
+          "passkey",
           "twoStepEnabled",
           "mailbox",
           "devices",
@@ -32836,6 +32842,10 @@
           "name": {
             "type": "string",
             "description": "Full name."
+          },
+          "passkey": {
+            "type": "boolean",
+            "description": "They have a passkey that signs in (the \"Passkey\" tag of the Sign-In\ncolumn; second-step-only keys do not count, passkeys.html D27)."
           },
           "role": {
             "$ref": "#/components/schemas/Role",

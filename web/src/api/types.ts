@@ -15,6 +15,7 @@
  */
 
 import type { MailcowClient } from "./mailcow.ts";
+import type { PasskeysClient } from "./passkeyTypes.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 
 /** A request the server could not answer, or answered with an unexpected status. */
@@ -355,8 +356,12 @@ export interface SignInMethods {
 /** Wire: `SessionMethod`. How the first factor of a sign-in was done. */
 export type SessionMethod = "local_accounts" | "mailbox_login" | "single_sign_on" | "recovery";
 
-/** Wire: `SecondStep`. What the second step of a sign-in was. */
-export type SecondStep = "none" | "code" | "recovery_code" | "trusted_browser";
+/**
+ * Wire: `SecondStep`. What the second step of a sign-in was. `passkey`: a passkey sign-in
+ * (both steps at once, D7); `security_key`: a key after the first step.
+ */
+export type SecondStep =
+  "none" | "code" | "recovery_code" | "trusted_browser" | "passkey" | "security_key";
 
 export interface SessionUser {
   name: string;
@@ -390,6 +395,15 @@ export interface PendingSignIn {
   requiredFor: "administrators" | "everyone" | "you" | null;
   /** At stage `codes`: after enrolment, or the last recovery code was used. */
   codesReason: "set_up" | "none_left" | null;
+  /**
+   * Stage `code`: Use Your Security Key is offered first (a usable key, keys allowed as a
+   * second step). Stage `set_up`: adding one security key is offered beside the app (D30).
+   */
+  securityKeyOffered: boolean;
+  /** Stage `code`: two-step verification is on, so a recovery code passes (D9). */
+  codeOffered: boolean;
+  /** Stage `code`: the person has an authenticator app, so its code passes. */
+  appOffered: boolean;
   expiresAt: number;
 }
 
@@ -498,6 +512,8 @@ export interface SessionEntry {
   kind: "standard" | "recovery";
   method: SessionMethod;
   secondStep: SecondStep;
+  /** Signed in with a passkey (its method is the passkey's root, `local_accounts`). */
+  passkey: boolean;
   createdAt: number;
   lastSeenAt: number;
   clientIp: string | null;
@@ -525,7 +541,8 @@ export interface AccountSecurity {
   password: { kind: "wemailit" | "mailbox" | "single_sign_on"; changedAt: number | null };
   /** The current session first, then the newest. */
   sessions: SessionEntry[];
-  confirm: { kind: ConfirmKind; confirmedUntil: number | null };
+  /** `passkeyOffered`: a usable key can confirm too (keys allowed as a second step, D14). */
+  confirm: { kind: ConfirmKind; confirmedUntil: number | null; passkeyOffered: boolean };
 }
 
 export type ConfirmResult =
@@ -554,8 +571,11 @@ export interface AccountClient {
   startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>>;
   confirmSetup(code: string): Promise<AccountSetupConfirmResult>;
   newRecoveryCodes(): Promise<ProofResult<{ codes: string[] }>>;
-  /** `required`: the policy requires two-step verification for this person. */
-  disable(): Promise<ProofResult<object> | { kind: "required" }>;
+  /**
+   * `required`: the policy requires two-step verification for this person. Second-step-only
+   * keys go with it; passkeys that sign in stay unless `alsoRemovePasskeys` (D32).
+   */
+  disable(alsoRemovePasskeys?: boolean): Promise<ProofResult<object> | { kind: "required" }>;
   forgetTrustedBrowser(id: string): Promise<void>;
   /** How many were forgotten. */
   forgetTrustedBrowsers(): Promise<number>;
@@ -583,6 +603,8 @@ export interface TwoStepPerson {
   required: boolean;
   resetAt: number | null;
   resetBy: string | null;
+  /** Passkeys and security keys (not removed); a reset removes them all (D20). */
+  passkeys: number;
   you: boolean;
 }
 
@@ -3718,4 +3740,6 @@ export interface ApiClients {
   mailcow: MailcowClient;
   /** Administration · People and Devices, your own linked devices, linking a desktop app. */
   people: PeopleClient;
+  /** Passkeys and security keys (passkeyTypes.ts). */
+  passkeys: PasskeysClient;
 }

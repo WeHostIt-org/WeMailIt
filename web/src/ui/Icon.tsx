@@ -515,6 +515,37 @@ const PATHS = {
       <circle cx="12" cy="12" r="3" />
     </>
   ),
+  /** Passkeys and security keys (design/mockups/passkeys.html). */
+  passkey: (
+    <>
+      <circle cx="9" cy="8" r="3.5" />
+      <path d="M3 19.5c.9-3 3.2-4.6 6-4.6 1.2 0 2.3.3 3.2.8" />
+      <circle cx="17" cy="13.5" r="2.5" />
+      <path d="M17 16v4.5M17 18.5h1.8" />
+    </>
+  ),
+  usbKey: (
+    <>
+      <rect x="8" y="8.5" width="8" height="12" rx="2" />
+      <path d="M10 8.5V4h4v4.5M11 5.8h.1M13 5.8h.1" />
+      <circle cx="12" cy="14.5" r="1.6" />
+    </>
+  ),
+  pencil: (
+    <>
+      <path d="M4 20h4L19 9l-4-4L4 16z" />
+      <path d="m13.5 6.5 4 4" />
+    </>
+  ),
+  pause: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M10 9v6M14 9v6" />
+    </>
+  ),
+  sync: (
+    <path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1M17.5 3.5v3.4h-3.4M6.5 20.5v-3.4h3.4" />
+  ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof PATHS;

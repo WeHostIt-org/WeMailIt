@@ -24,6 +24,9 @@ import type { MailcowClient } from "./mailcow.ts";
 import { FakeLinks } from "./fakeLinks.ts";
 import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
+import { FAKE_MAX_KEYS, FakePasskeys, type FakeKey } from "./fakePasskeys.ts";
+import type { KeyUse, PasskeysClient } from "./passkeyTypes.ts";
+import type { AssertionJSON, RegistrationJSON } from "../passkeys/wire.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
@@ -441,6 +444,12 @@ export interface FakeOptions {
    * read-only key, `keyRefused` a key Mailcow stopped accepting.
    */
   mailcow?: "notSetUp" | "readWrite" | "changesOff" | "readOnly" | "keyRefused";
+  /**
+   * Passkeys and security keys: `available` false is a server without an https public
+   * address; `signIn` and `secondStep` are the administrator's two switches (default on).
+   * Keys are added with `FakeServer.seedPasskey` (tests) or through the screens.
+   */
+  passkeys?: { available?: boolean; signIn?: boolean; secondStep?: boolean };
 }
 
 export interface FakeTwoStep {
@@ -576,6 +585,11 @@ interface TwoStepState {
   recoveryCodes: string[];
   resetAt: number | null;
   resetBy: string | null;
+  /**
+   * Turned on by a key (passkeys D9): on as a stored fact without an app. Two-step
+   * verification is on when this is true or `secret` is set.
+   */
+  keysOn: boolean;
 }
 
 interface Account {
@@ -606,6 +620,12 @@ interface Session {
   lastSeenAt: number;
   /** "Confirm It Is You" proof, bound to this session. */
   confirmedUntil: number;
+  /** Signed in with this passkey (its public id). */
+  passkeyId?: string | null;
+  /** This key was the second step (its public id). */
+  keyStepId?: string | null;
+  /** The password change opened this session: its key review is allowed until then (D28). */
+  reviewUntil?: number;
 }
 
 interface Pending {
@@ -616,6 +636,12 @@ interface Pending {
   requiredFor: "administrators" | "everyone" | "you" | null;
   codesReason: "set_up" | "none_left" | null;
   expiresAt: number;
+  /** The first step was this passkey. */
+  passkeyId?: string | null;
+  /** A key passed (or was added as) the second step. */
+  keyId?: string | null;
+  /** The session's second step when stage `codes` finishes, when not the usual one. */
+  second?: SecondStep;
 }
 
 interface Trusted {
@@ -640,7 +666,13 @@ function freshTwoStep(): TwoStepState {
     recoveryCodes: [],
     resetAt: null,
     resetBy: null,
+    keysOn: false,
   };
+}
+
+/** Two-step verification is on: an app, or turned on by a key (D9). */
+function isOn(a: Account): boolean {
+  return a.twoStep.secret !== null || a.twoStep.keysOn;
 }
 
 /** "abcde12345" → "ABCDE-12345"; anything else unchanged. */
@@ -1031,6 +1063,9 @@ export class FakeServer implements ApiClients {
   /** The pretend Mailcow behind Administration · Mailcow (tests set its troubles). */
   readonly mailcowServer: FakeMailcow;
   readonly people: PeopleClient;
+  readonly passkeys: PasskeysClient;
+  /** Passkeys and security keys: the keys and the switches (tests change it directly). */
+  readonly passkeyState: FakePasskeys = new FakePasskeys(() => this.now);
   /** Administration · People and Devices, and link requests (tests change it directly). */
   readonly peopleState: FakePeople;
   /** Your own links: Link Mailbox and the single sign-on self-link (tests change it). */
@@ -1392,6 +1427,11 @@ export class FakeServer implements ApiClients {
     this.admin = clients.admin;
     this.mailcow = clients.mailcow;
     this.people = clients.people;
+    this.passkeys = clients.passkeys;
+    const pk = options.passkeys ?? {};
+    this.passkeyState.available = pk.available ?? true;
+    this.passkeyState.signIn = pk.signIn ?? true;
+    this.passkeyState.secondStep = pk.secondStep ?? true;
     this.mailcowServer = new FakeMailcow({
       now: () => this.now,
       people: () => this.accounts.map((a) => ({ id: a.id, name: a.name, email: a.email })),
@@ -1508,6 +1548,66 @@ export class FakeServer implements ApiClients {
   recoveryCodesOf(email: string): string[] {
     const account = this.accounts.find((a) => a.email === normaliseEmail(email));
     return (account?.twoStep.recoveryCodes ?? []).map(formatRecoveryCode);
+  }
+
+  /**
+   * Tests and development: gives `email` a key as if it had been added, and turns two-step
+   * verification on with it when it was off (`keysOn`, recovery codes made). Returns the
+   * stored key and the person's user handle, for the fake authenticator.
+   */
+  seedPasskey(
+    email: string,
+    key: {
+      credentialId: string;
+      name: string;
+      use?: KeyUse;
+      discoverable?: boolean;
+      synced?: boolean;
+      rpId?: string;
+      paused?: boolean;
+      lastUsedAt?: number | null;
+      /** Leave two-step verification as it is. */
+      leaveTwoStep?: boolean;
+    },
+  ): { key: FakeKey; userHandle: string } {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    if (!account) throw new Error(`No account ${email}`);
+    const use = key.use ?? (account.signsInWith === "local_accounts" ? "sign_in" : "second_step");
+    const stored = this.passkeyState.add({
+      userId: account.id,
+      credentialId: key.credentialId,
+      name: key.name,
+      use,
+      discoverable: key.discoverable ?? use === "sign_in",
+      synced: key.synced ?? false,
+      createdAt: this.now - 30 * DAY,
+      lastUsedAt: key.lastUsedAt === undefined ? this.now - DAY : key.lastUsedAt,
+      counter: 0,
+      rpId: key.rpId ?? this.passkeyState.rpId,
+      pausedAt: key.paused === true ? this.now - 2 * DAY : null,
+      addedBy: account.signsInWith,
+      removedAt: null,
+      removedBy: null,
+      removedReason: null,
+    });
+    if (key.leaveTwoStep !== true && !isOn(account)) {
+      account.twoStep.keysOn = true;
+      account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+    }
+    return { key: stored, userHandle: this.passkeyState.handleOf(account.id) };
+  }
+
+  /** Tests: the person's user handle (what their passkeys carry). */
+  userHandleOf(email: string): string {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    if (!account) throw new Error(`No account ${email}`);
+    return this.passkeyState.handleOf(account.id);
+  }
+
+  /** Tests: the person's recovery codes are all used up. */
+  useUpRecoveryCodes(email: string): void {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    if (account) account.twoStep.recoveryCodes = [];
   }
 
   /** A deterministic base32 key (32 characters): fictional, like every value here. */
@@ -1730,9 +1830,17 @@ export class FakeServer implements ApiClients {
         });
       case "POST /auth/password":
         return this.withSession(csrf, true, (_token, s) => this.changePassword(s, body));
+      case "POST /auth/passkey/begin":
+        return this.passkeySignInBegin();
+      case "POST /auth/passkey/finish":
+        return this.passkeySignInFinish(body);
       default:
         if (path === "/auth/two-step" || path.startsWith("/auth/two-step/"))
           return this.pendingRoute(method, path, csrf, body);
+        if (path === "/admin/passkeys" || /^\/admin\/people\/[^/]+\/passkeys(\/|$)/.test(path))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.passkeyAdminRoute(method, path, session, body),
+          );
         if (
           path === "/admin/people" ||
           path.startsWith("/admin/people/") ||
@@ -1764,6 +1872,14 @@ export class FakeServer implements ApiClients {
         )
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.linksRoute(method, path, body, session),
+          );
+        if (
+          path === "/account/passkeys" ||
+          path.startsWith("/account/passkeys/") ||
+          path.startsWith("/account/confirm/passkey/")
+        )
+          return this.withSession(csrf, method !== "GET", (token, session) =>
+            this.passkeyAccountRoute(method, path, token, session, body),
           );
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>
@@ -2127,7 +2243,7 @@ export class FakeServer implements ApiClients {
         name: account?.name ?? session.email,
         email: session.email,
         role: account?.role ?? "user",
-        twoStepEnabled: account?.twoStep.secret != null,
+        twoStepEnabled: account ? isOn(account) : false,
       },
       session: {
         kind: session.kind,
@@ -2170,7 +2286,7 @@ export class FakeServer implements ApiClients {
       return err(401, "invalid_credentials", "The email address or password is incorrect.");
     const firstFactor: SessionMethod = kind === "recovery" ? "recovery" : method;
     const asks = kind === "recovery" || this.asksAfter(method);
-    if (account.twoStep.secret && asks) {
+    if (isOn(account) && asks) {
       const trusted = this.trustedFor(email);
       if (kind === "standard" && trusted) {
         trusted.lastUsedAt = this.now;
@@ -2179,9 +2295,19 @@ export class FakeServer implements ApiClients {
       return this.startPending(email, kind, firstFactor, "code", null);
     }
     const required = this.requiredFor(account) ?? (account.twoStepAtFirstSignIn ? "you" : null);
-    if (!account.twoStep.secret && required && asks)
-      return this.startPending(email, kind, firstFactor, "set_up", required);
+    // D9: off but required, with a usable key kept (after Turn Off): the key is asked for
+    // and turns it on; set-up is offered only to people without one.
+    if (!isOn(account) && required && asks)
+      return this.keyStepOffered(account)
+        ? this.startPending(email, kind, firstFactor, "code", required)
+        : this.startPending(email, kind, firstFactor, "set_up", required);
     return this.openSession(email, kind, firstFactor, "none");
+  }
+
+  /** A key is offered as the second step: available, allowed, and one is usable. */
+  private keyStepOffered(account: Account): boolean {
+    const pk = this.passkeyState;
+    return pk.available && pk.secondStep && pk.usableOf(account.id).length > 0;
   }
 
   /** The valid trusted-browser record of this browser for `email`, or null. */
@@ -2227,9 +2353,12 @@ export class FakeServer implements ApiClients {
       trustBrowserOffered: this.allowTrustedBrowsers && p.kind === "standard",
       requiredFor: p.stage === "set_up" ? p.requiredFor : null,
       codesReason: p.stage === "codes" ? p.codesReason : null,
-      // Passkeys (server only for now): the fake has no keys.
-      securityKeyOffered: false,
-      codeOffered: p.stage === "code",
+      securityKeyOffered:
+        p.stage === "code"
+          ? this.keyStepOffered(account)
+          : p.stage === "set_up" && this.passkeyState.available && this.passkeyState.secondStep,
+      codeOffered: p.stage === "code" && isOn(account),
+      appOffered: p.stage === "code" && account.twoStep.secret !== null,
       expiresAt: p.expiresAt,
       csrfToken: this.csrfFor("pending", token),
     };
@@ -2322,7 +2451,7 @@ export class FakeServer implements ApiClients {
         return this.openSession(account.email, p.kind, p.method, "code");
       }
       case "POST /auth/two-step/recovery-code": {
-        if (p.stage !== "code" || !account.twoStep.secret) return this.wrongStep();
+        if (p.stage !== "code" || !isOn(account)) return this.wrongStep();
         const wait = this.codeLockout.retryAfter(account.email, this.now);
         if (wait !== null)
           return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
@@ -2380,16 +2509,28 @@ export class FakeServer implements ApiClients {
               },
             ],
           });
-        // After the last recovery code, new codes must be made first.
-        if (p.codesReason === "none_left" && account.twoStep.recoveryCodes.length === 0)
-          return this.wrongStep();
+        // New codes must be made first (after the last recovery code, or after a key
+        // turned two-step verification on).
+        if (account.twoStep.recoveryCodes.length === 0) return this.wrongStep();
         this.endPending();
-        const second: SecondStep = p.codesReason === "none_left" ? "recovery_code" : "code";
-        return this.openSession(account.email, p.kind, p.method, second);
+        const second: SecondStep =
+          p.second ?? (p.codesReason === "none_left" ? "recovery_code" : "code");
+        return this.openSession(account.email, p.kind, p.method, second, {
+          passkeyId: p.passkeyId ?? null,
+          keyStepId: p.keyId ?? null,
+        });
       }
       case "POST /auth/two-step/cancel":
         this.endPending();
         return { status: 204 };
+      case "POST /auth/two-step/security-key/begin":
+        return this.keyStepBegin(token, p, account);
+      case "POST /auth/two-step/security-key/finish":
+        return this.keyStepFinish(token, p, account, input);
+      case "POST /auth/two-step/setup/security-key/begin":
+        return this.setUpKeyBegin(token, p, account, input);
+      case "POST /auth/two-step/setup/security-key/finish":
+        return this.setUpKeyFinish(token, p, account, input);
       default:
         return err(404, "not_found", "No such API endpoint");
     }
@@ -2444,13 +2585,17 @@ export class FakeServer implements ApiClients {
     kind: Session["kind"],
     method: SessionMethod,
     secondStep: SecondStep,
+    keys: { passkeyId?: string | null; keyStepId?: string | null } = {},
   ): Answer {
     if (this.jar.session) this.sessions.delete(this.jar.session);
     this.endPending();
     const token = this.newSession(email, kind, method, secondStep);
     this.jar.session = token;
     const session = this.sessions.get(token);
-    return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
+    if (!session) return err(500, "internal", "Lost session.");
+    session.passkeyId = keys.passkeyId ?? null;
+    session.keyStepId = keys.keyStepId ?? null;
+    return ok(this.sessionBody(token, session));
   }
 
   /**
@@ -2535,7 +2680,10 @@ export class FakeServer implements ApiClients {
     const fresh = this.newSession(account.email, session.kind, session.method, session.secondStep);
     this.jar.session = fresh;
     const s = this.sessions.get(fresh);
-    return s ? ok(this.sessionBody(fresh, s)) : err(500, "internal", "Lost session.");
+    if (!s) return err(500, "internal", "Lost session.");
+    // D28: this session may review the person's keys once, within 15 minutes.
+    s.reviewUntil = this.now + 900;
+    return ok(this.sessionBody(fresh, s));
   }
 
   // ------------------------------------------------------------ people and devices
@@ -2548,8 +2696,9 @@ export class FakeServer implements ApiClients {
       role: a.role,
       hasPassword: a.password !== "",
       singleSignOn: this.ssoLinks.has(a.id) || a.signsInWith === "single_sign_on",
-      twoStepOn: a.twoStep.secret !== null,
+      twoStepOn: isOn(a),
       blocked: a.blocked === true,
+      passkey: this.passkeyState.keysOf(a.id).some((k) => k.use === "sign_in"),
     };
   }
 
@@ -2696,7 +2845,7 @@ export class FakeServer implements ApiClients {
     account: Account,
     session: Session,
   ): "password" | "code" | "mailbox_password" | "unavailable" {
-    if (account.twoStep.secret) return "code";
+    if (isOn(account)) return "code";
     if (session.method === "local_accounts" || session.kind === "recovery") return "password";
     if (session.method === "mailbox_login")
       return account.password ? "password" : "mailbox_password";
@@ -2721,7 +2870,7 @@ export class FakeServer implements ApiClients {
         kind: s.kind,
         method: s.method,
         secondStep: s.secondStep,
-        passkey: false,
+        passkey: s.passkeyId != null,
         createdAt: s.createdAt,
         lastSeenAt: s.lastSeenAt,
         clientIp: s.clientIp,
@@ -2745,12 +2894,13 @@ export class FakeServer implements ApiClients {
       session: { method: session.method, kind: session.kind },
       policy: this.twoStepPolicy,
       twoStep: {
-        enabled: two.secret !== null,
-        enabledAt: two.enabledAt,
-        lastUsedAt: two.lastUsedAt,
+        enabled: isOn(account),
+        // The app's dates: null when the person has no app (on with keys only).
+        enabledAt: two.secret ? two.enabledAt : null,
+        lastUsedAt: two.secret ? two.lastUsedAt : null,
         required: this.requiredFor(account) !== null,
         askedAfterThisSignIn: session.kind === "recovery" || this.asksAfter(session.method),
-        recoveryCodesLeft: two.secret ? two.recoveryCodes.length : null,
+        recoveryCodesLeft: isOn(account) ? two.recoveryCodes.length : null,
         trustedBrowsersAllowed: this.allowTrustedBrowsers,
         trustedBrowsers: browsers,
       },
@@ -2767,7 +2917,7 @@ export class FakeServer implements ApiClients {
       confirm: {
         kind: this.confirmKind(account, session),
         confirmedUntil: this.proofOk(session) ? session.confirmedUntil : null,
-        passkeyOffered: false,
+        passkeyOffered: this.keyStepOffered(account),
       },
     };
   }
@@ -2816,15 +2966,19 @@ export class FakeServer implements ApiClients {
             fields: [{ field: "code", code: "required", message: "Enter a code." }],
           });
         if (typeof input.code === "string") {
-          if (!account.twoStep.secret) return this.wrongStep();
+          if (!isOn(account)) return this.wrongStep();
           const recovery = normaliseRecoveryCode(input.code);
           const index = account.twoStep.recoveryCodes.indexOf(recovery);
           if (recovery.length === 10 && index >= 0) {
             // A recovery code confirms too (and is used up).
             account.twoStep.recoveryCodes.splice(index, 1);
-          } else {
+          } else if (account.twoStep.secret) {
             const problem = this.checkCode(account, account.twoStep.secret, input.code);
             if (problem) return problem;
+          } else {
+            // On with keys only: no app, so only a recovery code (or a key) confirms.
+            this.codeLockout.fail(account.email, this.now);
+            return err(422, "invalid_code", "That code is not right.");
           }
         } else {
           const wait = this.loginLockout.retryAfter(account.email, this.now);
@@ -2865,7 +3019,7 @@ export class FakeServer implements ApiClients {
         return ok({ recoveryCodes: turningOn ? this.recoveryCodesOf(account.email) : null });
       }
       case "POST /account/two-step/recovery-codes": {
-        if (!account.twoStep.secret) return this.wrongStep();
+        if (!isOn(account)) return this.wrongStep();
         if (!this.proofOk(session)) return this.confirmRequired();
         account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
         return ok({ codes: this.recoveryCodesOf(account.email) });
@@ -2874,8 +3028,16 @@ export class FakeServer implements ApiClients {
         if (!this.proofOk(session)) return this.confirmRequired();
         if (this.requiredFor(account))
           return err(403, "two_step_required", "This server requires two-step verification.");
+        if (!isOn(account)) return this.wrongStep();
         account.twoStep = { ...freshTwoStep(), lastStep: account.twoStep.lastStep };
         for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        // D32: second-step-only keys go with it; passkeys that sign in stay unless asked.
+        const also = input.alsoRemovePasskeys === true;
+        const gone = this.passkeyState
+          .keysOf(account.id)
+          .filter((k) => also || k.use === "second_step");
+        for (const k of gone) this.passkeyState.markRemoved(k, account.email, "two_step_turned_off");
+        this.endKeySessions(gone.map((k) => k.id));
         return { status: 204 };
       }
       case "DELETE /account/trusted-browsers": {
@@ -2917,12 +3079,12 @@ export class FakeServer implements ApiClients {
         email: a.email,
         role: a.role,
         signsInWith: a.signsInWith,
-        enabled: a.twoStep.secret !== null,
-        enabledAt: a.twoStep.enabledAt,
+        enabled: isOn(a),
+        enabledAt: a.twoStep.secret ? a.twoStep.enabledAt : null,
         required: this.requiredFor(a) !== null,
         resetAt: a.twoStep.resetAt,
         resetBy: a.twoStep.resetBy,
-        passkeys: 0,
+        passkeys: this.passkeyState.keysOf(a.id).length,
         you: a.id === you.id,
       })),
     };
@@ -2956,6 +3118,9 @@ export class FakeServer implements ApiClients {
         resetAt: this.now,
         resetBy: you.name,
       };
+      // D20: Reset also removes every passkey and security key of the person.
+      for (const k of this.passkeyState.keysOf(target.id))
+        this.passkeyState.markRemoved(k, you.email, "two_step_reset");
       for (const [t, s] of this.sessions) if (s.email === target.email) this.sessions.delete(t);
       for (const [t, b] of this.trusted) if (b.email === target.email) this.trusted.delete(t);
       return { status: 204 };
@@ -2983,6 +3148,655 @@ export class FakeServer implements ApiClients {
       default:
         return err(404, "not_found", "No such API endpoint");
     }
+  }
+
+  // ------------------------------------------------------------ passkeys and security keys
+
+  private passkeysUnavailable(): Answer {
+    return err(409, "passkeys_unavailable", "Passkeys are not available on this server.");
+  }
+
+  private challengeExpired(): Answer {
+    return err(409, "challenge_expired", "That took too long. Start again.");
+  }
+
+  private keyRefused(): Answer {
+    return err(422, "key_refused", "This key cannot be used.");
+  }
+
+  private nameProblem(name: unknown): Answer | null {
+    const value = typeof name === "string" ? name.trim() : "";
+    if (value.length >= 1 && charCount(value) <= 64) return null;
+    return err(422, "validation_failed", "Some values need attention.", {
+      fields: [
+        {
+          field: "name",
+          code: value.length === 0 ? "required" : "too_long",
+          message: value.length === 0 ? "Enter a name." : "Use at most 64 characters.",
+        },
+      ],
+    });
+  }
+
+  private credentialOf(body: unknown): Record<string, unknown> | null {
+    return isObject(body) && isObject(body.credential) ? body.credential : null;
+  }
+
+  /**
+   * Ends every session and pending sign-in where one of these keys was the first or the
+   * second step (D15). Returns how many sessions ended.
+   */
+  private endKeySessions(keyIds: string[]): number {
+    if (keyIds.length === 0) return 0;
+    let ended = 0;
+    for (const [t, s] of this.sessions)
+      if (keyIds.includes(s.passkeyId ?? "") || keyIds.includes(s.keyStepId ?? "")) {
+        this.sessions.delete(t);
+        this.passkeyState.forgetOwner(t);
+        ended += 1;
+      }
+    for (const [t, p] of this.pendings)
+      if (keyIds.includes(p.passkeyId ?? "") || keyIds.includes(p.keyId ?? ""))
+        this.pendings.delete(t);
+    return ended;
+  }
+
+  /** Every other session and pending sign-in of the person ends (two-step turned on). */
+  private endOtherSessions(email: string, keepSession: string | null, keepPending: string | null) {
+    for (const [t, s] of this.sessions)
+      if (s.email === email && t !== keepSession) this.sessions.delete(t);
+    for (const [t, p] of this.pendings)
+      if (p.email === email && t !== keepPending) this.pendings.delete(t);
+    for (const [t, b] of this.trusted) if (b.email === email) this.trusted.delete(t);
+  }
+
+  /** Removing these would take the last usable second step with no codes left (D15). */
+  private lastSecondStepWithoutCodes(account: Account, removing: string[]): boolean {
+    if (!isOn(account) || account.twoStep.recoveryCodes.length > 0 || account.twoStep.secret)
+      return false;
+    const usable = this.passkeyState.usableOf(account.id).map((k) => k.id);
+    const others = usable.some((id) => !removing.includes(id));
+    const takes = usable.some((id) => removing.includes(id));
+    return takes && !others;
+  }
+
+  /** A pending sign-in at stage `codes`, the session waiting for new recovery codes. */
+  private startCodesPending(
+    email: string,
+    kind: Pending["kind"],
+    method: SessionMethod,
+    reason: "set_up" | "none_left",
+    extra: { passkeyId?: string; keyId?: string; second: SecondStep },
+  ): Answer {
+    if (this.jar.pending) this.pendings.delete(this.jar.pending);
+    const token = this.token();
+    this.pendings.set(token, {
+      email,
+      kind,
+      method,
+      stage: "codes",
+      requiredFor: null,
+      codesReason: reason,
+      expiresAt: this.now + SET_UP_LIFETIME,
+      passkeyId: extra.passkeyId ?? null,
+      keyId: extra.keyId ?? null,
+      second: extra.second,
+    });
+    this.jar.pending = token;
+    return { status: 202, body: this.pendingBody(token) };
+  }
+
+  /** Passkey sign-in is possible: https, Local Accounts on, and the switch on. */
+  private passkeySignInOn(): boolean {
+    const pk = this.passkeyState;
+    return !this.setupRequired && pk.available && this.signIn.local && pk.signIn;
+  }
+
+  private passkeyThrottle(): Answer | null {
+    const wait = this.loginLockout.retryAfter(`passkey:${THIS_IP}`, this.now);
+    return wait === null
+      ? null
+      : err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+          retryAfterSeconds: wait,
+        });
+  }
+
+  /** `POST /auth/passkey/begin` (public): the options for the button and autofill. */
+  private passkeySignInBegin(): Answer {
+    if (!this.passkeySignInOn()) return this.passkeysUnavailable();
+    const busy = this.passkeyThrottle();
+    if (busy) return busy;
+    const challenge = this.passkeyState.issue("sign_in", "public");
+    return ok(this.passkeyState.requestOptions(challenge, []));
+  }
+
+  /**
+   * `POST /auth/passkey/finish` (public). Every refusal is the same `401` (D18): unknown,
+   * removed, paused or old-address key, a second-step-only key, a person without a
+   * WeMailIt password, a blocked person, a wrong user handle or signature.
+   */
+  private passkeySignInFinish(body: unknown): Answer {
+    const credential = this.credentialOf(body);
+    if (!credential)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (!this.passkeySignInOn()) return this.passkeysUnavailable();
+    const busy = this.passkeyThrottle();
+    if (busy) return busy;
+    const pk = this.passkeyState;
+    const taken = pk.take(credential, "sign_in", "public", "webauthn.get");
+    if (taken.kind === "expired") return this.challengeExpired();
+    const refuse = () => {
+      this.loginLockout.fail(`passkey:${THIS_IP}`, this.now);
+      return err(401, "invalid_credentials", "This passkey cannot sign you in.");
+    };
+    if (taken.kind !== "taken") return refuse();
+    const answer = credential as unknown as AssertionJSON;
+    const id = pk.credentialIdOf(credential);
+    const key = id === null ? undefined : pk.byCredential(id);
+    const account = key ? this.accounts.find((a) => a.id === key.userId) : undefined;
+    if (
+      !key ||
+      !account ||
+      account.blocked === true ||
+      answer.response.userHandle !== pk.handleOf(account.id) ||
+      key.use !== "sign_in" ||
+      !pk.usable(key) ||
+      account.signsInWith !== "local_accounts" ||
+      account.password === "" ||
+      !pk.checkAssertion(answer, key, taken.challenge)
+    )
+      return refuse();
+    this.loginLockout.succeed(`passkey:${THIS_IP}`);
+    const required = this.requiredFor(account) ?? (account.twoStepAtFirstSignIn ? "you" : null);
+    if (isOn(account) && account.twoStep.recoveryCodes.length === 0)
+      return this.startCodesPending(account.email, "standard", "local_accounts", "none_left", {
+        passkeyId: key.id,
+        second: "passkey",
+      });
+    if (!isOn(account) && required) {
+      // D9: a passkey sign-in counts as both steps; two-step verification is turned on
+      // now and the session opens once new recovery codes are saved.
+      account.twoStep.keysOn = true;
+      account.twoStepAtFirstSignIn = false;
+      const answerPending = this.startCodesPending(
+        account.email,
+        "standard",
+        "local_accounts",
+        "set_up",
+        { passkeyId: key.id, second: "passkey" },
+      );
+      this.endOtherSessions(account.email, null, this.jar.pending);
+      return answerPending;
+    }
+    return this.openSession(account.email, "standard", "local_accounts", "passkey", {
+      passkeyId: key.id,
+    });
+  }
+
+  /** `POST /auth/two-step/security-key/begin` (pending sign-in, stage `code`). */
+  private keyStepBegin(token: string, p: Pending, account: Account): Answer {
+    const pk = this.passkeyState;
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    if (p.stage !== "code") return this.wrongStep();
+    const usable = pk.usableOf(account.id);
+    if (usable.length === 0) return this.passkeysUnavailable();
+    const wait = this.codeLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    return ok(pk.requestOptions(pk.issue("second_step", token), usable));
+  }
+
+  /**
+   * `POST /auth/two-step/security-key/finish`. A wrong key counts with wrong codes. While
+   * two-step verification is off (and required) the key turns it on; with no recovery
+   * codes left, new ones are made before the session (both: `session: null`).
+   */
+  private keyStepFinish(
+    token: string,
+    p: Pending,
+    account: Account,
+    input: Record<string, unknown>,
+  ): Answer {
+    const credential = this.credentialOf(input);
+    if (!credential)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const pk = this.passkeyState;
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    if (p.stage !== "code") return this.wrongStep();
+    const wait = this.codeLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const taken = pk.take(credential, "second_step", token, "webauthn.get");
+    if (taken.kind === "expired") return this.challengeExpired();
+    const id = pk.credentialIdOf(credential);
+    const key = id === null ? undefined : pk.byCredential(id);
+    if (
+      taken.kind !== "taken" ||
+      !key ||
+      key.userId !== account.id ||
+      !pk.usable(key) ||
+      !pk.checkAssertion(credential as unknown as AssertionJSON, key, taken.challenge)
+    ) {
+      this.codeLockout.fail(account.email, this.now);
+      return this.keyRefused();
+    }
+    this.codeLockout.succeed(account.email);
+    if (!isOn(account) || account.twoStep.recoveryCodes.length === 0) {
+      const turningOn = !isOn(account);
+      account.twoStep.keysOn = true;
+      p.stage = "codes";
+      p.codesReason = turningOn ? "set_up" : "none_left";
+      p.keyId = key.id;
+      p.second = "security_key";
+      p.expiresAt = this.now + SET_UP_LIFETIME;
+      if (turningOn) this.endOtherSessions(account.email, null, token);
+      return ok({ session: null });
+    }
+    if (input.trustBrowser === true && this.allowTrustedBrowsers && p.kind === "standard") {
+      const t = this.token();
+      this.trusted.set(t, {
+        id: `b-${t}`,
+        email: account.email,
+        label: THIS_BROWSER,
+        createdAt: this.now,
+        expiresAt: this.now + TRUSTED_LIFETIME,
+        lastUsedAt: null,
+      });
+      this.jar.trusted = t;
+    }
+    const opened = this.openSession(account.email, p.kind, p.method, "security_key", {
+      keyStepId: key.id,
+    });
+    return ok({ session: opened.body });
+  }
+
+  /** `POST /auth/two-step/setup/security-key/begin` (stage `set_up`, D30). */
+  private setUpKeyBegin(
+    token: string,
+    p: Pending,
+    account: Account,
+    input: Record<string, unknown>,
+  ): Answer {
+    const pk = this.passkeyState;
+    if (p.stage !== "set_up") return this.wrongStep();
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    const problem = this.nameProblem(input.name);
+    if (problem) return problem;
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const challenge = pk.issue("set_up", token, {
+      use: "second_step",
+      name,
+      replaces: null,
+      addedBy: p.method,
+    });
+    return ok(pk.creationOptions(challenge, account, "second_step"));
+  }
+
+  /** `POST /auth/two-step/setup/security-key/finish`: 204, then stage `codes`. */
+  private setUpKeyFinish(
+    token: string,
+    p: Pending,
+    account: Account,
+    input: Record<string, unknown>,
+  ): Answer {
+    const credential = this.credentialOf(input);
+    if (!credential)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const pk = this.passkeyState;
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    if (p.stage !== "set_up") return this.wrongStep();
+    const taken = pk.take(credential, "set_up", token, "webauthn.create");
+    if (taken.kind === "expired") return this.challengeExpired();
+    if (taken.kind !== "taken") return this.keyRefused();
+    const reg = pk.readRegistration(credential as unknown as RegistrationJSON);
+    if (
+      !reg ||
+      !taken.intent ||
+      pk.byCredential(reg.credentialId) ||
+      pk.keysOf(account.id).length >= FAKE_MAX_KEYS
+    )
+      return this.keyRefused();
+    const key = pk.add({
+      userId: account.id,
+      credentialId: reg.credentialId,
+      name: taken.intent.name,
+      use: "second_step",
+      discoverable: reg.discoverable,
+      synced: reg.synced,
+      createdAt: this.now,
+      lastUsedAt: null,
+      counter: reg.counter,
+      rpId: pk.rpId,
+      pausedAt: null,
+      addedBy: p.method,
+      removedAt: null,
+      removedBy: null,
+      removedReason: null,
+    });
+    account.twoStep.keysOn = true;
+    account.twoStepAtFirstSignIn = false;
+    p.stage = "codes";
+    p.codesReason = "set_up";
+    p.keyId = key.id;
+    p.second = "security_key";
+    p.expiresAt = this.now + SET_UP_LIFETIME;
+    this.endOtherSessions(account.email, null, token);
+    return { status: 204 };
+  }
+
+  /** What a key added from this session may do (D10 to D12); null: the recovery sign-in. */
+  private addUseOf(session: Session): KeyUse | null {
+    if (session.kind === "recovery" || session.method === "recovery") return null;
+    return session.method === "local_accounts" ? "sign_in" : "second_step";
+  }
+
+  private passkeyList(account: Account, session: Session): unknown {
+    const pk = this.passkeyState;
+    const keys = pk.keysOf(account.id);
+    const add = this.addUseOf(session);
+    const canConfirm = isOn(account) || session.method !== "single_sign_on";
+    const useless = !pk.secondStep && (add === "second_step" || !isOn(account));
+    const addBlocked =
+      !pk.available || !(pk.signIn || pk.secondStep) || useless
+        ? "unavailable"
+        : add === null
+          ? "recovery_session"
+          : keys.length >= FAKE_MAX_KEYS
+            ? "limit"
+            : !canConfirm
+              ? this.asksAfter(session.method)
+                ? "no_second_step_yet"
+                : "second_step_never_asked"
+              : null;
+    return {
+      keys: keys.map((k) => pk.view(k)),
+      maxKeys: FAKE_MAX_KEYS,
+      addUse: add ?? "second_step",
+      addBlocked,
+      signInAllowed: pk.signIn,
+      secondStepAllowed: pk.secondStep,
+      twoStepOn: isOn(account),
+      recoveryCodesLeft: account.twoStep.recoveryCodes.length,
+    };
+  }
+
+  /** `/account/passkeys*` and `/account/confirm/passkey/*` (access class SignedIn). */
+  private passkeyAccountRoute(
+    method: string,
+    path: string,
+    token: string,
+    session: Session,
+    body: unknown,
+  ): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    const pk = this.passkeyState;
+    const input = isObject(body) ? body : {};
+    const route = `${method} ${path}`;
+    if (route === "GET /account/passkeys") return ok(this.passkeyList(account, session));
+    if (route === "POST /account/passkeys/register/begin") {
+      if (typeof input.name !== "string")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!pk.available) return this.passkeysUnavailable();
+      const use = this.addUseOf(session);
+      if (use === null) return err(403, "forbidden", "The recovery sign-in cannot add a key.");
+      const problem = this.nameProblem(input.name);
+      if (problem) return problem;
+      if (!this.proofOk(session)) return this.confirmRequired();
+      if (!(pk.signIn || pk.secondStep)) return this.passkeysUnavailable();
+      if (!pk.secondStep && (use === "second_step" || !isOn(account)))
+        return this.passkeysUnavailable();
+      let replaces: string | null = null;
+      if (typeof input.replaces === "string") {
+        const old = pk.keysOf(account.id).find((k) => k.id === input.replaces);
+        if (!old) return err(404, "not_found", "No such key.");
+        replaces = old.id;
+      }
+      if (pk.keysOf(account.id).length - (replaces ? 1 : 0) >= FAKE_MAX_KEYS)
+        return err(409, "conflict", "You have 10 keys, the most allowed. Remove one to add another.");
+      // D29: starting a registration uses up the proof.
+      session.confirmedUntil = 0;
+      const challenge = pk.issue("register", token, {
+        use,
+        name: input.name.trim(),
+        replaces,
+        addedBy: session.method,
+      });
+      return ok(pk.creationOptions(challenge, account, use));
+    }
+    if (route === "POST /account/passkeys/register/finish") {
+      const credential = this.credentialOf(input);
+      if (!credential)
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!pk.available) return this.passkeysUnavailable();
+      const taken = pk.take(credential, "register", token, "webauthn.create");
+      if (taken.kind === "expired" || (taken.kind === "taken" && !taken.intent))
+        return this.challengeExpired();
+      const intent = taken.kind === "taken" ? taken.intent : null;
+      if (
+        !pk.secondStep &&
+        (!pk.signIn || intent?.use === "second_step" || !isOn(account))
+      )
+        return this.passkeysUnavailable();
+      const reg =
+        taken.kind === "taken" ? pk.readRegistration(credential as unknown as RegistrationJSON) : null;
+      const replacing = intent?.replaces ?? null;
+      if (
+        !reg ||
+        !intent ||
+        pk.byCredential(reg.credentialId) ||
+        pk.keysOf(account.id).length - (replacing ? 1 : 0) >= FAKE_MAX_KEYS
+      )
+        return this.keyRefused();
+      const key = pk.add({
+        userId: account.id,
+        credentialId: reg.credentialId,
+        name: intent.name,
+        use: intent.use,
+        discoverable: reg.discoverable,
+        synced: reg.synced,
+        createdAt: this.now,
+        lastUsedAt: null,
+        counter: reg.counter,
+        rpId: pk.rpId,
+        pausedAt: null,
+        addedBy: intent.addedBy,
+        removedAt: null,
+        removedBy: null,
+        removedReason: null,
+      });
+      if (replacing) {
+        const old = pk.keysOf(account.id).find((k) => k.id === replacing);
+        if (old) {
+          pk.markRemoved(old, account.email, "replaced");
+          this.endKeySessions([old.id]);
+        }
+      }
+      let codes: string[] | null = null;
+      if (!isOn(account)) {
+        // D9: the first second step turns two-step verification on.
+        account.twoStep.keysOn = true;
+        account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+        codes = this.recoveryCodesOf(account.email);
+        this.endOtherSessions(account.email, token, null);
+      }
+      return ok({ key: pk.view(key), recoveryCodes: codes });
+    }
+    if (route === "POST /account/passkeys/password-change-review") {
+      if (!(session.reviewUntil !== undefined && session.reviewUntil > this.now)) {
+        delete session.reviewUntil;
+        return this.confirmRequired();
+      }
+      const keys = pk.keysOf(account.id);
+      const asked = Array.isArray(input.remove) ? input.remove : [];
+      let chosen: FakeKey[] = [];
+      for (const id of asked) {
+        const k = keys.find((x) => x.id === id);
+        if (!k) return err(404, "not_found", "No such key.");
+        if (!chosen.includes(k)) chosen.push(k);
+      }
+      if (input.removeAll === true) chosen = keys;
+      if (this.lastSecondStepWithoutCodes(account, chosen.map((k) => k.id)))
+        return err(
+          409,
+          "conflict",
+          "This would remove your last second step and no recovery codes are left. Make new recovery codes first.",
+        );
+      delete session.reviewUntil;
+      for (const k of chosen) pk.markRemoved(k, account.email, "password_changed");
+      this.endKeySessions(chosen.map((k) => k.id));
+      if (chosen.length > 0)
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+      return ok({ kept: keys.length - chosen.length, removed: chosen.length });
+    }
+    if (route === "POST /account/confirm/passkey/begin") {
+      if (!pk.available) return this.passkeysUnavailable();
+      const keys = pk.secondStep ? pk.usableOf(account.id) : [];
+      if (keys.length === 0) return this.passkeysUnavailable();
+      return ok(pk.requestOptions(pk.issue("confirm", token), keys));
+    }
+    if (route === "POST /account/confirm/passkey/finish") {
+      const credential = this.credentialOf(input);
+      if (!credential)
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!pk.available) return this.passkeysUnavailable();
+      const taken = pk.take(credential, "confirm", token, "webauthn.get");
+      if (taken.kind === "expired") return this.challengeExpired();
+      const id = pk.credentialIdOf(credential);
+      const key = id === null ? undefined : pk.byCredential(id);
+      if (
+        taken.kind !== "taken" ||
+        !pk.secondStep ||
+        !key ||
+        key.userId !== account.id ||
+        !pk.usable(key) ||
+        !pk.checkAssertion(credential as unknown as AssertionJSON, key, taken.challenge)
+      )
+        return this.keyRefused();
+      session.confirmedUntil = this.now + PROOF_LIFETIME;
+      return ok({ confirmedUntil: session.confirmedUntil });
+    }
+    const parts = path.split("/").slice(3); // ["pk-1"] or ["pk-1", "remove"]
+    const key = pk.keysOf(account.id).find((k) => k.id === decodeURIComponent(parts[0] ?? ""));
+    if (method === "PUT" && parts.length === 1) {
+      if (typeof input.name !== "string")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      const problem = this.nameProblem(input.name);
+      if (problem) return problem;
+      if (!key) return err(404, "not_found", "No such key.");
+      key.name = input.name.trim();
+      return { status: 204 };
+    }
+    if (method === "POST" && parts.length === 2 && parts[1] === "remove") {
+      if (!this.proofOk(session)) return this.confirmRequired();
+      if (!key) return err(404, "not_found", "No such key.");
+      if (this.lastSecondStepWithoutCodes(account, [key.id]))
+        return err(
+          409,
+          "conflict",
+          "This is your last second step and no recovery codes are left. Replace it, or ask an administrator.",
+        );
+      pk.markRemoved(key, account.email, "removed");
+      const ended = this.endKeySessions([key.id]);
+      return ok({ recoveryCodesLeft: account.twoStep.recoveryCodes.length, sessionsEnded: ended });
+    }
+    return err(404, "not_found", "No such API endpoint");
+  }
+
+  private passkeyAdminView(): unknown {
+    const pk = this.passkeyState;
+    const live = pk.keys.filter((k) => k.removedAt === null);
+    const keysOnly = this.accounts.filter(
+      (a) => isOn(a) && a.twoStep.secret === null && pk.usableOf(a.id).length > 0,
+    );
+    return {
+      available: pk.available,
+      rpId: pk.available ? pk.rpId : null,
+      signIn: pk.signIn,
+      secondStep: pk.secondStep,
+      peopleWithKeys: new Set(live.map((k) => k.userId)).size,
+      keys: live.length,
+      keysOnlyPeople: keysOnly.length,
+      keysOnlyWithoutCodes: keysOnly.filter((a) => a.twoStep.recoveryCodes.length === 0).length,
+      oldAddressKeys: live.filter((k) => k.rpId !== pk.rpId).length,
+    };
+  }
+
+  /** `/admin/passkeys` and `/admin/people/{id}/passkeys*` (administrators only). */
+  private passkeyAdminRoute(method: string, path: string, session: Session, body: unknown): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    const pk = this.passkeyState;
+    const input = isObject(body) ? body : {};
+    if (path === "/admin/passkeys") {
+      if (method === "GET") return ok(this.passkeyAdminView());
+      if (method !== "PUT") return err(404, "not_found", "No such API endpoint");
+      if (
+        typeof input.signIn !== "boolean" ||
+        typeof input.secondStep !== "boolean" ||
+        (input.acknowledgeKeysOnly !== undefined && typeof input.acknowledgeKeysOnly !== "boolean")
+      )
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!this.proofOk(session)) return this.confirmRequired();
+      const view = this.passkeyAdminView() as { keysOnlyPeople: number };
+      if (
+        pk.secondStep &&
+        !input.secondStep &&
+        view.keysOnlyPeople > 0 &&
+        input.acknowledgeKeysOnly !== true
+      )
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [
+            {
+              field: "acknowledgeKeysOnly",
+              code: "required",
+              message: "Some people have only keys as their second step.",
+            },
+          ],
+        });
+      const signInOff = pk.signIn && !input.signIn;
+      const secondOff = pk.secondStep && !input.secondStep;
+      pk.signIn = input.signIn;
+      pk.secondStep = input.secondStep;
+      for (const [t, s] of this.sessions)
+        if ((signInOff && s.passkeyId) || (secondOff && s.keyStepId)) this.sessions.delete(t);
+      return ok(this.passkeyAdminView());
+    }
+    const parts = path.split("/").slice(3); // ["u2", "passkeys"] or [..., "pk-1", "remove"]
+    const target = this.accounts.find((a) => a.id === decodeURIComponent(parts[0] ?? ""));
+    if (method === "GET" && parts.length === 2) {
+      if (!target) return err(404, "not_found", "Not found.");
+      return ok({ keys: pk.keysOf(target.id, true).map((k) => pk.view(k, true)) });
+    }
+    if (method === "POST" && parts.length === 4 && parts[3] === "remove") {
+      const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+      if (reason === "" || charCount(reason) > 200)
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [
+            {
+              field: "reason",
+              code: reason === "" ? "required" : "too_long",
+              message: reason === "" ? "Enter a reason." : "Use at most 200 characters.",
+            },
+          ],
+        });
+      if (session.kind === "recovery")
+        return err(403, "forbidden", "The recovery sign-in cannot remove keys.");
+      if (!this.proofOk(session)) return this.confirmRequired();
+      const key = target
+        ? pk.keysOf(target.id).find((k) => k.id === decodeURIComponent(parts[2] ?? ""))
+        : undefined;
+      if (!target || !key) return err(404, "not_found", "No such key.");
+      pk.markRemoved(key, you.email, reason);
+      this.endKeySessions([key.id]);
+      return { status: 204 };
+    }
+    return err(404, "not_found", "No such API endpoint");
   }
 
   // ------------------------------------------------------------ single sign-on page

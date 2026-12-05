@@ -1138,6 +1138,7 @@ async fn a_security_key_is_the_second_step_and_wrong_keys_count() {
     assert_eq!(pending["stage"], "code");
     assert_eq!(pending["securityKeyOffered"], true);
     assert_eq!(pending["codeOffered"], true);
+    assert_eq!(pending["appOffered"], false, "keys only: no code field");
 
     // CSRF token needed.
     let token = p.csrf.take();
@@ -2049,6 +2050,19 @@ async fn administrators_see_counts_change_switches_reset_and_remove() {
         .unwrap()
         .clone();
     assert_eq!(user["passkeys"], 1);
+    // The People table's "Passkey" tag: a sign-in key, not removed (view 6).
+    let listed = admin.get("/api/v1/admin/people").await.json();
+    let tag = |email: &str| {
+        listed["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["email"] == email)
+            .unwrap()["passkey"]
+            .clone()
+    };
+    assert_eq!(tag(USER), true);
+    assert_eq!(tag(ADMIN_EMAIL), false);
 
     // Turning keys as a second step off while people rely on them only.
     admin.confirm_password(ADMIN_PASSWORD).await;
@@ -2164,6 +2178,9 @@ async fn keys_of_an_old_address_are_kept_and_their_sessions_end() {
     let r = u.login(USER, USER_PASSWORD).await;
     assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
     assert_eq!(r.json()["securityKeyOffered"], false, "no usable key here");
+    // No Usable Key (D9): two-step stays on, no app, so only a recovery code.
+    assert_eq!(r.json()["codeOffered"], true);
+    assert_eq!(r.json()["appOffered"], false);
 }
 
 // ---------------------------------------------------------------------------
