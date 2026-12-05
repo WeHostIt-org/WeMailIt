@@ -102,6 +102,7 @@ pub mod sieve;
 mod smtp;
 mod store;
 mod sync;
+pub mod tags;
 pub mod thread;
 mod tls;
 pub mod vacation;

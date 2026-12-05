@@ -80,6 +80,15 @@ export interface ReaderActions {
   moveToBlocked: string | null;
   /** The Move To button, where the picker opens. */
   moveToRef: RefObject<HTMLButtonElement | null>;
+  /** Opens or closes the tag list (tags.html, view 1); without it Tag is not available. */
+  onTag?: (() => void) | undefined;
+  tagOpen?: boolean;
+  /** The Tag button, where the tag list opens. */
+  tagRef?: RefObject<HTMLButtonElement | null>;
+  /** The chips under the subject: × takes one tag off the open conversation. */
+  onRemoveTag?: ((tagId: string) => void) | undefined;
+  /** Add Tag under the subject: the tag list for the open conversation. */
+  onAddTag?: ((from: HTMLElement) => void) | undefined;
   /** The last action that failed (or partly failed), in words that can be shown. */
   notice: ActionNotice | null;
   onDismissNotice: () => void;
@@ -466,6 +475,8 @@ export function ReadingPane({
             listedByItself={listedByItself}
             inJunk={actions?.notJunk ?? false}
             onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
+            onRemoveTag={actions?.onRemoveTag}
+            onAddTag={actions?.onAddTag}
           />
         )}
         {toast}
@@ -628,10 +639,19 @@ export function ReadingPane({
           <Icon name="chevronDown" size="sm" />
         </ActionButton>
         {!narrow && (
-          <InertButton label="Tag" className="btn btn-ghost opt-narrow">
+          <ActionButton
+            label="Tag"
+            shortcut="T"
+            className="btn btn-ghost opt-narrow"
+            run={actions?.onTag}
+            enabled={enabled}
+            aria-haspopup="dialog"
+            aria-expanded={actions?.tagOpen ?? false}
+            {...(actions?.tagRef ? { buttonRef: actions.tagRef } : {})}
+          >
             <Icon name="tag" />
             <span className="lbl-opt">Tag</span>
-          </InertButton>
+          </ActionButton>
         )}
         <span className="spacer" />
         {actions?.markRead === false ? (
@@ -731,6 +751,8 @@ export function ReadingPane({
           listedByItself={listedByItself}
           inJunk={actions?.notJunk ?? false}
           onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
+          onRemoveTag={actions?.onRemoveTag}
+          onAddTag={actions?.onAddTag}
         />
       ) : (
         <div className="reader-scroll">
@@ -756,10 +778,16 @@ function Thread({
   listedByItself = false,
   inJunk = false,
   onNotJunk,
+  onRemoveTag,
+  onAddTag,
 }: {
   conversation: Conversation;
   owner: Person;
   tags: Tag[];
+  /** × on a tag chip under the subject (tags.html, view 1). */
+  onRemoveTag?: ((tagId: string) => void) | undefined;
+  /** Add Tag under the subject. */
+  onAddTag?: ((from: HTMLElement) => void) | undefined;
   /** The conversation is in Junk: remote images are never loaded (Load Images). */
   inJunk?: boolean | undefined;
   /** Not Junk (in Junk only): an invitation card offers it too. */
@@ -886,11 +914,6 @@ function Thread({
                 {conversation.messageCount}{" "}
                 {conversation.messageCount === 1 ? "Message" : "Messages"}
               </span>
-              {convTags.map((t) => (
-                <span key={t.id} className={`tag tag-${t.color}`}>
-                  {t.name}
-                </span>
-              ))}
               {phone && conversation.flagged && (
                 <span className="conv-flagged">
                   <Icon name="flag" size="sm" />
@@ -898,6 +921,40 @@ function Thread({
                 </span>
               )}
             </div>
+            {(convTags.length > 0 || onAddTag) && (
+              <div className="conv-tags" role="list" aria-label="Tags">
+                {convTags.map((t) => (
+                  <span key={t.id} className={`tag tag-${t.color}`} role="listitem">
+                    <bdi className="nm">{t.name}</bdi>
+                    {onRemoveTag && (
+                      <button
+                        type="button"
+                        className="tag-x"
+                        aria-label={`Remove Tag ${t.name}`}
+                        title="Remove Tag"
+                        onClick={() => {
+                          onRemoveTag(t.id);
+                        }}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+                {onAddTag && (
+                  <button
+                    type="button"
+                    className="add-tag"
+                    onClick={(e) => {
+                      onAddTag(e.currentTarget);
+                    }}
+                  >
+                    <Icon name="plus" size="sm" />
+                    Add Tag
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {kept.error !== null && (

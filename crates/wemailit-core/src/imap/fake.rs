@@ -319,6 +319,9 @@ pub(crate) struct FakeState {
     /// `UID STORE` is carried out but answered without the untagged `FETCH`
     /// (a server that does not report the new flags).
     pub silent_store: bool,
+    /// `UID STORE +FLAGS` answers OK but does not keep keywords (only `\...`
+    /// flags change): a server that drops a keyword it says it took.
+    pub ignore_new_keywords: bool,
     /// `(verb, status)`: the next command with that verb **is** carried out, then
     /// answered with `status` (a server that refuses after doing part of it), once.
     pub fail_after: Vec<(String, String)>,
@@ -407,6 +410,10 @@ pub(crate) enum PermanentFlags {
     NoKeywords,
     /// Leaves out `\Answered`.
     NoAnswered,
+    /// Leaves out `\*` but lists the keywords the mailbox's messages have
+    /// (a Dovecot folder that keeps no new keywords: those already used still
+    /// work).
+    KeywordsListed,
     /// No `PERMANENTFLAGS` at all (a minimal server).
     Missing,
 }
@@ -1074,15 +1081,27 @@ async fn session<S: Io>(
                         mb.uidnext,
                     );
                     if st.permanent_flags != PermanentFlags::Missing {
+                        let mut used: Vec<String> = Vec::new();
+                        if st.permanent_flags == PermanentFlags::KeywordsListed {
+                            for f in mb.messages.iter().flat_map(|m| m.flags.iter()) {
+                                if !f.starts_with('\\') && !used.contains(f) {
+                                    used.push(f.clone());
+                                }
+                            }
+                        }
                         let _ = write!(
                             out,
-                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
+                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{}{})] Limited\r\n",
                             if st.permanent_flags == PermanentFlags::NoAnswered {
                                 ""
                             } else {
                                 "\\Answered "
                             },
-                            if st.permanent_flags == PermanentFlags::NoKeywords {
+                            used.iter().fold(String::new(), |acc, f| acc + " " + f),
+                            if matches!(
+                                st.permanent_flags,
+                                PermanentFlags::NoKeywords | PermanentFlags::KeywordsListed
+                            ) {
                                 ""
                             } else {
                                 " \\*"
@@ -1855,6 +1874,7 @@ fn uid_store(
     conn: &Conn,
     args: &[u8],
 ) -> (String, String) {
+    let ignore_keywords = st.ignore_new_keywords;
     let mb = match writable(st, conn) {
         Ok(mb) => mb,
         Err(status) => return (String::new(), status),
@@ -1892,7 +1912,9 @@ fn uid_store(
         let before = m.flags.clone();
         for flag in &flags {
             let has = m.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
-            if add && !has {
+            if add && !has && ignore_keywords && !flag.starts_with('\\') {
+                // Said OK, but the keyword is not kept.
+            } else if add && !has {
                 m.flags.push(flag.clone());
             } else if !add && has {
                 m.flags.retain(|f| !f.eq_ignore_ascii_case(flag));

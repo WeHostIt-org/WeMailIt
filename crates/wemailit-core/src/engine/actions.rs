@@ -59,8 +59,8 @@ use crate::store::{ActionTarget, Moved};
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The checked source of an action.
-struct Source {
-    folder: Folder,
+pub(super) struct Source {
+    pub(super) folder: Folder,
     path: String,
     uidvalidity: Option<u32>,
 }
@@ -273,7 +273,7 @@ impl MovePlan {
 
 impl Scope {
     /// Checks the selection's size and folder, and finds its messages.
-    async fn action_source(
+    pub(super) async fn action_source(
         &self,
         selection: &ActionSelection,
     ) -> Result<(Source, Vec<ActionTarget>)> {
@@ -333,7 +333,11 @@ impl Scope {
 
     /// Logs in and selects the source folder read-write, refusing a folder the
     /// server opens read-only or that changed since the last sync.
-    async fn open_source(&self, account: &Account, source: &Source) -> Result<(Session, Selected)> {
+    pub(super) async fn open_source(
+        &self,
+        account: &Account,
+        source: &Source,
+    ) -> Result<(Session, Selected)> {
         let mut session = self.login(account).await?;
         session.enable_qresync().await?;
         let selected = session.select(&source.path).await?;
@@ -478,6 +482,7 @@ impl Scope {
                             FlagState {
                                 seen: flags.seen,
                                 flagged: flags.flagged,
+                                keyword: None,
                             },
                         );
                     }

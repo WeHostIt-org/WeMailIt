@@ -853,6 +853,11 @@ fn summary(full: bool) -> ConversationSummaryView {
         has_attachments: full,
         latest_date: full.then_some(1_700_000_000),
         snippet: full.then(|| "Hi".into()),
+        keywords: if full {
+            vec!["finance".into()]
+        } else {
+            Vec::new()
+        },
         draft: full.then(|| DraftEntryView {
             message_id: "15".into(),
             subject: Some("Plans".into()),
@@ -892,6 +897,11 @@ fn message(full: bool) -> MailMessageView {
             flagged: full,
             draft: false,
             forwarded: full,
+            keywords: if full {
+                vec!["finance".into()]
+            } else {
+                Vec::new()
+            },
         },
         has_attachments: full,
         has_invitation: full.then_some(true),
@@ -916,6 +926,11 @@ fn search_page(full: bool) -> SearchPageView {
             has_attachments: false,
             latest_date: full.then_some(1_700_000_000),
             snippet: full.then(|| "Hi".into()),
+            keywords: if full {
+                vec!["finance".into()]
+            } else {
+                Vec::new()
+            },
         }],
         total: 1,
         offset: 0,
@@ -961,6 +976,7 @@ fn action_report(full: bool) -> ActionReportView {
             // filled here so its shape is checked against the contract.
             was_seen: full.then_some(false),
             was_flagged: full.then_some(true),
+            was_tagged: full.then_some(false),
         }],
     }
 }

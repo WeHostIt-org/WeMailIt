@@ -125,8 +125,8 @@ export interface SettingsFrame {
   vacationTag: "On" | "Ended" | null;
   /** After the vacation reply was saved: the reply now, for the bar and the status bar. */
   onVacationSaved: (view: VacationWire) => void;
-  /** Opened from Edit in the vacation bar: this page, for this account. */
-  startPage: "vacation" | null;
+  /** Opened from Edit in the vacation bar (this page, for this account) or Manage Tags…. */
+  startPage: "vacation" | "tags" | null;
   startAccountId: string | null;
 }
 
@@ -489,13 +489,24 @@ export function AppShell({
   );
   const vacation = useVacationSummary(vacationClient, vacationAccounts);
   /** Edit in the vacation bar: Settings opens at Vacation Reply for that account. */
-  const [settingsStart, setSettingsStart] = useState<{ accountId: string } | null>(null);
+  const [settingsStart, setSettingsStart] = useState<
+    { page: "vacation"; accountId: string } | { page: "tags"; accountId: null } | null
+  >(null);
   const editVacation = (accountId: string) => {
     guardContacts(() => {
-      setSettingsStart({ accountId });
+      setSettingsStart({ page: "vacation", accountId });
       setModuleState("settings");
     });
   };
+  /** Manage Tags… in the mail window: Settings opens at Tags (only where Settings has it). */
+  const manageTags = settings
+    ? () => {
+        guardContacts(() => {
+          setSettingsStart({ page: "tags", accountId: null });
+          setModuleState("settings");
+        });
+      }
+    : undefined;
   const vacationBar = vacationClient
     ? (accountId: string | undefined) => (
         <VacationBars
@@ -736,7 +747,7 @@ export function AppShell({
                       onCalendarSaved,
                       vacationTag: vacation.tag,
                       onVacationSaved: vacation.saved,
-                      startPage: settingsStart ? "vacation" : null,
+                      startPage: settingsStart?.page ?? null,
                       startAccountId: settingsStart?.accountId ?? null,
                     })}
                   </div>
@@ -787,6 +798,7 @@ export function AppShell({
                           onFolderChosen={closeDrawer}
                           phone={phoneChrome}
                           vacationBar={vacationBar}
+                          onManageTags={manageTags}
                         />
                       ) : (
                         <main className="workspace-message" id="main">

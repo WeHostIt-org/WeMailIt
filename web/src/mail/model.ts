@@ -12,7 +12,7 @@
 export type AccountColor = 1 | 2;
 
 /** Tag colour (maps to `--tag-<color>-bg/fg`). */
-export type TagColor = "cyan" | "green" | "blue" | "amber" | "pink";
+export type TagColor = "cyan" | "green" | "blue" | "amber" | "pink" | "grey";
 
 /** Avatar colour slot (maps to `--avatar-N-bg/fg`); 6 is neutral. */
 export type AvatarColor = 1 | 2 | 3 | 4 | 5 | 6;
@@ -53,6 +53,11 @@ export interface Tag {
   color: TagColor;
   /** Conversations carrying this tag. */
   conversationCount: number;
+  /**
+   * Its IMAP keyword on the mail (tags.html D2), fixed when the tag was made; the server's
+   * tags only. Messages whose keywords hold it (no case) carry the tag.
+   */
+  keyword?: string;
 }
 
 /** Messages a Mailcow server's spam filter is holding for an account. */
@@ -341,6 +346,18 @@ export interface MessageResult {
   wasSeen?: boolean;
   /** After a flag change: flagged before it, when the server said it. */
   wasFlagged?: boolean;
+  /** After a tag change: whether it had the tag before it, when the server said it. */
+  wasTagged?: boolean;
+}
+
+/** What is known of whether a folder keeps new tags (tags.html D8). */
+export interface FolderTagRules {
+  /** The mail server said, when the folder was last opened to change tags. */
+  known: boolean;
+  /** New tags (keywords not used there yet) can be put on its mail. */
+  anyNew: boolean;
+  /** The listed tags this folder does not accept. */
+  notAccepted: string[];
 }
 
 /**

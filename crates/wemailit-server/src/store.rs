@@ -34,6 +34,7 @@
 //! | `person_states` | Per person: last active, WeMailIt sign-in blocked (when, by whom), what WeMailIt last did to their mailbox sign-in in Mailcow (see [`people`]) |
 //! | `devices` | Linked desktop apps: SHA-256 of the device token, name, platform, version, mail account count, check-ins, lock and unlink (never deleted) |
 //! | `device_link_requests` | A desktop app's request to be linked or signed in again: SHA-256 of its poll token, approval by a signed-in person, 10-minute expiry |
+//! | `mail_tags` | Per person: their tags on mail (name, colour, the fixed IMAP keyword); a tag removed from the list keeps its row with `removed_at` (never deleted; see [`tags`]) |
 //!
 //! Times are integer Unix seconds (`BIGINT`), hashes and ciphertexts `BYTEA`, flags
 //! `BOOLEAN`. Secrets in this schema are hashes, HMACs or AES-256-GCM ciphertexts;
@@ -67,6 +68,7 @@ use crate::store_pg_schema::PG_MIGRATIONS;
 
 pub mod links;
 pub mod people;
+pub mod tags;
 
 /// The schema the server uses when none is configured.
 pub const DEFAULT_SCHEMA: &str = "server";

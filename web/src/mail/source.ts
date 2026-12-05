@@ -5,7 +5,9 @@ import type {
   Conversation,
   ConversationQuery,
   ConversationSelection,
+  FolderTagRules,
   MailboxOverview,
+  Tag,
   Message,
   ImagesFetchedBy,
   MessageBody,
@@ -194,6 +196,23 @@ export interface MailSource {
     selection: ConversationSelection,
     destination: MoveDestination,
   ): Promise<ActionOutcome>;
+
+  /**
+   * Tags (design/mockups/tags.html): puts one of the person's tags on the selected
+   * conversations' messages in their folder, or takes it off. Only that tag's keyword
+   * changes. Throws an error whose message can be shown as it is (a folder that keeps no new
+   * tags, a read-only folder…). Sources without it show tags without changing them.
+   */
+  setTag?(selection: ConversationSelection, tagId: string, add: boolean): Promise<ActionOutcome>;
+
+  /** What is known of whether a folder keeps new tags (D8). */
+  tagRules?(folderId: string): Promise<FolderTagRules>;
+
+  /**
+   * Creates a tag from the tag list (Create Tag “…”): the new tag, after which the overview
+   * lists it. Throws an error whose message can be shown as it is.
+   */
+  createTag?(name: string): Promise<Tag>;
 
   /**
    * The most messages one flag change or move may cover (the engine's limit). Sources

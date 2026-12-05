@@ -15,6 +15,8 @@ import type {
   SaveOutcome,
   SessionUser,
   SyncResult,
+  TagListWire,
+  TagWire,
   TrustedSenderWire,
 } from "../api/types.ts";
 import { pictureDataUrl } from "./pictures.ts";
@@ -30,8 +32,10 @@ import type {
   ConversationQuery,
   ConversationSelection,
   Folder,
+  FolderTagRules,
   MailboxOverview,
   ImagesFetchedBy,
+  Tag,
   Message,
   MessageResult,
   ListFilter,
@@ -173,7 +177,19 @@ function resultsOf(report: ActionReportWire): MessageResult[] {
     ...(typeof r.movedToMessageId === "string" ? { movedTo: r.movedToMessageId } : {}),
     ...(typeof r.wasSeen === "boolean" ? { wasSeen: r.wasSeen } : {}),
     ...(typeof r.wasFlagged === "boolean" ? { wasFlagged: r.wasFlagged } : {}),
+    ...(typeof r.wasTagged === "boolean" ? { wasTagged: r.wasTagged } : {}),
   }));
+}
+
+/** The server's tag as the window shows it. */
+export function tagOf(t: TagWire): Tag {
+  return {
+    id: t.id,
+    name: t.name,
+    color: t.color,
+    conversationCount: t.conversationCount,
+    keyword: t.keyword,
+  };
 }
 
 export function outcomeOf(report: ActionReportWire): ActionOutcome {
@@ -258,7 +274,8 @@ function attachment(a: MailAttachmentWire): Attachment {
  * source reads what is stored, and changes mail (Flag, Archive, Delete, marking read)
  * through the server, which changes the mail server first and the stored copy only once
  * the mail server agreed. Each folder shows its newest `PAGE_SIZE`
- * conversations. There are no tags, contacts or agenda yet, so those are empty. Bodies are
+ * conversations. Tags come from the person's tag list (the keywords each conversation's
+ * messages carry, matched to it); contacts and agenda are empty here. Bodies are
  * loaded one message at a time, as plain text.
  *
  * `App` makes a new instance after every sync (`revision`), so every view reloads.
@@ -288,6 +305,15 @@ export class ServerMailSource implements MailSource {
     return this.desktop ? "folder" : "zip";
   }
 
+  /** Tags: only with a client that has them (the server; the desktop app has none yet). */
+  readonly setTag?: (
+    selection: ConversationSelection,
+    tagId: string,
+    add: boolean,
+  ) => Promise<ActionOutcome>;
+  readonly tagRules?: (folderId: string) => Promise<FolderTagRules>;
+  readonly createTag?: (name: string) => Promise<Tag>;
+
   constructor(
     private readonly client: MailClient,
     /** The signed-in person; null in the desktop app. */
@@ -306,6 +332,11 @@ export class ServerMailSource implements MailSource {
   ) {
     if (!desktop) this.downloadAttachment = (m, a) => this.download(m, a);
     else if (client.saveAttachment) this.saveAttachment = (m, a) => this.saveToFile(m, a);
+    if (client.tagMail && client.tags) {
+      this.setTag = (s, t, add) => this.putTag(s, t, add);
+      this.tagRules = (f) => this.rulesOf(f);
+      if (client.createTag) this.createTag = (name) => this.newTag(name);
+    }
   }
 
   now(): Date {
@@ -346,8 +377,43 @@ export class ServerMailSource implements MailSource {
     return this.folderCache;
   }
 
+  private tagCache: Promise<TagListWire | null> | null = null;
+  /** Tag ids by lower-case keyword, from the tag list loaded last. */
+  private tagByKeyword = new Map<string, string>();
+
+  /**
+   * The person's tag list, kept until the overview is loaded again or a tag changes. A
+   * client without tags (the desktop app for now), or a list that cannot be loaded, gives
+   * none: the mail is shown without tags, never refused for it.
+   */
+  private loadTags(): Promise<TagListWire | null> {
+    const tags = this.client.tags?.bind(this.client);
+    if (!tags) return Promise.resolve(null);
+    this.tagCache ??= tags().then(
+      (list) => {
+        this.keepTags(list);
+        return list;
+      },
+      () => {
+        this.tagCache = null;
+        return null;
+      },
+    );
+    return this.tagCache;
+  }
+
+  private keepTags(list: TagListWire): void {
+    this.tagByKeyword = new Map(list.tags.map((t) => [t.keyword.toLowerCase(), t.id]));
+    this.tagCache = Promise.resolve(list);
+  }
+
   async getOverview(options?: ReadOptions): Promise<MailboxOverview> {
-    const { accounts, folders: wire } = await this.loadAccounts(options);
+    // The tag counts change with the mail: asked again with each overview.
+    this.tagCache = null;
+    const [{ accounts, folders: wire }, tagList] = await Promise.all([
+      this.loadAccounts(options),
+      this.loadTags(),
+    ]);
     const order = (f: Folder) => {
       const i = ROLE_ORDER.indexOf(f.role);
       return i === -1 ? ROLE_ORDER.length : i;
@@ -373,7 +439,7 @@ export class ServerMailSource implements MailSource {
         : { name: accounts[0]?.name ?? "", address: accounts[0]?.address ?? "", avatarColor: 6 },
       accounts,
       folders,
-      tags: [],
+      tags: (tagList?.tags ?? []).map(tagOf),
       quarantine: [],
       flaggedCount: 0,
       status: {
@@ -393,10 +459,23 @@ export class ServerMailSource implements MailSource {
     query: ConversationQuery,
     options?: ReadOptions,
   ): Promise<Conversation[]> {
-    const { accounts, folders } = await this.loadAccounts(options);
+    const [{ accounts, folders }] = await Promise.all([
+      this.loadAccounts(options),
+      this.loadTags(),
+    ]);
     const own = new Set(accounts.map((a) => a.address.toLowerCase()));
     const selectable = folders.filter((f) => f.selectable);
     const view = query.view;
+    // A tag's own list: its conversations in every folder except Junk and Trash (D9).
+    const tagConversations = this.client.tagConversations?.bind(this.client);
+    if (view.kind === "tag") {
+      if (!tagConversations) return [];
+      const page = await tagConversations(view.tagId, { offset: 0, limit: PAGE_SIZE });
+      const found = page.items.map((item) =>
+        this.conversation(item, { id: item.folderId, accountId: item.accountId }, own),
+      );
+      return filterAndSort(found, query.filter, query.sort);
+    }
     const targets =
       view.kind === "folder"
         ? selectable.filter((f) => f.id === view.folderId)
@@ -427,7 +506,7 @@ export class ServerMailSource implements MailSource {
     // Refused here with the server's limits, without a request.
     const problem = searchProblem(query.text);
     if (problem) throw new Error(problem);
-    const { accounts } = await this.loadAccounts();
+    const [{ accounts }] = await Promise.all([this.loadAccounts(), this.loadTags()]);
     const own = new Set(accounts.map((a) => a.address.toLowerCase()));
     const page = await this.client.search({
       q: query.text,
@@ -474,7 +553,16 @@ export class ServerMailSource implements MailSource {
       // Read defensively: older servers do not send the marks.
       ...(c.answered ? { answered: true } : {}),
       ...(c.forwarded ? { forwarded: true } : {}),
-      tagIds: [],
+      // The tags whose keyword the conversation's messages carry (read defensively: older
+      // servers do not send keywords).
+      tagIds: [
+        ...new Set(
+          (Array.isArray(c.keywords) ? c.keywords : []).flatMap((k) => {
+            const id = typeof k === "string" ? this.tagByKeyword.get(k.toLowerCase()) : undefined;
+            return id === undefined ? [] : [id];
+          }),
+        ),
+      ],
       ...(draft
         ? {
             draft: {
@@ -657,6 +745,41 @@ export class ServerMailSource implements MailSource {
     });
     this.folderCache = null;
     return outcomeOf(report);
+  }
+
+  /**
+   * `POST /mail/folders/{id}/tags`: one tag on or off, by its id (the server finds its
+   * keyword; the window never sends one). Counts are loaded again afterwards.
+   */
+  private async putTag(
+    selection: ConversationSelection,
+    tagId: string,
+    add: boolean,
+  ): Promise<ActionOutcome> {
+    if (!this.client.tagMail) throw new Error("Tags cannot be changed here.");
+    const report = await this.client.tagMail(selection.folderId, {
+      ...idsOf(selection),
+      tagId,
+      add,
+    });
+    this.folderCache = null;
+    this.tagCache = null;
+    return outcomeOf(report);
+  }
+
+  private async rulesOf(folderId: string): Promise<FolderTagRules> {
+    if (!this.client.folderTagRules) return { known: false, anyNew: true, notAccepted: [] };
+    const rules = await this.client.folderTagRules(folderId);
+    return { known: rules.known, anyNew: rules.anyNew, notAccepted: rules.notAcceptedTagIds };
+  }
+
+  private async newTag(name: string): Promise<Tag> {
+    if (!this.client.createTag) throw new Error("Tags cannot be created here.");
+    const change = await this.client.createTag(name);
+    this.keepTags(change.list);
+    const made = change.list.tags.find((t) => t.id === change.tagId);
+    if (!made) throw new Error("The tag was created, but the list does not show it yet.");
+    return tagOf(made);
   }
 
   /** The server's `maxActionMessages`, from the limits shared with the composer. */

@@ -168,6 +168,10 @@ pub struct ConversationSummaryView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages in this folder (tags, and other mail
+    /// programs' marks), as the engine stores them. The desktop app has no
+    /// tag list yet; these are sent so the view matches the contract.
+    pub keywords: Vec<String>,
     /// In the Drafts folder only, one row per draft message: the draft.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<DraftEntryView>,
@@ -215,6 +219,7 @@ impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
             has_attachments: c.has_attachments,
             latest_date: c.latest_date,
             snippet: c.snippet,
+            keywords: c.keywords,
             draft: c.draft.map(|d| DraftEntryView {
                 message_id: d.message.0.to_string(),
                 subject: d.subject,
@@ -268,6 +273,10 @@ pub struct MailFlagsView {
     pub draft: bool,
     /// Forwarded (`$Forwarded`).
     pub forwarded: bool,
+    /// Its IMAP keywords (tags, and other mail programs' marks), without
+    /// system marks such as `$Forwarded` or `$Junk`. The desktop app has no
+    /// tag list yet; these are sent so the view matches the contract.
+    pub keywords: Vec<String>,
 }
 
 /// `MailMessageView`.
@@ -335,6 +344,13 @@ impl From<wemailit_core::Conversation> for ConversationView {
                         flagged: m.flags.flagged,
                         draft: m.flags.draft,
                         forwarded: m.flags.forwarded(),
+                        keywords: m
+                            .flags
+                            .keywords
+                            .iter()
+                            .filter(|k| !wemailit_core::tags::is_system_keyword(k))
+                            .cloned()
+                            .collect(),
                     },
                     has_attachments: m.has_attachments,
                     has_invitation: m.has_invitation,
@@ -723,6 +739,10 @@ pub struct SearchResultView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages in `folder_id`, as the engine stores
+    /// them. The desktop app has no tag list yet; these are sent so the view
+    /// matches the contract.
+    pub keywords: Vec<String>,
 }
 
 /// `SearchPageView`.
@@ -760,6 +780,7 @@ impl From<wemailit_core::SearchPage> for SearchPageView {
                         has_attachments: c.has_attachments,
                         latest_date: c.latest_date,
                         snippet: c.snippet,
+                        keywords: c.keywords,
                     }
                 })
                 .collect(),
@@ -856,6 +877,10 @@ pub struct ActionResultView {
     /// After a flag change: flagged before it (for Undo).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was_flagged: Option<bool>,
+    /// After a tag change: whether it had the tag before it (for Undo). Only
+    /// a tag change sets it, and the desktop app makes none yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_tagged: Option<bool>,
 }
 
 /// `ActionReportView`.
@@ -914,6 +939,7 @@ impl From<wemailit_core::ActionReport> for ActionReportView {
                     moved_to_message_id: r.moved_to.map(|m| m.0.to_string()),
                     was_seen: r.before.map(|b| b.seen),
                     was_flagged: r.before.map(|b| b.flagged),
+                    was_tagged: r.before.and_then(|b| b.keyword),
                 }
             })
             .collect();

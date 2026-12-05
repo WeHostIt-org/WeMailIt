@@ -611,6 +611,7 @@ impl Store {
                 has_attachments,
                 latest_date,
                 snippet,
+                keywords: Vec::new(),
                 draft: Some(DraftEntry {
                     message,
                     subject,

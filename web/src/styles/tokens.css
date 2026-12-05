@@ -88,6 +88,8 @@
   --tag-amber-fg: #795000; /* status-warn */
   --tag-pink-bg: #f8e6f3;
   --tag-pink-fg: #b00089; /* pink */
+  --tag-grey-bg: #edf1f4; /* = avatar-6: panel-raised */
+  --tag-grey-fg: #53606c; /* = avatar-6: secondary */
 
   /* Avatars (derived: reuse the tag pairs; 6 is the neutral raised tone) */
   --avatar-1-bg: var(--tag-cyan-bg);
@@ -289,6 +291,7 @@
   --picker-w: 304px; /* Move To folder picker */
   --picker-list-h: 272px; /* picker folder list, scrolls beyond */
   --summary-w: 440px; /* reading pane while several are chosen */
+  --tag-chip-max-w: 128px; /* a long tag name is cut with an ellipsis in a list row (tags.html) */
 
   /* Phone and narrow windows (design/mockups/phone-layout.html) */
   --touch-min: 44px; /* smallest target for a finger */
@@ -520,6 +523,8 @@
     --tag-amber-fg: #ffd17d;
     --tag-pink-bg: #3a1733;
     --tag-pink-fg: #ff9bdf;
+    --tag-grey-bg: #20262c;
+    --tag-grey-fg: #c3ccd5;
     --avatar-6-bg: #20262c;
     --avatar-6-fg: #c3ccd5;
     --cal-6-bg: #2a2140;
@@ -576,6 +581,8 @@
   --tag-amber-fg: #ffd17d;
   --tag-pink-bg: #3a1733;
   --tag-pink-fg: #ff9bdf;
+  --tag-grey-bg: #20262c;
+  --tag-grey-fg: #c3ccd5;
   --avatar-6-bg: #20262c;
   --avatar-6-fg: #c3ccd5;
   --cal-6-bg: #2a2140;

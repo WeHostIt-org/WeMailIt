@@ -85,6 +85,37 @@ interface MessageListProps {
    * (drafts.html, view 3); its row shows the recipients with a Draft tag.
    */
   onEditDraft?: ((id: string) => void) | undefined;
+  /** Tag chips a row shows before "+N" (tags.html: 2, the phone 1). */
+  tagsShown?: number | undefined;
+  /**
+   * A tag's own list (tags.html, view 3): folder names by id, so each row says which
+   * folder it is in before its snippet.
+   */
+  folderNames?: ReadonlyMap<string, string> | undefined;
+}
+
+/** A row's tags: the first `max` as chips, the rest as "+N" (named in its tooltip). */
+function RowTags({ tags, max }: { tags: Tag[]; max: number }) {
+  if (tags.length === 0) return null;
+  const rest = tags.slice(max);
+  return (
+    <>
+      {tags.slice(0, max).map((t) => (
+        <span key={t.id} className={`tag tag-${t.color}`} title={t.name}>
+          <bdi className="nm">{t.name}</bdi>
+        </span>
+      ))}
+      {rest.length > 0 && (
+        <span
+          className="tag tag-more"
+          title={rest.map((t) => t.name).join(", ")}
+          aria-label={`And ${rest.map((t) => t.name).join(", ")}`}
+        >
+          +{rest.length}
+        </span>
+      )}
+    </>
+  );
 }
 
 /** A row in view, and how far down the scrolled box it starts. */
@@ -118,7 +149,12 @@ interface RowSenders {
 }
 
 /** Spoken summary of a row, used as the option's accessible name. */
-function rowLabel(c: Conversation, time: string, senders: RowSenders): string {
+function rowLabel(
+  c: Conversation,
+  time: string,
+  senders: RowSenders,
+  tagNames: string[] = [],
+): string {
   const sent = c.draft?.sent ? sentTag(c.draft.sent) : null;
   const parts = c.draft
     ? ["Draft", ...(sent ? [sent] : []), draftWho(c.draft.to), c.subject || "(No Subject)", time]
@@ -130,6 +166,7 @@ function rowLabel(c: Conversation, time: string, senders: RowSenders): string {
   if (c.answered) parts.push("Replied");
   if (c.forwarded) parts.push("Forwarded");
   if (c.hasAttachments) parts.push("Has Attachments");
+  if (tagNames.length > 0) parts.push(`Tags: ${tagNames.join(", ")}`);
   return parts.join(", ");
 }
 
@@ -172,6 +209,8 @@ export function MessageList({
   touch,
   listId,
   onEditDraft,
+  tagsShown = 2,
+  folderNames,
 }: MessageListProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
@@ -520,7 +559,15 @@ export function MessageList({
                     data-conversation-id={c.id}
                     className={classes}
                     aria-selected={chosen}
-                    aria-label={rowLabel(c, time, named)}
+                    aria-label={rowLabel(
+                      c,
+                      time,
+                      named,
+                      c.tagIds.flatMap((id) => {
+                        const tag = tagById.get(id);
+                        return tag ? [tag.name] : [];
+                      }),
+                    )}
                     tabIndex={c.id === tabStop ? 0 : -1}
                     onMouseDown={(e) => {
                       // Shift+click chooses rows; it does not select their text.
@@ -678,16 +725,18 @@ export function MessageList({
                     </span>
                     <span className="msg-line line-snippet">
                       <span className="snippet">
+                        {folderNames?.has(c.folderId) && (
+                          <span className="where">{folderNames.get(c.folderId)} · </span>
+                        )}
                         <Marked text={c.snippet} terms={highlight} />
                       </span>
-                      {c.tagIds.slice(0, 1).map((id) => {
-                        const tag = tagById.get(id);
-                        return tag ? (
-                          <span key={id} className={`tag tag-${tag.color}`}>
-                            {tag.name}
-                          </span>
-                        ) : null;
-                      })}
+                      <RowTags
+                        tags={c.tagIds.flatMap((id) => {
+                          const tag = tagById.get(id);
+                          return tag ? [tag] : [];
+                        })}
+                        max={tagsShown}
+                      />
                     </span>
                   </div>
                 );

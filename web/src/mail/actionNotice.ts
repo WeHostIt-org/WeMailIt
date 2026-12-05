@@ -174,6 +174,17 @@ export function refusedNotice(
   return { text: `${word} ${theseConversations(conversations)}${where}: ${reason}` };
 }
 
+/** A tag change refused as a whole: "Cannot add Finance to these 3 conversations: …" */
+export function tagRefusedNotice(
+  name: string,
+  add: boolean,
+  conversations: number,
+  reason: string,
+): ActionNotice {
+  const verb = add ? `Cannot add ${name} to` : `Cannot take ${name} off`;
+  return { text: `${verb} ${theseConversations(conversations)}: ${reason}` };
+}
+
 /** Joins a refusal of some folders with the outcome of the others. */
 export function joinNotices(...notices: (ActionNotice | null)[]): ActionNotice | null {
   const shown = notices.filter((n): n is ActionNotice => n !== null);

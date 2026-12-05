@@ -1013,6 +1013,54 @@ mod access {
                 .map_err(AppError::from)
         }
 
+        /// Runs `op` on the signed-in person's own tag list
+        /// (design/mockups/tags.html), inside one write transaction that is
+        /// committed when `op` succeeds. The person is the session's: a
+        /// handler cannot name another one.
+        ///
+        /// # Errors
+        ///
+        /// Database errors, and `op`'s.
+        pub async fn own_tags<T, F>(&self, op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&store::tags::OwnTags<'_>) -> Result<T> + Send + 'static,
+        {
+            let user = self.ctx.user_id;
+            let now = self.now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| {
+                    let tx = store::write_tx(c)?;
+                    let out = op(&store::tags::OwnTags::new(&tx, user, now))?;
+                    tx.commit()?;
+                    Ok(out)
+                })
+                .await
+                .map_err(AppError::from)
+        }
+
+        /// Like [`Self::own_tags`] for reading only: no write transaction.
+        ///
+        /// # Errors
+        ///
+        /// Database errors, and `op`'s.
+        pub async fn read_own_tags<T, F>(&self, op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&store::tags::OwnTags<'_>) -> Result<T> + Send + 'static,
+        {
+            let user = self.ctx.user_id;
+            let now = self.now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| op(&store::tags::OwnTags::new(c, user, now)))
+                .await
+                .map_err(AppError::from)
+        }
+
         /// What background sync publishes for the signed-in person's
         /// accounts in `accounts` (those this session can open): only their
         /// own entries are ever looked at. `None` while background sync does
@@ -2122,6 +2170,11 @@ pub struct ConversationSummaryView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages **in this folder** (tags, and other
+    /// mail programs' marks), without system flags; the web app shows those
+    /// that are keywords of your tags (compare without case). Empty in the
+    /// Drafts folder.
+    pub keywords: Vec<String>,
     /// In the account's Drafts folder only, where every row is one draft
     /// message (two drafts of one conversation are two rows; key them by
     /// `draft.messageId`): the draft, to open with `GET
@@ -2194,6 +2247,9 @@ pub struct MailFlagsView {
     pub draft: bool,
     /// Forwarded (the `$Forwarded` keyword).
     pub forwarded: bool,
+    /// Its IMAP keywords (tags, and other mail programs' marks), without
+    /// system flags and marks such as `$Forwarded` or `$Junk`.
+    pub keywords: Vec<String>,
 }
 
 /// One message (metadata only).
@@ -2394,7 +2450,7 @@ pub struct PageParams {
     limit: Option<u32>,
 }
 
-fn paging(query: Option<&str>) -> ApiResult<Paging> {
+pub(super) fn paging(query: Option<&str>) -> ApiResult<Paging> {
     let mut paging = Paging {
         offset: 0,
         limit: DEFAULT_PAGE,
@@ -2518,6 +2574,7 @@ pub async fn conversations(
                 has_attachments: c.has_attachments,
                 latest_date: c.latest_date,
                 snippet: c.snippet,
+                keywords: c.keywords,
                 draft: c.draft.map(|d| DraftEntryView {
                     message_id: d.message.0.to_string(),
                     subject: d.subject,
@@ -2581,6 +2638,13 @@ pub async fn conversation(
                     flagged: m.flags.flagged,
                     draft: m.flags.draft,
                     forwarded: m.flags.forwarded(),
+                    keywords: m
+                        .flags
+                        .keywords
+                        .iter()
+                        .filter(|k| !wemailit_core::tags::is_system_keyword(k))
+                        .cloned()
+                        .collect(),
                 },
                 has_attachments: m.has_attachments,
                 has_invitation: m.has_invitation,
@@ -2965,6 +3029,10 @@ pub struct SearchResultView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages in `folderId` (tags, and other mail
+    /// programs' marks), without system flags; the web app shows those that
+    /// are keywords of your tags (compare without case).
+    pub keywords: Vec<String>,
 }
 
 /// A page of search results, the conversation with the newest matching message
@@ -3109,7 +3177,12 @@ pub async fn search(
         }
         Err(e) => return Err(mail_error(&e)),
     };
-    Ok(Json(SearchPageView {
+    Ok(Json(search_page_view(page)))
+}
+
+/// The view of a page of search (or tag list) results.
+pub(super) fn search_page_view(page: wemailit_core::SearchPage) -> SearchPageView {
+    SearchPageView {
         items: page
             .items
             .into_iter()
@@ -3129,13 +3202,14 @@ pub async fn search(
                     has_attachments: c.has_attachments,
                     latest_date: c.latest_date,
                     snippet: c.snippet,
+                    keywords: c.keywords,
                 }
             })
             .collect(),
         total: page.total,
         offset: page.paging.offset,
         limit: page.paging.limit,
-    }))
+    }
 }
 
 #[cfg(test)]

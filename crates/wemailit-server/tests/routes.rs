@@ -217,6 +217,20 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/messages/{messageId}/attachment-archive"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),
+    // Tags on mail: each person's own list (removing keeps it 30 days under
+    // Recently Removed, nothing is deleted); tagging names a tag id, never a
+    // keyword, and only removes or adds that keyword on the server.
+    ("GET", "/mail/tags"),
+    ("POST", "/mail/tags"),
+    ("POST", "/mail/tags/adopt"),
+    ("POST", "/mail/tags/common"),
+    ("PUT", "/mail/tags/{tagId}"),
+    ("GET", "/mail/tags/{tagId}/conversations"),
+    ("GET", "/mail/tags/{tagId}/places"),
+    ("POST", "/mail/tags/{tagId}/remove"),
+    ("POST", "/mail/tags/{tagId}/restore"),
+    ("GET", "/mail/folders/{folderId}/tag-rules"),
+    ("POST", "/mail/folders/{folderId}/tags"),
     ("GET", "/mail/sync-status"),
     ("GET", "/mail/accounts/{accountId}/filters"),
     ("PUT", "/mail/accounts/{accountId}/filters"),
