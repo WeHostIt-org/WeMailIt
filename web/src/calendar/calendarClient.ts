@@ -17,6 +17,9 @@ type SearchMethods = "searchEvents";
 /** The Scheduling Assistant (calendar-next.html, view 4): absent, the editor has no switch. */
 type FreeBusyMethods = "freeBusy";
 
+/** Export As Calendar File (calendar-export-save-all.html): absent, not offered. */
+type ExportMethods = "exportCalendar";
+
 /** Subscribed calendars and calendar files (calendar-next.html, view 5). */
 type FeedMethods =
   | "subscribeCalendar"
@@ -33,7 +36,7 @@ type FeedMethods =
 export type CalendarWriter = Required<
   Omit<
     CalendarMethods,
-    ReadMethods | TransferMethods | SearchMethods | FeedMethods | FreeBusyMethods
+    ReadMethods | TransferMethods | SearchMethods | FeedMethods | FreeBusyMethods | ExportMethods
   >
 > &
   Pick<CalendarMethods, TransferMethods | FreeBusyMethods>;
@@ -50,6 +53,8 @@ export type CalendarClient = Required<Pick<CalendarMethods, ReadMethods>> &
     searchEvents?: Required<CalendarMethods>["searchEvents"];
     /** Subscribe and Import; absent: neither is offered. */
     feeds?: CalendarFeeds;
+    /** Export As Calendar File; absent: not offered. */
+    exportCalendar?: Required<CalendarMethods>["exportCalendar"];
   };
 
 /** The subscribe and import methods of `client`, when it has them all. */
@@ -140,6 +145,7 @@ export function calendarClient(client: MailClient | null | undefined): CalendarC
     write: calendarWriter(client),
     ...(client.searchEvents ? { searchEvents: client.searchEvents.bind(client) } : {}),
     ...(feeds ? { feeds } : {}),
+    ...(client.exportCalendar ? { exportCalendar: client.exportCalendar.bind(client) } : {}),
   };
 }
 

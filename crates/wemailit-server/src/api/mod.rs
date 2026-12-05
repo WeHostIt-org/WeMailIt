@@ -45,6 +45,7 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod calendar;
+pub mod calendar_export;
 pub mod calendar_freebusy;
 pub mod calendar_meeting;
 pub mod calendar_subscribe;
@@ -1321,6 +1322,13 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/calendars/imports/{token}",
             calendar_subscribe::forget_import,
         )
+        // Export As Calendar File (see `calendar_export`): a download made
+        // from the stored copy.
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/export",
+            calendar_export::export_calendar,
+        )
         // Calendars, round three (see `calendar_meeting`): answers to
         // meetings, invitations in mail.
         .mail(
@@ -1907,6 +1915,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar_subscribe::preview,
         calendar_subscribe::import_events,
         calendar_subscribe::forget_import,
+        calendar_export::export_calendar,
         calendar_meeting::event_answer,
         calendar_meeting::message_invitation,
         calendar_meeting::invitation_answer,

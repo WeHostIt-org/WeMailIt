@@ -137,6 +137,8 @@ import {
   type ContactWire,
   type ContactsExportTarget,
   type ContactsExportWire,
+  type CalendarExportRequestWire,
+  type CalendarExportWire,
   type ContactsSyncWire,
   type DeletedContactWire,
   type DuplicateGroupWire,
@@ -2626,6 +2628,7 @@ export interface MailExchange {
   previewImport(token: string, request: { calendarId: string }): Promise<Reply>;
   importEvents(token: string, request: { calendarId: string; uids: string[] }): Promise<Reply>;
   forgetImport(token: string): Promise<Reply>;
+  exportCalendar(calendarId: string, request: CalendarExportRequestWire): Promise<Reply>;
   answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply>;
   freeBusy(calendarId: string, request: FreeBusyRequestWire, options?: ReadOptions): Promise<Reply>;
   messageInvitation(messageId: string, timeZone?: string): Promise<Reply>;
@@ -3322,6 +3325,15 @@ class HttpMailExchange implements MailExchange {
       "text/calendar; charset=utf-8",
       text,
       { [FILE_NAME_HEADER]: encodeURIComponent(fileName) },
+    );
+  }
+
+  exportCalendar(calendarId: string, request: CalendarExportRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/export`,
+      "session",
+      request,
     );
   }
 
@@ -5255,6 +5267,36 @@ export class ReplyMailClient implements MailClient {
     return importPreviewOf(reply.body);
   }
 
+  /**
+   * POST /mail/calendars/{id}/export → 200 `{ fileName, ics, count, skipped }` (the desktop
+   * app saves the file itself and answers `{ saved, fileName, count, skipped }`).
+   */
+  async exportCalendar(
+    calendarId: string,
+    request: CalendarExportRequestWire,
+  ): Promise<CalendarExportWire> {
+    const reply = await this.exchange.exportCalendar(calendarId, request);
+    if (reply.status === 413)
+      throw new ApiError(
+        "These events are more than WeMailIt exports at once (16 MB). Choose fewer dates and export again; you can export the rest as a second file.",
+        413,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Exporting the calendar", this.texts, "calendar");
+    const body = reply.body;
+    if (!isObject(body) || typeof body.count !== "number" || typeof body.fileName !== "string")
+      throw new ApiError("Unexpected answer from the server", 200);
+    const skipped = typeof body.skipped === "number" ? body.skipped : 0;
+    const fileName = icsName(body.fileName);
+    if (typeof body.saved === "boolean") {
+      const folder = typeof body.folder === "string" && body.folder ? body.folder : null;
+      return { kind: "saved", saved: body.saved, fileName, count: body.count, skipped, folder };
+    }
+    if (typeof body.ics !== "string") throw new ApiError("Unexpected answer from the server", 200);
+    return { kind: "file", fileName, ics: body.ics, count: body.count, skipped };
+  }
+
   /** POST /mail/calendars/imports/{token}/preview → 200 `ImportPreviewView`. */
   async previewImport(token: string, calendarId: string): Promise<ImportPreviewWire> {
     const reply = await this.exchange.previewImport(token, { calendarId });
@@ -6428,6 +6470,15 @@ function vcfName(name: string): string {
     .replace(/^[ .]+|[ .]+$/g, "")
     .slice(0, 80);
   return `${plain || "contacts"}.vcf`;
+}
+
+/**
+ * A calendar file's name as the server made it (already safe by the shared rule; the
+ * browser's download makes it safe again), always ending in `.ics`.
+ */
+function icsName(name: string): string {
+  const stem = name.replace(/\.ics$/i, "").slice(0, 200);
+  return `${stem || "calendar"}.ics`;
 }
 
 /**

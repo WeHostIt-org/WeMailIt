@@ -2569,6 +2569,30 @@ export type ContactsExportWire =
 /** Export some contacts, or a whole address book. */
 export type ContactsExportTarget = { ids: string[] } | { bookId: string };
 
+/**
+ * What Export As Calendar File ended with: a file for the browser to download, or saved by
+ * the desktop app (`saved` false: the Save dialog was cancelled, or there was nothing to
+ * export). `fileName` ends in `.ics`. `count` 0: no events, nothing to save.
+ */
+export type CalendarExportWire =
+  | { kind: "file"; fileName: string; ics: string; count: number; skipped: number }
+  | {
+      kind: "saved";
+      saved: boolean;
+      fileName: string;
+      count: number;
+      skipped: number;
+      /** The name of the folder it was saved in (such as "Downloads"), when saved. */
+      folder: string | null;
+    };
+
+/**
+ * Wire: `CalendarExportRequest`. Every event (no fields), or only the events with a day
+ * between `from` and `to` (`YYYY-MM-DD`, in `timeZone`); a repeating event comes whole.
+ */
+export type CalendarExportRequestWire =
+  Record<string, never> | { from: string; to: string; timeZone: string };
+
 /** Wire: `CompletionContactView`. */
 export interface CompletionContactWire {
   contactId: string;
@@ -3170,6 +3194,14 @@ export interface CalendarMethods {
   importEvents?(token: string, calendarId: string, uids: string[]): Promise<ImportAddedWire>;
   /** Forgets a file read (the window closed). */
   forgetImport?(token: string): Promise<void>;
+  /**
+   * Export As Calendar File (calendar-export-save-all.html): one `.ics` made from the stored
+   * copy, of your own calendar or one shared with you, never of a subscribed calendar.
+   */
+  exportCalendar?(
+    calendarId: string,
+    request: CalendarExportRequestWire,
+  ): Promise<CalendarExportWire>;
   /**
    * The Scheduling Assistant: the busy times of you and the people of a meeting, asked of
    * the mail server of `calendarId`'s account (busy, tentative and away only, never what).

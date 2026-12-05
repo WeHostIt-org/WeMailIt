@@ -51,6 +51,7 @@ import {
   type ContactFieldsWire,
   type ContactQueryWire,
   type ContactsExportTarget,
+  type CalendarExportRequestWire,
   type ListChangeWire,
   type ListMemberRequestWire,
   type MergeRequestWire,
@@ -998,6 +999,14 @@ export class TauriMailExchange implements MailExchange {
 
   forgetImport(token: string): Promise<Reply> {
     return this.call("mail_calendar_import_forget", () => ({ token }));
+  }
+
+  /**
+   * Made from this computer's copy (works offline); the app asks where to save with its own
+   * Save dialog and writes the file.
+   */
+  exportCalendar(calendarId: string, request: CalendarExportRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_export", () => ({ calendarId: id(calendarId), request }));
   }
 }
 

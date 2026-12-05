@@ -193,6 +193,11 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/calendars/imports/{token}/events" {
         return Some(json!({ "calendarId": ids["calendarId"], "uids": ["x"] }));
     }
+    // Export As Calendar File: valid dates, so only the calendar can be what
+    // is refused.
+    if path == "/mail/calendars/{calendarId}/export" {
+        return Some(json!({ "from": "2026-01-01", "to": "2026-12-31", "timeZone": "UTC" }));
+    }
     // The meeting answers and invitation actions: valid ones.
     // Answer As chosen (review M1): it never gets past the session or the ids.
     if path == "/mail/calendars/events/{eventId}/answer" {
@@ -608,6 +613,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/calendars/imports/{token}/preview",
         "/mail/calendars/imports/{token}/events",
         "/mail/calendars/imports/{token}",
+        "/mail/calendars/{calendarId}/export",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }
@@ -1982,6 +1988,126 @@ async fn ids_in_the_body_are_checked_for_a_caller_with_mail_of_her_own() {
         "the Add check runs for this caller"
     );
     body_ids_not_found(&mut b, &a_ids).await;
+}
+
+/// Export As Calendar File: another person's calendar is the same `404` as
+/// none, before the body is read or a download counted; a subscribed
+/// calendar is refused (its site publishes its own file); the body is
+/// small, and exports count towards the rate limits.
+#[tokio::test]
+async fn calendar_exports_are_the_owners_never_a_subscription_and_limited() {
+    use common::feed_site::{start, FeedSite};
+    const DAYS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Team//EN\r\n\
+X-WR-CALNAME:Team Days\r\nBEGIN:VEVENT\r\nUID:fair-1\r\nDTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261110T090000Z\r\nDTEND:20261110T120000Z\r\nSUMMARY:Holiday Fair\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let dav = wemailit_core::testing::FakeContacts::start(ADA, ADA_PASSWORD).await;
+    let work = dav.add_calendar("work", "Work", None);
+    dav.put_event(
+        &work,
+        "board.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\n\
+DTSTART:20261126T130000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let site = FeedSite::start(DAYS).await;
+    let (_fakes, s) = start(&dav, Some(&site)).await;
+    let mut a = s.client();
+    assert_eq!(
+        a.login_mailbox(ADA, ADA_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let account = a.first_account().await;
+    let sync = format!("/api/v1/mail/accounts/{account}/calendars/sync");
+    assert_eq!(
+        a.send(Method::POST, &sync, None, &[]).await.status,
+        StatusCode::OK
+    );
+    a.sync_finished(&sync).await;
+    let list = a.get("/api/v1/mail/calendars").await.json();
+    let work = list["accounts"][0]["calendars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Work")
+        .unwrap_or_else(|| panic!("{list}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.post(
+        &format!("/api/v1/mail/calendars/{work}/shown"),
+        &json!({ "shown": true }),
+    )
+    .await;
+    assert_eq!(
+        a.send(Method::POST, &sync, None, &[]).await.status,
+        StatusCode::OK
+    );
+    a.sync_finished(&sync).await;
+    let r = a
+        .post(
+            &format!("/api/v1/mail/accounts/{account}/calendars/subscriptions"),
+            &json!({ "address": site.address() }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "subscribed", "{}", r.body);
+    let subscribed = r.json()["calendar"]["id"].as_str().unwrap().to_owned();
+    let export = |id: &str| format!("/api/v1/mail/calendars/{id}/export");
+
+    // Ada's own: a file.
+    let r = a.post(&export(&work), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["count"], 1, "{}", r.body);
+    // Her subscription: refused, nothing in the answer.
+    let r = a.post(&export(&subscribed), &json!({})).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["code"], "mail_action_refused", "{}", r.body);
+    assert!(
+        !r.body.contains("Holiday Fair") && !r.body.contains("BEGIN:"),
+        "{}",
+        r.body
+    );
+
+    // Bea: Ada's calendar and Ada's subscription are the same 404 as none,
+    // also with a body Bea may not send (the calendar is looked up first).
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let none = b.post(&export("987654321"), &json!({})).await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND, "{}", none.body);
+    for id in [&work, &subscribed] {
+        for body in [json!({}), json!({ "spy": true })] {
+            let r = b.post(&export(id), &body).await;
+            assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+            assert_eq!(r.body, none.body);
+        }
+    }
+
+    // The body is small (a few dates): a large one is refused unread.
+    let big = json!({ "from": "x".repeat(70 * 1024) });
+    let r = a.post(&export(&work), &big).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
+
+    // Exports count: at most 60 a minute (calendar changes and exports,
+    // downloads), then 429. Every request counts, so an answer whose
+    // download slot is not given back yet (`mail_busy`, two per person) only
+    // delays the limit, never hides it.
+    let mut limited = None;
+    for done in 0..130 {
+        let r = a.post(&export(&work), &json!({})).await;
+        if r.status == StatusCode::OK {
+            continue;
+        }
+        if r.code() == "mail_busy" {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            continue;
+        }
+        limited = Some((done, r.status, r.code()));
+        break;
+    }
+    let (done, status, code) = limited.expect("exports are rate limited");
+    assert!(done <= 60, "{done} exports before the limit");
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
 }
 
 /// The earlier read and flag state a flag change reports (`wasSeen`,

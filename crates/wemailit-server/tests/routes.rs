@@ -312,6 +312,9 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/calendars/imports/{token}/preview"),
     ("POST", "/mail/calendars/imports/{token}/events"),
     ("DELETE", "/mail/calendars/imports/{token}"),
+    // Export As Calendar File: a download made from the stored copy, never of
+    // a subscribed calendar.
+    ("POST", "/mail/calendars/{calendarId}/export"),
     // Calendars, round three: meetings. Reading an invitation in a mail never
     // changes, adds or sends anything; every answer, update and removal is
     // the person's own request, only to the organizer, through the normal

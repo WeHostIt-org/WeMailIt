@@ -42,7 +42,8 @@ use super::error::{mail_error, CommandError};
 use super::mail::{id, parse, to_json, MailHost};
 use super::wire::NoArgs;
 
-/// The subscription and import command names, in [`dispatch`] order.
+/// The subscription, import and export command names, in [`dispatch`]
+/// order.
 pub const CALENDAR_SUBSCRIBE_COMMANDS: &[&str] = &[
     "mail_calendar_subscribe",
     "mail_calendar_subscription_refresh",
@@ -54,6 +55,7 @@ pub const CALENDAR_SUBSCRIBE_COMMANDS: &[&str] = &[
     "mail_calendar_import_preview",
     "mail_calendar_import_events",
     "mail_calendar_import_forget",
+    "mail_calendar_export",
 ];
 
 /// Largest calendar file read for an import (the server's
@@ -462,6 +464,8 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
         "mail_calendar_import_preview" => to_json(preview(host, args).await),
         "mail_calendar_import_events" => to_json(import_events(host, args).await),
         "mail_calendar_import_forget" => to_json(forget(host, args).await),
+        // Export As Calendar File (`super::calendar_export`).
+        "mail_calendar_export" => to_json(super::calendar_export::export(host, args).await),
         _ => Err(CommandError::not_found()),
     }
 }
