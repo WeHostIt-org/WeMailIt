@@ -1988,25 +1988,48 @@ limits, `404` for a message with no listed attachments or another person's.
 for a folder (`FolderDialog::choose_for_attachments`, starting in Downloads), and writes
 each listed attachment (at most 100, each at most the download limit) with
 `write_new_file`, one at a time. One file's failure (`too_large`, `unreadable`,
-`timed_out`) does not stop the rest; a folder failure stops at once. The files not saved
-are kept in the app (`SaveAllState::pending`, the newest run only) for Try Again, so the
-window never sends names, indexes or paths. `mail_save_attachments_progress` and
-`mail_save_attachments_stop` take only the message id; Stop lets the file being written
-finish. The window sees only the folder's own name, never its path.
+`timed_out`, `name`: written but no name of it could be used, `WriteError::Name`) does
+not stop the rest; a folder failure (the temporary file cannot be made or written,
+`WriteError::Io`/`BadTarget`) stops at once. `write_new_file` shortens a long stem before
+adding ` (n)`, as `unique_names_with` does. The run is recorded before the folder dialog
+opens, so a second call for the message is `429 mail_busy` at once and opens no second
+dialog. Each message's last result is kept in the app (`SaveAllState::finished`, the
+newest `MAX_REMEMBERED` = 20 messages, folder path included) for Try Again and for
+`mail_save_attachments_progress`, which returns it as `result` once no run is going (so a
+message shown again shows its run or its result); the window never sends names, indexes
+or paths. `allInFolder` in the answer is false once Choose Another Folder… was used while
+files were already saved elsewhere. Locking the app (`MailHost::set_locked`, also what a
+linked app's sign-out or block does) forgets every result and stops every run before its
+next file (`run_files` also asks before each file); removing an account forgets the
+results. `mail_save_attachments_progress` and `mail_save_attachments_stop` take only the
+message id; Stop lets the file being written finish. The window sees only the folder's own
+name, never its path.
 
 **Web** (`mail/useSaveAllAttachments.tsx`, `mail/SaveAllAttachments.tsx`,
 `mail/saveAllText.ts`): shown with two or more listed attachments; greyed from the listed
-sizes above 40 MB together or 100 files, and offline (web only); the states of views 3
-and 4; on a phone a full-width button under the attachments.
+sizes above 40 MB together or 100 files, offline (web only), and after a server `413`
+(an administrator's lower limit the page cannot know); greyed means `aria-disabled`, never
+`disabled`, so it keeps focus and is read with its reason. The states of views 3 and 4;
+the saving line ("Saving 2 of 5…", the saved count) is announced through a hidden status
+at most every 3 seconds; progress is asked one question after the last answer (400 ms
+apart); on mount the desktop card asks for progress once and shows a run or a remembered
+result; focus moves to the result's first button (or Save All) when a run ends. On a
+phone a full-width button under the attachments.
 
 **Tests.** Engine: `save_all_tests.rs` (the listed rule, unsafe and repeated names, the
 limits, left-out parts). Server: `tests/attachments.rs`, `tests/mail.rs`,
 `tests/mail_security.rs` (another person's message, unsafe names made safe inside the
-ZIP, the limits, the session kinds, the outside-origin refusal) and `tests/routes.rs`.
-Desktop: `commands/save_all_tests.rs` (arguments, going on past one failure, the folder
-stop, Stop, the wire shapes) and `tests/mail_commands.rs` (never replacing, repeated
-names, Cancel, a folder failure then Choose Another Folder…). Web:
-`mail/saveAllAttachments.test.tsx`.
+ZIP, the size limit, 100 files and the 101st refused, the session kinds, the
+outside-origin refusal) and `tests/routes.rs`. No server test produces
+`x-attachments-left-out`: with mail-parser 1.0.1 the listed sizes equal the decoded bytes
+even for malformed bodies (core test `listed_sizes_match_the_decoded_bytes_for_malformed_bodies`),
+so the header is a defence only; `take_within` is tested directly. Desktop:
+`commands/save_all_tests.rs` (arguments, going on past one failure, the folder stop, Stop,
+a lock, the bounded per-message results, the wire shapes), `commands/pictures_tests.rs`
+(a long taken name, a name that cannot be used versus a folder that fails) and
+`tests/mail_commands.rs` (never replacing, repeated names, Cancel, a folder failure then
+Choose Another Folder…, hostile names written to disk, a second call and Stop on a real
+run, Try Again per message, a lock forgetting it). Web: `mail/saveAllAttachments.test.tsx`.
 
 ### Pictures In The Text (Writing)
 

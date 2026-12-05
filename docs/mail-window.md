@@ -174,10 +174,15 @@ your mailbox was added but has never been synced: press Sync.
     unique ignoring upper and lower case: if two attachments are both called `photo.jpg`,
     the second is `photo (2).jpg` in the ZIP, and the line under the attachments says so.
     No name in it can unpack outside the folder you unpack it into.
-  - **Limits**: at most **40 MB** together (the one-attachment limit above, so the
-    administrator's setting applies here too) and at most **100** files. Above that,
-    Save All is greyed and says why ("These attachments are 52.4 MB together, more than
-    one ZIP holds"), and you can still download the attachments one at a time.
+  - **Limits**: at most **40 MB** together and at most **100** files. Above that, Save All
+    is greyed and says why ("These attachments are 52.4 MB together, more than one ZIP
+    holds"), and you can still download the attachments one at a time. The server also
+    keeps to the one-attachment limit above: if the administrator set it lower than
+    40 MB, the page cannot know that beforehand, so the button is offered, and when the
+    server answers that the ZIP is too large the button turns greyed with that reason
+    (there is no Try Again, since it could not work).
+  - Greyed, the button can still be reached with the keyboard and a screen reader reads
+    it with its reason; pressing it does nothing.
   - It counts as one download (two at once, 60 a minute, as above), and does not mark the
     message as read. While the server prepares it the button says "Preparing ZIP…".
   - An attachment that cannot be read from the message is left out; the ZIP still
@@ -390,15 +395,27 @@ web client, with your computer doing the server's part. The differences:
     file first and renamed only when complete, marked as coming from the internet, and
     never opened or run. The names and the folder are decided by the app, never by the
     page.
-  - While it saves, a bar and the list show how far it is ("Saving 3 of 5 to
-    Downloads…"). **Stop** finishes the file being written and saves no more; what is
+  - While it saves, a bar and the list show how far it is: "Saving 2 of 5 to
+    Downloads…" when two are saved and the third is being written (the bar says "2 of 5
+    saved"). A screen reader hears that line at most every few seconds, and the result
+    at the end. **Stop** finishes the file being written and saves no more; what is
     saved stays, no half-written file is left, and **Save The Other 3** saves the rest
-    into the same folder.
+    into the same folder. After the result, focus goes to its first button (or back to
+    Save All when there is none).
   - **One file failing does not stop the others** (for example one that cannot be read
-    from the message, or that takes too long). The result lists each file ("Saved",
-    "Not saved: …"). **Try Again For The Other 2** saves only those, into the same
-    folder, without asking again; **Choose Another Folder…** asks for a new folder for
-    them.
+    from the message, that takes too long, or whose name the folder does not take, such
+    as when every `name (2)` … `name (100)` is taken). The result lists each file
+    ("Saved", "Not saved: …"). **Try Again For The Other 2** saves only those, into the
+    same folder, without asking again; **Choose Another Folder…** asks for a new folder
+    for them, and the result then says that the files saved before are still in the
+    earlier folder.
+  - A name too long to take ` (2)` is shortened first, so the numbered name keeps its
+    number and extension.
+  - Each message keeps its own Try Again (for the 20 messages saved most recently), so
+    saving another message's attachments does not take it away. Leaving the message
+    while it saves and coming back shows the run, or how it ended, with its Try Again.
+    Locking the app (which is also what signing out of or blocking a linked app does)
+    forgets what waits for Try Again and stops a running Save All before its next file.
   - **A folder that cannot be written to stops at once** (full, read only, or no longer
     there): "Nothing was saved" (or how many were), with **Choose Another Folder…**.
   - Pressing Cancel in the folder dialog saves nothing and is not an error.

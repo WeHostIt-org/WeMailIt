@@ -15,15 +15,21 @@
 //!   `name (2).pdf`; marked as coming from the internet), one at a time. Names
 //!   are the engine's unique safe names ([`wemailit_core::save_all::zip_names`],
 //!   the ZIP's names), checked once more for Windows.
-//! - One file's failure (larger than 40 MiB, could not be read, took too long)
-//!   does not stop the others; a failure of the folder itself (full, gone, not
-//!   allowed) stops at once. The answer lists every file: saved (and under
-//!   which name), not saved and why, or not tried. What was not saved is
-//!   remembered for this message, folder included, so Try Again
-//!   (`again: "same_folder"`) saves only those into the same folder without
-//!   asking again; `"other_folder"` asks for another folder first.
+//! - One file's failure (larger than 40 MiB, could not be read, took too long,
+//!   its name could not be used in the folder) does not stop the others; a
+//!   failure of the folder itself (the temporary file cannot be made or
+//!   written: full, gone, not allowed) stops at once. The answer lists every
+//!   file: saved (and under which name), not saved and why, or not tried. The
+//!   result is remembered per message (the newest [`MAX_REMEMBERED`]), folder
+//!   included, so Try Again (`again: "same_folder"`) saves only the files not
+//!   saved into the same folder without asking again; `"other_folder"` asks
+//!   for another folder first. Locking the app (which is also what signing
+//!   out or blocking a linked app does) forgets every result and stops every
+//!   run before its next file; removing an account forgets the results.
 //! - `mail_save_attachments_progress` `{ messageId }`: the list while it runs
-//!   (for the progress bar), or `running: false`.
+//!   (for the progress bar; no folder yet while the folder dialog is open),
+//!   or `running: false` with the remembered result, so a message shown again
+//!   shows its run or how it ended.
 //! - `mail_save_attachments_stop` `{ messageId }`: Stop. The file being written
 //!   is finished (or removed), then nothing more is written; what is saved
 //!   stays.
@@ -109,6 +115,9 @@ pub enum FileNote {
     Unreadable,
     /// Saving it took too long.
     TimedOut,
+    /// It was written but could not be given its name (or any numbered name)
+    /// in the folder: only this file failed.
+    Name,
     /// The folder could not be written to.
     Folder,
 }
@@ -164,19 +173,28 @@ pub struct SaveAllAttachmentsView {
     pub files: Vec<FileView>,
     /// For Try Again: how many files this run tried again.
     pub retried: u32,
+    /// Every saved file is in `folder`. False once Try Again chose another
+    /// folder while some files were already saved in the earlier one.
+    pub all_in_folder: bool,
 }
 
 /// The answer of `mail_save_attachments_progress`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressView {
-    /// A Save All of this message is running.
+    /// A Save All of this message is running (or its folder dialog is open).
     pub running: bool,
-    /// The chosen folder's own name.
+    /// The chosen folder's own name; none while the folder dialog is open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     /// Every file and where it stands.
     pub files: Vec<FileView>,
+    /// When none runs: how the last Save All of this message ended, if it is
+    /// still remembered (the newest [`MAX_REMEMBERED`] messages, forgotten when
+    /// the app locks), so a message shown again shows its result and Try
+    /// Again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<SaveAllAttachmentsView>,
 }
 
 /// The answer of `mail_save_attachments_stop`.
@@ -187,28 +205,80 @@ pub struct StopView {
     pub stopping: bool,
 }
 
-/// A Save All that runs.
+/// How many messages' last Save All results are remembered (for Try Again and
+/// for a message shown again); the oldest is forgotten first.
+pub const MAX_REMEMBERED: usize = 20;
+
+/// A Save All that runs. Recorded before the folder dialog opens, so a second
+/// call for the same message is refused at once and never opens a second
+/// dialog.
 #[derive(Debug)]
 struct Running {
-    folder: String,
+    /// The chosen folder's own name; `None` while the dialog is open.
+    folder: Option<String>,
     files: Vec<FileView>,
     stop: Arc<AtomicBool>,
 }
 
-/// What was not saved last time, for Try Again.
+/// How the last Save All of a message ended: the answer, and the folder (kept
+/// here only, never sent to the window) for Try Again into the same folder.
 #[derive(Debug)]
-struct Pending {
-    message: i64,
+struct Finished {
     folder: PathBuf,
-    files: Vec<FileView>,
+    view: SaveAllAttachmentsView,
+    order: u64,
 }
 
 /// The Save All state the host keeps: the runs (for progress and Stop) and
-/// the last unfinished one (for Try Again).
+/// the last result of each of the newest [`MAX_REMEMBERED`] messages (for Try
+/// Again and for a message shown again).
 #[derive(Debug, Default)]
 pub struct SaveAllState {
     running: HashMap<i64, Running>,
-    pending: Option<Pending>,
+    finished: HashMap<i64, Finished>,
+    next_order: u64,
+}
+
+impl SaveAllState {
+    /// Remembers how `message`'s Save All ended, forgetting the oldest
+    /// message's result past [`MAX_REMEMBERED`].
+    fn remember(&mut self, message: i64, folder: PathBuf, view: SaveAllAttachmentsView) {
+        self.next_order = self.next_order.wrapping_add(1);
+        self.finished.insert(
+            message,
+            Finished {
+                folder,
+                view,
+                order: self.next_order,
+            },
+        );
+        while self.finished.len() > MAX_REMEMBERED {
+            let oldest = self
+                .finished
+                .iter()
+                .min_by_key(|(_, f)| f.order)
+                .map(|(&m, _)| m);
+            match oldest {
+                Some(m) => self.finished.remove(&m),
+                None => break,
+            };
+        }
+    }
+
+    /// Forgets every remembered result (folder paths and attachment names
+    /// included): an account was removed.
+    pub fn forget_results(&mut self) {
+        self.finished.clear();
+    }
+
+    /// The app locked: forgets every remembered result and stops every run
+    /// before its next file.
+    pub fn lock(&mut self) {
+        self.finished.clear();
+        for run in self.running.values() {
+            run.stop.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// Removes a run from the state when it ends, however it ends.
@@ -274,13 +344,15 @@ fn progress(host: &MailHost, args: &MessageArgs) -> Result<ProgressView, Command
     Ok(match state.running.get(&message) {
         Some(run) => ProgressView {
             running: true,
-            folder: Some(run.folder.clone()),
+            folder: run.folder.clone(),
             files: run.files.clone(),
+            result: None,
         },
         None => ProgressView {
             running: false,
             folder: None,
             files: Vec::new(),
+            result: state.finished.get(&message).map(|f| f.view.clone()),
         },
     })
 }
@@ -372,22 +444,42 @@ async fn save_attachments(
         .message(message)
         .await
         .map_err(|e| mail_error(&e))?;
-    if host.save_all_state().running.contains_key(&message.0) {
-        return Err(already_running());
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        // Recorded before the folder dialog: a second call for this message
+        // is refused here and never opens a second dialog or takes a slot.
+        let mut state = host.save_all_state();
+        if state.running.contains_key(&message.0) {
+            return Err(already_running());
+        }
+        state.running.insert(
+            message.0,
+            Running {
+                folder: None,
+                files: Vec::new(),
+                stop: stop.clone(),
+            },
+        );
     }
+    let _run = RunGuard {
+        host: host.clone(),
+        message: message.0,
+    };
     let slot = host.download_slot()?;
-    let (folder, mut files, retry) = match start(host, message, args.again).await? {
+    let (folder, mut files, retry, all_in_folder) = match start(host, message, args.again).await? {
         Start::Go {
             folder,
             files,
             retry,
-        } => (folder, files, retry),
+            all_in_folder,
+        } => (folder, files, retry, all_in_folder),
         Start::Cancelled(files) => {
             return Ok(SaveAllAttachmentsView {
                 status: SaveAllStatus::Cancelled,
                 folder: None,
                 files,
                 retried: 0,
+                all_in_folder: true,
             })
         }
     };
@@ -404,32 +496,18 @@ async fn save_attachments(
         files[i].saved_as = None;
     }
     let shown = shown_folder(&folder);
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let mut state = host.save_all_state();
-        if state.running.contains_key(&message.0) {
-            return Err(already_running());
-        }
-        state.running.insert(
-            message.0,
-            Running {
-                folder: shown.clone(),
-                files: files.clone(),
-                stop: stop.clone(),
-            },
-        );
+    if let Some(run) = host.save_all_state().running.get_mut(&message.0) {
+        run.folder = Some(shown.clone());
+        run.files.clone_from(&files);
     }
-    let _run = RunGuard {
-        host: host.clone(),
-        message: message.0,
-    };
     // Closing the window waits for the file being written.
     let _guard = host.in_flight().start();
     let _slot = slot;
     let (status, tried) = run_files(
         &mut files,
         &todo,
-        &stop,
+        // Stop, or the app locked: nothing more is written.
+        || stop.load(Ordering::SeqCst) || host.is_locked(),
         |files| publish(host, message.0, files),
         |file| {
             let folder = folder.clone();
@@ -446,24 +524,20 @@ async fn save_attachments(
         );
     }
     let retried = if retry { tried } else { 0 };
-    // What was not saved is kept for Try Again (the newest only).
-    {
-        let mut state = host.save_all_state();
-        state.pending = files
-            .iter()
-            .any(|f| f.state != FileState::Saved)
-            .then(|| Pending {
-                message: message.0,
-                folder: folder.clone(),
-                files: files.clone(),
-            });
-    }
-    Ok(SaveAllAttachmentsView {
+    let view = SaveAllAttachmentsView {
         status,
         folder: Some(shown),
         files,
         retried,
-    })
+        all_in_folder,
+    };
+    // Kept for Try Again and for the message shown again (the newest
+    // MAX_REMEMBERED messages); never while locked, since locking forgets.
+    if !host.is_locked() {
+        host.save_all_state()
+            .remember(message.0, folder, view.clone());
+    }
+    Ok(view)
 }
 
 /// How a Save All begins: the folder and the files, or the folder dialog was
@@ -473,14 +547,16 @@ enum Start {
         folder: PathBuf,
         files: Vec<FileView>,
         retry: bool,
+        /// Every file saved so far is in `folder`.
+        all_in_folder: bool,
     },
     Cancelled(Vec<FileView>),
 }
 
 /// The first time: the message's listed attachments and a folder the person
 /// chooses. Try Again: the files the last run of this message did not save
-/// (kept here, never sent by the page), into the same folder or a new one.
-/// A closed dialog or a failure keeps them for another try.
+/// (kept here per message, never sent by the page), into the same folder or a
+/// new one. A closed dialog or a failure keeps the last result as it was.
 async fn start(
     host: &MailHost,
     message: MessageId,
@@ -493,45 +569,65 @@ async fn start(
                 folder,
                 files,
                 retry: false,
+                all_in_folder: true,
             },
             None => Start::Cancelled(files),
         });
     };
-    let pending = {
+    // Taken out while this run uses it (the run is recorded, so no other call
+    // for this message can look); put back on every way out but a run.
+    let last = {
         let mut state = host.save_all_state();
-        match state.pending.take() {
-            Some(p) if p.message == message.0 => p,
+        match state.finished.remove(&message.0) {
+            Some(f) if f.view.files.iter().any(|x| x.state != FileState::Saved) => f,
             other => {
-                state.pending = other;
+                if let Some(f) = other {
+                    state.finished.insert(message.0, f);
+                }
                 return Err(nothing_to_try());
             }
         }
     };
+    let unsaved = last
+        .view
+        .files
+        .iter()
+        .filter(|f| f.state != FileState::Saved)
+        .count();
     let chosen = match again {
-        Again::SameFolder => Ok(Some(pending.folder.clone())),
-        Again::OtherFolder => choose_folder(host, pending.files.len()).await,
+        Again::SameFolder => Ok(Some(last.folder.clone())),
+        Again::OtherFolder => choose_folder(host, unsaved).await,
     };
     if let Ok(Some(folder)) = chosen {
+        let any_saved = last.view.files.iter().any(|f| f.state == FileState::Saved);
+        let all_in_folder = last.view.all_in_folder && (folder == last.folder || !any_saved);
         return Ok(Start::Go {
             folder,
-            files: pending.files,
+            files: last.view.files,
             retry: true,
+            all_in_folder,
         });
     }
-    let files = pending.files.clone();
-    host.save_all_state().pending = Some(pending);
+    let files = last.view.files.clone();
+    {
+        let mut state = host.save_all_state();
+        // Not put back once the app locked (locking forgot it on purpose).
+        if !host.is_locked() {
+            state.finished.entry(message.0).or_insert(last);
+        }
+    }
     chosen.map(|_| Start::Cancelled(files))
 }
 
 /// Saves the files of `todo` (indexes into `files`) one at a time with
 /// `save`, in order, updating `files` and telling `publish` after each step.
 /// One file's failure does not stop the rest; a folder failure stops at once;
-/// `stop` stops before the next file. Returns how it ended and how many files
-/// were tried.
+/// `stopped` (Stop, or the app locked) is asked before each file and stops
+/// before it. Returns how it ended and how many files were tried.
 async fn run_files<F, Fut>(
     files: &mut [FileView],
     todo: &[usize],
-    stop: &AtomicBool,
+    stopped: impl Fn() -> bool,
     mut publish: impl FnMut(&[FileView]),
     mut save: F,
 ) -> (SaveAllStatus, u32)
@@ -541,7 +637,7 @@ where
 {
     let mut tried = 0u32;
     for &i in todo {
-        if stop.load(Ordering::SeqCst) {
+        if stopped() {
             return (SaveAllStatus::Stopped, tried);
         }
         files[i].state = FileState::Saving;
@@ -642,13 +738,15 @@ async fn save_one(
     })
 }
 
-/// Why a write failed, for the list: the folder for anything about the folder
-/// (it would fail every file the same way), else the file's own reason.
+/// Why a write failed, for the list: the folder when the temporary file could
+/// not be made or written there (it would fail every file the same way), else
+/// the file's own reason; a name that could not be used fails that file only.
 pub fn note_of(e: WriteError) -> FileNote {
     match e {
         WriteError::TooLarge => FileNote::TooLarge,
         WriteError::TimedOut => FileNote::TimedOut,
         WriteError::Source => FileNote::Unreadable,
+        WriteError::Name => FileNote::Name,
         WriteError::BadTarget | WriteError::Io => FileNote::Folder,
     }
 }

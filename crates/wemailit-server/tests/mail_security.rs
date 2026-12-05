@@ -668,6 +668,11 @@ seven\r\n\
 
 /// The id of the message with the unsafe names, in this person's own copy.
 async fn unsafe_message(c: &mut Client<'_>) -> String {
+    message_with_subject(c, "Unsafe Names").await
+}
+
+/// The id of the Inbox message with `subject`, in this person's own copy.
+async fn message_with_subject(c: &mut Client<'_>, subject: &str) -> String {
     let ids = ids_of(c).await;
     let inbox = &ids["folderId"];
     let page = c
@@ -683,12 +688,72 @@ async fn unsafe_message(c: &mut Client<'_>) -> String {
             .await
             .json();
         for m in conv["messages"].as_array().unwrap() {
-            if m["subject"] == "Unsafe Names" {
+            if m["subject"] == subject {
                 return m["id"].as_str().unwrap().to_owned();
             }
         }
     }
-    panic!("the message with unsafe names is listed")
+    panic!("the message {subject:?} is listed")
+}
+
+/// A message with `count` small attachments, `f0.txt` …
+fn many_attachments_mail(subject: &str, count: usize) -> String {
+    let mut raw = String::from("From: Sam <sam@example.org>\r\nTo: ada@example.com\r\nSubject: ");
+    raw.push_str(subject);
+    raw.push_str("\r\nDate: Mon, 03 Jun 2024 12:00:00 +0000\r\nMessage-ID: <");
+    raw.push_str(&subject.replace(' ', "-"));
+    raw.push_str(
+        "@example.org>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nMany.\r\n",
+    );
+    for i in 0..count {
+        raw.push_str(
+            "--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"f",
+        );
+        raw.push_str(&i.to_string());
+        raw.push_str(".txt\"\r\n\r\nx\r\n");
+    }
+    raw.push_str("--b--\r\n");
+    raw
+}
+
+/// Save All takes at most 100 files: 100 make one ZIP of 100 entries; 101 are
+/// refused with `413 message_too_large` before anything is decoded or sent,
+/// with no file name and no slot left taken. (No test here produces
+/// `x-attachments-left-out`: see the core test
+/// `listed_sizes_match_the_decoded_bytes_for_malformed_bodies`, which shows the
+/// listed sizes are exact with this parser, so that header is a defence only.)
+#[tokio::test]
+async fn save_all_takes_at_most_100_files() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message(
+        "INBOX",
+        many_attachments_mail("Hundred Files", 100).as_bytes(),
+    );
+    fake.add_raw_message(
+        "INBOX",
+        many_attachments_mail("Hundred And One Files", 101).as_bytes(),
+    );
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let hundred = message_with_subject(&mut ada, "Hundred Files").await;
+    let over = message_with_subject(&mut ada, "Hundred And One Files").await;
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&hundred)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(common::zip_entries(&r.bytes).len(), 100);
+    assert_eq!(r.headers.get("x-attachments-left-out"), None);
+
+    let r = ada.get(&path(&over)).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+        "{}",
+        r.body
+    );
+    assert_eq!(r.headers.get("content-disposition"), None);
+    assert_eq!(s.state.downloads_running(), 0, "no slot is left taken");
 }
 
 /// Save All (`GET /mail/messages/{messageId}/attachment-archive`): the
@@ -696,8 +761,9 @@ async fn unsafe_message(c: &mut Client<'_>) -> String {
 /// person's message reads exactly like a missing one (no ZIP, no file name);
 /// recovery and single sign-on sessions are refused by the sweep above; a
 /// browser request from outside the app is refused before anything is looked
-/// up; entry names from the sender are made safe; and the server's limits
-/// (the one-attachment size and 100 files) hold.
+/// up; and entry names from the sender are made safe. The limits are in
+/// `save_all_keeps_the_download_limits` (size, slot, rate) and
+/// `save_all_takes_at_most_100_files`.
 #[tokio::test]
 async fn save_all_is_only_for_the_owner_and_names_are_made_safe() {
     let (fake, s) = mailfake::start().await;

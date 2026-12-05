@@ -387,7 +387,7 @@ pub const LEFT_OUT_HEADER: &str = "x-attachments-left-out";
         (status = 404, description = "`not_found`: no such message of yours, or it lists no attachment", body = super::error::ApiError),
         (status = 413, description = "`message_too_large`: more than 100 attachments, or larger together than one attachment may be", body = super::error::ApiError),
         (status = 422, description = "`mail_authentication_failed`", body = super::error::ApiError),
-        (status = 429, description = "`mail_busy` (too many downloads at once) or `rate_limited` (more than 60 downloads of yours in a minute)", body = super::error::ApiError),
+        (status = 429, description = "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: more than 60 downloads of yours in a minute, or the mail connections are busy", body = super::error::ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = super::error::ApiError),
         (status = 504, description = "`mail_server_timeout`", body = super::error::ApiError),
     )

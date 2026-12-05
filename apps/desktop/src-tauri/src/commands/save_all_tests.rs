@@ -58,6 +58,86 @@ fn write_failures_of_the_folder_stop_and_the_others_do_not() {
     assert_eq!(note_of(WriteError::TooLarge), FileNote::TooLarge);
     assert_eq!(note_of(WriteError::TimedOut), FileNote::TimedOut);
     assert_eq!(note_of(WriteError::Source), FileNote::Unreadable);
+    // The name could not be used: that file failed, the run goes on.
+    assert_eq!(note_of(WriteError::Name), FileNote::Name);
+}
+
+/// Locking the app between two files stops the run before the next one, as
+/// Stop does.
+#[tokio::test]
+async fn a_lock_stops_the_run_before_the_next_file() {
+    let mut files = vec![file(0, "a.pdf"), file(1, "b.pdf"), file(2, "c.pdf")];
+    let locked = AtomicBool::new(false);
+    let (status, tried) = run_files(
+        &mut files,
+        &[0, 1, 2],
+        || locked.load(Ordering::SeqCst),
+        |_| {},
+        |f| {
+            if f.index == 0 {
+                locked.store(true, Ordering::SeqCst);
+            }
+            async move { Ok(f.name) }
+        },
+    )
+    .await;
+    assert_eq!((status, tried), (SaveAllStatus::Stopped, 1));
+    assert_eq!(files[1].state, FileState::Waiting);
+}
+
+fn finished_view(message: u32) -> SaveAllAttachmentsView {
+    SaveAllAttachmentsView {
+        status: SaveAllStatus::Done,
+        folder: Some("Projects".into()),
+        files: vec![FileView {
+            state: FileState::Failed,
+            note: Some(FileNote::Unreadable),
+            ..file(message, "a.pdf")
+        }],
+        retried: 0,
+        all_in_folder: true,
+    }
+}
+
+/// The last result is kept per message, for the newest `MAX_REMEMBERED`
+/// messages only; locking forgets every one and stops every run; removing an
+/// account forgets them.
+#[test]
+fn results_are_kept_per_message_bounded_and_forgotten_on_lock() {
+    let mut state = SaveAllState::default();
+    let total = i64::try_from(MAX_REMEMBERED).unwrap() + 5;
+    for m in 1..=total {
+        let index = u32::try_from(m).unwrap();
+        state.remember(m, std::env::temp_dir(), finished_view(index));
+    }
+    assert_eq!(state.finished.len(), MAX_REMEMBERED);
+    // The oldest five are forgotten, the newest kept.
+    for m in 1..=5 {
+        assert!(!state.finished.contains_key(&m), "{m}");
+    }
+    assert!(state.finished.contains_key(&total));
+    // A newer result for a kept message replaces its own only.
+    state.remember(6, std::env::temp_dir(), finished_view(60));
+    assert_eq!(state.finished.len(), MAX_REMEMBERED);
+    assert_eq!(state.finished[&6].view.files[0].index, 60);
+    let stop = Arc::new(AtomicBool::new(false));
+    state.running.insert(
+        99,
+        Running {
+            folder: Some("Projects".into()),
+            files: Vec::new(),
+            stop: stop.clone(),
+        },
+    );
+    state.lock();
+    assert!(state.finished.is_empty());
+    assert!(
+        stop.load(Ordering::SeqCst),
+        "the run stops before its next file"
+    );
+    state.remember(1, std::env::temp_dir(), finished_view(1));
+    state.forget_results();
+    assert!(state.finished.is_empty());
 }
 
 #[tokio::test]
@@ -77,7 +157,7 @@ async fn a_run_goes_on_past_one_files_failure() {
     let (status, tried) = run_files(
         &mut files,
         &[0, 1, 2, 3, 4],
-        &stop,
+        || stop.load(Ordering::SeqCst),
         |f| seen.push(f.iter().filter(|f| f.state == FileState::Saving).count()),
         |f| async move {
             match f.index {
@@ -113,7 +193,7 @@ async fn a_folder_failure_stops_at_once() {
     let (status, tried) = run_files(
         &mut files,
         &[0, 1, 2],
-        &stop,
+        || stop.load(Ordering::SeqCst),
         |_| {},
         |f| async move {
             if f.index == 1 {
@@ -140,7 +220,7 @@ async fn stop_finishes_the_file_being_written_and_tries_no_more() {
     let (status, tried) = run_files(
         &mut files,
         &[0, 1, 2],
-        &stop,
+        || stop.load(Ordering::SeqCst),
         |_| {},
         |f| {
             // Stop is pressed while the second file is written.
@@ -171,7 +251,7 @@ async fn try_again_tries_only_what_is_given() {
     let (status, tried) = run_files(
         &mut files,
         &[1],
-        &stop,
+        || stop.load(Ordering::SeqCst),
         |_| {},
         |f| {
             asked.push(f.index);
@@ -204,9 +284,10 @@ fn the_views_have_their_wire_shape() {
             },
         ],
         retried: 0,
+        all_in_folder: false,
     };
     assert_eq!(
-        serde_json::to_value(view).unwrap(),
+        serde_json::to_value(view.clone()).unwrap(),
         json!({
             "status": "folder_failed",
             "folder": "Projects",
@@ -216,18 +297,31 @@ fn the_views_have_their_wire_shape() {
                 { "index": 4, "name": "notes.txt", "size": 10, "state": "failed",
                   "note": "folder" }
             ],
-            "retried": 0
+            "retried": 0,
+            "allInFolder": false
         })
     );
     assert_eq!(
         serde_json::to_value(ProgressView {
             running: false,
             folder: None,
-            files: Vec::new()
+            files: Vec::new(),
+            result: None,
         })
         .unwrap(),
         json!({ "running": false, "files": [] })
     );
+    // Not running, with the remembered result.
+    let progress = serde_json::to_value(ProgressView {
+        running: false,
+        folder: None,
+        files: Vec::new(),
+        result: Some(view),
+    })
+    .unwrap();
+    assert_eq!(progress["result"]["status"], "folder_failed");
+    assert_eq!(progress["result"]["files"][1]["note"], "folder");
+    assert_eq!(serde_json::to_value(FileNote::Name).unwrap(), json!("name"));
     assert_eq!(
         serde_json::to_value(StopView { stopping: true }).unwrap(),
         json!({ "stopping": true })

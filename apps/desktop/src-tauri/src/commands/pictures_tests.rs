@@ -87,7 +87,7 @@ fn a_name_taken_many_times_gives_up_without_replacing() {
     let before = entries(&dir);
     assert_eq!(
         write_new_file(&dir, "a.png", PNG, later()),
-        Err(WriteError::Io)
+        Err(WriteError::Name)
     );
     // Nothing replaced and no temporary file left.
     assert_eq!(entries(&dir), before);
@@ -144,9 +144,63 @@ fn stopping_part_way_says_how_many_were_saved() {
         file(1, "b.png", PNG),
         file(2, "c.png", PNG),
     ];
-    assert_eq!(save_all(&dir, &files, later()), Err((WriteError::Io, 1)));
+    // Pictures still stop at the first file that fails, whatever the reason.
+    assert_eq!(save_all(&dir, &files, later()), Err((WriteError::Name, 1)));
     assert_eq!(std::fs::read(dir.join("a.png")).unwrap(), PNG);
     assert!(!dir.join("c.png").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A taken name as long as a name may be is shortened before ` (n)` is
+/// added: the new file gets a real numbered name that keeps its extension,
+/// and the file that was there is untouched.
+#[test]
+fn a_long_taken_name_gets_a_shortened_numbered_name() {
+    let dir = test_dir("long");
+    let long = format!("{}.pdf", "n".repeat(MAX_FILENAME_CHARS - 4));
+    assert_eq!(long.chars().count(), MAX_FILENAME_CHARS);
+    std::fs::write(dir.join(&long), b"keep").unwrap();
+    let first = write_new_file(&dir, &long, b"one", later()).unwrap();
+    let second = write_new_file(&dir, &long, b"two", later()).unwrap();
+    assert_eq!(
+        first,
+        format!("{} (2).pdf", "n".repeat(MAX_FILENAME_CHARS - 8))
+    );
+    assert_eq!(
+        second,
+        format!("{} (3).pdf", "n".repeat(MAX_FILENAME_CHARS - 8))
+    );
+    assert_eq!(std::fs::read(dir.join(&long)).unwrap(), b"keep");
+    assert_eq!(std::fs::read(dir.join(&first)).unwrap(), b"one");
+    assert_eq!(std::fs::read(dir.join(&second)).unwrap(), b"two");
+    assert_eq!(entries(&dir).len(), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A rename the folder refuses for one name (here, a folder of that name is in
+/// the way of every numbered name too) is [`WriteError::Name`]: that file
+/// failed, the folder works. A temporary file that cannot be made is
+/// [`WriteError::BadTarget`] or [`WriteError::Io`]: the folder failed.
+#[test]
+fn a_name_that_cannot_be_used_is_told_apart_from_a_folder_that_fails() {
+    let dir = test_dir("name");
+    std::fs::create_dir(dir.join("a.png")).unwrap();
+    for n in 2..=MAX_NAME_TRIES {
+        std::fs::create_dir(dir.join(format!("a ({n}).png"))).unwrap();
+    }
+    assert_eq!(
+        write_new_file(&dir, "a.png", PNG, later()),
+        Err(WriteError::Name)
+    );
+    // The next file still goes in.
+    assert_eq!(
+        write_new_file(&dir, "b.png", PNG, later()).unwrap(),
+        "b.png"
+    );
+    assert_eq!(
+        write_new_file(&dir.join("gone"), "c.png", PNG, later()),
+        Err(WriteError::BadTarget)
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

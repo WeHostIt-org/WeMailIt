@@ -61,7 +61,8 @@ describe("attachment download (server mail)", () => {
     const saveAll = within(reader()).getByRole("button", {
       name: "Save All 3 Attachments As One ZIP File",
     });
-    expect(saveAll).toBeDisabled();
+    // Greyed but focusable, so it can be read with its reason.
+    expect(saveAll).toHaveAttribute("aria-disabled", "true");
     expect(saveAll).toHaveAccessibleDescription(/more than one ZIP holds \(40 MB\)/);
   });
 

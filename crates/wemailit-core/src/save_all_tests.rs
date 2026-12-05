@@ -194,3 +194,60 @@ fn a_file_whose_bytes_do_not_fit_is_left_out_and_named() {
     assert_eq!(files.files[1].1, b"bbbb");
     assert_eq!(files.left_out, Vec::<u32>::new());
 }
+
+/// Why no server test produces `x-attachments-left-out`: with mail-parser
+/// 1.0.1 the listed size (`decoded_len`) equals the decoded bytes even for
+/// malformed base64 and quoted-printable bodies, so after the listed sizes
+/// pass the limit every file fits. The left-out path stays as a defence
+/// against a parser whose estimate is low; this test fails (and a server test
+/// becomes possible) if one of these bodies ever measures differently.
+#[test]
+fn listed_sizes_match_the_decoded_bytes_for_malformed_bodies() {
+    let bodies: &[(&str, &str)] = &[
+        ("base64", "YmJiYg=="),
+        ("base64", "Ym*Ji#Yg=="),
+        ("base64", "YmJi"),
+        ("base64", "YmJiY"),
+        ("base64", "Yg==Yg=="),
+        ("base64", "=YmJiYg"),
+        ("base64", "YmJi\r\n\r\n  YmJi\r\n"),
+        ("base64", "\u{e9}\u{e9}YmJi"),
+        ("quoted-printable", "a=ZZb=\r\nc"),
+        ("quoted-printable", "abc="),
+        ("quoted-printable", "=c3=a9=C3=A9"),
+        ("quoted-printable", "a=\r\n=\r\n=4"),
+        ("x-uuencode", "begin 644 a\r\n#86)C\r\nend"),
+        ("7bit", "plain"),
+    ];
+    let parts: Vec<(String, &str)> = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, (encoding, body))| {
+            (
+                format!(
+                    "{}\r\nContent-Transfer-Encoding: {encoding}",
+                    file(&format!("f{i}.bin"))
+                ),
+                *body,
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = parts.iter().map(|(h, b)| (h.as_str(), *b)).collect();
+    let raw = message(&refs);
+    let parsed = MessageParser::new().parse(&raw).unwrap();
+    let mut total = 0usize;
+    for (i, part) in parsed.attachments().enumerate() {
+        assert_eq!(
+            part.decoded_len(),
+            part.decoded().len(),
+            "body {i}: {:?}",
+            bodies[i]
+        );
+        total += part.decoded_len();
+    }
+    assert_eq!(parsed.attachments().count(), bodies.len());
+    // At the exact limit nothing is left out.
+    let files = archive_files(&raw, total).unwrap();
+    assert_eq!(files.left_out, Vec::<u32>::new());
+    assert_eq!(files.files.len(), bodies.len());
+}

@@ -1,14 +1,27 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { SaveAgain, SaveAttachmentsWire, SavedAttachmentWire } from "../api/types.ts";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  ApiError,
+  type SaveAgain,
+  type SaveAttachmentsProgressWire,
+  type SaveAttachmentsWire,
+  type SavedAttachmentWire,
+} from "../api/types.ts";
 import { useOnline } from "../shell/useOnline.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { fileSize } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
 import type { Attachment } from "./model.ts";
-import { DeskResult, SaveList } from "./SaveAllAttachments.tsx";
+import { DeskResult, SameNames, SaveList } from "./SaveAllAttachments.tsx";
 import { safeFileName } from "./saveFile.ts";
-import { listOf, messageOf, SAVE_ALL_MAX_FILES, uniqueNames, zipBlocked } from "./saveAllText.ts";
+import {
+  listOf,
+  messageOf,
+  SAVE_ALL_MAX_FILES,
+  savingText,
+  sentence,
+  zipBlocked,
+} from "./saveAllText.ts";
 
 /**
  * Save All for attachments (design/mockups/calendar-export-save-all.html, views 3 to 5):
@@ -16,20 +29,36 @@ import { listOf, messageOf, SAVE_ALL_MAX_FILES, uniqueNames, zipBlocked } from "
  * person chooses, with each attachment saved into it as its own file. Shown only with two
  * or more listed attachments (D12). Only the message's id ever leaves the page: never a
  * name, a path or a list of files.
+ *
+ * Save All is never `disabled`: greyed (for a reason, or while it works) it is
+ * `aria-disabled`, so it keeps focus and is read with its reason (view 3); presses are
+ * ignored then.
  */
 
-/** How often the desktop app's progress is asked while it saves. */
+/** How long the desktop app's progress is waited for between two questions. */
 const PROGRESS_EVERY_MS = 400;
+/** The saving line is announced at most this often (and at the end, by the result). */
+const ANNOUNCE_EVERY_MS = 3000;
 
 type WebState =
   | { kind: "ready" }
   | { kind: "working" }
   | { kind: "done"; leftOut: string[] }
+  | { kind: "tooLarge"; message: string }
   | { kind: "failed"; message: string };
 
 type DeskState =
   | { kind: "ready" }
-  | { kind: "saving"; folder: string | null; files: SavedAttachmentWire[]; stopping: boolean }
+  | {
+      kind: "saving";
+      folder: string | null;
+      files: SavedAttachmentWire[];
+      stopping: boolean;
+      /** The folder dialog is (or is about to be) open: no folder yet. */
+      choosing: boolean;
+      /** What the status line last announced (at most every few seconds). */
+      announced: string;
+    }
   | { kind: "result"; result: SaveAttachmentsWire }
   | { kind: "failed"; message: string };
 
@@ -39,7 +68,8 @@ type Update<T> = T | ((current: T) => T);
 
 /**
  * State that belongs to one message: another message starts from `READY`, and a late
- * answer for the message before changes nothing that is shown.
+ * answer for the message before changes nothing that is shown. (`MessageCard` is keyed by
+ * the message, so one instance only ever shows one message.)
  */
 function useMessageState<T extends { kind: string }>(
   messageId: string | undefined,
@@ -71,6 +101,13 @@ function useLive() {
     };
   }, []);
   return live;
+}
+
+/** Whether focus is lost (on the page itself) or inside `area`. */
+function focusIsIn(area: RefObject<HTMLElement | null>[]): boolean {
+  const active = document.activeElement;
+  if (active === null || active === document.body) return true;
+  return area.some((ref) => ref.current?.contains(active) === true);
 }
 
 /**
@@ -108,6 +145,7 @@ function useWebSaveAll(
   const source = useMailSource();
   const online = useOnline();
   const [state, setState] = useMessageState<WebState>(messageId);
+  const saveAll = useRef<HTMLButtonElement>(null);
   const tryAgain = useRef<HTMLButtonElement>(null);
   const live = useLive();
   useEffect(() => {
@@ -116,13 +154,19 @@ function useWebSaveAll(
 
   const count = attachments.length;
   const working = state.kind === "working";
-  const why = zipBlocked(
-    attachments.map((a) => a.sizeBytes),
-    online,
-  );
+  // Greyed from the listed sizes, or after the server said the ZIP is too large for its
+  // (administrator's) limit, which the page cannot know beforehand.
+  const why =
+    zipBlocked(
+      attachments.map((a) => a.sizeBytes),
+      online,
+    ) ?? (state.kind === "tooLarge" ? state.message : null);
+  const greyed = working || why !== null;
 
   const run = async () => {
-    if (messageId === undefined || !source.saveAllAttachments || working) return;
+    if (messageId === undefined || !source.saveAllAttachments || greyed) return;
+    // Try Again goes away while it works: focus stays on Save All instead.
+    if (document.activeElement === tryAgain.current) saveAll.current?.focus();
     setState({ kind: "working" });
     try {
       const outcome = await source.saveAllAttachments(messageId);
@@ -130,7 +174,15 @@ function useWebSaveAll(
       setState({ kind: "done", leftOut: outcome.kind === "downloaded" ? outcome.leftOut : [] });
     } catch (error) {
       if (!live.current) return;
-      setState({ kind: "failed", message: messageOf(error, "Try again in a moment.") });
+      if (error instanceof ApiError && error.status === 413)
+        setState({
+          kind: "tooLarge",
+          message: messageOf(
+            error,
+            "These attachments are larger together than one ZIP file holds. Download them one at a time above.",
+          ),
+        });
+      else setState({ kind: "failed", message: messageOf(error, "Try again in a moment.") });
     }
   };
 
@@ -138,11 +190,12 @@ function useWebSaveAll(
   const whyId = `save-all-why-${messageId}`;
   const button = (
     <button
+      ref={saveAll}
       type="button"
       className="btn btn-ghost save-all"
       aria-label={working ? undefined : `Save All ${String(count)} Attachments As One ZIP File`}
       aria-busy={working}
-      disabled={working || why !== null}
+      aria-disabled={greyed}
       aria-describedby={why ? whyId : undefined}
       onClick={() => {
         void run();
@@ -156,7 +209,12 @@ function useWebSaveAll(
   let status: ReactNode = null;
   if (why)
     status = (
-      <p className="help save-status" id={whyId}>
+      <p
+        className="help save-status"
+        id={whyId}
+        // Learned from the server's answer: said once, as it appears.
+        role={state.kind === "tooLarge" ? "status" : undefined}
+      >
         <Icon name={online ? "info" : "cloudOff"} size="sm" /> {why}
       </p>
     );
@@ -188,9 +246,6 @@ function useWebSaveAll(
         </div>
       );
     } else {
-      const unique = uniqueNames(names);
-      const renamed = unique.findIndex((u, i) => u !== names[i]);
-      const first = names[renamed] ?? "";
       status = (
         <div className="callout ok save-status" role="status">
           <Icon name="checkCircle" size="sm" />
@@ -198,14 +253,7 @@ function useWebSaveAll(
             <p>
               <strong>attachments.zip downloaded:</strong> {count} files, {fileSize(size)}.
             </p>
-            {renamed >= 0 && (
-              <p>
-                {names.filter((n) => n.toLowerCase() === first.toLowerCase()).length === 2
-                  ? `Two attachments were both named ${first}; in the ZIP the second is `
-                  : `Several attachments are named ${first}; in the ZIP the second is `}
-                <strong>{unique[renamed]}</strong>.
-              </p>
-            )}
+            <SameNames names={names} />
           </div>
         </div>
       );
@@ -244,31 +292,154 @@ function useDeskSaveAll(
   const source = useMailSource();
   const [state, setState] = useMessageState<DeskState>(messageId);
   const live = useLive();
+  const saveAll = useRef<HTMLButtonElement>(null);
+  const area = useRef<HTMLDivElement>(null);
   const tryAgain = useRef<HTMLButtonElement>(null);
+  /** This card's own call is running (its answer is the result). */
+  const ownRun = useRef(false);
+  /** The progress questions being asked; `stop` ends them. */
+  const watching = useRef<{ stop: boolean } | null>(null);
+  const lastAnnounce = useRef(0);
+  /** A run just ended: focus moves to the result if it was in Save All or got lost. */
+  const placeFocus = useRef(false);
+
   useEffect(() => {
     if (state.kind === "failed") tryAgain.current?.focus();
+    if (state.kind !== "result" || !placeFocus.current) return;
+    placeFocus.current = false;
+    if (!focusIsIn([area, saveAll])) return;
+    const first = area.current?.querySelector<HTMLButtonElement>("button");
+    (first ?? saveAll.current)?.focus();
   }, [state.kind]);
+
+  /** A progress answer while it runs: the bar and list follow; the line is held back. */
+  const progressed = useCallback(
+    (p: SaveAttachmentsProgressWire) => {
+      const now = Date.now();
+      const due = now - lastAnnounce.current >= ANNOUNCE_EVERY_MS;
+      if (due) lastAnnounce.current = now;
+      setState((s) => {
+        if (s.kind !== "saving") return s;
+        const folder = p.folder ?? s.folder;
+        const choosing = p.folder === undefined && p.files.length === 0 ? s.choosing : false;
+        return {
+          ...s,
+          folder,
+          files: p.files,
+          choosing,
+          announced: due ? savingText(p.files, folder, s.stopping, choosing) : s.announced,
+        };
+      });
+    },
+    [setState],
+  );
+
+  /**
+   * Asks for the app's progress, one question after the answer to the last (never two at
+   * once). `own`: this card's call runs, and its answer ends the run; otherwise (a message
+   * shown again while it saves) the end comes from the progress, with the result.
+   */
+  const watch = useCallback(
+    (id: string, own: boolean) => {
+      if (watching.current) watching.current.stop = true;
+      const token = { stop: false };
+      watching.current = token;
+      const next = () => {
+        if (!token.stop && live.current) window.setTimeout(step, PROGRESS_EVERY_MS);
+      };
+      const step = () => {
+        if (token.stop || !live.current || !source.saveAllAttachmentsProgress) return;
+        source
+          .saveAllAttachmentsProgress(id)
+          .then((p) => {
+            if (token.stop || !live.current) return;
+            if (p.running) progressed(p);
+            else if (!own) {
+              token.stop = true;
+              const result = p.result;
+              setState((s) =>
+                s.kind === "saving" ? (result ? { kind: "result", result } : READY) : s,
+              );
+              placeFocus.current = true;
+              return;
+            }
+            next();
+          })
+          .catch(next);
+      };
+      next();
+      return token;
+    },
+    [live, progressed, setState, source],
+  );
+
+  useEffect(
+    () => () => {
+      if (watching.current) watching.current.stop = true;
+    },
+    [],
+  );
+
+  // A message shown again: its Save All may still run, or have ended while it was away.
+  useEffect(() => {
+    if (messageId === undefined || !source.saveAllAttachmentsProgress) return;
+    let gone = false;
+    source
+      .saveAllAttachmentsProgress(messageId)
+      .then((p) => {
+        if (gone || !live.current || ownRun.current) return;
+        if (p.running) {
+          lastAnnounce.current = Date.now();
+          const folder = p.folder ?? null;
+          const choosing = p.folder === undefined && p.files.length === 0;
+          setState((s) =>
+            s.kind === "ready"
+              ? {
+                  kind: "saving",
+                  folder,
+                  files: p.files,
+                  stopping: false,
+                  choosing,
+                  announced: savingText(p.files, folder, false, choosing),
+                }
+              : s,
+          );
+          watch(messageId, false);
+        } else if (p.result) {
+          const result = p.result;
+          setState((s) => (s.kind === "ready" ? { kind: "result", result } : s));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [messageId, source, live, setState, watch]);
 
   const saving = state.kind === "saving";
   const count = attachments.length;
   const tooMany = count > SAVE_ALL_MAX_FILES;
 
   const run = async (again?: SaveAgain) => {
-    if (messageId === undefined || !source.saveAllAttachments || saving) return;
+    if (messageId === undefined || !source.saveAllAttachments || saving || tooMany) return;
     const before = state;
-    setState({ kind: "saving", folder: null, files: [], stopping: false });
+    // The button pressed (Try Again, Choose Another Folder…) goes away: focus stays on
+    // Save All, which keeps it while busy.
+    if (area.current?.contains(document.activeElement) === true) saveAll.current?.focus();
+    // Try Again into the same folder opens no dialog.
+    const choosing = again !== "same_folder";
+    lastAnnounce.current = Date.now();
+    setState({
+      kind: "saving",
+      folder: null,
+      files: [],
+      stopping: false,
+      choosing,
+      announced: savingText([], null, false, choosing),
+    });
+    ownRun.current = true;
     // The bar and the list follow the app's own progress while it saves.
-    const poll = window.setInterval(() => {
-      void source
-        .saveAllAttachmentsProgress?.(messageId)
-        .then((p) => {
-          if (!live.current || !p.running) return;
-          setState((s) =>
-            s.kind === "saving" ? { ...s, folder: p.folder ?? s.folder, files: p.files } : s,
-          );
-        })
-        .catch(() => undefined);
-    }, PROGRESS_EVERY_MS);
+    const token = watch(messageId, true);
     try {
       const outcome = await source.saveAllAttachments(messageId, again);
       if (!live.current || outcome.kind !== "saved") return;
@@ -276,17 +447,29 @@ function useDeskSaveAll(
       if (outcome.result.status === "cancelled")
         setState(before.kind === "result" ? before : READY);
       else setState({ kind: "result", result: outcome.result });
+      placeFocus.current = true;
     } catch (error) {
       if (!live.current) return;
       setState({ kind: "failed", message: messageOf(error, "Try again in a moment.") });
     } finally {
-      window.clearInterval(poll);
+      token.stop = true;
+      ownRun.current = false;
     }
   };
 
   const stop = async () => {
     if (messageId === undefined || !source.stopSavingAttachments) return;
-    setState((s) => (s.kind === "saving" ? { ...s, stopping: true } : s));
+    if (state.kind === "saving" && state.stopping) return;
+    lastAnnounce.current = Date.now();
+    setState((s) =>
+      s.kind === "saving"
+        ? {
+            ...s,
+            stopping: true,
+            announced: savingText(s.files, s.folder, true, s.choosing),
+          }
+        : s,
+    );
     try {
       await source.stopSavingAttachments(messageId);
     } catch {
@@ -298,11 +481,12 @@ function useDeskSaveAll(
   const whyId = `save-all-why-${messageId}`;
   const button = (
     <button
+      ref={saveAll}
       type="button"
       className="btn btn-ghost save-all"
       aria-label={saving ? undefined : `Save All ${String(count)} Attachments Into A Folder`}
       aria-busy={saving}
-      disabled={saving || tooMany}
+      aria-disabled={saving || tooMany}
       aria-describedby={tooMany ? whyId : undefined}
       onClick={() => {
         void run();
@@ -325,17 +509,14 @@ function useDeskSaveAll(
     const files = state.files;
     const total = files.length || count;
     const done = files.filter((f) => f.state === "saved" || f.state === "failed").length;
-    const where = state.folder ? ` to ${state.folder}` : "";
     status = (
       <div className="save-status">
-        <p className="help" role="status">
-          <strong>
-            {state.stopping
-              ? "Stopping after the file being written…"
-              : files.length === 0
-                ? "Choose a folder for the attachments…"
-                : `Saving ${String(Math.min(done + 1, total))} of ${String(total)}${where}…`}
-          </strong>
+        {/* Shown as it changes; read out only every few seconds (below). */}
+        <p className="help">
+          <strong>{savingText(files, state.folder, state.stopping, state.choosing)}</strong>
+        </p>
+        <p className="visually-hidden" role="status">
+          {state.announced}
         </p>
         {files.length > 0 && (
           <>
@@ -355,7 +536,7 @@ function useDeskSaveAll(
               <button
                 type="button"
                 className="btn btn-secondary"
-                disabled={state.stopping}
+                aria-disabled={state.stopping}
                 onClick={() => {
                   void stop();
                 }}
@@ -374,7 +555,7 @@ function useDeskSaveAll(
         <Icon name="alert" size="sm" />
         <div>
           <p>
-            <strong>The attachments were not saved.</strong> {state.message}
+            <strong>The attachments were not saved.</strong> {sentence(state.message)}
           </p>
           <div className="acts-row">
             <button
@@ -401,5 +582,5 @@ function useDeskSaveAll(
         }}
       />
     );
-  return { button, status };
+  return { button, status: status === null ? null : <div ref={area}>{status}</div> };
 }

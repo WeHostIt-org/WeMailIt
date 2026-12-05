@@ -16509,7 +16509,7 @@
             }
           },
           "429": {
-            "description": "`mail_busy` (too many downloads at once) or `rate_limited` (more than 60 downloads of yours in a minute)",
+            "description": "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: more than 60 downloads of yours in a minute, or the mail connections are busy",
             "content": {
               "application/json": {
                 "schema": {

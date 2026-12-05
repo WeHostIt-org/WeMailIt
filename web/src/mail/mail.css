@@ -903,8 +903,19 @@
   margin-top: var(--space-5);
 }
 
+/* Greyed but focusable (`aria-disabled`), so it keeps focus and is read with its reason
+   (view 3); it looks like a disabled button. Busy shows the progress cursor. */
+.btn.save-all[aria-disabled="true"] {
+  color: var(--color-text-faint);
+}
+
+.btn.save-all[aria-busy="true"] {
+  cursor: progress;
+}
+
+/* As the sender's warning icon sits in its line. */
 p.save-status > .icon {
-  vertical-align: -0.2em;
+  vertical-align: text-bottom;
 }
 
 .save-all .icon.spin,

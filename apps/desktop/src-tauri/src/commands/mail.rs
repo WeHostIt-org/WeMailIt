@@ -390,6 +390,11 @@ impl MailHost {
         if was == locked {
             return false;
         }
+        if locked {
+            // Save All forgets what waits for Try Again (folder paths and
+            // attachment names) and every run stops before its next file.
+            self.save_all_state().lock();
+        }
         let resume = self
             .inner
             .background_resume
@@ -799,6 +804,8 @@ impl MailHost {
     pub(super) fn forget_account(&self, account: AccountId) {
         self.bump_password_epoch(account);
         self.inner.lock_copies().forget_account(account.0);
+        // Save All results are kept by message, not account: forget them all.
+        self.save_all_state().forget_results();
     }
 
     /// What a finished sync of `account` (started at password epoch `epoch`)

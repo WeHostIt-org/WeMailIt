@@ -2,7 +2,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
-import { leftOutHeader, savedFiles } from "../api/http.ts";
+import {
+  leftOutHeader,
+  type MailExchange,
+  ReplyMailClient,
+  saveAttachmentsResult,
+  savedFiles,
+} from "../api/http.ts";
 import { TauriMailExchange } from "../api/tauri.ts";
 import type {
   SaveAttachmentsProgressWire,
@@ -21,7 +27,7 @@ const reader = () => screen.getByRole("article");
 const MIB = 1024 * 1024;
 
 /** The fake's Quarterly Numbers (m3) with the mockup's five attachments. */
-async function openPack({ files = 5 }: { files?: number } = {}) {
+async function openPack({ files = 5, names }: { files?: number; names?: string[] } = {}) {
   const fake = new FakeServer({ start: "signedOut" });
   await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
   await fake.mail.syncAccount("a1");
@@ -33,7 +39,13 @@ async function openPack({ files = 5 }: { files?: number } = {}) {
     { filename: "notes.txt", contentType: "text/plain", size: 4_000 },
   ];
   fake.setAttachments(FAKE_MAILBOX.email, "m3", [
-    ...all.slice(0, files).map((a, index) => ({ ...a, index, inline: false, forwardable: true })),
+    ...all.slice(0, files).map((a, index) => ({
+      ...a,
+      filename: names?.[index] ?? a.filename,
+      index,
+      inline: false,
+      forwardable: true,
+    })),
     // A picture shown in the text: never a chip, never in the ZIP.
     {
       index: 5,
@@ -139,9 +151,50 @@ describe("Save All on the web: one ZIP from the server", () => {
     const button = within(reader()).getByRole("button", {
       name: "Save All 5 Attachments As One ZIP File",
     });
-    expect(button).toBeDisabled();
+    // Greyed but focusable, described by its reason; a press does nothing.
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAccessibleDescription(
       "Needs A Connection: attachments come from the WeMailIt server.",
+    );
+    button.focus();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(names).toEqual([]);
+  });
+
+  it("a 413 the page did not foresee (a lower administrator's limit) greys it, with the reason", async () => {
+    const fake = await openPack();
+    fake.nextDownloads.push("too_large");
+    const button = within(reader()).getByRole("button", {
+      name: "Save All 5 Attachments As One ZIP File",
+    });
+    button.focus();
+    fireEvent.click(button);
+    const reason =
+      "These attachments are larger together than one ZIP file holds. Download them one at a time.";
+    await waitFor(() => {
+      expect(button).toHaveAccessibleDescription(reason);
+    });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveFocus();
+    // The greyed line, said once; no failure and no Try Again that cannot work.
+    expect(within(reader()).queryByRole("alert")).toBeNull();
+    expect(within(reader()).queryByRole("button", { name: "Try Again" })).toBeNull();
+    expect(within(reader()).getByText(reason).closest("p")).toHaveAttribute("role", "status");
+    fireEvent.click(button);
+    expect(fake.exchanges.filter((e) => e.path.includes("attachment-archive"))).toHaveLength(1);
+    expect(names).toEqual([]);
+  });
+
+  it("says three copies of one name as three, naming the others", async () => {
+    await openPack({ names: ["a.pdf", "photo.jpg", "photo.jpg", "PHOTO.jpg", "notes.txt"] });
+    fireEvent.click(
+      within(reader()).getByRole("button", { name: "Save All 5 Attachments As One ZIP File" }),
+    );
+    const done = await within(reader()).findByText(/attachments\.zip downloaded:/);
+    expect(done.closest(".save-status")).toHaveTextContent(
+      "Three attachments are named photo.jpg; in the ZIP the others are photo (2).jpg and PHOTO (3).jpg.",
     );
   });
 
@@ -270,7 +323,7 @@ describe("Save All in the desktop app: the commands", () => {
     const invoke = vi.fn((command: string, args?: Record<string, unknown>) => {
       expect(command.startsWith("mail_save_attachments")).toBe(true);
       expect(args).toBeDefined();
-      return Promise.resolve({ status: "cancelled", files: [], retried: 0 });
+      return Promise.resolve(CANCELLED);
     });
     const exchange = new TauriMailExchange(invoke);
     await exchange.saveAttachments("12");
@@ -306,10 +359,18 @@ function file(
   return { index, name, size: 1_000, state: "saved", ...extra };
 }
 
+const CANCELLED: SaveAttachmentsWire = {
+  status: "cancelled",
+  files: [],
+  retried: 0,
+  allInFolder: true,
+};
+
 const ALL_SAVED: SaveAttachmentsWire = {
   status: "done",
   folder: "Downloads",
   retried: 0,
+  allInFolder: true,
   files: [
     file(0, "Q4 Planning.pdf", { savedAs: "Q4 Planning (2).pdf", note: "already_there" }),
     file(1, "Budget 2027.xlsx", { savedAs: "Budget 2027.xlsx" }),
@@ -327,6 +388,7 @@ const PARTLY: SaveAttachmentsWire = {
   status: "done",
   folder: "Projects",
   retried: 0,
+  allInFolder: true,
   files: [
     file(0, "Q4 Planning.pdf", { savedAs: "Q4 Planning.pdf" }),
     file(1, "Budget 2027.xlsx", { state: "failed", note: "unreadable" }),
@@ -398,7 +460,7 @@ describe("Save All in the desktop app: the result", () => {
   it("partly saved: Try Again For The Other 2 into the same folder", async () => {
     const source = desk([
       PARTLY,
-      { status: "done", folder: "Projects", retried: 2, files: ALL_SAVED.files },
+      { status: "done", folder: "Projects", retried: 2, allInFolder: true, files: ALL_SAVED.files },
     ]);
     fireEvent.click(show(source));
     const alert = await screen.findByRole("alert");
@@ -424,11 +486,12 @@ describe("Save All in the desktop app: the result", () => {
       status: "folder_failed",
       folder: "Projects",
       retried: 0,
+      allInFolder: true,
       files: FILES.map((a, i) =>
         file(i, a.fileName, i === 0 ? { state: "failed", note: "folder" } : { state: "waiting" }),
       ),
     };
-    const source = desk([failed, { status: "cancelled", files: [], retried: 0 }]);
+    const source = desk([failed, CANCELLED]);
     fireEvent.click(show(source));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
@@ -444,10 +507,10 @@ describe("Save All in the desktop app: the result", () => {
   });
 
   it("cancelled the first time: nothing is shown, not an error", async () => {
-    const button = show(desk([{ status: "cancelled", files: [], retried: 0 }]));
+    const button = show(desk([CANCELLED]));
     fireEvent.click(button);
     await waitFor(() => {
-      expect(button).not.toBeDisabled();
+      expect(button).toHaveAttribute("aria-disabled", "false");
     });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
@@ -471,8 +534,12 @@ describe("Save All in the desktop app: the result", () => {
       mimeType: "",
       sizeBytes: 1,
     }));
-    const button = show(desk([]), many);
-    expect(button).toBeDisabled();
+    const source = desk([]);
+    const button = show(source, many);
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(button);
+    expect(source.saveAllAttachments).not.toHaveBeenCalled();
     expect(button).toHaveAccessibleDescription(
       "This message has 101 attachments, more than WeMailIt saves at once (100). Save them one at a time above.",
     );
@@ -500,12 +567,19 @@ describe("Save All in the desktop app: saving and Stop", () => {
       }),
     );
     const button = show(source);
+    button.focus();
     fireEvent.click(button);
-    expect(button).toBeDisabled();
+    // Busy: greyed but it keeps focus.
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button).toHaveFocus();
     expect(button).toHaveTextContent("Saving…");
     const bar = await screen.findByRole("progressbar", { name: "Saving attachments" });
     expect(bar).toHaveAttribute("aria-valuetext", "2 of 5 saved");
-    expect(screen.getByRole("status")).toHaveTextContent("Saving 3 of 5 to Downloads…");
+    // The mockup's line: the saved count, as the bar says.
+    expect(
+      screen.getByText("Saving 2 of 5 to Downloads…", { selector: "strong" }),
+    ).toBeInTheDocument();
     expect(
       screen.getAllByRole("listitem").map((r) => r.querySelector(".why")?.textContent),
     ).toEqual([
@@ -515,13 +589,20 @@ describe("Save All in the desktop app: saving and Stop", () => {
       "Waiting",
       "Waiting",
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const stop = screen.getByRole("button", { name: "Stop" });
+    stop.focus();
+    fireEvent.click(stop);
     expect(source.stopSavingAttachments).toHaveBeenCalledWith("12");
+    // Stopping: Stop keeps focus (greyed, not disabled).
+    expect(stop).toHaveAttribute("aria-disabled", "true");
+    expect(stop).toHaveFocus();
+    expect(screen.getByRole("status")).toHaveTextContent("Stopping after the file being written…");
     await act(async () => {
       finish({
         status: "stopped",
         folder: "Downloads",
         retried: 0,
+        allInFolder: true,
         files: [
           file(0, "Q4 Planning.pdf", { savedAs: "Q4 Planning (2).pdf", note: "already_there" }),
           file(1, "Budget 2027.xlsx", { savedAs: "Budget 2027.xlsx" }),
@@ -536,9 +617,218 @@ describe("Save All in the desktop app: saving and Stop", () => {
     expect(stopped.closest(".save-status")).toHaveTextContent(
       "The other 3 were not saved; no half-written file is left.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save The Other 3" }));
+    // Stop went away with the run: focus moves to the result's action.
+    const rest = screen.getByRole("button", { name: "Save The Other 3" });
+    await waitFor(() => {
+      expect(rest).toHaveFocus();
+    });
+    source.saveAllAttachmentsProgress.mockImplementation(() =>
+      Promise.resolve({ running: false, files: [] }),
+    );
+    fireEvent.click(rest);
     await waitFor(() => {
       expect(source.saveAllAttachments).toHaveBeenLastCalledWith("12", "same_folder");
     });
+  });
+
+  it("announces the saving line at most every few seconds; the bar and list follow at once", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const source = desk([new Promise<SaveAttachmentsWire>(() => undefined)]);
+    let saved = 1;
+    source.saveAllAttachmentsProgress.mockImplementation(() =>
+      Promise.resolve({
+        running: true,
+        folder: "Downloads",
+        files: FILES.map((a, i) => file(i, a.fileName, i < saved ? {} : { state: "waiting" })),
+      }),
+    );
+    fireEvent.click(show(source));
+    const announced = () => screen.getByRole("status");
+    expect(announced()).toHaveTextContent("Choose a folder for the attachments…");
+    await screen.findByText("Saving 1 of 5 to Downloads…", { selector: "strong" });
+    // Shown, but not read out yet: less than 3 s since the last announcement.
+    expect(announced()).toHaveTextContent("Choose a folder for the attachments…");
+    saved = 2;
+    now += 3_000;
+    await screen.findByText("Saving 2 of 5 to Downloads…", { selector: "strong" });
+    await waitFor(() => {
+      expect(announced()).toHaveTextContent("Saving 2 of 5 to Downloads…");
+    });
+    saved = 3;
+    now += 500;
+    await screen.findByText("Saving 3 of 5 to Downloads…", { selector: "strong" });
+    expect(announced()).toHaveTextContent("Saving 2 of 5 to Downloads…");
+    vi.restoreAllMocks();
+  });
+
+  it("Try Again into the same folder says Saving…, not Choose a folder", async () => {
+    const source = desk([PARTLY, new Promise<SaveAttachmentsWire>(() => undefined)]);
+    fireEvent.click(show(source));
+    const alert = await screen.findByRole("alert");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try Again For The Other 2" }));
+    expect(await screen.findByText("Saving…", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.queryByText("Choose a folder for the attachments…")).toBeNull();
+  });
+});
+
+describe("Save All in the desktop app: focus, Try Again and coming back", () => {
+  it("after a full result focus goes back to Save All; after a partial one to Try Again", async () => {
+    const source = desk([ALL_SAVED, PARTLY]);
+    const button = show(source);
+    button.focus();
+    fireEvent.click(button);
+    await screen.findByText("5 attachments saved to Downloads.");
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    const alert = await screen.findByRole("alert");
+    await waitFor(() => {
+      expect(
+        within(alert).getByRole("button", { name: "Try Again For The Other 2" }),
+      ).toHaveFocus();
+    });
+  });
+
+  it("Choose Another Folder… says truthfully where the files are", async () => {
+    const source = desk([
+      PARTLY,
+      {
+        status: "done",
+        folder: "Elsewhere",
+        retried: 2,
+        allInFolder: false,
+        files: ALL_SAVED.files,
+      },
+    ]);
+    fireEvent.click(show(source));
+    const alert = await screen.findByRole("alert");
+    fireEvent.click(within(alert).getByRole("button", { name: "Choose Another Folder…" }));
+    const after = await screen.findByText("All 5 attachments are saved.");
+    expect(after.closest(".save-status")).toHaveTextContent(
+      "All 5 attachments are saved. The 2 that were not saved are now in Elsewhere; the other 3 are where they were saved before.",
+    );
+    expect(after.closest(".save-status")).not.toHaveTextContent("now in Elsewhere.");
+    expect(source.saveAllAttachments.mock.calls[1]).toEqual(["12", "other_folder"]);
+  });
+
+  it("partly saved after another folder: never says all are in the new one", async () => {
+    const source = desk([{ ...PARTLY, folder: "Elsewhere", retried: 2, allInFolder: false }]);
+    fireEvent.click(show(source));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "3 of 5 attachments saved; some are in an earlier folder, not in Elsewhere. 2 could not be saved.",
+    );
+  });
+
+  it("one file left before Try Again: the other 1 was not saved again", async () => {
+    const source = desk([{ ...ALL_SAVED, folder: "Projects", retried: 4 }]);
+    fireEvent.click(show(source));
+    expect(await screen.findByText(/All 5 attachments are now in Projects\./)).toHaveTextContent(
+      "All 5 attachments are now in Projects.",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "The 4 that were not saved were saved on the second try; the other 1 was not saved again.",
+    );
+  });
+
+  it("Try Again with nothing waiting shows the app's own words, ending in a full stop", async () => {
+    fireEvent.click(show(desk([new Error("Cannot reach the server")])));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The attachments were not saved. Cannot reach the server.");
+  });
+
+  it("shown again while it saves: shows the run, then its result with Try Again", async () => {
+    const source = desk([]);
+    let running = true;
+    source.saveAllAttachmentsProgress.mockImplementation(() =>
+      Promise.resolve(
+        running
+          ? {
+              running: true,
+              folder: "Projects",
+              files: PARTLY.files.map((f, i) => (i < 2 ? f : { ...f, state: "waiting" as const })),
+            }
+          : { running: false, files: [], result: PARTLY },
+      ),
+    );
+    show(source);
+    const bar = await screen.findByRole("progressbar", { name: "Saving attachments" });
+    expect(bar).toHaveAttribute("aria-valuetext", "2 of 5 saved");
+    expect(
+      screen.getByText("Saving 2 of 5 to Projects…", { selector: "strong" }),
+    ).toBeInTheDocument();
+    running = false;
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("3 of 5 attachments saved to Projects. 2 could not be saved.");
+    expect(within(alert).getByRole("button", { name: "Try Again For The Other 2" })).toBeVisible();
+    // Nothing was started from this card.
+    expect(source.saveAllAttachments).not.toHaveBeenCalled();
+  });
+
+  it("shown again after it ended: shows the remembered result", async () => {
+    const source = desk([]);
+    source.saveAllAttachmentsProgress.mockImplementation(() =>
+      Promise.resolve({ running: false, files: [], result: ALL_SAVED }),
+    );
+    show(source);
+    expect(await screen.findByText("5 attachments saved to Downloads.")).toBeInTheDocument();
+  });
+});
+
+describe("Save All in the desktop app: the answers", () => {
+  function client(reply: { status: number; body: unknown }) {
+    const exchange = {
+      saveAttachments: () => Promise.resolve({ ...reply, headers: new Headers() }),
+      saveAttachmentsProgress: () => Promise.resolve({ ...reply, headers: new Headers() }),
+    };
+    return new ReplyMailClient(exchange as unknown as MailExchange, { htmlUrl: () => null });
+  }
+
+  it("a 409 keeps the app's words; a busy answer too", async () => {
+    await expect(
+      client({
+        status: 409,
+        body: {
+          code: "conflict",
+          message: "Nothing is waiting to be saved again. Press Save All.",
+        },
+      }).saveAttachments("12", "same_folder"),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: "Nothing is waiting to be saved again. Press Save All.",
+    });
+    await expect(
+      client({
+        status: 429,
+        body: { code: "mail_busy", message: "These attachments are being saved already." },
+      }).saveAttachments("12"),
+    ).rejects.toMatchObject({ message: "These attachments are being saved already." });
+  });
+
+  it("reads where the files are, the name note and the remembered result", async () => {
+    const view = {
+      status: "done",
+      folder: "Later",
+      retried: 1,
+      allInFolder: false,
+      files: [{ index: 1, name: "notes.txt", size: 5, state: "failed", note: "name" }],
+    };
+    expect(saveAttachmentsResult(view)).toEqual({
+      status: "done",
+      folder: "Later",
+      retried: 1,
+      allInFolder: false,
+      files: [{ index: 1, name: "notes.txt", size: 5, state: "failed", note: "name" }],
+    });
+    // Without the field (an older app): all in the one folder.
+    expect(saveAttachmentsResult({ ...view, allInFolder: undefined })?.allInFolder).toBe(true);
+    const progress = await client({
+      status: 200,
+      body: { running: false, files: [], result: view },
+    }).saveAttachmentsProgress("12");
+    expect(progress.result?.allInFolder).toBe(false);
+    expect(rowText({ index: 1, name: "notes.txt", size: 5, state: "failed", note: "name" })).toBe(
+      "Not saved: the folder did not take its name. Try another folder.",
+    );
   });
 });

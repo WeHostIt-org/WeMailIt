@@ -1,7 +1,7 @@
 import type { SaveAgain, SaveAttachmentsWire, SavedAttachmentWire } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { fileSize } from "./format.ts";
-import { rowText } from "./saveAllText.ts";
+import { countWord, listOf, rowText, uniqueNames } from "./saveAllText.ts";
 
 /**
  * The desktop app's Save All for attachments (design/mockups/calendar-export-save-all.html,
@@ -39,6 +39,36 @@ export function SaveList({ files }: { files: SavedAttachmentWire[] }) {
   );
 }
 
+/**
+ * "Two attachments were both named photo.jpg; in the ZIP the second is photo (2).jpg." (the
+ * mockup's line), or for three or more: "Three attachments are named photo.jpg; in the ZIP
+ * the others are photo (2).jpg and photo (3).jpg." Only the first repeated name is told.
+ */
+export function SameNames({ names }: { names: string[] }) {
+  const unique = uniqueNames(names);
+  const renamed = unique.findIndex((u, i) => u !== names[i]);
+  if (renamed < 0) return null;
+  const name = names[renamed] ?? "";
+  const first = name.toLowerCase();
+  const same = names.filter((n) => n.toLowerCase() === first);
+  const others = unique.filter(
+    (u, i) => (names[i] ?? "").toLowerCase() === first && u !== names[i],
+  );
+  if (same.length === 2)
+    return (
+      <p>
+        Two attachments were both named {name}; in the ZIP the second is{" "}
+        <strong>{unique[renamed]}</strong>.
+      </p>
+    );
+  return (
+    <p>
+      {countWord(same.length)} attachments are named {name}; in the ZIP the others are{" "}
+      <strong>{listOf(others)}</strong>.
+    </p>
+  );
+}
+
 /** How a Save All ended: all saved, partly, nothing (the folder), stopped, after Try Again. */
 export function DeskResult({
   result,
@@ -66,8 +96,29 @@ export function DeskResult({
     </button>
   );
 
+  // After Choose Another Folder… some files can be in the earlier folder: never say all
+  // of them are in this one.
+  const elsewhere = result.allInFolder ? "" : `; some are in an earlier folder, not in ${folder}`;
   if (rest === 0 && result.retried > 0) {
     const before = total - result.retried;
+    const one = result.retried === 1;
+    if (!result.allInFolder)
+      return (
+        <div className="callout ok save-status" role="status">
+          <Icon name="checkCircle" size="sm" />
+          <p>
+            <strong>
+              All {total} {plural(total)} are saved.
+            </strong>{" "}
+            {one
+              ? `The 1 that was not saved is now in ${folder}`
+              : `The ${String(result.retried)} that were not saved are now in ${folder}`}
+            {before === 1
+              ? "; the other 1 is where it was saved before."
+              : `; the other ${String(before)} are where they were saved before.`}
+          </p>
+        </div>
+      );
     return (
       <div className="callout ok save-status" role="status">
         <Icon name="checkCircle" size="sm" />
@@ -75,10 +126,14 @@ export function DeskResult({
           <strong>
             All {total} {plural(total)} are now in {folder}.
           </strong>{" "}
-          {result.retried === 1
+          {one
             ? "The 1 that was not saved was saved on the second try"
             : `The ${String(result.retried)} that were not saved were saved on the second try`}
-          {before > 0 ? `; the other ${String(before)} were not saved again.` : "."}
+          {before === 0
+            ? "."
+            : before === 1
+              ? "; the other 1 was not saved again."
+              : `; the other ${String(before)} were not saved again.`}
         </p>
       </div>
     );
@@ -104,7 +159,8 @@ export function DeskResult({
         <div>
           <p>
             <strong>
-              Stopped: {saved} of {total} {plural(total)} saved to {folder}.
+              Stopped: {saved} of {total} {plural(total)} saved
+              {result.allInFolder ? ` to ${folder}` : elsewhere}.
             </strong>{" "}
             The other {rest} {rest === 1 ? "was" : "were"} not saved; no half-written file is left.
           </p>
@@ -143,7 +199,8 @@ export function DeskResult({
       <div>
         <p>
           <strong>
-            {saved} of {total} {plural(total)} saved to {folder}.
+            {saved} of {total} {plural(total)} saved
+            {result.allInFolder ? ` to ${folder}` : elsewhere}.
           </strong>{" "}
           {rest} could not be saved
           {result.status === "folder_failed"

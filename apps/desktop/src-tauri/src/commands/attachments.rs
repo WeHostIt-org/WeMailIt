@@ -143,6 +143,10 @@ pub enum WriteError {
     BadTarget,
     /// Writing or renaming failed.
     Io,
+    /// The file was written in the folder but could not be given any of its
+    /// names there ([`super::pictures::write_new_file`]): only that file
+    /// failed, the folder works.
+    Name,
 }
 
 impl WriteError {
@@ -154,6 +158,7 @@ impl WriteError {
             Self::Source => "source_failed",
             Self::BadTarget => "bad_target",
             Self::Io => "io",
+            Self::Name => "name_failed",
         }
     }
 }
@@ -400,7 +405,9 @@ async fn save(host: &MailHost, args: SaveAttachmentArgs) -> Result<SaveResultVie
             Err(match err {
                 WriteError::TooLarge => too_large(),
                 WriteError::TimedOut => timed_out(),
-                WriteError::Source | WriteError::BadTarget | WriteError::Io => not_saved(),
+                WriteError::Source | WriteError::BadTarget | WriteError::Io | WriteError::Name => {
+                    not_saved()
+                }
             })
         }
     }

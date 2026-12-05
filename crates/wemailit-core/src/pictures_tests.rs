@@ -825,6 +825,22 @@ fn the_archive_stores_every_picture_under_a_safe_unique_name() {
     assert_eq!(entries[1].1, GIF);
 }
 
+/// The buffer is reserved at the archive's exact size, long names included,
+/// so it never grows (growth doubles it) and no spare capacity is sent on.
+#[test]
+fn the_archive_is_reserved_at_its_exact_size() {
+    let long = format!("{}.pdf", "n".repeat(110));
+    let files: Vec<(String, Vec<u8>)> = (0..50)
+        .map(|i| (format!("{i}-{long}"), vec![7u8; 1000 + i]))
+        .chain([("é.png".to_owned(), PNG.to_vec())])
+        .collect();
+    let zip = store_zip(&files).unwrap();
+    assert_eq!(zip.capacity(), zip.len());
+    assert_eq!(read_zip(&zip).len(), files.len());
+    let one = store_zip(&[("a.png".into(), PNG.to_vec())]).unwrap();
+    assert_eq!(one.capacity(), one.len());
+}
+
 #[test]
 fn the_archive_refuses_too_many_entries_or_bytes() {
     let many: Vec<(String, Vec<u8>)> = (0..=MAX_PICTURES)

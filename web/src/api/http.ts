@@ -436,8 +436,33 @@ const SAVED_NOTES: readonly NonNullable<SavedAttachmentWire["note"]>[] = [
   "too_large",
   "unreadable",
   "timed_out",
+  "name",
   "folder",
 ];
+
+/** The desktop app's `SaveAllAttachmentsView`, or null when it is not one. */
+export function saveAttachmentsResult(value: unknown): SaveAttachmentsWire | null {
+  if (!isObject(value)) return null;
+  const status = value.status;
+  const files = savedFiles(value.files);
+  if (
+    !files ||
+    (status !== "done" &&
+      status !== "cancelled" &&
+      status !== "stopped" &&
+      status !== "folder_failed")
+  )
+    return null;
+  const folder = str(value.folder);
+  return {
+    status,
+    files,
+    retried: count(value.retried),
+    // Absent (an older app): the files are in the one folder it names.
+    allInFolder: value.allInFolder !== false,
+    ...(folder ? { folder } : {}),
+  };
+}
 
 /** The desktop app's `FileView` list, or null when it is not one (bad rows are dropped). */
 export function savedFiles(value: unknown): SavedAttachmentWire[] | null {
@@ -3664,26 +3689,30 @@ export class ReplyMailClient implements MailClient {
    */
   async saveAttachments(messageId: string, again?: SaveAgain): Promise<SaveAttachmentsWire> {
     const reply = await (this.exchange.saveAttachments?.(messageId, again) ?? notAvailable());
-    const body = reply.body;
-    if (reply.status === 200 && isObject(body)) {
-      const status = body.status;
-      const files = savedFiles(body.files);
-      if (
-        files &&
-        (status === "done" ||
-          status === "cancelled" ||
-          status === "stopped" ||
-          status === "folder_failed")
-      ) {
-        const folder = str(body.folder);
-        return { status, files, retried: count(body.retried), ...(folder ? { folder } : {}) };
-      }
+    if (reply.status === 200) {
+      const result = saveAttachmentsResult(reply.body);
+      if (result) return result;
     }
+    const code = errorCode(reply.body);
     if (reply.status === 413)
       throw new ApiError(
         errorMessage(reply.body) || "This message has too many attachments to save at once.",
         413,
-        errorCode(reply.body),
+        code,
+      );
+    // Try Again with nothing waiting (another window saved, or the app locked meanwhile).
+    if (reply.status === 409)
+      throw new ApiError(
+        errorMessage(reply.body) || "Nothing is waiting to be saved again. Press Save All.",
+        409,
+        code,
+      );
+    if (reply.status === 429 && code === "mail_busy")
+      throw new ApiError(
+        errorMessage(reply.body) ||
+          "Other files are still being saved. Wait for them to finish and try again.",
+        429,
+        code,
       );
     throw this.saveFailure(reply, "Saving the attachments");
   }
@@ -3695,7 +3724,13 @@ export class ReplyMailClient implements MailClient {
     const files = isObject(body) ? savedFiles(body.files) : null;
     if (reply.status === 200 && isObject(body) && files) {
       const folder = str(body.folder);
-      return { running: body.running === true, files, ...(folder ? { folder } : {}) };
+      const result = body.running === true ? null : saveAttachmentsResult(body.result);
+      return {
+        running: body.running === true,
+        files,
+        ...(folder ? { folder } : {}),
+        ...(result ? { result } : {}),
+      };
     }
     throw mailFailure(reply, "Checking the saving", this.texts);
   }

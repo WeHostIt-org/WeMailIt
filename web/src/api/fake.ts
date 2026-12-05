@@ -130,8 +130,11 @@ export const FAKE_LIMITS: MailLimits = {
 /** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
 export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 
-/** See `FakeServer.nextDownloads`. */
-export type FakeDownloadTrouble = "busy" | "unavailable";
+/**
+ * See `FakeServer.nextDownloads`. `too_large`: the administrator's limit is lower than the
+ * page knows (Save All's ZIP answers 413 whatever the sizes).
+ */
+export type FakeDownloadTrouble = "busy" | "unavailable" | "too_large";
 
 /**
  * See `FakeServer.nextFilterSaves`: what the next filter saves meet. The outcomes are the
@@ -5065,7 +5068,7 @@ export class FakeServer implements ApiClients {
       });
     if (trouble === "unavailable")
       return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
-    if (meta.size > FAKE_MAX_DOWNLOAD_BYTES)
+    if (trouble === "too_large" || meta.size > FAKE_MAX_DOWNLOAD_BYTES)
       return err(413, "message_too_large", "This attachment is larger than this server downloads.");
     const file = box.files.get(`${messageId}/${index}`) ?? new Uint8Array(meta.size);
     return {
@@ -5123,7 +5126,7 @@ export class FakeServer implements ApiClients {
     if (trouble === "unavailable")
       return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
     const total = listed.reduce((sum, a) => sum + a.size, 0);
-    if (listed.length > 100 || total > FAKE_MAX_DOWNLOAD_BYTES)
+    if (trouble === "too_large" || listed.length > 100 || total > FAKE_MAX_DOWNLOAD_BYTES)
       return err(
         413,
         "message_too_large",

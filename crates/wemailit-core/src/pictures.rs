@@ -1141,8 +1141,14 @@ pub fn store_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let u16_of = |n: usize| u16::try_from(n).map_err(|_| too_large());
     // 1980-01-01 00:00: the archive carries no times.
     let (time, date) = (0u16, 0x21u16);
-    let mut out = Vec::with_capacity(data_len + entries.len() * 128 + 22);
-    let mut central = Vec::new();
+    // The exact size, reserved once (no growth, which would double the
+    // buffer): per entry a 30-byte local header, the name and the data, then a
+    // 46-byte central directory entry and the name again; a 22-byte end record.
+    let all_names: usize = names.iter().map(String::len).sum();
+    let central_size = entries.len() * ZIP_CENTRAL_HEADER + all_names;
+    let total = data_len + entries.len() * ZIP_LOCAL_HEADER + all_names + central_size + ZIP_END;
+    let mut out = Vec::with_capacity(total);
+    let mut central = Vec::with_capacity(central_size);
     for ((_, data), name) in entries.iter().zip(&names) {
         let offset = u32_of(out.len())?;
         let crc = crc32(data);
@@ -1190,8 +1196,16 @@ pub fn store_zip(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     out.extend_from_slice(&central_len.to_le_bytes());
     out.extend_from_slice(&central_at.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
+    debug_assert_eq!(out.len(), total);
     Ok(out)
 }
+
+/// Bytes of a ZIP local file header before the name.
+const ZIP_LOCAL_HEADER: usize = 30;
+/// Bytes of a ZIP central directory entry before the name.
+const ZIP_CENTRAL_HEADER: usize = 46;
+/// Bytes of the ZIP end of central directory record.
+const ZIP_END: usize = 22;
 
 #[cfg(test)]
 #[path = "pictures_tests.rs"]

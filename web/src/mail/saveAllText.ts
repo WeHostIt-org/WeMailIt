@@ -6,13 +6,56 @@ import { fileSize } from "./format.ts";
  * (design/mockups/calendar-export-save-all.html, views 3 to 5).
  */
 
-/** One ZIP holds at most this much (the server's one-attachment limit, D15). */
+/**
+ * One ZIP holds at most this much (the server's one-attachment limit, D15). The page greys
+ * Save All above it from the listed sizes; an administrator's lower download limit is only
+ * known from the server's 413, which then greys it the same way.
+ */
 export const ZIP_MAX_BYTES = 40 * 1024 * 1024;
 /** And at most this many files (D15); the desktop app saves at most as many (D23). */
 export const SAVE_ALL_MAX_FILES = 100;
 
 export function messageOf(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback;
+  return sentence(error instanceof Error && error.message ? error.message : fallback);
+}
+
+/** `text` with a closing full stop when it has none, so the next sentence does not run on. */
+export function sentence(text: string): string {
+  const trimmed = text.trim();
+  return trimmed === "" || /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/** The status line while the desktop app saves (view 4): "Saving 2 of 5 to Downloads…". */
+export function savingText(
+  files: SavedAttachmentWire[],
+  folder: string | null,
+  stopping: boolean,
+  choosing: boolean,
+): string {
+  if (stopping) return "Stopping after the file being written…";
+  if (files.length === 0) return choosing ? "Choose a folder for the attachments…" : "Saving…";
+  const done = files.filter((f) => f.state === "saved" || f.state === "failed").length;
+  const where = folder ? ` to ${folder}` : "";
+  return `Saving ${String(done)} of ${String(files.length)}${where}…`;
+}
+
+const COUNT_WORDS = [
+  "",
+  "One",
+  "Two",
+  "Three",
+  "Four",
+  "Five",
+  "Six",
+  "Seven",
+  "Eight",
+  "Nine",
+  "Ten",
+];
+
+/** "Two", "Three" … up to ten, then digits (to start a sentence). */
+export function countWord(n: number): string {
+  return COUNT_WORDS[n] ?? String(n);
 }
 
 /** "a", "a and b", "a, b and c". */
@@ -73,6 +116,8 @@ export function rowText(file: SavedAttachmentWire): string {
           return "Not saved: it is larger than WeMailIt saves (40 MB).";
         case "timed_out":
           return "Not saved: saving took too long.";
+        case "name":
+          return "Not saved: the folder did not take its name. Try another folder.";
         case "folder":
           return "Not saved: the folder could not be written to.";
         default:

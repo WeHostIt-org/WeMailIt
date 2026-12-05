@@ -1040,7 +1040,9 @@ export interface SavedAttachmentWire {
   sameNameAs?: string;
   size: number;
   state: "waiting" | "saving" | "saved" | "failed";
-  note?: "already_there" | "same_name" | "too_large" | "unreadable" | "timed_out" | "folder";
+  /** `name`: written, but its name (and every numbered name) could not be used there. */
+  note?:
+    "already_there" | "same_name" | "too_large" | "unreadable" | "timed_out" | "name" | "folder";
 }
 
 /** Wire: the desktop app's `mail_save_attachments` answer. */
@@ -1051,13 +1053,21 @@ export interface SaveAttachmentsWire {
   files: SavedAttachmentWire[];
   /** On Try Again: how many were tried this time. */
   retried: number;
+  /**
+   * Every saved file is in `folder`; false once Choose Another Folder… was used while some
+   * files were already saved in the earlier folder.
+   */
+  allInFolder: boolean;
 }
 
 /** Wire: `mail_save_attachments_progress`. */
 export interface SaveAttachmentsProgressWire {
+  /** A Save All of the message runs (or its folder dialog is open: no `folder` yet). */
   running: boolean;
   folder?: string;
   files: SavedAttachmentWire[];
+  /** When none runs: how the last Save All of the message ended, if the app remembers it. */
+  result?: SaveAttachmentsWire;
 }
 
 /** Try Again in the desktop app's Save All: into the same folder, or another one. */

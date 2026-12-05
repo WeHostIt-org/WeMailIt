@@ -42,6 +42,7 @@ use std::time::Instant;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use wemailit_core::file_name::MAX_FILENAME_CHARS;
 use wemailit_core::pictures::{
     Picture, PictureContent, PictureList, SenderTrust, TrustedSender, LARGE_PICTURE_BYTES,
     MAX_ARCHIVE_BYTES,
@@ -483,12 +484,14 @@ async fn save_picture(
                     ErrorCode::MailServerTimeout,
                     "Saving the picture took too long. Try again.",
                 ),
-                WriteError::Source | WriteError::BadTarget | WriteError::Io => CommandError::new(
-                    500,
-                    ErrorCode::Internal,
-                    "The picture could not be saved there. Choose another folder and try \
+                WriteError::Source | WriteError::BadTarget | WriteError::Io | WriteError::Name => {
+                    CommandError::new(
+                        500,
+                        ErrorCode::Internal,
+                        "The picture could not be saved there. Choose another folder and try \
                          again.",
-                ),
+                    )
+                }
             })
         }
     }
@@ -568,7 +571,10 @@ async fn save_pictures(host: &MailHost, args: MessageArgs) -> Result<SaveAllView
                     ErrorCode::MailServerTimeout,
                     "Saving the pictures took too long. Try again.",
                 ),
-                WriteError::Source | WriteError::BadTarget | WriteError::Io => not_saved(),
+                // Pictures stop at the first failure of any kind, as before.
+                WriteError::Source | WriteError::BadTarget | WriteError::Io | WriteError::Name => {
+                    not_saved()
+                }
             })
         }
     }
@@ -617,11 +623,16 @@ fn partly_saved(saved: u32, total: usize, folder: &str) -> CommandError {
 /// renamed to the name only if no file of that name exists (never replacing
 /// one), else to `stem (2).ext`, `stem (3).ext`… up to [`MAX_NAME_TRIES`].
 /// The name never holds a path separator, so nothing is written outside
-/// `folder`. Returns the name used.
+/// `folder`. Returns the name used. A long name is shortened before ` (n)` is
+/// added, so that the numbered name still fits [`MAX_FILENAME_CHARS`] and
+/// keeps its number and extension.
 ///
 /// # Errors
 ///
-/// See [`WriteError`].
+/// See [`WriteError`]: [`WriteError::Io`] when the temporary file could not be
+/// created or written (the folder failed); [`WriteError::Name`] when it was
+/// written but could not be renamed to any of the names (only this file
+/// failed).
 pub fn write_new_file(
     folder: &Path,
     name: &str,
@@ -636,6 +647,15 @@ pub fn write_new_file(
     let (stem, ext) = match safe.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
         _ => (safe.clone(), String::new()),
+    };
+    let numbered = |n: u32| {
+        let counter = format!(" ({n})");
+        let room = MAX_FILENAME_CHARS
+            .saturating_sub(ext.chars().count())
+            .saturating_sub(counter.chars().count());
+        let short: String = stem.chars().take(room).collect();
+        let short = short.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        save_name(Some(&format!("{short}{counter}{ext}")))
     };
     // Removed when dropped: on every early return below.
     let mut part = tempfile::Builder::new()
@@ -665,12 +685,14 @@ pub fn write_new_file(
             Ok(_) => return Ok(candidate),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 part = e.file;
-                candidate = save_name(Some(&format!("{stem} ({n}){ext}")));
+                candidate = numbered(n);
             }
-            Err(_) => return Err(WriteError::Io),
+            // The folder took the temporary file, so the folder works: only
+            // this name could not be used.
+            Err(_) => return Err(WriteError::Name),
         }
     }
-    Err(WriteError::Io)
+    Err(WriteError::Name)
 }
 
 async fn trust_sender(
