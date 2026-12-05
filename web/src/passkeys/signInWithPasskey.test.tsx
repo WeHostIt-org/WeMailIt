@@ -147,7 +147,10 @@ describe("view 1: Sign In With A Passkey", () => {
     const notice = await screen.findByRole("alert");
     expect(notice).toHaveTextContent(`${SIGN_IN_TEXT.cancelledLead} ${SIGN_IN_TEXT.cancelled}`);
     expect(notice).toHaveClass("signin-info");
-    expect(notice).toHaveFocus();
+    // Focus moves in an effect after the notice is shown, which can run a moment later.
+    await waitFor(() => {
+      expect(notice).toHaveFocus();
+    });
     expect(await passkeyButton()).toBeEnabled();
   });
 

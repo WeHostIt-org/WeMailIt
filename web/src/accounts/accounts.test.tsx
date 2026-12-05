@@ -297,7 +297,10 @@ describe("desktop settings: accounts", () => {
     expect(within(dialog).getByText(/Nothing was changed/)).toBeInTheDocument();
     // The password is not kept once the check settled.
     expect(screen.getByLabelText("New Password")).toHaveValue("");
-    expect(screen.getByLabelText("New Password")).toHaveFocus();
+    // Focus moves in an effect after the message is shown; under load that is later.
+    await waitFor(() => {
+      expect(screen.getByLabelText("New Password")).toHaveFocus();
+    });
 
     refuse = false;
     fireEvent.click(within(dialog).getByLabelText("Use A Different Password For Sending"));
@@ -329,7 +332,9 @@ describe("desktop settings: accounts", () => {
       await screen.findByRole("button", { name: "Remove Account family@example.net" }),
     );
     const dialog = await screen.findByRole("alertdialog", { name: "Remove family@example.net?" });
-    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    });
     expect(within(dialog).getByText(/Nothing is deleted on the mail server/)).toBeInTheDocument();
 
     fireEvent.keyDown(dialog, { key: "Escape" });
@@ -399,7 +404,10 @@ describe("desktop settings: add account", () => {
     renderDesktop(engine.host);
     await openAccounts();
     click("Add Account");
-    expect(await screen.findByRole("heading", { level: 1, name: "Add Account" })).toHaveFocus();
+    const title = await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    await waitFor(() => {
+      expect(title).toHaveFocus();
+    });
 
     // Detect Settings needs a full address first.
     click("Detect Settings");
@@ -1056,7 +1064,9 @@ describe("desktop settings: add account", () => {
     expect(
       await screen.findByText("Use at most 256 letters, digits or symbols, without spaces."),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Login Name")).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Login Name")).toHaveFocus();
+    });
     expect(calls(engine.invoke, "account_add")).toEqual([]);
 
     // Closed, the server settings (and the Login Name) are not sent: nothing blocks.
@@ -1259,7 +1269,9 @@ describe("desktop first run with the engine", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Nothing was saved.")).toBeInTheDocument();
     expect(screen.getByLabelText("Password")).toHaveValue("");
-    expect(screen.getByLabelText("Password")).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Password")).toHaveFocus();
+    });
     expect(
       screen.getByRole("heading", { level: 1, name: "Add Your Mail Account" }),
     ).toBeInTheDocument();
