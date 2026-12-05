@@ -239,6 +239,47 @@ describe("Account Security with keys", () => {
     expect(off).not.toHaveTextContent("authenticator app");
   });
 
+  it("opens no review after a password change on the recovery sign-in (recheck A)", async () => {
+    const fake = await openPage("Account Security", {}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
+      f.sessionsFromRecovery();
+    });
+    await pageTitle("Account Security");
+    const list = vi.spyOn(fake.passkeys, "list");
+    await changePassword();
+    expect(
+      await screen.findByText("Password changed. Other sessions were signed out."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("dialog", { name: "Password Changed. Check Your Passkeys." }),
+    ).toBeNull();
+    // At most the page's own reload reads the keys; the review never asks for them.
+    expect(list.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(fake.sent("/account/passkeys/password-change-review")).toHaveLength(0);
+    list.mockRestore();
+  });
+
+  it("offers no Also Remove My Passkeys on the recovery sign-in (recheck B)", async () => {
+    const fake = await openPage(
+      "Account Security",
+      { twoStep: { policy: "optional", enabledFor: [ADMIN] } },
+      (f) => {
+        seedKey(f, authenticator, ADMIN, { name: "Pixel 8", leaveTwoStep: true });
+        f.sessionsFromRecovery();
+      },
+    );
+    await pageTitle("Account Security");
+    click("Turn Off");
+    await confirmWithCode(fake);
+    const off = await screen.findByRole("alertdialog", { name: "Turn Off Two-Step Verification?" });
+    expect(within(off).queryByLabelText("Also Remove My Passkeys")).toBeNull();
+    expect(off).toHaveTextContent("The recovery sign-in cannot remove passkeys.");
+    expect(off).toHaveTextContent("Kept as passkeys that sign you in: Pixel 8");
+    fireEvent.click(within(off).getByRole("button", { name: "Turn Off" }));
+    expect(await screen.findByText("Two-step verification is off.")).toBeInTheDocument();
+    expect(fake.sent("/account/two-step/disable").at(-1)).toEqual({});
+  });
+
   it("says when none of the keys can be used right now (L9)", async () => {
     await openPage("Account Security", {}, (f) => {
       seedKey(f, authenticator, ADMIN, { name: "Old Key", use: "second_step", paused: true });
@@ -436,6 +477,28 @@ describe("view 6: the administrator", () => {
       name: `Reset Two-Step Verification For ${FAKE_USER.name}?`,
     });
     expect(dialog).toHaveTextContent("Removes their passkey or security key: Pixel 8.");
+  });
+
+  it("offers no Reset on the recovery sign-in and says why (recheck C)", async () => {
+    await openPage(
+      "Administration",
+      { twoStep: { policy: "optional", enabledFor: [FAKE_USER.email] } },
+      (f) => {
+        seedKey(f, authenticator, FAKE_USER.email, { name: "Pixel 8", leaveTwoStep: true });
+        f.sessionsFromRecovery();
+      },
+    );
+    await screen.findByRole("heading", { level: 1, name: "People" });
+    const nav = screen.getByRole("navigation", { name: "Administration" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Two-Step Verification" }));
+    await pageTitle("Two-Step Verification");
+    expect(
+      await screen.findByText(/Reset is not available on the recovery sign-in/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(FAKE_USER.email)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: `Reset Two-Step Verification For ${FAKE_USER.name}` }),
+    ).toBeNull();
   });
 
   it("shows the settings card with counts and the old-address notice", async () => {

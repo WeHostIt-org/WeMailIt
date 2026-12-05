@@ -665,6 +665,22 @@ const PASSKEY_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str, &str)] = &[
         "/admin/people/{userId}/passkeys/{keyId}/remove",
         r#"{"reason":"x"}"#,
     ),
+    (
+        "POST",
+        "/account/passkeys/register/begin",
+        r#"{"name":"x"}"#,
+    ),
+    (
+        "POST",
+        "/account/passkeys/password-change-review",
+        r#"{"removeAll":true}"#,
+    ),
+    (
+        "POST",
+        "/account/two-step/disable",
+        r#"{"alsoRemovePasskeys":true}"#,
+    ),
+    ("POST", "/admin/two-step/people/{userId}/reset", "{}"),
 ];
 
 #[tokio::test]

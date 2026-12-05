@@ -1343,12 +1343,15 @@ pub async fn change_password(
             // D28: the keys are listed next (`POST
             // /account/passkeys/password-change-review`); the review records
             // how many were kept and removed. Only this new session may run
-            // it, once, within the review time.
-            store::set_password_review(
-                &tx,
-                &crate::crypto::hash_token(&out.0),
-                now + super::passkeys::PASSWORD_REVIEW_SECONDS,
-            )?;
+            // it, once, within the review time. Never in a recovery session:
+            // it cannot remove keys (passkeysweb-sec-recheck A).
+            if kind != SessionKind::Recovery {
+                store::set_password_review(
+                    &tx,
+                    &crate::crypto::hash_token(&out.0),
+                    now + super::passkeys::PASSWORD_REVIEW_SECONDS,
+                )?;
+            }
             let keys = store::passkeys::count(&tx, user.id)?;
             store::audit(
                 &tx,

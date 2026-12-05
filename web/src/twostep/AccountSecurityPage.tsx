@@ -624,6 +624,7 @@ export function AccountSecurityPage({
         <TurnOffDialog
           keys={dialog.keys}
           hasApp={dialog.hasApp}
+          recovery={sec.session.kind === "recovery"}
           onCancel={() => {
             setDialog(null);
           }}
@@ -653,6 +654,12 @@ export function AccountSecurityPage({
           }}
           onChanged={(user) => {
             onSessionChanged(user);
+            // The recovery sign-in cannot remove keys, so it is not offered the review:
+            // the server sets no review there and would refuse it.
+            if (sec.session.kind === "recovery") {
+              afterChange("Password changed. Other sessions were signed out.", "page");
+              return;
+            }
             // D28: a key added by someone who had the old password would survive the change,
             // so the person's keys are listed next.
             // If the list cannot be read (tried twice), the person is told to check their keys:
@@ -998,11 +1005,14 @@ function RenewDialog({
 function TurnOffDialog({
   keys,
   hasApp,
+  recovery,
   onCancel,
   onTurnOff,
 }: {
   keys: PasskeyView[];
   hasApp: boolean;
+  /** A recovery sign-in: it cannot use Also Remove My Passkeys (the server answers 403). */
+  recovery: boolean;
   onCancel: () => void;
   onTurnOff: (alsoRemovePasskeys: boolean) => Promise<void>;
 }) {
@@ -1065,7 +1075,12 @@ function TurnOffDialog({
               </li>
             )}
           </ul>
-          {signIn.length > 0 && (
+          {signIn.length > 0 && recovery && (
+            <p className="dlg-text">
+              The recovery sign-in cannot remove passkeys. Sign in normally to remove them.
+            </p>
+          )}
+          {signIn.length > 0 && !recovery && (
             <div className="dlg-body">
               <div className="check">
                 <input

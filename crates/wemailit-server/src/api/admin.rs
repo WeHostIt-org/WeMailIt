@@ -1587,7 +1587,7 @@ pub const RESET_REASON_MAX: usize = 200;
     responses(
         (status = 204, description = "Reset; they are signed out"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict`: you cannot reset your own", body = ApiError),
         (status = 422, description = "`validation_failed`: `reason` too long", body = ApiError),
@@ -1600,6 +1600,10 @@ pub async fn reset_two_step(
     axum::extract::Path(user_id): axum::extract::Path<String>,
     ApiJson(body): ApiJson<ResetTwoStepRequest>,
 ) -> ApiResult<StatusCode> {
+    // Before the id is looked at, like the People routes: a reset removes the
+    // person's keys too (D20), and the recovery sign-in cannot remove another
+    // person's keys (passkeysweb-sec-recheck C).
+    refuse_from_recovery(&current, "another person's two-step verification")?;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let reason = body

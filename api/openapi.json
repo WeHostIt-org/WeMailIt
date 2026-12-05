@@ -721,7 +721,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`, or `confirm_required`: not the session a password change opened in the last 15 minutes, or the review was already done",
+            "description": "`csrf_rejected`; `forbidden`: the recovery sign-in cannot remove keys; or `confirm_required`: not the session a password change opened in the last 15 minutes, or the review was already done",
             "content": {
               "application/json": {
                 "schema": {
@@ -1655,7 +1655,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`, `confirm_required`, or `two_step_required` (the policy requires it)",
+            "description": "`csrf_rejected`, `confirm_required`, `two_step_required` (the policy requires it), or `forbidden`: `alsoRemovePasskeys` from the recovery sign-in",
             "content": {
               "application/json": {
                 "schema": {
@@ -7316,7 +7316,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {

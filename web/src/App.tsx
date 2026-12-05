@@ -541,6 +541,7 @@ export function App({
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}
+                recovery={user.recovery}
                 onOpenSecurity={() => {
                   openAccountPage("security");
                 }}

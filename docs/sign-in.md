@@ -1203,8 +1203,16 @@ WeMailIt requires that check for every key.
 - Changes ask Confirm It Is You and are recorded in the audit log. Passkeys that sign in
   belong to the WeMailIt password: turning **Local Accounts** off on Single Sign-On stops
   them too and ends their sessions.
-- The recovery sign-in can read this card but not change it, and cannot add, rename or
-  remove anyone's keys (`403 forbidden`).
+- The recovery sign-in can read this card but not change it. From it, these are refused
+  with `403 forbidden`, before anything else is checked: adding, renaming or removing
+  your own keys; reading or removing another person's keys; the review after a password
+  change; **Also Remove My Passkeys** when turning two-step verification off; and
+  **Reset** of another person's two-step verification (which would remove their keys).
+  The web hides the review, the tick box and Reset there.
+- What the recovery sign-in can still do: change your password (no review is offered;
+  your keys stay and can be checked after a normal sign-in), set up a second step, and
+  turn your own two-step verification off where the policy allows it. Turning it off removes your second-step-only
+  keys there too, as it always does (passkeys that sign you in stay).
 
 **Administration → People** shows a **Passkey** tag in the sign-in column, and a
 person's panel lists their keys, including removed ones with when, by whom and why (in
@@ -1214,7 +1222,9 @@ reset or turning two-step verification off).
 characters) ends every session where the key was the first or second step. A blank
 reason is recorded as "No reason given". **Reset** on the Two-Step Verification page now
 also removes all of the person's passkeys and security keys and lists them first; so
-does `wemailit-server reset-two-step`.
+does `wemailit-server reset-two-step`. Reset is not available on the recovery sign-in
+(`403 forbidden`; the page says to set up your own second step first and sign in
+normally); the command line is unchanged.
 
 The API: `/api/v1/auth/passkey/begin` and `/finish` (sign-in),
 `/api/v1/auth/two-step/security-key/begin` and `/finish` (second step),

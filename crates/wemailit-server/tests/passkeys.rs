@@ -2198,9 +2198,47 @@ async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
         )
         .await;
     forbidden(&r, "remove for a person");
-    // Nothing changed.
+    // passkeysweb-sec-recheck: adding, the review after a password change,
+    // Turn Off with `alsoRemovePasskeys`, and Reset (which removes the
+    // person's keys, D20) are refused too.
+    let r = r_client
+        .post(
+            "/api/v1/account/passkeys/register/begin",
+            &json!({ "name": "Key" }),
+        )
+        .await;
+    forbidden(&r, "register begin");
+    let r = r_client
+        .post(
+            "/api/v1/account/passkeys/password-change-review",
+            &json!({ "removeAll": true }),
+        )
+        .await;
+    forbidden(&r, "password-change review");
+    let r = r_client
+        .post(
+            "/api/v1/account/two-step/disable",
+            &json!({ "alsoRemovePasskeys": true }),
+        )
+        .await;
+    forbidden(&r, "turn off with alsoRemovePasskeys");
+    let r = r_client
+        .post(
+            &format!("/api/v1/admin/two-step/people/{USER_ID}/reset"),
+            &json!({ "reason": "x" }),
+        )
+        .await;
+    forbidden(&r, "reset");
+    // Nothing changed: the person's key is kept and their two-step stays on.
     assert_eq!(
         count(&s, "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NULL"),
+        1
+    );
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM users WHERE email = 'user@example.com' AND two_step_on"
+        ),
         1
     );
     let mut admin = s.client();
@@ -2210,6 +2248,67 @@ async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
         admin.get("/api/v1/admin/passkeys").await.json()["signIn"],
         true
     );
+
+    // A password change from the recovery sign-in still works, but opens no
+    // review: the new session carries no marker and the review is refused.
+    let r = r_client
+        .post(
+            "/api/v1/auth/password",
+            &json!({ "currentPassword": ADMIN_PASSWORD, "newPassword": "a brand new password" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(&mut r_client, &r);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM sessions WHERE password_review_until IS NOT NULL"
+        ),
+        0
+    );
+    let r = r_client
+        .post(
+            "/api/v1/account/passkeys/password-change-review",
+            &json!({ "remove": [] }),
+        )
+        .await;
+    forbidden(&r, "review after a recovery password change");
+}
+
+/// passkeysweb-sec-recheck: the recovery sign-in can still set up a new
+/// second step (the authenticator app) for its own account.
+#[tokio::test]
+async fn the_recovery_sign_in_can_still_set_up_a_second_step() {
+    let s = server();
+    let _ = s.set_up().await;
+    let mut r_client = s.client();
+    let r = r_client
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(&mut r_client, &r);
+    r_client.confirm_password(ADMIN_PASSWORD).await;
+    let r = r_client
+        .post("/api/v1/account/two-step/setup", &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let key = r.json()["setupKey"].as_str().unwrap().to_owned();
+    let r = r_client
+        .post(
+            "/api/v1/account/two-step/setup/confirm",
+            &json!({ "code": common::totp(&key, s.clock.now(), 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["recoveryCodes"].as_array().unwrap().len(), 10);
+    // Turning it off again (without removing passkeys) is not refused either.
+    let r = r_client
+        .post("/api/v1/account/two-step/disable", &json!({}))
+        .await;
+    assert_ne!(r.code(), "forbidden", "{}", r.body);
 }
 
 /// passkeysweb-sec L5: a switch left out keeps its stored value, so an old
@@ -2219,12 +2318,28 @@ async fn a_switch_left_out_keeps_its_stored_value() {
     let s = server();
     let mut admin = s.set_up().await;
     admin.confirm_password(ADMIN_PASSWORD).await;
+    // Neither switch: nothing changes and no audit entry is written.
+    let updated = |s: &TestServer| {
+        actions(s)
+            .iter()
+            .filter(|a| *a == "settings.passkeys.updated")
+            .count()
+    };
+    let r = admin
+        .put(
+            "/api/v1/admin/passkeys",
+            &json!({ "acknowledgeKeysOnly": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(updated(&s), 0);
     let r = admin
         .put("/api/v1/admin/passkeys", &json!({ "signIn": false }))
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["signIn"], false);
     assert_eq!(r.json()["secondStep"], true);
+    assert_eq!(updated(&s), 1);
     let r = admin
         .put("/api/v1/admin/passkeys", &json!({ "secondStep": false }))
         .await;

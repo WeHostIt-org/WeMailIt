@@ -801,8 +801,10 @@ fn conflict(message: &str) -> AppError {
 }
 
 /// The recovery sign-in is for getting back in: it cannot add, rename or
-/// remove keys, remove another person's key, or change the passkey switches
-/// (design: "Not from the recovery sign-in").
+/// remove keys (the review after a password change included), remove or read
+/// another person's keys, or change the passkey switches (design: "Not from
+/// the recovery sign-in"). Turning two-step off with `alsoRemovePasskeys`
+/// (`account.rs`) and Reset (`admin.rs`) refuse it too.
 fn refuse_recovery(current: &CurrentSession) -> ApiResult<()> {
     if current.session.kind == SessionKind::Recovery {
         return Err(AppError::new(
@@ -2065,7 +2067,8 @@ pub async fn register_begin(
     ApiJson(body): ApiJson<NewKeyRequest>,
 ) -> ApiResult<Response> {
     let now = state.clock().now();
-    let rp = available(relying_party(&state))?;
+    // First, so the recovery sign-in is refused the same way whether or not
+    // passkeys are available on this server.
     let Some(key_use) = add_use_of(&current.session) else {
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
@@ -2073,6 +2076,7 @@ pub async fn register_begin(
             "The recovery sign-in cannot add a key.",
         ));
     };
+    let rp = available(relying_party(&state))?;
     let name = valid_name(&body.name)?;
     super::account::require_proof(&current, now)?;
     limit_person(&state, current.session.user.id, now)?;
@@ -2542,7 +2546,7 @@ pub struct PasswordChangeReviewResponse {
     responses(
         (status = 200, description = "Done", body = PasswordChangeReviewResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`, or `confirm_required`: not the session a password change opened in the last 15 minutes, or the review was already done", body = ApiError),
+        (status = 403, description = "`csrf_rejected`; `forbidden`: the recovery sign-in cannot remove keys; or `confirm_required`: not the session a password change opened in the last 15 minutes, or the review was already done", body = ApiError),
         (status = 404, description = "`not_found`: none of yours has one of these ids", body = ApiError),
         (status = 409, description = "`conflict`: this would remove your last second step and no recovery codes are left", body = ApiError),
     )
@@ -2553,6 +2557,7 @@ pub async fn password_change_review(
     current: CurrentSession,
     ApiJson(body): ApiJson<PasswordChangeReviewRequest>,
 ) -> ApiResult<Json<PasswordChangeReviewResponse>> {
+    refuse_recovery(&current)?;
     let now = state.clock().now();
     let user = current.session.user.clone();
     let hash = current.token_hash;
@@ -2933,6 +2938,10 @@ pub async fn admin_put(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Neither switch sent: nothing changes, so nothing is written or audited.
+            if body.sign_in.is_none() && body.second_step.is_none() {
+                return Ok(Ok(admin_view(&tx, rp_id.as_deref())?));
+            }
             let before = pk::settings(&tx)?;
             let after = pk::PasskeySettings {
                 sign_in: body.sign_in.unwrap_or(before.sign_in),

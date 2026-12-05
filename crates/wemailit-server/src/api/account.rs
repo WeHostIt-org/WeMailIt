@@ -922,7 +922,7 @@ pub struct TurnOffRequest {
     responses(
         (status = 204, description = "Off"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`, `confirm_required`, or `two_step_required` (the policy requires it)", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, `confirm_required`, `two_step_required` (the policy requires it), or `forbidden`: `alsoRemovePasskeys` from the recovery sign-in", body = ApiError),
         (status = 409, description = "`wrong_step`: it is already off", body = ApiError),
     )
 )]
@@ -932,6 +932,15 @@ pub async fn disable(
     current: CurrentSession,
     ApiJson(body): ApiJson<TurnOffRequest>,
 ) -> ApiResult<StatusCode> {
+    // The recovery sign-in cannot remove passkeys that sign in
+    // (passkeysweb-sec-recheck B). Turning two-step off itself stays as it was.
+    if body.also_remove_passkeys && current.session.kind == SessionKind::Recovery {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            "The recovery sign-in cannot remove passkeys. Sign in normally to do this.",
+        ));
+    }
     let now = state.clock().now();
     require_proof(&current, now)?;
     let user = current.session.user;

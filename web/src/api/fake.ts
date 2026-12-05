@@ -2687,7 +2687,8 @@ export class FakeServer implements ApiClients {
     const s = this.sessions.get(fresh);
     if (!s) return err(500, "internal", "Lost session.");
     // D28: this session may review the person's keys once, within 15 minutes.
-    s.reviewUntil = this.now + 900;
+    // Never the recovery sign-in: it cannot remove keys.
+    if (s.kind !== "recovery") s.reviewUntil = this.now + 900;
     return ok(this.sessionBody(fresh, s));
   }
 
@@ -3030,6 +3031,13 @@ export class FakeServer implements ApiClients {
         return ok({ codes: this.recoveryCodesOf(account.email) });
       }
       case "POST /account/two-step/disable": {
+        // As the server: checked first; turning it off alone stays allowed.
+        if (input.alsoRemovePasskeys === true && session.kind === "recovery")
+          return err(
+            403,
+            "forbidden",
+            "The recovery sign-in cannot remove passkeys. Sign in normally to do this.",
+          );
         if (!this.proofOk(session)) return this.confirmRequired();
         if (this.requiredFor(account))
           return err(403, "two_step_required", "This server requires two-step verification.");
@@ -3103,6 +3111,13 @@ export class FakeServer implements ApiClients {
       return err(403, "forbidden", "Only administrators can do this.");
     const parts = path.split("/").slice(3); // ["people", "u2", "reset"]
     if (method === "POST" && parts[0] === "people" && parts[2] === "reset" && parts.length === 3) {
+      // As the server: before the id is looked at, since a reset removes the person's keys.
+      if (session.kind === "recovery")
+        return err(
+          403,
+          "forbidden",
+          "The recovery sign-in cannot change another person's two-step verification. Sign in normally to do this.",
+        );
       const input = isObject(body) ? body : {};
       const reason = input.reason;
       if (
@@ -3636,6 +3651,12 @@ export class FakeServer implements ApiClients {
       return ok({ key: pk.view(key), recoveryCodes: codes });
     }
     if (route === "POST /account/passkeys/password-change-review") {
+      if (session.kind === "recovery")
+        return err(
+          403,
+          "forbidden",
+          "The recovery sign-in cannot change passkeys or security keys. Sign in normally to do this.",
+        );
       if (!(session.reviewUntil !== undefined && session.reviewUntil > this.now)) {
         delete session.reviewUntil;
         return this.confirmRequired();

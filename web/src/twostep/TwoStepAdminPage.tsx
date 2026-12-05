@@ -27,6 +27,11 @@ interface TwoStepAdminPageProps {
   toast: (message: string) => void;
   /** "Account Security" on your own row. */
   onOpenSecurity: () => void;
+  /**
+   * Signed in with the recovery sign-in: Reset is not offered (the server answers 403,
+   * because a reset removes the person's keys too).
+   */
+  recovery?: boolean;
 }
 
 const SIGNS_IN_WITH: Record<SignsInWith, string> = {
@@ -89,7 +94,11 @@ function failureMessage(err: unknown): string {
   return err instanceof Error && err.message ? err.message : NETWORK_ERROR;
 }
 
-export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProps) {
+export function TwoStepAdminPage({
+  toast,
+  onOpenSecurity,
+  recovery = false,
+}: TwoStepAdminPageProps) {
   const { admin, account, passkeys } = useClients();
   const [saved, setSaved] = useState<TwoStepAdmin | null>(null);
   const [draft, setDraft] = useState<TwoStepSettings | null>(null);
@@ -387,6 +396,12 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
                   ` · ${String(pendingCount)} will set it up at their next sign-in`}
                 .
               </p>
+              {recovery && (
+                <p className="set-desc">
+                  Reset is not available on the recovery sign-in. Set up your own second step first,
+                  then sign in normally.
+                </p>
+              )}
             </div>
             <span />
           </header>
@@ -429,7 +444,8 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
                           Account Security
                         </button>
                       ) : (
-                        p.enabled && (
+                        p.enabled &&
+                        !recovery && (
                           <button
                             type="button"
                             className="btn btn-secondary"
