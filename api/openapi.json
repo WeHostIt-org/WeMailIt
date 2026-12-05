@@ -112,6 +112,170 @@
         ]
       }
     },
+    "/account/confirm/passkey/begin": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Start confirming it is you with a passkey or security key.",
+        "operationId": "confirm_begin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The options; the challenge cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`passkeys_unavailable`: no usable key, or keys as a second step are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/confirm/passkey/finish": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Finish confirming it is you with a key: a proof for the next 5 minutes in\nthis session. Wrong keys count towards the person's two-step lock.",
+        "operationId": "confirm_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmed for 5 minutes in this session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`challenge_expired` or `passkeys_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/account/devices": {
       "get": {
         "tags": [
@@ -454,6 +618,476 @@
           },
           "409": {
             "description": "`conflict`: another window is changing the mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The signed-in person's passkeys and security keys.",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "The keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeysResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/password-change-review": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "After changing the WeMailIt password: keep or remove each key (D28).",
+        "description": "Only in the session the password change opened, within 15 minutes of it;\nthat change proved the password, so no other proof is asked. Removed keys\nare marked and kept, and their sessions end; the audit entry counts keys\nkept and removed. The last-second-step rule of Remove does not apply: the\npassword was just changed, and a key an attacker added must always be\nremovable.",
+        "operationId": "password_change_review",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChangeReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordChangeReviewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`, or `confirm_required`: not the session a password change opened in the last 15 minutes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: none of yours has one of these ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/register/begin": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Start adding a key (D29).",
+        "description": "Needs a fresh \"Confirm It Is You\", and **uses it up**: one proof, one key.\nWhat the key may do follows this session (D10 to D12). With `replaces`, the\nold key is removed when the new one is added (D15).",
+        "operationId": "register_begin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The options; the challenge cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreationOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`, `confirm_required`, or `forbidden` (the recovery sign-in adds no key)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such key to replace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`passkeys_unavailable`, or `conflict`: ten keys already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/register/finish": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Finish adding a key.",
+        "description": "The first key while two-step verification is off turns it on, with new\nrecovery codes, and ends every other session and pending sign-in of the\nperson (D9). A replaced key is removed in the same step (D15).",
+        "operationId": "register_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`challenge_expired` or `passkeys_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`key_refused`: the answer could not be checked, the key is already added, or ten keys already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/{keyId}": {
+      "put": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Rename one of your keys.",
+        "operationId": "rename",
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "description": "From `GET /account/passkeys`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Renamed"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: none of yours has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/{keyId}/remove": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Remove one of your keys.",
+        "description": "Needs a fresh \"Confirm It Is You\". The key is marked removed and kept\n(never restored); every session and pending sign-in where it was the\nfirst or the second step ends (D15). Two-step verification stays on. It\nis refused only when it is your last second step and no recovery codes are\nleft: then replace it, or ask an administrator.",
+        "operationId": "remove",
+        "parameters": [
+          {
+            "name": "keyId",
+            "in": "path",
+            "description": "From `GET /account/passkeys`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: your last second step, and no recovery codes are left",
             "content": {
               "application/json": {
                 "schema": {
@@ -984,13 +1618,13 @@
           "account"
         ],
         "summary": "Turn two-step verification off.",
-        "description": "Deletes the app's secret, the recovery codes and every trusted browser.\nRefused when the policy requires it for this person.",
+        "description": "Deletes the app's secret, the recovery codes and every trusted browser, and\nclears the stored \"on\" fact. Second-step-only keys are removed (marked,\nkept) and the sessions where one of them was a step end; passkeys that sign\nin stay unless `alsoRemovePasskeys` (passkeys.html, D32). No other session\nends. Refused when the policy requires it for this person.",
         "operationId": "disable",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmptyRequest"
+                "$ref": "#/components/schemas/TurnOffRequest"
               }
             }
           },
@@ -4429,6 +5063,118 @@
         ]
       }
     },
+    "/admin/passkeys": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The passkey settings and counts.",
+        "operationId": "admin_get",
+        "responses": {
+          "200": {
+            "description": "Settings and counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyAdminResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change the passkey settings (D19).",
+        "description": "Needs a fresh \"Confirm It Is You\". Turning passkey sign-in off ends the\nsessions it opened and keeps every key. Turning keys as a second step off\nends the sessions a key was the second step of, and needs\n`acknowledgeKeysOnly` while anyone has keys as their only second step.\nNeither changes anyone's two-step verification.",
+        "operationId": "admin_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeySettingsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyAdminResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `acknowledgeKeysOnly` is needed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/people": {
       "get": {
         "tags": [
@@ -4844,6 +5590,164 @@
           },
           "409": {
             "description": "`conflict`: yourself, WeMailIt cannot tell whether Mailcow allows changes, or another Mailcow change for the person still runs; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when Mailcow does not allow changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/passkeys": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "A person's passkeys and security keys.",
+        "operationId": "admin_person_keys",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Their keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonKeysResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/passkeys/{keyId}/remove": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove one of a person's keys (Remove For A Person).",
+        "description": "Needs a fresh \"Confirm It Is You\" and a reason. The key is marked removed\nand kept; every session and pending sign-in where it was a step ends. Unlike\nthe person's own Remove, never refused: this is the way out when it was\ntheir last second step and no recovery codes are left (D15).",
+        "operationId": "admin_remove",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyId",
+            "in": "path",
+            "description": "Key id from `GET /admin/people/{userId}/passkeys`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `reason`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6610,6 +7514,150 @@
         }
       }
     },
+    "/auth/passkey/begin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start signing in with a passkey: the button, or the browser's autofill\nlist on the email field (conditional mediation; D2, D17).",
+        "description": "Returns the options for `navigator.credentials.get()`, with no keys listed\n(discoverable passkeys) and the challenge cookie. Challenges have their own\nlimit per client address (60 a minute, 50 waiting). Nothing here tells\nwhether an address has passkeys.",
+        "operationId": "sign_in_begin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The options; the challenge cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestOptions"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`: a cross-site request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`passkeys_unavailable`: the public URL is not https, Local Accounts is off, or passkey sign-in is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/passkey/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish signing in with a passkey.",
+        "description": "Opens a session recorded under the passkey's root (`method:\nlocal_accounts`, second step `passkey`; D7), or `202` with a pending\nsign-in at stage `codes` when two-step verification must be turned on\nfirst (D9). Every refusal is the same `401 invalid_credentials` (D18) and\ncounts as a failed sign-in for the client address; an expired or unknown\nchallenge is `409 challenge_expired` and counts for nothing (D17).",
+        "operationId": "sign_in_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeySignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; session cookie set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Two-step verification was turned on: save the recovery codes first (pending sign-in cookie set)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingSignInResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`invalid_credentials`, whatever the reason",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`challenge_expired` (fetch a new one) or `passkeys_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: too many failed sign-ins from this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/password": {
       "post": {
         "tags": [
@@ -7258,6 +8306,172 @@
         ]
       }
     },
+    "/auth/two-step/security-key/begin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start the second step with a security key (stage `code`; D8).",
+        "description": "Lists only this person's usable keys, only after the first step.",
+        "operationId": "second_step_begin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The options; the challenge cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`, or `passkeys_unavailable`: no usable key, or keys as a second step are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/security-key/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish the second step with a security key (stage `code`).",
+        "description": "Wrong keys count towards the same lock per account as wrong codes (D8).\nOpens the session (second step `security_key`). While two-step\nverification is off and must be on, the key turns it on instead and the\npending sign-in moves to stage `codes` (D9).",
+        "operationId": "second_step_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecurityKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted; session cookie set unless two-step verification was just turned on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityKeySignInResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`, `challenge_expired` or `passkeys_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`key_refused`, whatever the reason",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: locked after wrong keys or codes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
     "/auth/two-step/setup": {
       "post": {
         "tags": [
@@ -7397,6 +8611,175 @@
           },
           "422": {
             "description": "`invalid_code`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/setup/security-key/begin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start adding one security key at the set-up stage (D30), beside setting up\nan authenticator app.",
+        "description": "The key is always second step only. Exactly one is added here; then the\npending sign-in moves to stage `codes`.",
+        "operationId": "set_up_begin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The options; the challenge cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreationOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`, or `passkeys_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/setup/security-key/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish adding the security key at the set-up stage (D30).",
+        "description": "Turns two-step verification on; the pending sign-in moves to stage\n`codes` (make the recovery codes with `POST /auth/two-step/recovery-codes`,\nthen finish). Ends the person's other sessions and pending sign-ins.",
+        "operationId": "set_up_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Added; two-step verification is on"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`, `challenge_expired` or `passkeys_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`key_refused`",
             "content": {
               "application/json": {
                 "schema": {
@@ -20258,6 +21641,17 @@
         },
         "additionalProperties": false
       },
+      "AddBlocked": {
+        "type": "string",
+        "description": "Why this session cannot add a key now.",
+        "enum": [
+          "unavailable",
+          "recovery_session",
+          "limit",
+          "no_second_step_yet",
+          "second_step_never_asked"
+        ]
+      },
       "AddFromMailboxInput": {
         "type": "object",
         "description": "A person to add from a Mailcow mailbox.",
@@ -20505,6 +21899,20 @@
             "description": "`deviceName`, `platform`, `appVersion`, `mailAccounts`, or `body` when\nthe body was not a JSON object."
           }
         }
+      },
+      "AdminRemoveRequest": {
+        "type": "object",
+        "description": "Why an administrator removes someone's key.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "For the audit log and the person's list: 1 to 200 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "AdministratorInput": {
         "type": "object",
@@ -20854,6 +22262,82 @@
         },
         "additionalProperties": false
       },
+      "AssertionCredential": {
+        "type": "object",
+        "description": "The browser's answer to `navigator.credentials.get()`, as\n`PublicKeyCredential.toJSON()` gives it. Binary fields are base64url.",
+        "required": [
+          "id",
+          "type",
+          "response"
+        ],
+        "properties": {
+          "authenticatorAttachment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ignored."
+          },
+          "clientExtensionResults": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Ignored."
+          },
+          "id": {
+            "type": "string",
+            "description": "The credential id."
+          },
+          "rawId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The credential id again (must equal `id`)."
+          },
+          "response": {
+            "$ref": "#/components/schemas/AssertionResponse",
+            "description": "The authenticator's answer."
+          },
+          "type": {
+            "type": "string",
+            "description": "Always `public-key`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssertionResponse": {
+        "type": "object",
+        "description": "`AuthenticatorAssertionResponse`.",
+        "required": [
+          "clientDataJSON",
+          "authenticatorData",
+          "signature"
+        ],
+        "properties": {
+          "authenticatorData": {
+            "type": "string",
+            "description": "`authenticatorData`."
+          },
+          "clientDataJSON": {
+            "type": "string",
+            "description": "`clientDataJSON`."
+          },
+          "signature": {
+            "type": "string",
+            "description": "`signature`."
+          },
+          "userHandle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`userHandle` (needed for signing in)."
+          }
+        },
+        "additionalProperties": false
+      },
       "AttachmentFile": {
         "type": "string",
         "format": "binary",
@@ -21003,6 +22487,57 @@
         ],
         "description": "Something the Overview points out."
       },
+      "AttestationResponse": {
+        "type": "object",
+        "description": "`AuthenticatorAttestationResponse`.",
+        "required": [
+          "clientDataJSON",
+          "attestationObject"
+        ],
+        "properties": {
+          "attestationObject": {
+            "type": "string",
+            "description": "`attestationObject` (attestation `none`; a statement is not checked)."
+          },
+          "authenticatorData": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ignored (read from `attestationObject`)."
+          },
+          "clientDataJSON": {
+            "type": "string",
+            "description": "`clientDataJSON`."
+          },
+          "publicKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ignored (the key is read from `attestationObject`)."
+          },
+          "publicKeyAlgorithm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Ignored."
+          },
+          "transports": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Transport hints, kept for the next `allowCredentials`."
+          }
+        },
+        "additionalProperties": false
+      },
       "AuditEntry": {
         "type": "object",
         "description": "One audit log entry as returned by the API.",
@@ -21086,6 +22621,29 @@
           "singleSignOn": {
             "$ref": "#/components/schemas/SingleSignOnMethod",
             "description": "Single Sign-On."
+          }
+        }
+      },
+      "AuthenticatorSelection": {
+        "type": "object",
+        "description": "`authenticatorSelection`.",
+        "required": [
+          "residentKey",
+          "requireResidentKey",
+          "userVerification"
+        ],
+        "properties": {
+          "requireResidentKey": {
+            "type": "boolean",
+            "description": "Same as `residentKey == required`."
+          },
+          "residentKey": {
+            "type": "string",
+            "description": "`required` for a key that signs in, `discouraged` for a second-step key."
+          },
+          "userVerification": {
+            "type": "string",
+            "description": "Always `required` (D5)."
           }
         }
       },
@@ -22189,6 +23747,20 @@
           }
         }
       },
+      "ConfirmKeyRequest": {
+        "type": "object",
+        "description": "A key's answer to Confirm It Is You.",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/AssertionCredential",
+            "description": "`PublicKeyCredential.toJSON()` of the answer."
+          }
+        },
+        "additionalProperties": false
+      },
       "ConfirmKind": {
         "type": "string",
         "description": "What confirms \"Confirm It Is You\" in this session.",
@@ -22257,7 +23829,8 @@
         "type": "object",
         "description": "\"Confirm It Is You\" in this session.",
         "required": [
-          "kind"
+          "kind",
+          "passkeyOffered"
         ],
         "properties": {
           "confirmedUntil": {
@@ -22271,6 +23844,10 @@
           "kind": {
             "$ref": "#/components/schemas/ConfirmKind",
             "description": "What confirms."
+          },
+          "passkeyOffered": {
+            "type": "boolean",
+            "description": "A passkey or security key can confirm too (`POST\n/account/confirm/passkey/begin`): the person has a usable key and the\nadministrator allows keys as the second step (passkeys.html, D14)."
           }
         }
       },
@@ -23332,6 +24909,91 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreationOptions": {
+        "type": "object",
+        "description": "`PublicKeyCredentialCreationOptionsJSON`, for\n`PublicKeyCredential.parseCreationOptionsFromJSON()`.",
+        "required": [
+          "rp",
+          "user",
+          "challenge",
+          "pubKeyCredParams",
+          "timeout",
+          "excludeCredentials",
+          "authenticatorSelection",
+          "attestation",
+          "extensions"
+        ],
+        "properties": {
+          "attestation": {
+            "type": "string",
+            "description": "Always `none` (D6)."
+          },
+          "authenticatorSelection": {
+            "$ref": "#/components/schemas/AuthenticatorSelection",
+            "description": "What kind of key."
+          },
+          "challenge": {
+            "type": "string",
+            "description": "32 random bytes, base64url; used once, for 5 minutes."
+          },
+          "excludeCredentials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialDescriptor"
+            },
+            "description": "The person's keys (removed ones too), so the same key is not added twice."
+          },
+          "extensions": {
+            "type": "object",
+            "description": "`{\"credProps\": true}`."
+          },
+          "pubKeyCredParams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PubKeyCredParam"
+            },
+            "description": "`ES256`, `EdDSA`, `RS256`."
+          },
+          "rp": {
+            "$ref": "#/components/schemas/RpEntity",
+            "description": "The relying party."
+          },
+          "timeout": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds."
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserEntity",
+            "description": "The person."
+          }
+        }
+      },
+      "CredentialDescriptor": {
+        "type": "object",
+        "description": "A credential descriptor for `allowCredentials` / `excludeCredentials`.",
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The credential id (base64url)."
+          },
+          "transports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Transport hints."
+          },
+          "type": {
+            "type": "string",
+            "description": "Always `public-key`."
+          }
+        }
       },
       "DeleteEventRequest": {
         "type": "object",
@@ -24425,6 +26087,11 @@
           "changed"
         ]
       },
+      "EmptyBody": {
+        "type": "object",
+        "description": "An empty JSON object.",
+        "additionalProperties": false
+      },
       "EmptyRequest": {
         "type": "object",
         "description": "An empty JSON object.",
@@ -24527,6 +26194,9 @@
           "mailcow_unreachable",
           "mailcow_refused",
           "mailcow_outcome_unknown",
+          "challenge_expired",
+          "passkeys_unavailable",
+          "key_refused",
           "internal"
         ]
       },
@@ -27310,6 +28980,14 @@
           "read_write"
         ]
       },
+      "KeyLabel": {
+        "type": "string",
+        "description": "The word the list shows (D27).",
+        "enum": [
+          "passkey",
+          "security_key"
+        ]
+      },
       "KeyRefusal": {
         "type": "string",
         "description": "Which refusal a 401 is.",
@@ -27345,6 +29023,98 @@
           "saved",
           "setup"
         ]
+      },
+      "KeyState": {
+        "type": "string",
+        "description": "Whether a key works now.",
+        "enum": [
+          "usable",
+          "paused",
+          "old_address",
+          "removed"
+        ]
+      },
+      "KeyUseView": {
+        "type": "string",
+        "description": "What the server allows a key to do (D27: the words follow this, never the\nunsigned \"discoverable\" answer alone).",
+        "enum": [
+          "sign_in",
+          "second_step"
+        ]
+      },
+      "KeyView": {
+        "type": "object",
+        "description": "One key. Never includes the credential id or the public key.",
+        "required": [
+          "id",
+          "name",
+          "label",
+          "use",
+          "synced",
+          "createdAt",
+          "state"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was added."
+          },
+          "id": {
+            "type": "string",
+            "description": "Opaque id."
+          },
+          "label": {
+            "$ref": "#/components/schemas/KeyLabel",
+            "description": "The word to show."
+          },
+          "lastUsedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last used."
+          },
+          "name": {
+            "type": "string",
+            "description": "The person's name for it."
+          },
+          "removedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was removed (administrator views only)."
+          },
+          "removedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who removed it (administrator views only)."
+          },
+          "removedReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why (administrator views only)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/KeyState",
+            "description": "Whether it works now."
+          },
+          "synced": {
+            "type": "boolean",
+            "description": "Synced (backup eligible), such as a passkey in a password manager."
+          },
+          "use": {
+            "$ref": "#/components/schemas/KeyUseView",
+            "description": "What it may do."
+          }
+        }
       },
       "LabelRequest": {
         "type": "object",
@@ -29749,6 +31519,27 @@
           }
         }
       },
+      "NewKeyRequest": {
+        "type": "object",
+        "description": "The name of a key to add.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The person's name for it, 1 to 64 characters."
+          },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Replace this key (`id` from `GET /account/passkeys`): it is removed\nwhen the new one is added, in the same step (D15)."
+          }
+        },
+        "additionalProperties": false
+      },
       "NewPeoplePolicy": {
         "type": "string",
         "description": "What happens when someone signs in through SSO for the first time.",
@@ -30342,6 +32133,200 @@
           "delegated"
         ]
       },
+      "PasskeyAdminResponse": {
+        "type": "object",
+        "description": "The administrator's settings card (D19).",
+        "required": [
+          "available",
+          "signIn",
+          "secondStep",
+          "peopleWithKeys",
+          "keys",
+          "keysOnlyPeople",
+          "keysOnlyWithoutCodes",
+          "oldAddressKeys"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Passkeys can work here (the public URL is `https`)."
+          },
+          "keys": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Keys (not removed)."
+          },
+          "keysOnlyPeople": {
+            "type": "integer",
+            "format": "int64",
+            "description": "People whose only second step is keys (they would pass with a recovery\ncode only if keys as a second step were turned off)."
+          },
+          "keysOnlyWithoutCodes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of those, people with no recovery codes left (they could not pass the\nsecond step at all until a reset; N7)."
+          },
+          "oldAddressKeys": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Keys made for an older address of this server (D4): shown with Remove\nonly; changing the address back makes them work again."
+          },
+          "peopleWithKeys": {
+            "type": "integer",
+            "format": "int64",
+            "description": "People with at least one key."
+          },
+          "rpId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The relying party id (the exact host of the public URL), `null` when\nnot available."
+          },
+          "secondStep": {
+            "type": "boolean",
+            "description": "Security Keys As A Second Step. Default on."
+          },
+          "signIn": {
+            "type": "boolean",
+            "description": "Sign In With A Passkey. Default on."
+          }
+        }
+      },
+      "PasskeySettingsInput": {
+        "type": "object",
+        "description": "New passkey settings.",
+        "required": [
+          "signIn",
+          "secondStep"
+        ],
+        "properties": {
+          "acknowledgeKeysOnly": {
+            "type": "boolean",
+            "description": "Needed to turn Security Keys As A Second Step off while some people\nhave keys as their only second step (D19, N7)."
+          },
+          "secondStep": {
+            "type": "boolean",
+            "description": "Security Keys As A Second Step."
+          },
+          "signIn": {
+            "type": "boolean",
+            "description": "Sign In With A Passkey."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeySignInRequest": {
+        "type": "object",
+        "description": "A passkey's answer.",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/AssertionCredential",
+            "description": "`PublicKeyCredential.toJSON()` of the answer."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeysResponse": {
+        "type": "object",
+        "description": "The signed-in person's keys.",
+        "required": [
+          "keys",
+          "maxKeys",
+          "addUse",
+          "signInAllowed",
+          "secondStepAllowed",
+          "twoStepOn",
+          "recoveryCodesLeft"
+        ],
+        "properties": {
+          "addBlocked": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AddBlocked",
+                "description": "Why no key can be added from this session now, else `null`."
+              }
+            ]
+          },
+          "addUse": {
+            "$ref": "#/components/schemas/KeyUseView",
+            "description": "What a key added from this session may do (D10 to D12)."
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyView"
+            },
+            "description": "Keys that are not removed, oldest first."
+          },
+          "maxKeys": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most keys allowed (10)."
+          },
+          "recoveryCodesLeft": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unused recovery codes."
+          },
+          "secondStepAllowed": {
+            "type": "boolean",
+            "description": "The administrator allows keys as the second step."
+          },
+          "signInAllowed": {
+            "type": "boolean",
+            "description": "The administrator allows signing in with a passkey."
+          },
+          "twoStepOn": {
+            "type": "boolean",
+            "description": "Two-step verification is on (the stored fact, D9)."
+          }
+        }
+      },
+      "PasswordChangeReviewRequest": {
+        "type": "object",
+        "description": "Which keys to remove after a password change.",
+        "properties": {
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys to remove (ids from `GET /account/passkeys`); the rest are kept."
+          },
+          "removeAll": {
+            "type": "boolean",
+            "description": "Remove every key."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasswordChangeReviewResponse": {
+        "type": "object",
+        "description": "The outcome of the review.",
+        "required": [
+          "kept",
+          "removed"
+        ],
+        "properties": {
+          "kept": {
+            "type": "integer",
+            "description": "Keys kept.",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "integer",
+            "description": "Keys removed.",
+            "minimum": 0
+          }
+        }
+      },
       "PasswordKind": {
         "type": "string",
         "description": "Which password the person has.",
@@ -30431,10 +32416,16 @@
           "method",
           "kind",
           "trustBrowserOffered",
+          "securityKeyOffered",
+          "codeOffered",
           "expiresAt",
           "csrfToken"
         ],
         "properties": {
+          "codeOffered": {
+            "type": "boolean",
+            "description": "Stage `code`: a code or a recovery code is accepted (two-step\nverification is on). `false` while it is off and must be turned on\nwith the person's key (D9)."
+          },
           "codesReason": {
             "oneOf": [
               {
@@ -30473,6 +32464,10 @@
                 "description": "Why set-up is required (stage `set_up`), else `null`."
               }
             ]
+          },
+          "securityKeyOffered": {
+            "type": "boolean",
+            "description": "Stage `code`: \"Use A Security Key\" is offered (the person has a usable\nkey and the administrator allows keys as the second step); offered\nfirst. Stage `set_up`: adding one security key is offered beside the\nauthenticator app (passkeys.html, D8, D30)."
           },
           "stage": {
             "$ref": "#/components/schemas/PendingStage",
@@ -30678,6 +32673,22 @@
               "$ref": "#/components/schemas/PersonSessionView"
             },
             "description": "Live web sessions."
+          }
+        }
+      },
+      "PersonKeysResponse": {
+        "type": "object",
+        "description": "One person's keys, for an administrator.",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyView"
+            },
+            "description": "The person's keys, removed ones too (with who removed them and why)."
           }
         }
       },
@@ -31335,6 +33346,25 @@
         },
         "additionalProperties": false
       },
+      "PubKeyCredParam": {
+        "type": "object",
+        "description": "One allowed algorithm.",
+        "required": [
+          "type",
+          "alg"
+        ],
+        "properties": {
+          "alg": {
+            "type": "integer",
+            "format": "int64",
+            "description": "COSE algorithm: -7 (`ES256`), -8 (`EdDSA`), -257 (`RS256`)."
+          },
+          "type": {
+            "type": "string",
+            "description": "Always `public-key`."
+          }
+        }
+      },
       "QuarantineList": {
         "type": "object",
         "description": "The quarantine.",
@@ -31761,6 +33791,88 @@
           }
         }
       },
+      "RegisteredResponse": {
+        "type": "object",
+        "description": "The key that was added.",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/KeyView",
+            "description": "The new key."
+          },
+          "recoveryCodes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Ten new recovery codes when this key turned two-step verification on\n(shown only here; D9), else `null`."
+          }
+        }
+      },
+      "RegistrationCredential": {
+        "type": "object",
+        "description": "The browser's answer to `navigator.credentials.create()`, as\n`PublicKeyCredential.toJSON()` gives it.",
+        "required": [
+          "id",
+          "type",
+          "response"
+        ],
+        "properties": {
+          "authenticatorAttachment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ignored."
+          },
+          "clientExtensionResults": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`credProps.rk` is kept as the display-only \"discoverable\" answer."
+          },
+          "id": {
+            "type": "string",
+            "description": "The credential id."
+          },
+          "rawId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The credential id again (must equal `id`)."
+          },
+          "response": {
+            "$ref": "#/components/schemas/AttestationResponse",
+            "description": "The authenticator's answer."
+          },
+          "type": {
+            "type": "string",
+            "description": "Always `public-key`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RegistrationRequest": {
+        "type": "object",
+        "description": "A new key's answer.",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/RegistrationCredential",
+            "description": "`PublicKeyCredential.toJSON()` of the answer."
+          }
+        },
+        "additionalProperties": false
+      },
       "RejectedRecipientView": {
         "type": "object",
         "description": "A recipient the mail server refused.",
@@ -31993,6 +34105,26 @@
         },
         "additionalProperties": false
       },
+      "RemovedResponse": {
+        "type": "object",
+        "description": "After removing a key.",
+        "required": [
+          "recoveryCodesLeft",
+          "sessionsEnded"
+        ],
+        "properties": {
+          "recoveryCodesLeft": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unused recovery codes left."
+          },
+          "sessionsEnded": {
+            "type": "integer",
+            "description": "Sessions that ended because the key was their first or second step.",
+            "minimum": 0
+          }
+        }
+      },
       "RemovedSubscriptionView": {
         "type": "object",
         "description": "A subscription removed, kept under Recently Deleted.",
@@ -32049,6 +34181,20 @@
             "description": "The latest first."
           }
         }
+      },
+      "RenameRequest": {
+        "type": "object",
+        "description": "A new name.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "RepeatView": {
         "type": "object",
@@ -32134,6 +34280,43 @@
           "server",
           "wemailit"
         ]
+      },
+      "RequestOptions": {
+        "type": "object",
+        "description": "`PublicKeyCredentialRequestOptionsJSON`, for\n`PublicKeyCredential.parseRequestOptionsFromJSON()`.",
+        "required": [
+          "challenge",
+          "timeout",
+          "rpId",
+          "allowCredentials",
+          "userVerification"
+        ],
+        "properties": {
+          "allowCredentials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialDescriptor"
+            },
+            "description": "Empty for signing in (discoverable passkeys, D2); the person's usable\nkeys otherwise."
+          },
+          "challenge": {
+            "type": "string",
+            "description": "32 random bytes, base64url; used once, for 5 minutes."
+          },
+          "rpId": {
+            "type": "string",
+            "description": "The relying party id (the exact host of the public URL)."
+          },
+          "timeout": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds."
+          },
+          "userVerification": {
+            "type": "string",
+            "description": "Always `required` (D5)."
+          }
+        }
       },
       "RequiredFor": {
         "type": "string",
@@ -32241,6 +34424,24 @@
           "optional",
           "non_participant"
         ]
+      },
+      "RpEntity": {
+        "type": "object",
+        "description": "The relying party.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The exact host of the public URL."
+          },
+          "name": {
+            "type": "string",
+            "description": "`WeMailIt`."
+          }
+        }
       },
       "RuleView": {
         "type": "object",
@@ -32719,8 +34920,45 @@
           "none",
           "code",
           "recovery_code",
-          "trusted_browser"
+          "trusted_browser",
+          "passkey",
+          "security_key"
         ]
+      },
+      "SecurityKeyRequest": {
+        "type": "object",
+        "description": "A security key's answer at the second step.",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/AssertionCredential",
+            "description": "`PublicKeyCredential.toJSON()` of the answer."
+          },
+          "trustBrowser": {
+            "type": "boolean",
+            "description": "Trust this browser for 30 days (only honoured when offered)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SecurityKeySignInResponse": {
+        "type": "object",
+        "description": "The answer to a security key at sign-in.",
+        "properties": {
+          "session": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SessionResponse",
+                "description": "The session (cookie set), or `null` when the key turned two-step\nverification on: the pending sign-in moved to stage `codes` (make the\nrecovery codes, then finish; D9)."
+              }
+            ]
+          }
+        }
       },
       "SecuritySession": {
         "type": "object",
@@ -33272,6 +35510,7 @@
           "kind",
           "method",
           "secondStep",
+          "passkey",
           "createdAt",
           "lastSeenAt"
         ],
@@ -33312,6 +35551,10 @@
           "method": {
             "$ref": "#/components/schemas/SessionMethod",
             "description": "How it was signed in."
+          },
+          "passkey": {
+            "type": "boolean",
+            "description": "Signed in with a passkey (its method is `local_accounts`, the passkey's\nroot; passkeys.html, D7)."
           },
           "secondStep": {
             "$ref": "#/components/schemas/SecondStep",
@@ -34969,6 +37212,17 @@
           }
         }
       },
+      "TurnOffRequest": {
+        "type": "object",
+        "description": "Turning two-step verification off.",
+        "properties": {
+          "alsoRemovePasskeys": {
+            "type": "boolean",
+            "description": "Also remove the person's passkeys that sign in (default `false`: they\nstay, and a passkey sign-in still counts as both steps). Second-step-only\nkeys are always removed with two-step verification."
+          }
+        },
+        "additionalProperties": false
+      },
       "TwoStepAdminResponse": {
         "type": "object",
         "description": "The two-step settings and everyone's state.",
@@ -35016,7 +37270,8 @@
           "signsInWith",
           "enabled",
           "required",
-          "you"
+          "you",
+          "passkeys"
         ],
         "properties": {
           "email": {
@@ -35042,6 +37297,11 @@
           "name": {
             "type": "string",
             "description": "Full name."
+          },
+          "passkeys": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Passkeys and security keys (not removed); a reset removes them all\n(passkeys.html, D20)."
           },
           "required": {
             "type": "boolean",
@@ -35374,6 +37634,29 @@
           }
         },
         "additionalProperties": false
+      },
+      "UserEntity": {
+        "type": "object",
+        "description": "The person, as the authenticator stores it.",
+        "required": [
+          "id",
+          "name",
+          "displayName"
+        ],
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "description": "The full name."
+          },
+          "id": {
+            "type": "string",
+            "description": "The user handle: 32 random bytes, base64url (never the id or the\naddress)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The email address."
+          }
+        }
       },
       "UserView": {
         "type": "object",

@@ -2227,6 +2227,9 @@ export class FakeServer implements ApiClients {
       trustBrowserOffered: this.allowTrustedBrowsers && p.kind === "standard",
       requiredFor: p.stage === "set_up" ? p.requiredFor : null,
       codesReason: p.stage === "codes" ? p.codesReason : null,
+      // Passkeys (server only for now): the fake has no keys.
+      securityKeyOffered: false,
+      codeOffered: p.stage === "code",
       expiresAt: p.expiresAt,
       csrfToken: this.csrfFor("pending", token),
     };
@@ -2718,6 +2721,7 @@ export class FakeServer implements ApiClients {
         kind: s.kind,
         method: s.method,
         secondStep: s.secondStep,
+        passkey: false,
         createdAt: s.createdAt,
         lastSeenAt: s.lastSeenAt,
         clientIp: s.clientIp,
@@ -2763,6 +2767,7 @@ export class FakeServer implements ApiClients {
       confirm: {
         kind: this.confirmKind(account, session),
         confirmedUntil: this.proofOk(session) ? session.confirmedUntil : null,
+        passkeyOffered: false,
       },
     };
   }
@@ -2917,6 +2922,7 @@ export class FakeServer implements ApiClients {
         required: this.requiredFor(a) !== null,
         resetAt: a.twoStep.resetAt,
         resetBy: a.twoStep.resetBy,
+        passkeys: 0,
         you: a.id === you.id,
       })),
     };
