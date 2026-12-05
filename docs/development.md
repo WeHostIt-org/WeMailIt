@@ -3036,6 +3036,9 @@ Engine API (all `async` except construction):
 - `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
 - `search(SearchQuery { text, account, folder, paging })` (see
   [Resource Limits](#resource-limits), search index).
+- `search_server(ServerSearch)`: the same kind of search on the account's IMAP
+  server, for mail that is not downloaded; engine only for now (see
+  [Searching On The Mail Server](#searching-on-the-mail-server-engine-only)).
 - `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
   `fetch_body(message)`, `fetch_attachment(message, index) -> AttachmentContent`
   (transfer-decoded bytes plus the sender's file name and type, both untrusted; the
@@ -4180,6 +4183,94 @@ uniformly. The folder must be selectable. At most `EngineLimits::max_action_mess
   UID the server does not have. `owner_tests.rs` covers every new operation for
   cross-owner and restricted-handle refusal. Nothing here has run against a real
   Dovecot yet.
+
+### Searching On The Mail Server (Engine Only)
+
+`OwnerHandle::search_server(ServerSearch) -> ServerSearchResults`
+(`engine/server_search.rs`; the command and answer reading in `imap/search.rs`).
+No route, desktop command, API contract entry or screen uses it yet: the screens
+wait for an approved mockup, and the user docs still say search covers downloaded
+mail only.
+
+- **Query.** `ServerSearch { account, folder, include_trash_and_junk, text, field,
+  since, before, unread, flagged, limit }`. `field` is `all` (IMAP `TEXT`),
+  `subject`, `from`, `to` or `body`; every word must match. Checked before anything
+  is contacted, as the local search: at most `max_search_chars` characters and
+  `max_search_words` words, no control characters (CR, LF, NUL, tab, ESC …), at
+  least one condition, `since` not after `before`; `invalid_input` with field
+  `search.text`, `search.since` or `search.before`. The `Debug` output of
+  `ServerSearch` and `SearchProgram` gives the text's length / word count, never the
+  text. There is no "has attachment" condition: IMAP search has none, and
+  filtering after the result cap would hide matches silently (each hit says
+  `has_attachments`).
+- **The command.** `UID SEARCH [RETURN (ALL)] [CHARSET UTF-8] UNDELETED [UNSEEN]
+  [FLAGGED] [SINCE d-Mon-yyyy] [BEFORE d-Mon-yyyy] <FIELD> <word> …`. Words go out
+  only through `Command::astring`: a quoted string (`"` and `\` escaped) for ASCII,
+  a literal (`{n+}` with LITERAL+, otherwise synchronising) for anything else.
+  `CHARSET UTF-8` only when a word is not ASCII; `RETURN (ALL)` (ESEARCH) only when
+  the server lists `ESEARCH`. `NO [BADCHARSET]` (also before a synchronising literal
+  is sent) makes the remaining folders `not_supported` without asking again.
+- **Folders.** One named folder (any, Junk and Trash too; another account's, or one
+  without a stored server path, is `not_found`), or every selectable folder except Junk, Trash (unless
+  `include_trash_and_junk`) and the virtual All Mail / Flagged, Inbox first, at most
+  `SERVER_SEARCH_FOLDERS` (25); the others are `not_searched`.
+- **Bounds.** One server search per person at a time (`busy`); its one connection is
+  one of the person's connection permits. `EXAMINE` (read-only) per folder, then the
+  answer is read keeping only the newest `limit` UIDs and the count
+  (`imap::search::Newest`: a range `1:4294967295` costs at most `limit` steps; the
+  answer line itself is read whole first, bounded by the 16 MiB line limit), then
+  `UID FETCH (UID FLAGS INTERNALDATE)` of those only. Of the `FETCH` answers, one
+  per asked UID is kept (the first); repeats and other UIDs are dropped, and more
+  than twice the asked number plus 8 fails the folder (`failed`). A folder's count
+  is never more than its `EXISTS`. The candidates of all folders are cut to `limit`
+  after every folder. `limit` 0 means 50, at most `SERVER_SEARCH_MAX_RESULTS` (100). Each folder has
+  `SERVER_SEARCH_FOLDER_TIME` (20 s), the whole search `SERVER_SEARCH_TIME` (60 s),
+  sign-in and details included. A folder that times out or breaks the connection
+  ends the search (`timed_out` / `failed`, the rest `not_searched`); a refused one
+  (`NO`/`BAD`, also a mailbox gone from the server) is `refused` and skipped.
+  Removing the account ends a running search (`not_found`); a caller that stops
+  waiting drops it (it changes nothing, so it is not detached).
+- **Hits.** All folders' matches newest received first (`INTERNALDATE`, then folder
+  order, then higher UID), cut to `limit`. Each folder offers its newest matches by
+  UID (the order they reached the server), so with more matches than hits an
+  older-UID match (mail copied in with an old received date) may have a later
+  received date than a hit. `matched` counts every match in the folders searched,
+  `more` says it is more than the hits, `complete` that every folder was searched
+  and the hits hold every match (so `more` is false). A hit names `folder_id`, `uidvalidity`
+  and `uid`; when the folder's stored `UIDVALIDITY` is the server's and the UID is
+  stored, also `message` and `conversation` (store: `Store::messages_by_uid`, plain
+  SQL for SQLite and PostgreSQL, no migration). Other hits are listed from the
+  items a sync fetches (`ENVELOPE`, `BODYSTRUCTURE`, the snippet bytes, all with
+  `BODY.PEEK`), fetched within the same time on the same connection (one new
+  sign-in if a time-out dropped it); **they are not stored**, the folder's next
+  sync stores them as usual. Their details keep one answer per UID and are capped:
+  subject 1 000 characters, snippet 512, at most 20 `from` and 20 `to` addresses of
+  at most 320 characters (address and name), no `cc` or reference headers
+  (`HIT_*` constants). Hits whose details could not be read in time, or whose
+  folder's `UIDVALIDITY` changed before the details, are left out (`complete`
+  false).
+- **Errors.** When no folder could be searched: `timeout`, `refused` ("The mail
+  server refused the search." or "… cannot search for this text …"),
+  `server_rejected` for an unusable answer, and sign-in / connection errors as for a
+  sync. The search text is never logged; refusals keep the response code only.
+- **Tests.** `server_search_tests.rs` against the fake IMAP server (which now
+  understands these keys, `CHARSET`, `RETURN` with `FakeState::esearch`,
+  `no_utf8_search` and per-message `internal_dates`): quoting of `"`, `{5}`, `\`,
+  `(ALL)`; CR/LF, NUL, tab and ESC refused with nothing sent; a UTF-8 literal and a
+  US-ASCII-only server; with and without ESEARCH; the cap, `more`, the folder cap;
+  unread, flagged and dates; refusals without server text, a gone mailbox, an
+  unreadable answer; folder and overall time-outs; the per-person turn; another
+  person's account, a hidden account and a foreign folder id. After the security
+  review: a server without LITERAL+ (`FakeState::no_literal_plus`) and one that
+  refuses the literal (`refuse_literal`); hostile `ESEARCH` / `SEARCH` answers
+  (`1:4294967295`, reversed and overlapping ranges, `0`, `*`, several lines) in
+  `imap/session.rs` and through the engine; repeated, unasked-for and far too many
+  `FETCH` answers, in the search and the details; oversized envelopes; a
+  `UIDVALIDITY` changed between search and details and a stored one that differs;
+  time-outs in the details and in a later folder (`Hold::after`), with the second
+  sign-in; another person searching while one is held; `%`, `*` and `A1 LOGOUT` as
+  words. `owner_tests.rs`
+  covers it in the cross-owner matrix. Nothing here has run against a real Dovecot.
 
 ### Secret Store Contract
 

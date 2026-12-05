@@ -346,6 +346,7 @@ h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
 .decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
 .decisions .rec { display: block; margin-top: var(--space-2); }
 .decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions .changed { display: block; margin-top: var(--space-2); color: var(--color-text-muted); font-size: var(--font-size-xs); font-style: italic; }
 .unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
 .mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); margin-top: var(--space-5); }
 .mock-note:empty { display: none; }
@@ -539,6 +540,7 @@ table.people { width: 100%; border-collapse: collapse; font-size: var(--font-siz
 .dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
 .dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
 .dlg-list .icon.ok { color: var(--color-success); }
+.dlg-list li.with-act { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
 .dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
 .dlg-who { margin-top: var(--space-5); display: flex; align-items: center; gap: var(--space-4); padding: var(--space-5) var(--space-6); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); }
 .dlg-who b { font-weight: var(--font-weight-semibold); }
@@ -703,10 +705,12 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
         <ul class="notes-list">
           <li><b>No address first.</b> The button asks the browser for any passkey WeMailIt knows (a discoverable credential). The passkey itself says whose account it is, so the page never asks "who are you" before it and never reveals whether an address has passkeys (D2).</li>
           <li><b>One step, counted as two.</b> The passkey must check the person (fingerprint, face or PIN), so a passkey sign-in opens the session with no code asked, and it satisfies Require Two-Step Verification (D5, D7).</li>
+          <li><b>Only keys rooted in a WeMailIt password sign in</b> (changed after the security review). The session is recorded as a WeMailIt-password session with a passkey marker, so it opens the same mail and ends with the same rules, including when Local Accounts is turned off (D7, D10, D33). Keys of Mail Account and single sign-on people are second-step only and get the uniform refusal here (D11, D12).</li>
           <li><b>Mail Account / WeMailIt Account does not matter</b> for a passkey; the toggle only steers the password form.</li>
           <li><b>Waiting:</b> the button turns to "Waiting For Your Passkey…" and the browser draws its own window. Cancel there to stop. The page never draws a fake prompt.</li>
-          <li><b>Cancelled and timed out look the same to the page</b> (the browser reports both as "not allowed"), so one calm line covers both: nothing happened, try again or use the password. Only the server's own 5-minute limit gets "Took Too Long".</li>
-          <li><b>Every refusal by the server reads the same</b> (unknown, removed or paused passkey, blocked person, method off since the page loaded): "This passkey cannot sign you in…". The reason is in the audit log (D18).</li>
+          <li><b>Cancelled and timed out look the same to the page</b> (the browser reports both as "not allowed"), so one calm line covers both: nothing happened, try again or use the password.</li>
+          <li><b>Challenges (changed after the security review):</b> autofill needs a challenge when the page loads. An expired or evicted challenge is never a failed sign-in: the page fetches a new one silently, and an autofill pick on a page left open just retries. "Took Too Long" is shown only after the button was pressed and the person waited past 5 minutes in the browser's window (D17, D23).</li>
+          <li><b>Every refusal by the server reads the same</b> (any reason in D31: unknown, removed or paused key, old address, second-step-only key, root method off, blocked person): "This passkey cannot sign you in…". The reason is in the audit log (D18).</li>
           <li><b>Wrong Address:</b> passkeys belong to the server's public address. Opened at another name or an IP address, the browser refuses; the page names the right address because it is public (D3).</li>
           <li><b>Not offered at all</b> when the browser has no passkey support, when passkeys are off, or when the server has no <code>https</code> public address. The buttons that remain are unchanged.</li>
           <li>Single sign-on buttons are unchanged and stay below.</li>
@@ -722,7 +726,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D2</b>, <b>D3</b>, <b>D5</b>, <b>D7</b>, <b>D17</b>, <b>D18</b>, <b>D27</b>.</p>
+        <p class="see-d">See view 10: <b>D2</b>, <b>D3</b>, <b>D5</b>, <b>D7</b>, <b>D10</b> to <b>D12</b>, <b>D17</b>, <b>D18</b>, <b>D23</b>, <b>D27</b>, <b>D31</b>, <b>D33</b>.</p>
       </div>
     </aside>
   </section>
@@ -743,12 +747,16 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
           <button type="button" data-v="code">Code Instead</button>
           <button type="button" data-v="keyonly">Key But No App</button>
           <button type="button" data-v="recovery">Administrator Recovery</button>
+          <button type="button" data-v="nousable">No Usable Key</button>
+          <button type="button" data-v="setup">First Key At Sign-In</button>
         </div>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Behaviour</h3>
         <ul class="notes-list">
-          <li><b>Which key:</b> any passkey or security key on the account works here, including one that also signs in without a password. The person is known after the password, so the browser is told which keys to ask for.</li>
+          <li><b>No Usable Key</b> (new after the security review): two-step verification is on as a stored fact, but the person has no app and none of their keys is usable now (address changed, key paused or removed, Security Keys As A Second Step turned off). Only a recovery code passes; it is never skipped and never "set it up now" (D9). After it, the person adds a key or an app.</li>
+          <li><b>First Key At Sign-In</b> (new after the security review): a single sign-on-only person, when a second step is required for them after single sign-on, can add a security key in the set-up stage instead of an app. The challenge is bound to this pending sign-in; recovery codes follow, as for an app (D30). Exact rules after the recheck: the key is always second step only, exactly one is added, the choice is shown to everyone who reaches set-up (password and Mail Account people too), and the pending sign-in lasts 15 minutes here (<code>docs/sign-in.md</code>). A provisional person may add one; if they abandon set-up, they and the key row are deleted as today.</li>
+          <li><b>Which key:</b> any usable key on the account works here (D31), including second-step-only keys of Mail Account and single sign-on people. The person is known after the password, so the browser is told which keys to ask for.</li>
           <li><b>Code Instead</b> shows today's code page, with "Use Your Security Key Instead" under it. Whichever was used last is offered first next time in this browser (kept in the page, not on the server).</li>
           <li><b>Trust This Browser For 30 Days</b> stays, under the same rules; a key is quick, so most people will not need it.</li>
           <li><b>Key But No App:</b> a person whose second step is only keys (D9) gets the key and recovery codes, no code field.</li>
@@ -759,7 +767,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D8</b>, <b>D9</b>, <b>D13</b>, <b>D17</b>.</p>
+        <p class="see-d">See view 10: <b>D8</b>, <b>D9</b>, <b>D13</b>, <b>D17</b>, <b>D23</b>, <b>D30</b>, <b>D31</b>.</p>
       </div>
     </aside>
   </section>
@@ -778,6 +786,9 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
             <button type="button" data-v="password">WeMailIt Password</button>
             <button type="button" data-v="mailbox">Mail Account Only</button>
             <button type="button" data-v="sso">Single Sign-On Only</button>
+            <button type="button" data-v="ssonew">Single Sign-On, No Second Step Yet</button>
+            <button type="button" data-v="ssonoask">Single Sign-On, Second Step Never Asked</button>
+            <button type="button" data-v="ssosession">Password Person In A Single Sign-On Session</button>
             <button type="button" data-v="recovery">Recovery Session</button>
           </div>
         </div>
@@ -800,13 +811,15 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       <div class="notes-group">
         <h3 class="sub-head">Behaviour</h3>
         <ul class="notes-list">
-          <li><b>One list for both kinds.</b> Each row says what the key can do: <b>Passkey</b> signs in without a password (the authenticator keeps it, a discoverable credential); <b>Security Key</b> is used after the password. Both work as the second step (D8, D27).</li>
+          <li><b>One list.</b> Each row says what the server allows the key to do, from its stored root, never from the unsigned <code>discoverable</code> answer (changed after the security review): <b>Signs In</b> for keys rooted in the WeMailIt password, <b>Second Step Only</b> for the rest. All usable keys work as the second step (D8, D10, D27).</li>
           <li>Each row: the name the person gave it, Added, Last Used, and whether it is <b>Synced</b> to their other devices or <b>On One Device</b> (from the backup flags the browser reports). No maker or model is shown: attestation is none (D6).</li>
-          <li><b>Add A Passkey</b> and <b>Add A Security Key</b> both open the same dialog (view 4); they only hint the browser which kind of window to show.</li>
-          <li><b>Mail Account Only</b>: may add passkeys; they open only the mail that a Mail Account sign-in opens (D10, D11).</li>
-          <li><b>Single Sign-On Only</b>: no passkey sign-in, so leaving the organisation at the provider still shuts the door. Security keys for the second step only, when one is asked after single sign-on (D12).</li>
+          <li><b>Add A Passkey</b> and <b>Add A Security Key</b> both open the same dialog (view 4); they only hint the browser which kind of window to show. Each added key needs its own fresh Confirm It Is You (D29).</li>
+          <li><b>Mail Account Only</b> (changed after the security review): security keys for the second step only, like single sign-on people. A changed mailbox password then always ends access (D11).</li>
+          <li><b>Single Sign-On Only</b>: second step only, so leaving the organisation at the provider still shuts the door (D12). <b>No Second Step Yet</b>: this session cannot Confirm It Is You, so the first key is added at sign-in when a second step is asked (view 2, D30). <b>Second Step Never Asked</b> (after the recheck): with "Ask after single sign-on" off or an optional policy that moment never comes, so the card says so instead of promising a prompt.</li>
+          <li><b>Labels</b> (after the recheck): a second-step-only key is always tagged Security Key, never Passkey, whatever the key is (D27). The Mail Account card offers Add A Security Key only.</li>
+          <li><b>Password Person In A Single Sign-On Session</b> (new): even someone with a WeMailIt password adds only second-step keys from a single sign-on session; to add a key that signs in they sign in with the password (D10, D12).</li>
           <li><b>Recovery Session</b>: read-only, as the other settings it cannot change.</li>
-          <li><b>Paused</b> (a key that looked copied) and <b>Old Address</b> rows stay listed, kept, with Remove only (D4, D16).</li>
+          <li><b>Paused</b> (a key that looked copied) and <b>Old Address</b> (computed from the key's address, not stored) rows stay listed, kept, with Remove only. Neither turns two-step verification off (D4, D9, D16).</li>
           <li>Removed keys are not listed to the person; they are kept on the server and shown to administrators (D15).</li>
         </ul>
       </div>
@@ -819,7 +832,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D1</b>, <b>D4</b>, <b>D6</b>, <b>D10</b> to <b>D12</b>, <b>D16</b>, <b>D24</b>, <b>D27</b>.</p>
+        <p class="see-d">See view 10: <b>D1</b>, <b>D4</b>, <b>D6</b>, <b>D9</b> to <b>D12</b>, <b>D16</b>, <b>D24</b>, <b>D27</b>, <b>D29</b>, <b>D30</b>.</p>
       </div>
     </aside>
   </section>
@@ -829,12 +842,13 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
     <div class="view-main" data-host="add"></div>
     <aside class="notes" aria-labelledby="n-ad-h">
       <h2 class="notes-h" id="n-ad-h">About This View</h2>
-      <p class="notes-p">Adding a passkey adds a way in, so it starts with <b>Confirm It Is You</b> (the existing dialog, at most every 5 minutes), then a name, then the browser's own window.</p>
+      <p class="notes-p">Adding a passkey adds a way in, so it starts with <b>Confirm It Is You</b>, then a name, then the browser's own window. Changed after the security review: <b>every added key needs its own fresh proof</b>; starting the registration uses it up, so an earlier confirmation never covers a second key (D29). What the new key may do is fixed from the session that adds it: from a WeMailIt-password session it signs in; from a Mail Account or single sign-on session it is second step only (D10).</p>
       <div class="notes-group">
         <h3 class="sub-head">Mockup States</h3>
         <span class="ctl-l" id="c-ad">Add</span>
         <div class="segmented" role="group" aria-labelledby="c-ad" data-ctl="add">
           <button type="button" data-v="confirm">Confirm It Is You</button>
+          <button type="button" data-v="confirmrc">Confirm With A Recovery Code</button>
           <button type="button" data-v="name">Name It</button>
           <button type="button" data-v="waiting">Waiting</button>
           <button type="button" data-v="cancelled">Cancelled</button>
@@ -848,18 +862,20 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       <div class="notes-group">
         <h3 class="sub-head">Behaviour</h3>
         <ul class="notes-list">
+          <li><b>Confirm With A Recovery Code</b> (after the recheck): a person in the recovery-code-only state (D9) confirms with a recovery code; each proof uses one up, so the dialog shows how many are left (D14).</li>
           <li><b>Name first.</b> The field is filled with a guess from the browser ("Edge On Windows"); the person can change it now or later. 1 to 64 characters, any letters; two keys may share a name.</li>
           <li><b>Continue</b> asks the server for a one-time challenge (5 minutes), then hands it to the browser. The browser window is the browser's: Windows Hello, a phone by QR code, a password manager or a USB key.</li>
           <li><b>Cancelled:</b> "Nothing was added." The name stays in the field for another try.</li>
           <li><b>Already Added:</b> the browser refuses a key that is already on the account (the page lists them to the browser so it can tell). The page cannot know which row it is, so it does not guess.</li>
-          <li><b>Could Not Be Checked:</b> the server refused the answer (wrong address, no fingerprint or PIN check, an unsupported key type). Nothing was added.</li>
+          <li><b>Could Not Be Checked:</b> the server refused the answer (wrong address, no fingerprint or PIN check, an unsupported key type, a credential id already known, including a removed one). Nothing was added (D22).</li>
           <li><b>Added:</b> a toast, the new row at the top, and focus on its name. Audited as <code>passkey.added</code>.</li>
-          <li><b>First Second Step:</b> when two-step verification was off, a first key turns it on and shows today's Save Your Recovery Codes step before the dialog closes (D9). Other sessions are signed out, as when two-step verification is turned on today.</li>
+          <li><b>First Second Step:</b> when two-step verification was off, a first key turns it on (a stored fact from then on, D9) and shows today's Save Your Recovery Codes step before the dialog closes. Other sessions are signed out, as when two-step verification is turned on today.</li>
+          <li>The exclude list given to the browser holds every key on the account, paused and old-address ones included (D22).</li>
         </ul>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D5</b>, <b>D6</b>, <b>D9</b>, <b>D14</b>, <b>D24</b>.</p>
+        <p class="see-d">See view 10: <b>D5</b>, <b>D6</b>, <b>D9</b>, <b>D10</b>, <b>D14</b>, <b>D22</b>, <b>D24</b>, <b>D29</b>.</p>
       </div>
     </aside>
   </section>
@@ -878,24 +894,29 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
           <button type="button" data-v="confirm">Remove</button>
           <button type="button" data-v="thisone">Remove The One You Signed In With</button>
           <button type="button" data-v="lastsecond">Last Second Step</button>
-          <button type="button" data-v="lastway">Only Way In</button>
+          <button type="button" data-v="lastnocodes">Last Second Step, No Codes Left</button>
           <button type="button" data-v="done">Removed</button>
+          <button type="button" data-v="turnoff">Turn Off Two-Step With Keys</button>
+          <button type="button" data-v="password">After A Password Change</button>
         </div>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Behaviour</h3>
         <ul class="notes-list">
           <li><b>Removed, not deleted:</b> the key is marked removed with who and when, kept on the server, never offered again and never restored. A removed key that is tried at sign-in gets the uniform refusal (D15).</li>
-          <li><b>Sessions opened with that key end now.</b> Removing the key the current session used signs this browser out too, and says so first.</li>
+          <li><b>Sessions end now</b> wherever the key was the first <b>or</b> the second step, and pending sign-ins waiting for it end too (changed after the security review). Removing the key the current session used signs this browser out too, and says so first.</li>
           <li><b>The key stays on the device.</b> The dialog says to remove it from the phone or password manager too; where the browser supports telling the passkey manager, WeMailIt does (D15).</li>
-          <li><b>Last Second Step:</b> when keys are the only second step and the server requires one, Remove is refused until an app or another key is added; when it is optional, the dialog says two-step verification turns off with it.</li>
-          <li><b>Only Way In:</b> refused (<code>409</code>) when nothing else could sign the person in, as Unlink is today.</li>
+          <li><b>Never refused as "only way in"</b> (changed after the security review): a key is never anyone's only way in (D33), and a key the person thinks stolen must always be removable: by them, or, in the one case where it is their last second step and no recovery codes are left, by an administrator. The old "Only Way In" state is gone.</li>
+          <li><b>Last Second Step</b> (changed after the recheck): removing the only second step is allowed under any policy; two-step verification stays <b>on</b> with recovery codes only, and the dialog says how many are left. <b>Replace</b> is one server step under one proof: the proof is used up when the new key's registration starts, and saving the new key removes the old one in the same transaction (D9, D15, D29).</li>
+          <li><b>Last Second Step, No Codes Left:</b> the only refusal. Replace, add an app, or ask an administrator (D15).</li>
+          <li><b>Turn Off Two-Step With Keys</b> (new): on Account Security, lists the keys; second-step-only keys go with it, keys that sign in stay unless the person ticks Also Remove My Passkeys. Like today's Turn Off (<code>api/account.rs:895-935</code>) it signs no session out, except sessions where a removed key was the second step (D32). Afterwards, adding a key turns two-step on again; a later requiring policy asks for a kept key rather than offering set-up (D9).</li>
+          <li><b>After A Password Change</b> (new): the person's keys are listed with their dates and can be removed in one click each, because a key added by someone who had the old password would survive the change (D28).</li>
           <li>Audited as <code>passkey.renamed</code> and <code>passkey.removed</code> (by the person).</li>
         </ul>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D9</b>, <b>D15</b>.</p>
+        <p class="see-d">See view 10: <b>D9</b>, <b>D15</b>, <b>D28</b>, <b>D31</b> to <b>D33</b>.</p>
       </div>
     </aside>
   </section>
@@ -916,23 +937,27 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
           <button type="button" data-v="settings">Settings</button>
           <button type="button" data-v="unavailable">Settings: No HTTPS Address</button>
           <button type="button" data-v="oldaddr">Settings: Address Changed</button>
+          <button type="button" data-v="keysoff">Settings: Turning Second-Step Keys Off</button>
           <button type="button" data-v="blocked">Blocked Person</button>
         </div>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Behaviour</h3>
         <ul class="notes-list">
-          <li><b>Who has passkeys:</b> the People table's Sign-In column gains a "Passkey" tag; the person's panel lists their keys (name, kind, added, last used, synced or one device, paused) and the removed ones, dashed, with who removed them.</li>
-          <li><b>Remove For A Person:</b> per key, after Confirm It Is You, with an optional reason. Ends the sessions that key opened. Not from the recovery sign-in. Audited as <code>passkey.removed</code> with the administrator as actor. An administrator removes their own keys on their own Sign-In Methods page, like anyone.</li>
-          <li><b>Reset Two-Step Verification</b> now also removes every passkey and security key of the person: a lost phone is often the passkey too (D20).</li>
-          <li><b>Settings</b> sit on the Two-Step Verification page as one new card: Sign In With A Passkey, and Security Keys As A Second Step. Changing either asks Confirm It Is You. Turning passkey sign-in off ends the sessions it opened (as turning a method off does today) and keeps every key (D19).</li>
+          <li><b>Who has passkeys:</b> the People table's Sign-In column gains a "Passkey" tag; the person's panel lists their keys (name, Signs In or Second Step Only, added, last used, synced or one device, paused) and the removed ones, dashed, with who removed them.</li>
+          <li><b>Remove For A Person:</b> per key, after Confirm It Is You, with an optional reason. Ends every session where the key was the first or second step, and pending sign-ins waiting for it. Not from the recovery sign-in. Audited as <code>passkey.removed</code> with the administrator as actor. An administrator removes their own keys on their own Sign-In Methods page, like anyone.</li>
+          <li><b>Reset Two-Step Verification</b> now also removes every passkey and security key of the person and clears the stored "on" fact; so does <code>wemailit-server reset-two-step</code> (D20).</li>
+          <li><b>Settings</b> sit on the Two-Step Verification page as one new card: Sign In With A Passkey, and Security Keys As A Second Step. Changing either asks Confirm It Is You. Turning passkey sign-in off ends the sessions it opened and keeps every key (D19).</li>
+          <li><b>Never turns two-step off</b> (changed after the security review): turning Security Keys As A Second Step off, an address change, or a paused key leaves everyone's two-step verification on; people whose only second step was keys then pass with a recovery code only, and the switch says how many first, and how many of them have no recovery codes left and would need a Reset (D4, D9, D19; the last count added after the recheck, N7).</li>
+          <li><b>Root check is for signing in only</b> (after the recheck): with Local Accounts off, an administrator on <code>/recovery</code> can still use a key as the second step (D31, D33).</li>
+          <li><b>Local Accounts off stops keys rooted in it</b> and ends their sessions, because passkey sessions are recorded under that method (D33). The settings card says so.</li>
           <li><b>Require Two-Step Verification</b> is unchanged; an authenticator app or a key satisfies it, and a passkey sign-in counts as two steps (D7, D9).</li>
           <li><b>Blocked Person:</b> their keys are kept and listed; passkey sign-in is refused like every other sign-in; Unblock makes them work again.</li>
         </ul>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D4</b>, <b>D7</b>, <b>D15</b>, <b>D19</b>, <b>D20</b>.</p>
+        <p class="see-d">See view 10: <b>D4</b>, <b>D7</b>, <b>D9</b>, <b>D15</b>, <b>D19</b>, <b>D20</b>, <b>D31</b>, <b>D33</b>.</p>
       </div>
     </aside>
   </section>
@@ -946,14 +971,15 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       <div class="notes-group">
         <h3 class="sub-head">Behaviour</h3>
         <ul class="notes-list">
-          <li><b>No passkey-only accounts</b> in this version: a person always keeps another way in, so losing every passkey never locks anyone out by itself (D15's "only way in" rule protects that from the other side).</li>
+          <li><b>No passkey-only accounts:</b> a key is a faster form of its root and never another way in (D33), so the root (password, mailbox password or provider) is always the way back.</li>
           <li>After signing in another way, the person removes the lost key on Sign-In Methods. A synced passkey removed on the server stops working on every device that has it.</li>
-          <li>If the lost key was also their only second step, a recovery code gets them in; if those are gone too, an administrator's Reset (or <code>reset-two-step</code> on the server for the last administrator) removes the keys and the app together (D20).</li>
+          <li>If the lost key was also their only second step, two-step verification stays on and a recovery code gets them in (D9); if those are gone too, an administrator's Reset (or <code>reset-two-step</code> on the server for the last administrator) removes the keys and the app together (D20).</li>
+          <li>If someone else may have had the WeMailIt password, Change Password lists the keys so any they added can go (D28).</li>
         </ul>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D9</b>, <b>D13</b>, <b>D15</b>, <b>D20</b>.</p>
+        <p class="see-d">See view 10: <b>D9</b>, <b>D13</b>, <b>D15</b>, <b>D20</b>, <b>D28</b>, <b>D33</b>.</p>
       </div>
     </aside>
   </section>
@@ -969,6 +995,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
         <span class="ctl-l" id="c-ph">Phone</span>
         <div class="segmented" role="group" aria-labelledby="c-ph" data-ctl="phone">
           <button type="button" data-v="signin">Sign In And Settings</button>
+          <button type="button" data-v="confirm">Confirm It Is You As A Sheet</button>
           <button type="button" data-v="sheet">Add As A Sheet</button>
           <button type="button" data-v="remove">Remove As A Sheet</button>
         </div>
@@ -980,12 +1007,13 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
           <li>On a phone the browser usually offers the phone's own passkey (face or fingerprint). On a computer it can also offer "use a phone" by QR code: that is the browser's window, not WeMailIt's.</li>
           <li>Buttons are full width and 44 px high; the Add and Remove dialogs become bottom sheets, as other dialogs do at this width.</li>
           <li>Rows put Rename and Remove under the text.</li>
+          <li><b>Same proofs as on a computer</b> (after the recheck): Add A Passkey opens Confirm It Is You as a sheet first, one proof per key (D29); the Remove sheet says sessions where the key was the first or second step end (D15).</li>
         </ul>
         <span class="unsure">Passkeys inside an installed web app on iPhone and Android, and the QR code flow, must be tried on real devices at build time.</span>
       </div>
       <div class="notes-group">
         <h3 class="sub-head">Decisions</h3>
-        <p class="see-d">See view 10: <b>D26</b>.</p>
+        <p class="see-d">See view 10: <b>D15</b>, <b>D26</b>, <b>D29</b>.</p>
       </div>
     </aside>
   </section>
@@ -1003,6 +1031,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
           <li><b>The device token cannot manage passkeys:</b> it never reaches <code>/account/*</code> or setup routes, so the app cannot list, add or remove keys. Open In Your Browser → Sign-In Methods (desktop-open-in-browser.html) is the way to manage them.</li>
           <li>Sign In Again on a desktop lock screen opens the browser in the same way, so a passkey works there too.</li>
           <li>Passkeys inside the desktop window itself (its web view) are not planned.</li>
+          <li>Every new route is signed-in, pending sign-in or public, never a device route; <code>tests/routes.rs</code> pins them (D25, changed after the security review).</li>
         </ul>
       </div>
       <div class="notes-group">
@@ -1017,72 +1046,98 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
     <div class="view-main">
       <div class="ref">
         <h1>Decisions For Approval</h1>
-        <p class="lede">Each decision has the question, the options and a recommendation with a reason. Approve by number ("all as recommended", or "all except D9"). Items marked <span class="tag tag-warn">Security</span> change who can get in, as whom, or whose mail a session opens. Nothing below changes the desktop app's authority, shows a secret, or deletes anything permanently.</p>
+        <p class="lede">Each decision has the question, the options and a recommendation with a reason. Approve by number ("all as recommended", or "all except D9"). Items marked <span class="tag tag-warn">Security</span> change who can get in, as whom, or whose mail a session opens. Decisions marked <span class="tag tag-blue">Changed After Security Review</span> were revised after the design security review (H1 to H4, M1 to M7, L1 to L8); D28 to D33 are new. Nothing below changes the desktop app's authority, shows a secret, or deletes anything permanently.</p>
+
+        <div class="ref-block">
+          <h2>The Rule Underneath Everything (New After Security Review)</h2>
+          <p>Every key has a <b>root</b>: the sign-in method it stands for, stored with the key. A key that signs in is rooted in the <b>WeMailIt password</b> (<code>local_accounts</code>); no other root signs in (D10 to D12). A key works only while its root would work for that person (D33), its sessions are recorded under the root method so every existing rule (whose mail it opens, what ends it, how to confirm) applies unchanged (D7, D22), and it is never counted as another way in. Keys added from a Mail Account or single sign-on session are <b>second-step only</b>: they never open a session alone, and they have <b>no sign-in root</b> (<code>root_method</code> is empty; the adding session's method is kept for the audit only). Signing in needs <code>use = sign_in</code> and <code>root_method = local_accounts</code> together (changed after the recheck, N1).</p>
+        </div>
 
         <div class="ref-block">
           <h2>Where It Lives And How People Sign In</h2>
           <ol class="decisions">
-            <li><b>Where passkeys are managed.</b><span class="opts">Options: a new card on Settings → Sign-In Methods, with Account Security's two-step card pointing to it; a row on Account Security's two-step card (where "Not Available Yet" is today); or a page of their own.</span><span class="rec">The card on Sign-In Methods. A passkey is a way to sign in first and a second step only second, Sign-In Methods already lists every way in, and the desktop app's Open In Your Browser already opens that page. Account Security keeps one line ("2 keys can be your second step · Manage On Sign-In Methods").</span></li>
-            <li><b>Discoverable passkeys or address first.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: discoverable credentials, with a Sign In With A Passkey button and the browser's autofill list on the email field (conditional mediation); address first, then the server lists that person's keys to the browser; or both.</span><span class="rec">Discoverable, button and autofill, no address-first flow. Address first would tell anyone typing an address whether it has passkeys (or need fake key lists to hide it), and adds a step. Keys that are not discoverable still work as the second step, where the person is already known.</span></li>
-            <li><b>Relying party id.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the exact host of <code>WEMAILIT_PUBLIC_URL</code> (<code>webmail.example.com</code>); the parent domain (<code>example.com</code>); or a separate setting.</span><span class="rec">The exact host, and passkeys only when <code>WEMAILIT_PUBLIC_URL</code> is <code>https</code> (as single sign-on needs it). A parent domain would let every other site under it, such as the Mailcow or SOGo pages, ask for WeMailIt's passkeys. Origins are checked against the public URL exactly; <code>http://localhost</code> works for development only.</span></li>
-            <li><b>When the server's address changes.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: keep each key's relying party id; keys for an old address are marked "For An Old Address", kept, not offered, and listed with Remove, with a notice for administrators and a warning in the log at start; or accept the old address through the newer "related origins" file (<code>/.well-known/webauthn</code>); or delete them.</span><span class="rec">Mark and keep. Browsers will not use a passkey at another address anyway, so people sign in another way and add a new one. Related origins can come later if an owner moves servers often; it widens which sites can ask.</span></li>
+            <li><b>Where passkeys are managed.</b><span class="opts">Options: a new card on Settings → Sign-In Methods, with Account Security's two-step card pointing to it; a row on Account Security's two-step card (where "Not Available Yet" is today); or a page of their own.</span><span class="rec">The card on Sign-In Methods. A passkey is a way to sign in first and a second step only second, Sign-In Methods already lists every way in, and the desktop app's Open In Your Browser already opens that page. Account Security keeps one line ("3 keys can be your second step · Manage On Sign-In Methods").</span></li>
+            <li><b>Discoverable passkeys or address first.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: discoverable credentials, with a Sign In With A Passkey button and the browser's autofill list on the email field (conditional mediation); address first, then the server lists that person's keys to the browser; or both.</span><span class="rec">Discoverable, button and autofill, no address-first flow. Address first would tell anyone typing an address whether it has passkeys (or need fake key lists to hide it). Keys that are not discoverable still work as the second step, where the person is already known. How autofill challenges are issued and counted is D17 and D23.</span></li>
+            <li><b>Relying party id and origin.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: L1 asked for the exact origin check, the cross-origin refusal and the browser permission header to be written down.</span><span class="opts">Options: the exact host of <code>WEMAILIT_PUBLIC_URL</code> (<code>webmail.example.com</code>); the parent domain (<code>example.com</code>); or a separate setting.</span><span class="rec">The exact host, and passkeys only when <code>WEMAILIT_PUBLIC_URL</code> is <code>https</code>. The server compares the answer's whole origin (scheme, host and port) with the public URL exactly, so another service on the same host at another port cannot use an answer; refuses <code>crossOrigin: true</code>; and the <code>Permissions-Policy</code> header (today <code>camera=(), microphone=(), geolocation=(), payment=(), usb=()</code>) gains <code>publickey-credentials-get=(self), publickey-credentials-create=(self)</code>. A parent domain would let every other site under it, such as the Mailcow or SOGo pages, ask for WeMailIt's passkeys. <code>http://localhost</code> works for development only.</span></li>
+            <li><b>When the server's address changes.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: L2 (a stored pause would strand keys if a mistaken change is reverted) and H3 (unusable keys must never turn two-step off).</span><span class="opts">Options: each key keeps its relying party id and "For An Old Address" is <b>computed</b> at each read by comparing it with the current host (never stored as a pause); accept the old address through the "related origins" file (<code>/.well-known/webauthn</code>); or delete the keys.</span><span class="rec">Computed, keys kept, shown with Remove only, a notice for administrators and a warning in the log at start. Changing the address back makes them work again. It <b>never turns anyone's two-step verification off</b>: a person whose only second step was such keys gets the recovery code as their only second step until they add a new key or app (D9).</span></li>
             <li><b>User verification.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: required (fingerprint, face or PIN every time); preferred (a bare key tap is enough); required for passkey sign-in, preferred for the second step.</span><span class="rec">Required for everything. Then every key is good for both uses, a passkey sign-in really is two factors (D7), and the rule is one sentence. Old keys without a PIN are asked by the browser to set one; very old U2F-only keys will not work.</span></li>
-            <li><b>Attestation.</b><span class="opts">Options: none; indirect (the maker's certificate, to show the model or allow only some models).</span><span class="rec">None. WeMailIt does not need to know the maker, it avoids a list of trusted makers to maintain, and browsers show a simpler window. The person's own name for each key is what the list shows.</span></li>
-            <li><b>Does a passkey sign-in count as two steps.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: yes (with user verification required); no, ask a code after it when two-step verification is on or required.</span><span class="rec">Yes. Possession of the key plus the fingerprint, face or PIN is two factors and resists phishing better than password and code. The session records <code>method = passkey</code> and <code>second_step = passkey</code>, and Require Two-Step Verification is met.</span></li>
-            <li><b>A security key as the second step.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: every key on the account works as the second step after a password, offered first, with the code and recovery code beside it, also on <code>/recovery</code>; keys only for passkey sign-in; second step only.</span><span class="rec">Every key, offered first, codes kept, also on <code>/recovery</code>. The same lock per account counts wrong keys and wrong codes together.</span></li>
-            <li><b>Can keys alone be someone's second step.</b><span class="opts">Options: yes, and adding the first key while two-step verification is off turns it on and makes recovery codes then; no, an authenticator app must come first.</span><span class="rec">Yes, with recovery codes made at that moment (today's Save Your Recovery Codes step). Asking for an app first would push people to the weaker method to use the stronger one.</span></li>
+            <li><b>Attestation.</b><span class="opts">Options: none; indirect (the maker's certificate, to show the model or allow only some models).</span><span class="rec">None. WeMailIt does not need to know the maker and avoids a list of trusted makers to maintain. The person's own name for each key is what the list shows. Consequence the owner should know (L3): user verification is then the key's own claim, and a synced passkey is as safe as the account it syncs through.</span></li>
+            <li><b>Does a passkey sign-in count as two steps, and how the session is recorded.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: H4: a new <code>method = passkey</code> value would be read as single sign-on by <code>SessionMethod::of</code> (<code>api/auth.rs:260-267</code>) and <code>FirstStep::of_method</code> (<code>two_step.rs:351-358</code>) and slip past every rule keyed on the method.</span><span class="opts">Options: yes, with the session recorded under its root method (<code>sessions.method = local_accounts</code>), <code>second_step = passkey</code>, a first-step marker <code>first_step = passkey</code> and <code>passkey_id</code>; a new <code>method = passkey</code>; or no, ask a code after a passkey; or a setting "Administrators Also Enter A Code After A Passkey" (L3).</span><span class="rec">Yes, recorded under the root method. Mail scope, revocation when a method is turned off, and Confirm It Is You then apply exactly as for a password session, and only the places that must know (Account Security's session list, D31's session ending) read the marker. Require Two-Step Verification is met. The administrators' extra-code setting is not recommended: a verified passkey already resists phishing better than password and code.</span></li>
+            <li><b>A security key as the second step.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: every key on the account works as the second step after a password, offered first, with the code and recovery code beside it, also on <code>/recovery</code>; keys only for passkey sign-in; second step only.</span><span class="rec">Every usable key (D31), offered first, codes kept, also on <code>/recovery</code>. Only that person's keys are sent to the browser, and only after the password. The same lock per account counts wrong keys and wrong codes together.</span></li>
+            <li><b>"Two-step verification is on" and keys as the only second step.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Recheck: N3 (confirming in the recovery-code-only state uses codes) and N5 (the "off with sign-in keys" state).</span><span class="changed">Why: H3: today "on" is derived from having an authenticator app (<code>store.rs:892-894</code>); derived from "has a usable key", any key becoming unusable would make a person password-only, or let the next holder of the password enrol their own app (<code>Plan::SetUp</code>, <code>two_step.rs:436-439</code>).</span><span class="opts">Options: "on" becomes a stored fact of the person, set when the first app or key is confirmed and cleared only by Turn Off Two-Step Verification (D32) or an administrator's Reset (D20); keep deriving it; or require an app before any key.</span><span class="rec">A stored fact. Keys alone may be the second step; the first key while it is off turns it on and shows Save Your Recovery Codes. While it is on and the person has no usable app or key, the second step is a <b>recovery code only</b>: never skipped, never "set it up now". The way out is a recovery code and then adding an app or key, or a Reset. The upgrade sets the fact for everyone who has an app today. Nothing in D4, D16, D19 or D33 ever clears it. <b>In the recovery-code-only state</b>, each Confirm It Is You uses up one recovery code, and the dialog shows how many are left; adding an app or a key from that state therefore costs one code. <b>Off, with sign-in keys kept</b> (after D32): adding another key turns two-step on again, as any first second step does, and shows Save Your Recovery Codes. If a policy later requires two-step and the person has a usable key, the next sign-in asks for that key and then sets the fact and shows recovery codes, instead of set-up; set-up is offered only to people with no usable key, so merely holding the password never lets someone enrol their own app over a person's keys.</span></li>
           </ol>
         </div>
 
         <div class="ref-block">
-          <h2>Mail, Kinds Of People And Proofs</h2>
+          <h2>Roots, Mail, Kinds Of People And Proofs</h2>
           <ol class="decisions" start="10" style="counter-reset: d 9">
-            <li><b>Whose mail a passkey session opens.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: each key records the mail scope of the session that added it, and its sessions get that scope (a key added with the WeMailIt password opens all the person's mail; one added in a Mail Account session opens only mail at the server that checked that password); every passkey session opens like a single sign-on session (only the mailbox linked at the Mail Server, with a saved password); or every passkey session opens all the person's mail.</span><span class="rec">Record the scope with the key (a <code>verified_endpoint</code> column, as sessions have). Otherwise a Mail Account session could add a passkey and get more than a Mail Account sign-in gives, which is the trap "Whose Mail A Session Opens" was written against. A passkey session has no mailbox password: it opens mail only through the stored mailbox password, so with none stored mail answers <code>403</code> as for single sign-on. When the checking server changes (<code>mail.trust_withdrawn</code>), keys scoped to the old one are paused and their sessions end.</span></li>
-            <li><b>Mail Account people (no WeMailIt password).</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: may add passkeys, scoped as in D10; may not add any.</span><span class="rec">May add, scoped. Their proof to add one is Confirm It Is You with the mailbox password (or code), as today. Administrators never sign in with a Mail Account, so no administrator key comes from one; if a person is made an administrator, keys added outside a WeMailIt-password session are paused.</span></li>
-            <li><b>Single sign-on people.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: no passkey sign-in for anyone whose only way in is single sign-on, security keys for the second step only (when the server asks one after single sign-on), and a pointer to the provider's own passkeys; full passkeys like everyone; or nothing at all.</span><span class="rec">Second step only. An organisation that switches someone off at its provider expects that to end their access; a WeMailIt passkey would be a door the provider cannot close. People who also have a WeMailIt password get the full card, since they have that door already.</span></li>
-            <li><b>Administrators.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: may sign in with a passkey, adding keys only from a session signed in with the WeMailIt password (or a passkey that was), never from the recovery sign-in, and <code>/recovery</code> stays password plus second step; administrators not allowed passkeys.</span><span class="rec">Allowed, with those limits. A passkey is the strongest sign-in an administrator can have; <code>/recovery</code> stays the password route it is meant to be when everything else is broken.</span></li>
-            <li><b>Confirm It Is You with a passkey.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: any session of a person who has a key may confirm with one (beside the code or password, as the table in docs/sign-in.md says today); keys never confirm.</span><span class="rec">Keys may confirm. A passkey session has no password to type, and a key is a stronger proof than a code. It also gives single sign-on people with a security key a way to confirm, which today they lack.</span></li>
-            <li><b>Removing a key.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: mark removed (who, when, why), keep, never restore, end the sessions it opened, refuse when it is the only way in or the last required second step, and tell the browser's passkey manager where the browser supports it (the WebAuthn signals); or delete the row.</span><span class="rec">Mark and keep, no restore: restoring a removed key would undo a security decision. Keeping it lets the server recognise it if it is tried again and keeps the history for the audit log. The public key is not a secret.</span><span class="unsure">The browser signals (telling Chrome or a password manager that a key is gone) are new; which browsers support them is to be checked at build time. Without them the dialog just tells the person to remove it on the device.</span></li>
-            <li><b>Counters and copied keys.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: when a key's counter was above 0 and the new one is not higher, refuse that sign-in, pause the key (kept, Remove only), audit <code>passkey.counter_regressed</code>; only log it; ignore counters.</span><span class="rec">Refuse and pause. Synced passkeys always report 0, so they are never flagged; a key whose counter goes backwards may have been copied. The person sees why on Sign-In Methods and adds a new key; the administrator sees it in the panel.</span></li>
-            <li><b>Sign-in limits.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: as listed here; or no extra limits (there is no password to guess).</span><span class="rec">Starting a passkey sign-in: 30 per minute per client address; at most 20 challenges waiting per address (a newer one drops the oldest, as for single sign-on); each challenge single-use and 5 minutes. A refused passkey counts in "failed sign-ins per client address" (30 per 15 minutes). No lock per account from passkeys, so nobody can lock another person out with them. Wrong keys at the second step share the existing lock per account. All refusals answer <code>401</code> or <code>429</code> with <code>Retry-After</code> as today.</span></li>
-            <li><b>What a refused passkey sign-in says.</b><span class="opts">Options: one message for every server refusal ("This passkey cannot sign you in to WeMailIt. Sign in another way, or ask your administrator."); separate messages for removed, paused, blocked.</span><span class="rec">One message, as for passwords. The reason goes to the audit log (<code>auth.passkey_refused</code>: <code>unknown_credential</code>, <code>removed</code>, <code>paused</code>, <code>old_address</code>, <code>blocked</code>, <code>method_off</code>, <code>signature</code>, <code>origin</code>, <code>no_user_verification</code>, <code>counter</code>, <code>expired</code>). Browser-side states (cancelled, no passkey support, wrong address) keep their own words: they reveal nothing about accounts.</span></li>
+            <li><b>A key's root, and whose mail a passkey session opens.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Recheck: N1: a second-step-only key had no defined root; stored as <code>local_accounts</code> it would stop when Local Accounts is off.</span><span class="changed">Why: H1: <code>verified_endpoint</code> is <code>NULL</code> for both a password and a single sign-on session, so "the scope of the session that added it" would give a key added in a single sign-on session all the person's mail, surviving the provider.</span><span class="opts">Options: each key stores its root explicitly (<code>root_method</code> = <code>local_accounts</code>, or <code>mailbox_login</code> with <code>root_endpoint</code> only if D11's alternative is chosen), never inferred from a nullable column; a sign-in key may be added only from a WeMailIt-password session or a passkey session with the same root, for everyone; a single sign-on session adds second-step keys only, a recovery session adds nothing; or store the session's <code>verified_endpoint</code> (the first version of this decision).</span><span class="rec">Explicit root, those rules. A passkey session is recorded under its root (D7), so it opens exactly the mail a password session opens through the existing rule (<code>api/mail.rs:224-261</code>): no new mail rule. Second-step keys open nothing by themselves: the session is the password, Mail Account or single sign-on session it completes. A <code>use = second_step</code> key has no sign-in root (<code>root_method</code> empty; the adding session's method recorded for the audit only), so turning Local Accounts off never touches it. The sign-in route requires <code>use = sign_in</code> <b>and</b> <code>root_method = local_accounts</code> together.</span></li>
+            <li><b>Mail Account people (no WeMailIt password).</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: H2: a key added with a learned mailbox password would keep signing in after the owner changes that password, and read mail again once the owner's next sign-in stores the new one.</span><span class="opts">Recommended option: security keys for the <b>second step only</b>, as D12; mail access then always re-proves the mailbox password. Not recommended alternative, if the owner wants sign-in keys for them, all of these at minimum: a mailbox-rooted key signs in only if at that moment a Mail Account sign-in for that person would be allowed apart from the password (Mailbox Login on, the same checking server as the key's <code>root_endpoint</code>, the domain allowed, the person not an administrator, no provider identity, not created by single sign-on) <b>and</b> a stored mailbox password checked by that server exists; the key is paused and its sessions end whenever that stored password is refused, deleted or replaced by a different password, until the person signs in with the new mailbox password; <code>mail.password_rejected</code> and <code>mail.trust_withdrawn</code> end passkey sessions with that root as they end Mail Account sessions.</span><span class="rec">Second step only. A door the mail server cannot close is the same problem D12 refuses for providers, and the alternative's conditions are many places to get wrong.</span></li>
+            <li><b>Single sign-on people.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: H1 (a single sign-on session, even of someone with a WeMailIt password, must not mint a sign-in key) and M3 (who signs in must not depend on the unsigned <code>discoverable</code> answer).</span><span class="opts">Options: second-step keys only for anyone whose only way in is single sign-on, and from <b>any</b> single sign-on session; full passkeys; nothing at all.</span><span class="rec">Second step only, with a pointer to the provider's own passkeys. Many keys make every credential discoverable whatever the page asks, so the sign-in route refuses by the key's root and the person, never by the <code>discoverable</code> column. Someone who also has a WeMailIt password adds sign-in keys from a password session. How the first key is added is D30.</span></li>
+            <li><b>Administrators.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: H1 applies the "only from a password session" rule to everyone, and M7 drops "paused when made an administrator": no code changes a role after setup (no <code>UPDATE users SET role</code> outside tests).</span><span class="opts">Options: like everyone under D10; administrators not allowed passkeys.</span><span class="rec">Like everyone, plus: never from the recovery sign-in, and <code>/recovery</code> stays password plus second step. As a defensive check, an administrator's key that is not rooted in the WeMailIt password is refused (D31), though D10 means none can exist.</span></li>
+            <li><b>Confirm It Is You with a passkey.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Recheck: N3: say what confirming costs when no key or app is usable.</span><span class="changed">Why: M2: adding a key must not reuse a five-minute proof (D29).</span><span class="opts">Options: any session of a person who has a usable key may confirm with one (beside the code or password); keys never confirm.</span><span class="rec">Keys may confirm, with a challenge bound to that session (D23). Adding a key needs its own proof (D29). A person with no usable app or key confirms with a recovery code, one used up per proof (D9, after the recheck, N3).</span></li>
+            <li><b>Removing a key.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Why: L4 (a key is never the only way in, so that refusal is dropped; a stolen key must always be removable) and M7 (end second-step sessions and pending sign-ins too).</span><span class="changed">Recheck: N2: with the stored fact (D9), removing the last second step leaves two-step on with recovery codes, so a requiring policy is still met.</span><span class="opts">Options: mark removed (who, when, why), keep, never restore, end every session where it was the first <b>or</b> the second step and every pending sign-in waiting for it; allow removing the last second step under any policy, leaving two-step on with recovery codes only and saying how many are left; refuse only when no recovery codes are left, then offer Replace or the administrator; tell the browser's passkey manager where supported; or delete the row.</span><span class="rec">Mark and keep, no restore. Never refused because of "only way in". The last second step can be removed under a requiring policy too; the dialog says how many recovery codes are left. Refused only when none are left. <b>Replace</b> is one server step under one proof: the proof is used up when the new key's registration starts (D29), and finishing that registration marks the old key removed in the same transaction.</span><span class="unsure">The browser signals (telling a password manager that a key is gone) are new; which browsers support them is to be checked at build time. Without them the dialog tells the person to remove it on the device.</span></li>
+            <li><b>Counters and copied keys.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: L5 (two tabs must not pause a key falsely) and H3 (a pause never turns two-step off).</span><span class="opts">Options: when a key's counter was above 0 and the new one is not higher, refuse that sign-in, pause the key (kept, Remove only), audit <code>passkey.counter_regressed</code>; only log it; ignore counters.</span><span class="rec">Refuse and pause, with the counter written only if it is higher (<code>… WHERE sign_count &lt; new</code>), so two answers in two tabs do not pause it. Synced passkeys report 0 and are never flagged. The person's two-step verification stays on (D9).</span></li>
+            <li><b>Sign-in limits and challenges at the sign-in page.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: M5: autofill takes a challenge on every page load; counting evicted or expired challenges as failed sign-ins could lock out everyone behind one address.</span><span class="opts">Options: as below; or the first version's single bucket.</span><span class="rec">Sign-in challenges (button and autofill) have their own bucket: 60 per minute and 50 waiting per client address, a newer one dropping the oldest. A challenge lives 5 minutes and is used once. An expired, evicted or unknown challenge is <b>never</b> a failed sign-in: the page silently fetches a new one, and an autofill pick on a page left open past 5 minutes just retries (no "Took Too Long"). Only a bad signature, wrong origin, or an unknown or refused credential counts in "failed sign-ins per client address" (30 per 15 minutes). No lock per account from passkeys. Wrong keys at the second step share the existing lock per account. The busy and wrong answers stay <code>401</code> or <code>429</code> with <code>Retry-After</code>.</span></li>
+            <li><b>What a refused passkey sign-in says.</b><span class="opts">Options: one message for every server refusal; separate messages for removed, paused, blocked.</span><span class="rec">One message, as for passwords (a disabled person's password sign-in already answers the uniform <code>401</code>, <code>api/auth.rs:938</code>). The reason goes to the audit log (<code>auth.passkey_refused</code>, reasons as D31). Browser-side states (cancelled, no passkey support, wrong address) keep their own words: they reveal nothing about accounts.</span></li>
           </ol>
         </div>
 
         <div class="ref-block">
           <h2>Administration</h2>
           <ol class="decisions" start="19" style="counter-reset: d 18">
-            <li><b>Administrator settings and defaults.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: a card on Administration → Two-Step Verification with Sign In With A Passkey (on) and Security Keys As A Second Step (on), both behind Confirm It Is You and in the sign-in settings API; both off by default; or settings only in the API.</span><span class="rec">The card, both on by default when the public URL is <code>https</code>. Turning passkey sign-in off ends the sessions it opened and keeps every key, as turning a method off does today.</span></li>
-            <li><b>Reset Two-Step Verification removes keys.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: Reset (and <code>reset-two-step</code> on the server) also marks every passkey and security key of the person removed; Reset leaves keys.</span><span class="rec">Removes them, and the Reset dialog lists them. People ask for a reset because a device is lost, and that device is often where the passkey lives.</span></li>
+            <li><b>Administrator settings and defaults.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Recheck: N7: the warning also counts keys-only people with no recovery codes left.</span><span class="changed">Why: H3 (the switches never turn two-step off) and H4 (turning the root method off stops its keys too, not only this switch).</span><span class="opts">Options: a card on Administration → Two-Step Verification with Sign In With A Passkey (on) and Security Keys As A Second Step (on), both behind Confirm It Is You; both off by default; or settings only in the API.</span><span class="rec">The card, both on by default when the public URL is <code>https</code>. Turning passkey sign-in off ends the sessions it opened (<code>first_step = passkey</code>) and keeps every key. Turning Security Keys As A Second Step off first shows how many people have keys as their only second step (they then pass with a recovery code only, D9), and how many of those have <b>no recovery codes left</b> (they cannot pass the second step at all until a Reset), and needs a tick (after the recheck, N7). Neither switch changes anyone's two-step verification. Separately, turning Local Accounts off stops every key rooted in it and ends their sessions (D33).</span></li>
+            <li><b>Reset Two-Step Verification removes keys.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: the review confirmed this and asked that the server command does the same.</span><span class="opts">Options: Reset, and <code>wemailit-server reset-two-step</code> (<code>two_step.rs</code>, <code>reset_from_command</code>), also mark every key of the person removed and clear the stored "on" fact; Reset leaves keys.</span><span class="rec">Both remove them, and the Reset dialog lists them. People ask for a reset because a device is lost, and that device is often where the passkey lives.</span></li>
           </ol>
         </div>
 
         <div class="ref-block">
           <h2>Building It</h2>
           <ol class="decisions" start="21" style="counter-reset: d 20">
-            <li><b>Which Rust crate.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: <code>webauthn-rs</code> (the Kanidm project's library; handles challenges, counters, backup flags and credProps); a small verifier written here on <code>ring</code> (already in Cargo.lock and used for ES256 and RS256 in <code>oidc/jwt.rs</code>) plus a CBOR decoder, possible because attestation is none; or 1Password's <code>passkey</code> crates.</span><span class="rec"><code>webauthn-rs</code>, to be checked at build time. Parsing and checking WebAuthn answers is security-critical and a maintained library is safer than our own.</span><span class="unsure">Not in Cargo.lock today; nothing WebAuthn-related is. To check at build time: its current version and licence; that it builds with this project's MinGW toolchain on Windows and in the Docker image (I believe it uses OpenSSL, which the server avoids so far by using rustls with ring); and that its state can be stored between start and finish. If OpenSSL is refused, the ring-based verifier is the fallback, with the WebAuthn test vectors and a security review. I do not know the 1Password crates well enough to recommend them.</span></li>
-            <li><b>Storage.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: as below, in Postgres 18, as a new migration at the end of <code>PG_MIGRATIONS</code>; or keys inside <code>two_step_credentials</code>.</span><span class="rec">New tables. <code>passkey_people</code>: <code>user_id</code> (primary key, references users), <code>user_handle</code> (32 random bytes, unique; never the id or address), <code>created_at</code>. <code>passkeys</code>: <code>id</code>, <code>public_id</code>, <code>user_id</code>, <code>credential_id</code> (bytes, unique), <code>public_key</code> (COSE, bytes), <code>algorithm</code> (ES256, EdDSA, RS256), <code>rp_id</code>, <code>name</code>, <code>discoverable</code> (true, false or unknown), <code>backup_eligible</code>, <code>backup_state</code>, <code>transports</code>, <code>aaguid</code> (stored, not shown), <code>sign_count</code>, <code>verified_endpoint</code> (D10), <code>added_from</code> (the session's method), <code>created_at</code>, <code>last_used_at</code>, <code>paused</code> (<code>counter</code>, <code>old_address</code>, <code>trust_withdrawn</code>, <code>role_changed</code>) with <code>paused_at</code>, and <code>removed_at</code>, <code>removed_by</code>, <code>removed_reason</code>. <code>sessions</code> gains <code>passkey_id</code> and the values <code>passkey</code> (method) and <code>passkey</code>, <code>security_key</code> (second step); <code>pending_sign_ins.second_step</code> gains <code>security_key</code>. Nothing here is secret: no encryption, and nothing is ever answered but names, dates and flags.</span></li>
-            <li><b>Where challenges are kept.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: in server memory under the hash of a random token in its own cookie (<code>__Host-wemailit_webauthn</code>, <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Strict</code>), 5 minutes, removed before checking so each is used once; or a Postgres table.</span><span class="rec">Memory, as single sign-on's sign-ins in progress are. A restart only means pressing the button again. A registration challenge is also bound to the session that asked for it.</span></li>
-            <li><b>Limits per person and names.</b><span class="opts">Options: 10 keys per person (removed ones do not count), names 1 to 64 characters; 20 keys; no limit.</span><span class="rec">10, shown as "You have 10 keys, the most allowed. Remove one to add another." Enough for a phone, two computers and spare keys.</span></li>
+            <li><b>Which WebAuthn library: an owner decision before building.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: M6: it decides whether the server takes on OpenSSL, so it cannot wait until build time.</span><span class="opts">(a) <code>webauthn-rs</code> (the Kanidm project's library; handles challenges, counters, backup flags). As far as is known it brings OpenSSL through <code>webauthn-rs-core</code>: a second crypto stack beside rustls and ring, <code>libssl3</code> added to the runtime image (today <code>debian:trixie-slim</code> with only <code>ca-certificates</code>, <code>Dockerfile:38-41</code>), and a MinGW OpenSSL (or the <code>vendored</code> feature, which needs perl and make) for Windows builds. It is MPL-2.0. (b) A small verifier written here on <code>ring</code> 0.17 (already in Cargo.lock and used for ES256 and RS256 in <code>oidc/jwt.rs</code>) plus a CBOR decoder. Attestation is none (D6), so it only checks: type, challenge, exact origin, <code>crossOrigin</code>, relying party id hash, user present and verified flags, backup flag consistency, counter, COSE key and signature, no trailing bytes. It must be tested against published WebAuthn test vectors and get its own security review.</span><span class="rec">(b). The server has avoided OpenSSL so far (Cargo.lock has no <code>openssl</code>, <code>openssl-sys</code> or <code>native-tls</code>), and with attestation none the checks are short and well specified. If the owner prefers a maintained library over our own code, (a) is the choice, with OpenSSL accepted.</span><span class="unsure">Unknown, not checked against the crate registry: whether a current <code>webauthn-rs</code> release still needs OpenSSL, its exact version and licence text, whether it builds with this MinGW toolchain, and how its state is stored between start and finish. Which CBOR crate to use is open. I do not know the 1Password <code>passkey</code> crates well enough to suggest them.</span></li>
+            <li><b>Storage.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Recheck: N1 (no sign-in root on second-step keys) and B2 (a <code>first_step</code> value for every session).</span><span class="changed">Why: H1 (explicit root), H3 (stored "on"), H4 (sessions keep the root method) and L6 (unique ids across removed rows, size limits).</span><span class="opts">Options: as below, in Postgres 18, as a new migration at the end of <code>PG_MIGRATIONS</code>; or keys inside <code>two_step_credentials</code>.</span><span class="rec">New tables. <code>passkey_people</code>: <code>user_id</code> (primary key), <code>user_handle</code> (32 random bytes, unique; never the id or address), <code>created_at</code>. <code>passkeys</code>: <code>id</code>, <code>public_id</code>, <code>user_id</code>, <code>credential_id</code> (bytes, at most 1023, <b>unique across removed rows too</b>: a duplicate is refused as Could Not Be Checked), <code>public_key</code> (COSE, size-limited), <code>algorithm</code> (ES256, EdDSA, RS256), <code>rp_id</code>, <code>root_method</code> (<code>local_accounts</code> for <code>use = sign_in</code>, or <code>mailbox_login</code> only under D11's alternative, with <code>root_endpoint</code>; empty for every <code>use = second_step</code> key, N1), <code>added_by_method</code> (the adding session's method, for the audit only), <code>use</code> (<code>sign_in</code> or <code>second_step</code>, fixed when added from the root and session, D10), <code>name</code>, <code>discoverable</code> (display only), <code>backup_eligible</code>, <code>backup_state</code>, <code>transports</code>, <code>aaguid</code> (stored, not shown), <code>sign_count</code>, <code>created_at</code>, <code>last_used_at</code>, <code>paused</code> (<code>counter</code>, plus <code>mailbox_password_changed</code> only under D11's alternative) with <code>paused_at</code>, and <code>removed_at</code>, <code>removed_by</code>, <code>removed_reason</code>. No <code>verified_endpoint</code>, no stored "old address" (computed, D4). <code>sessions</code> gains <code>passkey_id</code> and <code>first_step</code> (<code>password</code>, <code>passkey</code>, <code>mailbox_password</code> or <code>single_sign_on</code>, so every session has a value; B2); <code>second_step</code> gains <code>passkey</code> and <code>security_key</code>; <code>method</code> keeps only today's values. <code>pending_sign_ins.second_step</code> gains <code>security_key</code>. <code>users</code> (or a new <code>two_step_state</code> table) gains the stored "on" fact (D9). The registration request body is size-limited. Nothing here is secret.</span></li>
+            <li><b>Challenges.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: M4: only registration was bound to an owner.</span><span class="opts">Options: in server memory under the hash of a random token in its own cookie (<code>__Host-wemailit_webauthn</code>, <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Strict</code>), each record with a purpose and an owner; or a Postgres table.</span><span class="rec">Memory, as single sign-on's sign-ins in progress are. Each record carries its <b>purpose</b> (sign-in, second step, confirm, register) and <b>owner</b>: none for sign-in; the pending sign-in's token hash and person for the second step and for D30's first key; the session's token hash and person for confirm and register. Finish takes the record out <b>before</b> checking (used once even if two requests race), checks purpose, that the owner is still live, that the credential belongs to that person, and for sign-in that the answer's user handle matches the credential's person; then clears the cookie. A total cap (like single sign-on's) besides the per-address cap of D17.</span></li>
+            <li><b>Limits per person and names.</b><span class="opts">Options: 10 keys per person (removed ones do not count), names 1 to 64 characters; 20 keys; no limit.</span><span class="rec">10, shown as "You have 10 keys, the most allowed. Remove one to add another."</span></li>
           </ol>
         </div>
 
         <div class="ref-block">
           <h2>Other Clients And Wording</h2>
           <ol class="decisions" start="25" style="counter-reset: d 24">
-            <li><b>The desktop app.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: out of scope (it links and signs in again through the browser, where passkeys work, and its device token never reaches <code>/account/*</code>); passkeys inside the desktop window.</span><span class="rec">Out of scope. It keeps the desktop's authority exactly as approved.</span></li>
+            <li><b>The desktop app.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: L8: the route classes and tests are now named.</span><span class="opts">Options: out of scope (it links and signs in again through the browser, where passkeys work, and its device token never reaches <code>/account/*</code>); passkeys inside the desktop window.</span><span class="rec">Out of scope. Every new route is signed-in, pending sign-in or public, never a device route; <code>tests/routes.rs</code> gains them in its pinned lists, and the merge check's <code>mail</code> and <code>mail_security</code> tests show a passkey session opens no more mail than its root.</span></li>
             <li><b>Phone and the installed web app.</b><span class="opts">Options: the same pages and flows at every width, dialogs as bottom sheets on phones; phone-only screens.</span><span class="rec">The same flows. Passkeys follow the server's address, so the installed app and the browser share them.</span><span class="unsure">To try on real iPhone and Android devices, installed and in the browser, at build time.</span></li>
-            <li><b>Words people see.</b><span class="opts">Options: "Passkey" for a key that signs in without a password and "Security Key" for one used after the password, in one list called Passkeys And Security Keys, with Add A Passkey and Add A Security Key; one word ("Passkey") for everything; or "Security Key" for everything.</span><span class="rec">Both words, decided by what the key can do (whether the browser made it discoverable), not by what it looks like. A USB key that holds a passkey then shows as a Passkey, which is true. The sign-in button says Sign In With A Passkey.</span></li>
+            <li><b>Words people see.</b> <span class="tag tag-blue">Changed After Security Review</span><span class="changed">Why: M3: a "Passkey" label from the <code>discoverable</code> flag would tell a second-step-only person their key signs in.</span><span class="opts">Options: the label follows what the server allows: "Passkey" for a sign-in key that is discoverable, "Security Key" for a sign-in key that is not, and "Security Key" with "Second Step Only" for every key whose root does not sign in, whatever the key is; one word for everything.</span><span class="rec">Follow what the server allows. The sign-in button says Sign In With A Passkey.</span></li>
           </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>New After Security Review</h2>
+          <ol class="decisions" start="28" style="counter-reset: d 27">
+            <li><b>Changing the WeMailIt password lists the keys.</b> <span class="tag tag-warn sec">Security</span><span class="changed">Why: M1: today a password change ends every session (<code>api/auth.rs:1302-1304</code>) and is the remedy for a stolen password, but a key an attacker added with it would survive.</span><span class="opts">Options: after Change Password, a step lists the person's keys with added and last-used dates and asks which to keep (all kept by default, one click to remove each, Remove All Keys), ends passkey sessions of removed ones, and the audit entry counts keys kept and removed; remove every key on a password change; or do nothing.</span><span class="rec">List and offer. Removing all on every change would punish routine changes; saying nothing leaves the attacker's key in place.</span></li>
+            <li><b>One proof per added key.</b> <span class="tag tag-warn sec">Security</span><span class="changed">Why: M2: with attestation none, five minutes at a confirmed session would let anyone register a key made anywhere; Link single sign-on already needs the proof in the request.</span><span class="opts">Options: starting a registration uses up the session's fresh proof (one proof, one key); carry the proof in the registration request; or reuse the 5-minute proof.</span><span class="rec">Starting a registration uses up the proof. Adding a second key asks Confirm It Is You again.</span></li>
+            <li><b>The first key of a single sign-on-only person.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Why: M3: such a session cannot Confirm It Is You without two-step verification (<code>api/account.rs:159</code>), so the first key cannot be added from Settings.</span><span class="changed">Recheck: N6: the set-up stage's details were not exact, and its lifetime is 15 minutes (<code>docs/sign-in.md</code>, Pending sign-in).</span><span class="opts">Options: add it in the pending sign-in's set-up stage, beside Set Up Authenticator App, when a second step is required for them after single sign-on (challenge bound to the pending sign-in, D23; provisional people included); or no first key until Confirm by provider exists; or drop the proof for them.</span><span class="rec">The set-up stage. Their Settings card says how ("Add your first key when WeMailIt asks for a second step at sign-in"). Once two-step is on, they confirm with a code or key and add more from Settings. Dropping the proof is not an option. <b>Exact rules:</b> a key added at the set-up stage is always <code>use = second_step</code> with no sign-in root, whatever the first step was; exactly one key is added there, then the stage moves to Save Your Recovery Codes; the key choice is offered to everyone who reaches the set-up stage (password, Mail Account and single sign-on people alike), beside Set Up Authenticator App; the pending sign-in lasts 15 minutes at this stage, as today. With "Ask after single sign-on" off (the default) or an optional policy, a single sign-on-only person never reaches the stage, so their Settings card says instead "This server does not ask for a second step after single sign-on, so there is nowhere to add a key yet", with Add disabled; nothing promises a prompt that will not come. A <b>provisional person</b> (an invitation being claimed) may add the key; if they abandon set-up they are deleted as today (<code>docs/sign-in.md</code>, the 15-minute claim), and the key row goes with them: this stretches the existing provisional-person exception to "nothing is deleted permanently" to one more row, which never signed anyone in.</span></li>
+            <li><b>Everything that refuses a key and ends its sessions.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Recheck: N4: "root method off" read literally would stop an administrator's key as the second step on <code>/recovery</code>.</span><span class="changed">Why: M7: "removed or paused" was not the whole list.</span><span class="opts">Options: as listed, rechecked at every passkey sign-in and second step inside the transaction that opens the session (as single sign-on rechecks); or event-driven only.</span><span class="rec">Refused when: the person is blocked or provisional; the key is removed or paused; its relying party id is not the current host (D4); passkey sign-in is off (for sign-in) or Security Keys As A Second Step is off (for the second step); <b>for signing in only</b>, its root method is off or no longer valid for the person (D33; the second step after a proved first step, <code>/recovery</code> included, never depends on Local Accounts being on); it is a second-step key used to sign in; it is an administrator's key not rooted in the WeMailIt password. Sessions end on: all of those that happen after sign-in, plus Remove (first or second step, D15), Reset (D20), a password change for the keys the person removes (D28), and Block Person (already, through <code>NOT u.disabled</code> on every session lookup).</span></li>
+            <li><b>Turn Off Two-Step Verification while keys exist.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Why: H3: the first version did not say.</span><span class="changed">Recheck: V5 and N5: today's Turn Off ends no session (<code>api/account.rs:895-935</code>); the view said otherwise. The state it leaves is described in D9.</span><span class="opts">Options: Turn Off removes the authenticator app, recovery codes and trusted browsers and clears the "on" fact, as today, and like today ends no session; it lists the keys: second-step-only keys are removed with it (they would be useless), sign-in keys stay as sign-in keys (a passkey sign-in still counts as two steps alone), with Also Remove My Passkeys as a tick, off by default; or remove every key; or refuse while keys exist.</span><span class="rec">The first option, refused when the policy requires two-step verification (as today). Sessions where a removed second-step-only key was the second step end, as for any removal (D15); no other session ends. What adding a key or a later requiring policy does afterwards is in D9.</span></li>
+            <li><b>A key works only while its root works, and is never another way in.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-blue">Changed After Recheck</span><span class="changed">Recheck: N4: the root check is limited to signing in.</span><span class="changed">Why: H4: turning Local Accounts off today ends password sessions only (<code>api/admin.rs:1019-1021</code>); its keys would keep signing in.</span><span class="opts">Options: a key rooted in the WeMailIt password signs in only while Local Accounts is on and the person has a password; turning Local Accounts off ends sessions with that root, passkey ones included (they share the method, D7); administrators use <code>/recovery</code> then, as now; a key never counts as a way in for Unlink single sign-on, provider removal or the last-way-in checks; or a key as an independent method.</span><span class="rec">The first option. A key is a faster form of its root, never a door of its own. The root check is for <b>signing in</b>: as the second step after a proved first step (an administrator on <code>/recovery</code> with Local Accounts off included), a key does not depend on Local Accounts (N4, D8, D13).</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Notes For The Builder (From The Recheck; Not Decisions)</h2>
+          <ul class="notes-list">
+            <li><b>B1:</b> Change Password deletes every session and starts a new one that copies only the method, second step and verified endpoint (<code>api/auth.rs:1298-1321</code>). It must also copy <code>first_step</code> and <code>passkey_id</code>, or a passkey session loses its marker and no longer ends when its key is removed at D28's step.</li>
+            <li><b>B2:</b> recorded under <code>local_accounts</code> (D7), a passkey session passes <code>password_session()</code> (<code>api/links.rs:282-285</code>), so it may Link Mailbox and start Link single sign-on. That follows from the root rule and is intended; pin it with a test so it stays a decision, not an accident. Every session gets a <code>first_step</code> value, Mail Account and single sign-on ones included (D22).</li>
+          </ul>
         </div>
 
         <div class="ref-block">
           <h2>What I Could Not Check</h2>
           <ul class="notes-list">
-            <li>No WebAuthn crate was built or tried (D21); no browser prompt was opened. The states follow the WebAuthn API's documented errors (<code>NotAllowedError</code> for cancel and timeout, <code>InvalidStateError</code> for a key already added, <code>SecurityError</code> for a wrong address).</li>
-            <li>Whether a blocked person's password sign-in today answers the uniform <code>401</code>: I assumed the passkey refusal should match whatever it does.</li>
-            <li>Whether people can be made administrators after they were created; D11's pausing rule only matters if they can.</li>
-            <li>Browser support for the WebAuthn signals (D15), and passkeys in installed web apps on phones (D26).</li>
+            <li>No WebAuthn code was built or tried (D21); no browser prompt was opened. The states follow the WebAuthn API's documented errors (<code>NotAllowedError</code> for cancel and timeout, <code>InvalidStateError</code> for a key already added, <code>SecurityError</code> for a wrong address).</li>
+            <li>Whether a current <code>webauthn-rs</code> still needs OpenSSL, and its licence text (D21).</li>
+            <li>Whether a person created by single sign-on can ever get a WeMailIt password (D12's "someone who also has one").</li>
+            <li>How a desktop link approved from a passkey session limits the app's mail; not traced. Under D10 a passkey session has the same root method as a password session, so it should give the same.</li>
+            <li>Browser support for the WebAuthn signals (D15), conditional mediation details (D17), installed web apps on phones (D26).</li>
           </ul>
         </div>
       </div>
@@ -1138,9 +1193,14 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
   var ADMIN = { n: 'Dana Okafor', a: 'dana@example.com', av: 6, ini: 'DO' };
   var SSO = 'Example SSO';
   var KEYS = [
-    { id: 'k1', n: 'Pixel 8', kind: 'passkey', synced: true, added: 'Monday 12 October 2026', used: 'Today at 09:14' },
-    { id: 'k2', n: 'Work Laptop', kind: 'passkey', synced: false, added: 'Tuesday 3 November 2026', used: 'Yesterday at 17:40' },
-    { id: 'k3', n: 'YubiKey 5C', kind: 'key', synced: false, added: 'Tuesday 3 November 2026', used: 'Monday 30 November 2026' }
+    { id: 'k1', n: 'Pixel 8', kind: 'passkey', use: 'signin', synced: true, added: 'Monday 12 October 2026', used: 'Today at 09:14' },
+    { id: 'k2', n: 'Work Laptop', kind: 'passkey', use: 'signin', synced: false, added: 'Tuesday 3 November 2026', used: 'Yesterday at 17:40' },
+    { id: 'k3', n: 'YubiKey 5C', kind: 'key', use: 'signin', synced: false, added: 'Tuesday 3 November 2026', used: 'Monday 30 November 2026' }
+  ];
+  /* Keys whose root cannot sign in by itself (Mail Account, single sign-on, or added from a single sign-on session): second step only (D10 to D12) */
+  var SKEYS = [
+    { id: 's1', n: 'YubiKey 5C', kind: 'key', use: 'second', synced: false, added: 'Tuesday 3 November 2026', used: 'Monday 30 November 2026' },
+    { id: 's2', n: 'Pixel 8', kind: 'passkey', use: 'second', synced: true, added: 'Monday 12 October 2026', used: 'Today at 09:14' }
   ];
 
   /* =====================================================================
@@ -1233,6 +1293,23 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
      2. SECOND STEP
      ===================================================================== */
   function secondForm(st) {
+    var signOut = '<div class="text-row" style="margin-top: var(--space-6)"><button type="button" class="text-btn"' + NOOP + '>' + icon('i-signout', 'sm') + 'Sign Out</button></div>';
+    if (st === 'nousable') {
+      return '<span class="auth-step">Step 2 Of 2</span><h1 tabindex="-1">Use A Recovery Code</h1><p class="lead">' + ME.a + ' · ' + WEB + '</p>' +
+        '<div class="form-like is-new"><p class="a-warn" role="alert" tabindex="-1">' + icon('i-alert', 'sm') + '<span><b>None of your keys can be used right now.</b> Two-step verification is still on for your account. Your keys may have been made for WeMailIt’s old address, or your administrator turned security keys off.</span></p>' +
+        '<div class="a-field"><label for="ss-r">Recovery Code</label><input class="a-input code" id="ss-r" autocomplete="off" placeholder="ABCDE-FGH23"></div>' +
+        '<button type="button" class="a-btn primary full"' + NOOP + '>Verify' + icon('i-chevron-right') + '</button>' +
+        '<p class="a-hint" style="margin-top: var(--space-5)">After this, add a new key or an authenticator app on Account Security. No recovery codes left? Ask your administrator to reset your two-step verification.</p></div>' +
+        '<p class="mock-note">Mockup: two-step “on” is stored, not worked out from usable keys, so having no usable key never skips the second step and never offers to set it up again (D9).</p>' + signOut;
+    }
+    if (st === 'setup') {
+      return '<span class="auth-step">Step 2 Of 2</span><h1 tabindex="-1">Set Up A Second Step</h1><p class="lead">' + ME.a + ' · signed in with ' + SSO + '</p>' +
+        '<div class="form-like"><p class="a-hint">' + SSO + ' signed you in. WeMailIt also asks for a second step from people like you. Choose how; you can add the other later.</p>' +
+        '<button type="button" class="a-btn primary full start is-new"' + NOOP + '>' + icon('i-usbkey') + 'Use A Security Key Or Passkey</button>' +
+        '<button type="button" class="a-btn full start" style="margin-top: var(--space-4)"' + NOOP + '>' + icon('i-shield') + 'Set Up Authenticator App</button>' +
+        '<p class="a-hint is-new" style="margin-top: var(--space-5)">The key is your second step only; ' + SSO + ' stays how you sign in. Recovery codes are shown next, as for an app.</p></div>' +
+        '<p class="mock-note">Mockup: the pending sign-in’s set-up stage (<code>pending_sign_ins.stage = set_up</code>). The challenge belongs to this pending sign-in, which lasts 15 minutes at this stage, as today. Exactly one key is added here, always second step only; then Save Your Recovery Codes (D23, D30).</p>' + signOut;
+    }
     var rec = st === 'recovery';
     var head = (rec ? '<span class="auth-step amber">Administrator Recovery</span>' : '<span class="auth-step">Step 2 Of 2</span>') +
       '<h1 tabindex="-1">' + (st === 'code' ? 'Enter Your Code' : 'Use Your Security Key') + '</h1>' +
@@ -1264,32 +1341,49 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
      ===================================================================== */
   function keyRow(k, o) {
     o = o || {};
-    var kindTag = k.kind === 'passkey' ? tag('Passkey', 'blue') : tag('Security Key');
+    var second = k.use === 'second';
+    /* D27: a second-step-only key is always "Security Key", whatever the key is */
+    var kindTag = (k.kind === 'passkey' && !second) ? tag('Passkey', 'blue') : tag('Security Key');
     var where = k.synced ? icon('i-sync', 'sm') + ' Synced to your other devices' : 'On one device';
-    var what = k.kind === 'passkey' ? 'Signs you in without a password, or as your second step.' : 'Used after your password, as your second step.';
+    var useTag = second ? tag('Second Step Only') : tag('Signs In', 'on');
+    var what = second ? 'Your second step after you sign in. It does not sign you in by itself.' : 'Signs you in without a password, or is your second step after it.';
     var state = '';
     if (k.paused === 'counter') state = callout('warn', 'i-pause', '<p><b>Paused On Thursday 3 December.</b> This key answered as if it had been copied, so WeMailIt stopped accepting it. Remove it, and add the key again if you still have it.</p>');
     if (k.paused === 'old') state = callout('', 'i-globe', '<p><b>Made for old-mail.example.com.</b> Passkeys work only at the address they were made for, and WeMailIt is now at ' + WEB + '. Remove it and add a new one.</p>');
     var acts = o.readOnly ? '' : (k.paused ? btn('Remove', 'btn-secondary sm', ' data-goto="remove:confirm" aria-label="Remove ' + k.n + '"') :
       btn('Rename', 'btn-ghost sm', ' data-goto="remove:rename" aria-label="Rename ' + k.n + '"', 'i-pencil') + btn('Remove', 'btn-secondary sm', ' data-goto="remove:confirm" aria-label="Remove ' + k.n + '"'));
-    return '<li class="pk-row' + (o.isNew ? ' is-new' : '') + '"><span class="set-icon' + (k.paused ? ' warn' : ' on') + '">' + icon(k.kind === 'passkey' ? 'i-passkey' : 'i-usbkey') + '</span>' +
-      '<div><p class="pk-name"' + (o.focusId ? ' id="' + o.focusId + '" tabindex="-1"' : '') + '>' + k.n + kindTag + (k.paused === 'counter' ? tag('Paused', 'warn') : '') + (k.paused === 'old' ? tag('For An Old Address', 'warn') : '') + (o.thisOne ? tag('Signed In With This') : '') + '</p>' +
+    return '<li class="pk-row' + (o.isNew ? ' is-new' : '') + '"><span class="set-icon' + (k.paused ? ' warn' : ' on') + '">' + icon(k.kind === 'passkey' && !second ? 'i-passkey' : 'i-usbkey') + '</span>' +
+      '<div><p class="pk-name"' + (o.focusId ? ' id="' + o.focusId + '" tabindex="-1"' : '') + '>' + k.n + kindTag + useTag + (k.paused === 'counter' ? tag('Paused', 'warn') : '') + (k.paused === 'old' ? tag('For An Old Address', 'warn') : '') + (o.thisOne ? tag('Signed In With This') : '') + '</p>' +
       '<p class="pk-meta">' + what + '</p><p class="pk-meta">Added ' + k.added + ' · Last used ' + k.used + ' · ' + where + '</p></div>' +
       '<div class="head-act">' + acts + '</div>' + state + '</li>';
   }
   function keyList(keys, o) { return '<ul aria-label="Your Passkeys And Security Keys">' + keys.map(function (k, i) { return keyRow(k, { readOnly: o && o.readOnly, thisOne: o && o.thisOne && i === 0, isNew: o && o.newFirst && i === 0, focusId: o && o.newFirst && i === 0 ? 'pk-new' : '' }); }).join('') + '</ul>'; }
   function addButtons(disabled, why) {
     var d = disabled ? ' disabled aria-describedby="pk-why"' : '';
-    return '<button type="button" class="btn btn-primary"' + (disabled ? d : ' data-goto="add:name"') + '>' + icon('i-plus', 'sm') + 'Add A Passkey</button>' +
-      '<button type="button" class="btn btn-secondary"' + (disabled ? d : ' data-goto="add:name"') + '>' + icon('i-usbkey', 'sm') + 'Add A Security Key</button>';
+    return '<button type="button" class="btn btn-primary"' + (disabled ? d : ' data-goto="add:confirm"') + '>' + icon('i-plus', 'sm') + 'Add A Passkey</button>' +
+      '<button type="button" class="btn btn-secondary"' + (disabled ? d : ' data-goto="add:confirm"') + '>' + icon('i-usbkey', 'sm') + 'Add A Security Key</button>';
   }
   function passkeyCard(who, st, keysOverride) {
     var title = 'Passkeys And Security Keys';
     var desc = 'Sign in with your phone, this computer or a USB key instead of your password. Each one also works as your second step.';
     var c = '';
-    if (who === 'sso') {
-      return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-usbkey', '', '<span id="pk-h">Security Keys</span>' + tag('Second Step Only'), 'You sign in with ' + SSO + ', so your organisation decides who can sign in there. WeMailIt adds no passkey sign-in for you. If WeMailIt asks for a second step after ' + SSO + ', a security key can be that step.', btn('Add A Security Key', 'btn-secondary', ' data-goto="add:name"', 'i-usbkey')) +
+    if (who === 'sso' || who === 'ssonew' || who === 'ssonoask') {
+      var none = who !== 'sso';
+      var addSso = none ? '<button type="button" class="btn btn-secondary" disabled aria-describedby="pk-why">' + icon('i-usbkey', 'sm') + 'Add A Security Key</button>' : btn('Add A Security Key', 'btn-secondary', ' data-goto="add:confirm"', 'i-usbkey');
+      return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-usbkey', none ? '' : 'on', '<span id="pk-h">Security Keys</span>' + tag('Second Step Only') + (none ? tag('None') : tag('1 Added', 'on')), 'You sign in with ' + SSO + ', so your organisation decides who can sign in there. WeMailIt adds no passkey sign-in for you. When WeMailIt asks for a second step after ' + SSO + ', a security key or passkey can be that step.', addSso) +
+        (none ? '<div class="pk-foot"><p class="help" id="pk-why">' + icon('i-info', 'sm') + (who === 'ssonoask' ? ' This server does not ask for a second step after single sign-on, so there is nowhere to add a key yet.' : ' Add your first key when WeMailIt asks for a second step at sign-in. After that you can add more here.') + '</p></div>' : keyList(SKEYS.slice(0, 1))) +
         '<div class="pk-foot"><p class="help">Want to sign in without a password? Ask whether ' + SSO + ' offers passkeys: then they work for WeMailIt too, through Sign In With ' + SSO + '.</p></div></section>';
+    }
+    if (who === 'mailbox') {
+      return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-usbkey', 'on', '<span id="pk-h">Security Keys</span>' + tag('Second Step Only') + tag('2 Added', 'on'), 'You sign in with your mailbox password for mail.example.com. A security key or a passkey can be your second step after it; it never signs you in by itself, so changing your mailbox password always closes every way in.', btn('Add A Security Key', 'btn-secondary', ' data-goto="add:confirm"', 'i-usbkey')) +
+        keyList(SKEYS) + '</section>';
+    }
+    if (who === 'ssosession') {
+      var ks = KEYS.slice(0, 2).concat([SKEYS[0]]);
+      return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', 'on', '<span id="pk-h">' + title + '</span>' + tag(ks.length + ' Added', 'on'), 'You are signed in with ' + SSO + ' this time. From here you can add keys for your second step only.',
+        '<button type="button" class="btn btn-primary" disabled aria-describedby="pk-why">' + icon('i-plus', 'sm') + 'Add A Passkey</button>' + btn('Add A Second-Step Key', 'btn-secondary', ' data-goto="add:confirm"', 'i-usbkey')) +
+        '<div class="pk-foot"><p class="help" id="pk-why">' + icon('i-info', 'sm') + ' To add a passkey that signs you in, sign in with your WeMailIt password or one of your passkeys. A key added from ' + SSO + ' must not outlast your access there.</p></div>' +
+        keyList(ks) + '</section>';
     }
     if (who === 'recovery') {
       return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', 'on', '<span id="pk-h">' + title + '</span>', 'You are signed in with the recovery sign-in, which cannot change passkeys. Sign in normally to add or remove them.') +
@@ -1312,27 +1406,31 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       keys = keys.concat([1, 2, 3, 4, 5, 6, 7].map(function (i) { return { id: 'x' + i, n: 'Spare Key ' + i, kind: 'key', synced: false, added: 'Tuesday 3 November 2026', used: 'Not used yet' }; }));
       disabled = true; foot = '<div class="pk-foot"><p class="help" id="pk-why">You have 10 keys, the most allowed. Remove one to add another.</p></div>';
     }
-    if (who === 'mailbox') desc = 'Sign in with your phone, this computer or a USB key instead of your mailbox password. Like a Mail Account sign-in, they open only your mailbox at mail.example.com.';
     return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', keys.length ? 'on' : '', '<span id="pk-h">' + title + '</span>' + (keys.length ? tag(keys.length + ' Added', 'on') : tag('None')), desc, addButtons(disabled)) +
       c + (keys.length ? keyList(keys) : '') + foot + '</section>';
   }
   function methodsPage(who, st, extra) {
     extra = extra || {};
+    var ssoOnly = who === 'sso' || who === 'ssonew' || who === 'ssonoask';
+    var ssoLinked = ssoOnly || who === 'ssosession';
     var c = '<h1 class="page-title" tabindex="-1">Sign-In Methods</h1><div class="page-sections">';
-    if (who === 'password' || who === 'recovery') c += '<section class="set-card">' + setHead('i-key', 'on', 'WeMailIt Password' + tag('On', 'on'), 'Sign in with your address and WeMailIt password. Change it on Account Security.') + '</section>';
-    if (who === 'mailbox' || who === 'sso') c += '<section class="set-card">' + setHead('i-key', '', 'WeMailIt Password' + tag('Off'), 'You have no WeMailIt password.') + '</section>';
-    if (who !== 'sso') c += passkeyCard(who, st, extra.keys);
-    c += '<section class="set-card">' + setHead('i-mail', 'on', 'Mail Account' + tag('Linked', 'on'), ME.a + ' is linked. Manage it on Mail Accounts.' + (who === 'sso' ? '' : ' You can also sign in with your mailbox password.')) + '</section>';
-    if (who === 'sso') c += passkeyCard(who, st);
-    c += '<section class="set-card">' + setHead('i-link', who === 'sso' ? 'on' : '', 'Single Sign-On · ' + SSO + (who === 'sso' ? tag('Linked', 'on') : tag('Not Linked')), who === 'sso' ? 'Sign In With ' + SSO + ' opens this account. Linked Monday 7 September 2026, last used today.' : (who === 'password' ? 'Its address must be ' + ME.a + '. You will be asked for your WeMailIt password first.' : 'Link ' + SSO + ' while signed in with your WeMailIt password.'), who === 'password' ? btn('Link ' + SSO, 'btn-primary') : (who === 'sso' ? btn('Unlink', 'btn-secondary') : '')) + '</section>';
+    if (who === 'password' || who === 'recovery' || who === 'ssosession') c += '<section class="set-card">' + setHead('i-key', 'on', 'WeMailIt Password' + tag('On', 'on'), 'Sign in with your address and WeMailIt password. Change it on Account Security.') + '</section>';
+    if (who === 'mailbox' || ssoOnly) c += '<section class="set-card">' + setHead('i-key', '', 'WeMailIt Password' + tag('Off'), 'You have no WeMailIt password.') + '</section>';
+    if (!ssoOnly) c += passkeyCard(who, st, extra.keys);
+    c += '<section class="set-card">' + setHead('i-mail', 'on', 'Mail Account' + tag('Linked', 'on'), ME.a + ' is linked. Manage it on Mail Accounts.' + (ssoOnly ? '' : ' You can also sign in with your mailbox password.')) + '</section>';
+    if (ssoOnly) c += passkeyCard(who, st);
+    c += '<section class="set-card">' + setHead('i-link', ssoLinked ? 'on' : '', 'Single Sign-On · ' + SSO + (ssoLinked ? tag('Linked', 'on') : tag('Not Linked')), ssoLinked ? 'Sign In With ' + SSO + ' opens this account. Linked Monday 7 September 2026, last used today.' : (who === 'password' ? 'Its address must be ' + ME.a + '. You will be asked for your WeMailIt password first.' : 'Link ' + SSO + ' while signed in with your WeMailIt password.'), who === 'password' ? btn('Link ' + SSO, 'btn-primary') : (ssoOnly ? btn('Unlink', 'btn-secondary') : '')) + '</section>';
     c += '</div>';
     return shell({ area: 'own', cur: 'methods', content: c, overlay: extra.overlay, toast: extra.toast });
   }
 
   /* Account Security's two-step card: the "Not Available Yet" row becomes a pointer (D1) */
-  function securityPage() {
-    var c = '<h1 class="page-title" tabindex="-1">Account Security</h1><div class="page-sections"><section class="set-card">' +
-      setHead('i-shield', 'on', 'Two-Step Verification' + tag('On', 'on'), 'Turned on Tuesday 3 November 2026 · Required for administrators only.') +
+  function securityPage(extra) {
+    extra = extra || {};
+    var c = '<h1 class="page-title" tabindex="-1">Account Security</h1><div class="page-sections">' +
+      '<section class="set-card">' + setHead('i-lock', 'on', 'WeMailIt Password', 'Changed Monday 12 October 2026.', btn('Change Password', 'btn-secondary', ' data-goto="remove:password"')) + '</section>' +
+      '<section class="set-card">' +
+      setHead('i-shield', 'on', 'Two-Step Verification' + tag('On', 'on'), 'Turned on Tuesday 3 November 2026 · Required for administrators only.', btn('Turn Off', 'btn-secondary', ' data-goto="remove:turnoff"')) +
       '<div class="set-row"><div><p class="row-t">Authenticator App</p><p class="row-d">Last used Monday 30 November 2026.</p></div><div class="row-acts">' + btn('Replace Authenticator App', 'btn-secondary') + '</div></div>' +
       '<div class="set-row is-new"><div><p class="row-t">Passkeys And Security Keys</p><p class="row-d">3 keys can be your second step instead of a code. Added and removed on Sign-In Methods.</p></div><div class="row-acts">' + btn('Manage On Sign-In Methods', 'btn-secondary', ' data-goto="methods:list"') + '</div></div>' +
       '<div class="set-row"><div><p class="row-t">Recovery Codes</p><p class="row-d">8 of 10 left · Each signs you in once if you lose your phone and keys.</p></div><div class="row-acts">' + btn('Make New Codes', 'btn-secondary') + '</div></div>' +
@@ -1340,7 +1438,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       '<div class="set-row"><div><p class="row-t">Edge On Windows · This Browser</p><p class="row-d is-new">Signed in today at 09:14 with a passkey (Pixel 8) · Active now</p></div><div class="row-acts"></div></div>' +
       '<div class="set-row"><div><p class="row-t">Firefox On Linux</p><p class="row-d">Signed in with the WeMailIt password and a security key · Last active 2 hours ago</p></div><div class="row-acts">' + btn('Sign Out', 'btn-secondary sm') + '</div></div>' +
       '</section></div>';
-    return shell({ area: 'own', cur: 'security', content: c });
+    return shell({ area: 'own', cur: 'security', content: c, overlay: extra.overlay, toast: extra.toast });
   }
 
   /* =====================================================================
@@ -1350,8 +1448,13 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
     return '<div class="field"><label for="ad-n">Name</label><input class="input" id="ad-n" value="Edge On Windows" maxlength="64" aria-describedby="ad-nh"' + (err ? ' aria-invalid="true"' : '') + '><p class="help" id="ad-nh">So you can tell your keys apart, for example “Pixel 8” or “Blue USB Key”.</p></div>';
   }
   function addDialog(st) {
+    if (st === 'confirmrc') {
+      return dialog({ id: 'cf-t', title: 'Confirm It Is You', body: '<p class="dlg-text">None of your keys can be used right now and you have no authenticator app, so confirm with a recovery code. <b>Each confirmation uses up one code.</b></p>' +
+        '<div class="dlg-body"><div class="field"><label for="cf-r">Recovery Code</label><input class="input mono" id="cf-r" autocomplete="off" placeholder="ABCDE-FGH23" aria-describedby="cf-rh"><p class="help" id="cf-rh">You have 3 recovery codes left. After adding a key or an app, make new codes on Account Security.</p></div></div>',
+        acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list"') + btn('Confirm', 'btn-primary', ' data-goto="add:name"') });
+    }
     if (st === 'confirm') {
-      return dialog({ id: 'cf-t', title: 'Confirm It Is You', body: '<p class="dlg-text">Adding a passkey adds a way into your account. Enter the code shown now in your authenticator app, or use one of your keys.</p>' +
+      return dialog({ id: 'cf-t', title: 'Confirm It Is You', body: '<p class="dlg-text">Adding a passkey adds a way into your account, so each key you add needs its own confirmation. Enter the code shown now in your authenticator app, or use one of your keys.</p>' +
         '<div class="dlg-body"><div class="field"><label for="cf-c">Code</label><input class="input mono" id="cf-c" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456"></div>' +
         '<button type="button" class="link-btn is-new" style="justify-self: start"' + NOOP + '>Use A Passkey Or Security Key Instead</button></div>',
         acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list"') + btn('Confirm', 'btn-primary', ' data-goto="add:name"') });
@@ -1385,19 +1488,40 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
       return dialog({ id: 'rn-t', title: 'Rename ' + k.n, body: '<div class="dlg-body"><div class="field"><label for="rn-n">Name</label><input class="input" id="rn-n" value="' + k.n + '" maxlength="64"></div></div>',
         acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list"') + btn('Save', 'btn-primary', ' data-goto="methods:list"') });
     }
-    if (st === 'lastway') {
-      return dialog({ id: 'rm-t', title: 'Remove Pixel 8?', body: callout('bad', 'i-ban', '<p><strong>This Is Your Only Way To Sign In.</strong> Signing in with a WeMailIt password and with your Mail Account are both off for you on this server, so removing it would lock you out. Nothing was removed. Ask your administrator to turn another way on first.</p>', true),
-        acts: btn('Close', 'btn-primary', ' data-goto="methods:list"') });
-    }
     if (st === 'lastsecond') {
-      return dialog({ id: 'rm-t', title: 'Remove YubiKey 5C?', body: callout('warn', 'i-alert', '<p><b>This is your only second step.</b> This server requires two-step verification for you, so it cannot be removed yet. Add another key or an authenticator app on Account Security first. Nothing was removed.</p>') +
-        '<p class="dlg-text">On a server where two-step verification is optional, this dialog says instead: “Two-step verification turns off with it. Your password alone would protect this account.”</p>',
-        acts: btn('Close', 'btn-secondary', ' data-goto="methods:list"') + btn('Open Account Security', 'btn-primary') });
+      return dialog({ id: 'rm-t', wide: true, title: 'Remove YubiKey 5C?', body: callout('warn', 'i-alert', '<p><b>This is your only second step.</b> Two-step verification stays on: after this, only a recovery code passes your second step until you add another key or an authenticator app. <b>You have 8 recovery codes left.</b></p>') +
+        '<p class="dlg-text">Or Replace it: confirm once, add the new key, and YubiKey 5C is removed when the new one is saved.</p>' +
+        '<p class="mock-note">Mockup: the same under a requiring or an optional policy (D15). To turn two-step off, where allowed, the person uses Turn Off on Account Security (D32).</p>',
+        acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list" data-autofocus') + btn('Replace With A New Key', 'btn-secondary', ' data-goto="add:confirm"') + btn('Remove YubiKey 5C', 'btn-danger', ' data-goto="remove:done"') });
+    }
+    if (st === 'lastnocodes') {
+      return dialog({ id: 'rm-t', wide: true, title: 'Remove YubiKey 5C?', body: callout('bad', 'i-ban', '<p><b>This is your only second step and you have no recovery codes left,</b> so removing it would leave you no way to pass the second step. Nothing was removed. Replace it with a new key, or add an authenticator app first.</p>', true) +
+        '<p class="dlg-text">Lost it, or think it was stolen, with nothing to replace it? Ask your administrator: they can remove it for you, or reset your two-step verification.</p>',
+        acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list" data-autofocus') + btn('Replace With A New Key', 'btn-primary', ' data-goto="add:confirm"') });
+    }
+    if (st === 'turnoff') {
+      var stay = KEYS.map(function (x) { return x.n; }).join(', ');
+      return dialog({ id: 'to-t', wide: true, title: 'Turn Off Two-Step Verification?', body:
+        '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>Removes your authenticator app, recovery codes and trusted browsers. You stay signed in everywhere, as today.</span></li>' +
+        '<li class="is-new">' + icon('i-check', 'sm') + '<span><b>Removed with it, because they only work as a second step:</b> Blue USB Key (Second Step Only). Sessions where it was the second step end.</span></li>' +
+        '<li class="is-new">' + icon('i-passkey', 'sm') + '<span><b>Kept as passkeys that sign you in:</b> ' + stay + '. A passkey sign-in still checks your fingerprint, face or PIN, so it counts as two steps by itself.</span></li></ul>' +
+        '<div class="dlg-body is-new"><label class="check" style="display:flex; gap: var(--space-4); font-size: var(--font-size-sm)"><input type="checkbox">Also Remove My Passkeys</label><p class="help">Then you sign in with your password alone.</p></div>' +
+        '<p class="mock-note">Mockup: refused, as today, when this server requires two-step verification for the person (D32).</p>',
+        acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:security" data-autofocus') + btn('Turn Off', 'btn-danger', ' data-goto="methods:security"') });
+    }
+    if (st === 'password') {
+      var rows = KEYS.map(function (x) {
+        return '<li class="with-act">' + icon(x.kind === 'passkey' ? 'i-passkey' : 'i-usbkey', 'sm') + '<span><b>' + x.n + '</b> · Added ' + x.added + ' · Last used ' + x.used + '</span>' + btn('Remove', 'btn-secondary sm', NOOP + ' aria-label="Remove ' + x.n + '"') + '</li>';
+      }).join('');
+      return dialog({ id: 'pw-t', wide: true, title: 'Password Changed. Check Your Passkeys.', body:
+        '<p class="dlg-text">Your other sessions were signed out. If someone else knew your old password, they may have added a passkey or key. Keep the ones you recognise and remove the rest.</p>' +
+        '<ul class="dlg-list is-new">' + rows + '</ul>',
+        acts: btn('Remove All Keys', 'btn-secondary') + btn('Keep These Keys', 'btn-primary', ' data-goto="methods:security" data-autofocus') });
     }
     var thisOne = st === 'thisone';
     var items = [
       [icon('i-check', 'sm'), '<span>It no longer signs you in to WeMailIt and is no longer your second step.</span>'],
-      [icon('i-check', 'sm'), thisOne ? '<span><b>You signed in with it, so this browser is signed out too.</b> Sign in again another way.</span>' : '<span>Sessions signed in with it end now.</span>'],
+      [icon('i-check', 'sm'), thisOne ? '<span><b>You signed in with it, so this browser is signed out too.</b> Sign in again another way.</span>' : '<span>Sessions signed in with it, or where it was the second step, end now.</span>'],
       [icon('i-phone', 'sm'), '<span>It stays on your phone or password manager. Remove it there too, under passwords or passkeys.' + (k.synced ? ' It is synced, so it goes from WeMailIt on all your devices at once.' : '') + '</span>'],
       [icon('i-check', 'sm ok'), '<span><b>You keep your password, your other keys and your mail.</b> You can add it again later.</span>']
     ];
@@ -1410,8 +1534,8 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
      ===================================================================== */
   var PEOPLE = [
     { p: ME, role: 'User', sign: [tag('WeMailIt Password'), tag('Passkey', 'blue')], two: 'On · App And 3 Keys', state: tag('Active', 'on') },
-    { p: { n: 'Tomás Ferreira', a: 'tomas@example.com', av: 6, ini: 'TF' }, role: 'User', sign: [tag('Mail Account'), tag('Passkey', 'blue')], two: 'Passkey Sign-In', state: tag('Active', 'on') },
-    { p: { n: 'Mei Lin', a: 'mei@example.com', av: 6, ini: 'ML' }, role: 'User', sign: [tag(SSO)], two: 'Off', state: tag('Active', 'on') },
+    { p: { n: 'Tomás Ferreira', a: 'tomas@example.com', av: 6, ini: 'TF' }, role: 'User', sign: [tag('Mail Account')], two: 'On · 2 Security Keys', state: tag('Active', 'on') },
+    { p: { n: 'Mei Lin', a: 'mei@example.com', av: 6, ini: 'ML' }, role: 'User', sign: [tag(SSO)], two: 'On · 1 Security Key', state: tag('Active', 'on') },
     { p: ADMIN, role: 'Administrator', sign: [tag('WeMailIt Password'), tag('Passkey', 'blue')], two: 'On · 2 Keys', state: tag('Active', 'on') }
   ];
   function peopleTable(sel, blocked) {
@@ -1422,15 +1546,16 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
   }
   function adminPanel(blocked) {
     var items = KEYS.map(function (k) {
-      return '<div class="item">' + icon(k.kind === 'passkey' ? 'i-passkey' : 'i-usbkey') + '<div><b>' + k.n + '</b> ' + (k.kind === 'passkey' ? tag('Passkey', 'blue') : tag('Security Key')) +
+      var pk = k.kind === 'passkey' && k.use !== 'second';
+      return '<div class="item">' + icon(pk ? 'i-passkey' : 'i-usbkey') + '<div><b>' + k.n + '</b> ' + (pk ? tag('Passkey', 'blue') : tag('Security Key')) + (k.use === 'second' ? tag('Second Step Only') : tag('Signs In', 'on')) +
         '<div class="sub">Added ' + k.added + ' · Last used ' + k.used + ' · ' + (k.synced ? 'Synced' : 'One device') + '</div>' +
         '<div class="row-acts">' + btn('Remove', 'btn-secondary sm', ' data-goto="admin:removefor" aria-label="Remove ' + k.n + ' for ' + ME.n + '"') + '</div></div></div>';
     }).join('');
     items += '<div class="item gone">' + icon('i-passkey') + '<div><b>Old Phone</b> ' + tag('Removed') + '<div class="sub">Removed Thursday 1 October 2026 by ' + ADMIN.n + ' · “Phone lost”</div></div></div>';
     return '<aside class="panel" aria-label="' + ME.n + '"><div class="panel-head">' + av(ME) + '<div><h2>' + ME.n + '</h2><p class="pm">' + ME.a + '</p></div>' + '<button type="button" class="icon-btn" aria-label="Close"' + NOOP + '>' + icon('i-x') + '</button></div>' +
       (blocked ? '<div class="panel-sec">' + callout('bad', 'i-ban', '<p><strong>Blocked</strong> on Friday 4 December 2026 by ' + ADMIN.n + '. Every sign-in is refused, passkeys included. The keys below are kept and work again after Unblock Person.</p>') + '</div>' : '') +
-      '<div class="panel-sec"><h3>Sign-In</h3>' + kv([['Ways In', 'WeMailIt Password, Passkey'], ['Last Sign-In', 'Today at 09:14 · Passkey · Pixel 8']]) + '</div>' +
-      '<div class="panel-sec is-new"><h3>Passkeys And Security Keys</h3>' + items + '<p class="help">Removing a key ends the sessions it opened. People manage their own keys on Sign-In Methods.</p></div>' +
+      '<div class="panel-sec"><h3>Sign-In</h3>' + kv([['Ways In', 'WeMailIt Password (its passkeys sign in through it)'], ['Last Sign-In', 'Today at 09:14 · Passkey · Pixel 8']]) + '</div>' +
+      '<div class="panel-sec is-new"><h3>Passkeys And Security Keys</h3>' + items + '<p class="help">Removing a key ends every session where it was the first or second step. People manage their own keys on Sign-In Methods.</p></div>' +
       '<div class="panel-sec"><h3>Two-Step Verification</h3>' + kv([['Status', 'On · Authenticator app and 3 keys'], ['Recovery Codes', '8 of 10 left']]) + '<div class="row-acts" style="justify-content:flex-start">' + btn('Reset Two-Step Verification', 'btn-secondary', ' data-goto="admin:reset"') + '</div></div>' +
       '<div class="panel-sec">' + (blocked ? btn('Unblock Person', 'btn-primary') : btn('Block Person', 'btn-secondary', NOOP, 'i-ban')) + '</div></aside>';
   }
@@ -1439,11 +1564,11 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
     var overlay = '';
     if (st === 'removefor') overlay = dialog({ id: 'rf-t', wide: true, title: 'Remove YubiKey 5C For ' + ME.n + '?', body:
       '<div class="dlg-who">' + av(ME) + '<span><b>' + ME.n + '</b><span class="pm">' + ME.a + ' · YubiKey 5C · Security Key · added Tuesday 3 November 2026</span></span></div>' +
-      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>It no longer signs ' + ME.n + ' in and is no longer their second step.</span></li><li>' + icon('i-check', 'sm') + '<span>Sessions it opened end now.</span></li><li>' + icon('i-info', 'sm') + '<span>It is kept, marked removed by you, and cannot be restored. They can add it again themselves.</span></li></ul>' +
+      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>It no longer signs ' + ME.n + ' in and is no longer their second step.</span></li><li>' + icon('i-check', 'sm') + '<span>Sessions where it was the first or second step end now, and so do sign-ins waiting for it.</span></li><li>' + icon('i-info', 'sm') + '<span>It is kept, marked removed by you, and cannot be restored. They can add it again themselves.</span></li></ul>' +
       '<div class="dlg-body"><div class="field"><label for="rf-r">Reason (Optional)</label><input class="input" id="rf-r" placeholder="For example: key lost" maxlength="200"><p class="help">Shown to administrators and kept in the audit log.</p></div></div>',
       acts: btn('Cancel', 'btn-secondary', ' data-goto="admin:panel"') + btn('Remove Key', 'btn-danger', ' data-goto="admin:panel"') });
     if (st === 'reset') overlay = dialog({ id: 'rs-t', wide: true, title: 'Reset Two-Step Verification For ' + ME.n + '?', body:
-      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>Turns two-step verification off and removes their authenticator app, recovery codes and trusted browsers.</span></li>' +
+      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>Turns two-step verification off (the stored setting) and removes their authenticator app, recovery codes and trusted browsers.</span></li>' +
       '<li class="is-new">' + icon('i-check', 'sm') + '<span><b>Removes their 3 passkeys and security keys:</b> Pixel 8, Work Laptop, YubiKey 5C. A lost device is often where a passkey is kept.</span></li>' +
       '<li>' + icon('i-check', 'sm') + '<span>Signs them out everywhere. If two-step verification is required, they set it up again at their next sign-in.</span></li></ul>' +
       '<div class="dlg-body"><div class="field"><label for="rs-r">Reason (Optional)</label><input class="input" id="rs-r" placeholder="For example: lost phone"></div></div>',
@@ -1458,11 +1583,19 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
     var unavailable = st === 'unavailable';
     c += '<section class="set-card is-new" aria-labelledby="ps-h">' + setHead('i-passkey', unavailable ? '' : 'on', '<span id="ps-h">Passkeys And Security Keys</span>' + (unavailable ? tag('Not Available', 'warn') : ''), unavailable ? '' : 'Passkeys belong to <span class="mono">' + WEB + '</span>, the address in <code>WEMAILIT_PUBLIC_URL</code>. 3 people have 7 keys.');
     if (unavailable) c += '<div class="set-body flush">' + callout('warn', 'i-alert', '<p><b>Passkeys need an https address.</b> Set <code>WEMAILIT_PUBLIC_URL</code> to the https address people use (for example <span class="mono">https://' + WEB + '</span>) and restart. Until then nobody can add or use passkeys or security keys.</p>') + '</div>';
-    if (st === 'oldaddr') c += '<div class="set-body flush">' + callout('warn', 'i-globe', '<p><b>WeMailIt’s address changed from old-mail.example.com.</b> 4 keys of 3 people were made for the old address and no longer work. They are kept and shown to their owners as For An Old Address; people sign in another way and add new ones.</p>') + '</div>';
-    c += '<div class="set-row"><div><p class="row-t">Sign In With A Passkey</p><p class="row-d">People can sign in with a passkey instead of a password. Not for people whose only way in is single sign-on. Turning it off ends the sessions it opened; keys are kept.</p></div><div class="row-acts">' + (unavailable ? '' : seg(true)) + '</div></div>' +
-      '<div class="set-row"><div><p class="row-t">Security Keys As A Second Step</p><p class="row-d">After a password, a passkey or security key can replace the code. Codes and recovery codes keep working.</p></div><div class="row-acts">' + (unavailable ? '' : seg(true)) + '</div></div>' +
-      '<div class="set-row"><div><p class="row-t">Changes Ask Confirm It Is You</p><p class="row-d">As every two-step setting does, and they are recorded in the audit log.</p></div><div class="row-acts"></div></div></section></div>';
-    return shell({ area: 'admin', cur: 'twostep', me: ADMIN, content: c });
+    if (st === 'oldaddr') c += '<div class="set-body flush">' + callout('warn', 'i-globe', '<p><b>WeMailIt’s address changed from old-mail.example.com.</b> 4 keys of 3 people were made for the old address and no longer work. They are kept and shown to their owners as For An Old Address; people sign in another way and add new ones. <b>Two-step verification stays on for everyone:</b> 1 person whose only second step was those keys passes with a recovery code until they add a new key or app.</p>') + '</div>';
+    c += '<div class="set-row"><div><p class="row-t">Sign In With A Passkey</p><p class="row-d">People can sign in with a passkey instead of a password. Only keys added from a WeMailIt password session sign in; Mail Account and single sign-on people get security keys as a second step only. Turning it off ends the sessions it opened; keys are kept.</p></div><div class="row-acts">' + (unavailable ? '' : seg(true)) + '</div></div>' +
+      '<div class="set-row"><div><p class="row-t">Security Keys As A Second Step</p><p class="row-d">After the first step, a passkey or security key can replace the code. Codes and recovery codes keep working. Turning it off never turns anyone’s two-step verification off.</p></div><div class="row-acts">' + (unavailable ? '' : seg(true)) + '</div></div>' +
+      '<div class="set-row"><div><p class="row-t">Changes Ask Confirm It Is You</p><p class="row-d">As every two-step setting does, and they are recorded in the audit log.</p></div><div class="row-acts"></div></div>' +
+      '<div class="set-row is-new"><div><p class="row-t">Local Accounts Also Controls Passkeys</p><p class="row-d">Passkeys that sign in belong to the WeMailIt password. Turning Local Accounts off on Single Sign-On stops them too and ends their sessions.</p></div><div class="row-acts"></div></div></section></div>';
+    var overlay = st === 'keysoff' ? dialog({ id: 'ko-t', wide: true, title: 'Turn Off Security Keys As A Second Step?', body:
+      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>Keys stop being accepted as a second step. Every key is kept and works again if you turn this back on.</span></li>' +
+      '<li>' + icon('i-check', 'sm') + '<span><b>Nobody’s two-step verification is turned off.</b></span></li>' +
+      '<li>' + icon('i-alert', 'sm') + '<span><b>2 people have only keys as their second step:</b> Tomás Ferreira and Mei Lin. Until they set up an authenticator app, they can pass the second step only with a recovery code.</span></li>' +
+      '<li class="is-new">' + icon('i-ban', 'sm') + '<span><b>1 of them has no recovery codes left:</b> Mei Lin could not pass the second step at all until you reset her two-step verification.</span></li></ul>' +
+      '<div class="dlg-body"><label class="check" style="display:flex; gap: var(--space-4); font-size: var(--font-size-sm)"><input type="checkbox">I Understand These 2 People Will Need A Recovery Code</label></div>',
+      acts: btn('Cancel', 'btn-secondary', ' data-goto="admin:settings" data-autofocus') + btn('Turn Off', 'btn-danger', ' data-goto="admin:settings"') }) : '';
+    return shell({ area: 'admin', cur: 'twostep', me: ADMIN, content: c, overlay: overlay });
   }
 
   /* =====================================================================
@@ -1472,11 +1605,11 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
     var rows = [
       ['WeMailIt password', 'Sign in with the password (and the code or a recovery code if two-step verification is on), then remove the lost key on Sign-In Methods.', 'Nothing else changes.'],
       ['WeMailIt password, keys are the only second step', 'Sign in with the password, then Use A Recovery Code. Remove the lost key; add a new key or an app.', 'If the recovery codes are gone too: ask an administrator to Reset Two-Step Verification (it removes all their keys, D20).'],
-      ['Mail Account (no WeMailIt password)', 'Sign in with the mailbox password, then remove the lost key.', 'If the mailbox password is forgotten: it is reset in Mailcow, not WeMailIt.'],
+      ['Mail Account (no WeMailIt password), keys as second step', 'Sign in with the mailbox password, then Use A Recovery Code (or another key or the app). Remove the lost key.', 'If the mailbox password is forgotten: it is reset in Mailcow, not WeMailIt. Recovery codes gone: an administrator resets.'],
       ['Single sign-on with a security key as second step', 'Sign In With the provider, then Use A Recovery Code if WeMailIt asks a second step. Remove the lost key.', 'Recovery codes gone: an administrator resets.'],
       ['Administrator', 'Same as the first two rows, also on /recovery when Local Accounts is off.', 'The last administrator with nothing left: <code>wemailit-server reset-two-step</code> on the server removes the app, codes and keys.']
     ];
-    return '<div class="ref"><h1>When The Only Passkey Is Lost</h1><p class="lede">A passkey is never someone’s only way in (D15 refuses removing the last one, and nobody has a passkey-only account), so a lost passkey means signing in the other way and removing it.</p>' +
+    return '<div class="ref"><h1>When The Only Passkey Is Lost</h1><p class="lede">A passkey is never someone’s only way in: it is a faster form of its root, the WeMailIt password, and works only while that does (D33). A lost passkey means signing in with the root and removing it. Two-step verification stays on throughout (D9).</p>' +
       '<div class="ref-block"><h2>By How The Person Signs In</h2><table class="ref-t"><thead><tr><th>Signs In With</th><th>What They Do</th><th>If That Fails Too</th></tr></thead><tbody>' +
       rows.map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td></tr>'; }).join('') + '</tbody></table></div>' +
       '<div class="ref-block"><h2>What Someone Who Finds The Device Can Do</h2><ul class="notes-list"><li><b>Nothing without the fingerprint, face or PIN:</b> user verification is required for every key (D5).</li><li>A security key without its PIN locks itself after a few wrong PINs (the key does that, not WeMailIt).</li><li>Once the person or an administrator removes it, it is refused with the uniform message, and its sessions have ended.</li></ul></div>' +
@@ -1492,18 +1625,20 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
   function phoneSettings(sheet) {
     var body = '<div class="appbar"><button type="button" class="tap" aria-label="Back"' + NOOP + '>' + icon('i-chevron-left', 'lg') + '</button><div class="ab-title"><h2>Sign-In Methods</h2></div></div><div class="scroll"><div class="ph-body">' +
       '<section class="set-card is-new" aria-labelledby="ph-pk">' + setHead('i-passkey', 'on', '<span id="ph-pk">Passkeys And Security Keys</span>', 'Sign in with your phone instead of your password.') +
-      '<div class="pk-foot" style="display:grid">' + '<button type="button" class="btn-touch primary block" data-goto="phone:sheet">' + icon('i-plus', 'sm') + 'Add A Passkey</button><button type="button" class="btn-touch secondary block"' + NOOP + '>' + icon('i-usbkey', 'sm') + 'Add A Security Key</button></div>' +
+      '<div class="pk-foot" style="display:grid">' + '<button type="button" class="btn-touch primary block" data-goto="phone:confirm">' + icon('i-plus', 'sm') + 'Add A Passkey</button><button type="button" class="btn-touch secondary block"' + NOOP + '>' + icon('i-usbkey', 'sm') + 'Add A Security Key</button></div>' +
       keyList(KEYS.slice(0, 2)) + '</section></div></div>';
     if (sheet === 'add') body += '<div class="ph-scrim"></div><div class="ph-sheet">' + '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ph-ad"><h2 class="dlg-title" id="ph-ad">Add A Passkey</h2><p class="dlg-text">Your phone will ask to save a passkey for ' + WEB + ', with your face or fingerprint.</p><div class="dlg-body ph-body" style="padding:0">' +
       '<div class="field"><label for="ph-n">Name</label><input class="input" id="ph-n" value="Pixel 8"></div></div><div class="acts"><button type="button" class="btn-touch primary block"' + NOOP + '>Continue</button><button type="button" class="btn-touch secondary block" data-goto="phone:signin">Cancel</button></div></div></div>';
-    if (sheet === 'remove') body += '<div class="ph-scrim"></div><div class="ph-sheet">' + '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ph-rm"><h2 class="dlg-title" id="ph-rm">Remove Pixel 8?</h2><ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>It no longer signs you in. Sessions signed in with it end now.</span></li><li>' + icon('i-phone', 'sm') + '<span>It stays on this phone: remove it in your passwords too.</span></li></ul>' +
+    if (sheet === 'confirm') body += '<div class="ph-scrim"></div><div class="ph-sheet">' + '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ph-cf"><h2 class="dlg-title" id="ph-cf">Confirm It Is You</h2><p class="dlg-text">Each key you add needs its own confirmation. Enter the code shown now in your authenticator app, or use one of your keys.</p><div class="dlg-body ph-body" style="padding:0">' +
+      '<div class="field"><label for="ph-c">Code</label><input class="input mono" id="ph-c" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456"></div></div><div class="acts"><button type="button" class="btn-touch primary block" data-goto="phone:sheet">Confirm</button><button type="button" class="btn-touch secondary block" data-goto="phone:signin">Cancel</button></div></div></div>';
+    if (sheet === 'remove') body += '<div class="ph-scrim"></div><div class="ph-sheet">' + '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ph-rm"><h2 class="dlg-title" id="ph-rm">Remove Pixel 8?</h2><ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>It no longer signs you in. Sessions signed in with it, or where it was the second step, end now.</span></li><li>' + icon('i-phone', 'sm') + '<span>It stays on this phone: remove it in your passwords too.</span></li></ul>' +
       '<div class="acts"><button type="button" class="btn-touch danger block"' + NOOP + '>Remove Pixel 8</button><button type="button" class="btn-touch secondary block" data-goto="phone:signin">Cancel</button></div></div></div>';
     return body;
   }
   function phoneView(st) {
     return '<div class="devices">' +
       phoneFrame('Sign-In Page', 'Phone browser, 390 px', '<div class="scroll">' + authPage(signInForm('ready', true), true) + '</div>') +
-      phoneFrame('Sign-In Methods', 'Installed web app', phoneSettings(st === 'sheet' ? 'add' : st === 'remove' ? 'remove' : '')) + '</div>';
+      phoneFrame('Sign-In Methods', 'Installed web app', phoneSettings(st === 'sheet' ? 'add' : st === 'remove' ? 'remove' : st === 'confirm' ? 'confirm' : '')) + '</div>';
   }
 
   /* =====================================================================
@@ -1539,9 +1674,10 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
     remove: function () {
       var s = CTL.remove;
       if (s === 'done') return methodsPage('password', 'list', { keys: KEYS.slice(1), toast: 'Pixel 8 Removed. Remove it from your phone too.' });
+      if (s === 'turnoff' || s === 'password') return securityPage({ overlay: removeDialog(s) });
       return methodsPage('password', 'list', { overlay: removeDialog(s) });
     },
-    admin: function () { var s = CTL.admin; return (s === 'settings' || s === 'unavailable' || s === 'oldaddr') ? adminSettings(s) : adminPeople(s); },
+    admin: function () { var s = CTL.admin; return (s === 'settings' || s === 'unavailable' || s === 'oldaddr' || s === 'keysoff') ? adminSettings(s) : adminPeople(s); },
     lost: function () { return lostPage(); },
     phone: function () { return phoneView(CTL.phone); },
     desktop: function () { return desktopView(); }
@@ -1558,7 +1694,8 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
   function setState(name, s) {
     CTL[name] = s;
     /* Card states are drawn for people with a password or a Mail Account; switch away from the others. */
-    if (name === 'methods' && (CTL.methodsWho === 'sso' || CTL.methodsWho === 'recovery')) { CTL.methodsWho = 'password'; pressCtl('methodsWho'); }
+    if (name === 'methods' && CTL.methodsWho !== 'password') { CTL.methodsWho = 'password'; pressCtl('methodsWho'); }
+    if (name === 'methodsWho' && s !== 'password' && CTL.methods !== 'list') { CTL.methods = 'list'; pressCtl('methods'); }
     pressCtl(name); render(CTL_VIEW[name] || name);
   }
 
