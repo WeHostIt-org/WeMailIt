@@ -83,7 +83,9 @@ pub use drafts::{
     SavedToSent, TrashedCopy, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
 };
 #[cfg(test)]
-pub(crate) use server_search::ServerSearchCaps;
+pub(crate) use server_search::{
+    ServerSearchCaps, HIT_ADDRESSES, HIT_ADDRESS_CHARS, HIT_SNIPPET_CHARS, HIT_SUBJECT_CHARS,
+};
 pub use server_search::{
     SERVER_SEARCH_DEFAULT_RESULTS, SERVER_SEARCH_FOLDERS, SERVER_SEARCH_FOLDER_TIME,
     SERVER_SEARCH_MAX_RESULTS, SERVER_SEARCH_TIME,

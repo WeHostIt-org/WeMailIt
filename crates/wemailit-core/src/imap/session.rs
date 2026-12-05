@@ -2310,6 +2310,42 @@ mod tests {
     }
 
     #[test]
+    fn hostile_search_answers_keep_only_the_newest() {
+        use crate::imap::search::Newest;
+        let mut newest = Newest::new(3);
+        // Every UID there is, then reversed and overlapping ranges with UID
+        // 0, then a plain list with repeats: a few steps each.
+        for line in [
+            &b"* ESEARCH (TAG \"A1\") UID ALL 1:4294967295"[..],
+            b"* ESEARCH UID ALL 9:2,0,5:5,4:6",
+            b"* SEARCH 0 7 7 7",
+            b"* ESEARCH UID ALL 1:4294967295",
+        ] {
+            assert!(parse_search(line, &mut newest).unwrap());
+        }
+        let (uids, matched) = newest.finish();
+        assert_eq!(uids, [4_294_967_293, 4_294_967_294, 4_294_967_295]);
+        // Counted as the server said (the engine caps it at EXISTS).
+        assert_eq!(matched, 2 * 4_294_967_295 + 8 + 1 + 3 + 3);
+        for bad in [
+            &b"* ESEARCH UID ALL *"[..],
+            b"* ESEARCH UID ALL 1:*",
+            b"* ESEARCH UID ALL 4294967296",
+            b"* ESEARCH UID ALL -1",
+            b"* ESEARCH UID ALL",
+            b"* ESEARCH ALL 1:3",
+            b"* SEARCH *",
+        ] {
+            let mut newest = Newest::new(3);
+            assert!(
+                parse_search(bad, &mut newest).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
     fn parses_requested_uid_sets() {
         let set = parse_uid_set("1:3,7,9:*");
         assert!(in_ranges(&set, 2) && in_ranges(&set, 7) && in_ranges(&set, u32::MAX));

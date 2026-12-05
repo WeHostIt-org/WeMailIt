@@ -84,8 +84,9 @@ pub(crate) enum ProgramProblem {
 }
 
 /// What to look for in one mailbox. Always with `UNDELETED`: messages marked
-/// for deletion are not shown anywhere else either.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// for deletion are not shown anywhere else either. Its `Debug` leaves the
+/// words out (it says only how many), so it can never log the search text.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SearchProgram {
     key: TextKey,
     words: Vec<String>,
@@ -93,6 +94,19 @@ pub(crate) struct SearchProgram {
     before: Option<ImapDate>,
     unseen: bool,
     flagged: bool,
+}
+
+impl std::fmt::Debug for SearchProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchProgram")
+            .field("key", &self.key)
+            .field("words", &self.words.len())
+            .field("since", &self.since)
+            .field("before", &self.before)
+            .field("unseen", &self.unseen)
+            .field("flagged", &self.flagged)
+            .finish()
+    }
 }
 
 impl SearchProgram {
@@ -159,10 +173,13 @@ impl SearchProgram {
     }
 }
 
-/// The newest (highest) `keep` UIDs of a search answer and how many matched,
-/// read without ever holding more than `keep` UIDs: an answer naming
-/// millions of messages, or one range `1:4294967295`, costs no more memory
-/// than a small one.
+/// The newest (highest) `keep` UIDs of a search answer and how many matched.
+/// This keeps at most `keep` UIDs, and a range (`1:4294967295`) costs at
+/// most `keep` steps. The answer line itself is still read whole first: a
+/// plain `* SEARCH` line that the IMAP parser understands arrives as one
+/// list of every UID it names, and an `* ESEARCH` line is read as text; both
+/// are bounded only by the session's line limit (16 MiB), so one answer can
+/// briefly hold a few million UIDs before they are fed here.
 #[derive(Debug)]
 pub(crate) struct Newest {
     keep: usize,

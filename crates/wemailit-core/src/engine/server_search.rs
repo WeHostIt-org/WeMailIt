@@ -28,12 +28,21 @@
 //!    [`SERVER_SEARCH_TIME`] (login included). A folder that runs out of time
 //!    or breaks the connection ends the search there; one the server refuses
 //!    is skipped.
-//! 5. The matches of all folders are put in order (newest received first) and
-//!    cut to the number asked for. Hits whose folder is downloaded with the
+//! 5. The matches of all folders are put in order (newest received first,
+//!    by `INTERNALDATE`) and cut to the number asked for, after every folder,
+//!    so no more than that are held. Each folder offers its newest matches by
+//!    UID (the order they reached the server); when a folder has more matches
+//!    than that, an older-UID match may have a later received date, so the
+//!    results then say `more` and are not `complete`. A repeated or
+//!    unasked-for `FETCH` answer is dropped (far too many fail the folder),
+//!    and a folder's count never passes its `EXISTS`. Hits whose folder is downloaded with the
 //!    same `UIDVALIDITY` are named by their local message and conversation;
 //!    for the others the envelope, structure and first text bytes are fetched
 //!    (the items a sync fetches, with `BODY.PEEK`), within the same time,
 //!    and **nothing is stored**: the folder's next sync stores them as usual.
+//!    Such hits keep a capped subject, snippet and address lists
+//!    ([`HIT_SUBJECT_CHARS`], [`HIT_SNIPPET_CHARS`], [`HIT_ADDRESSES`],
+//!    [`HIT_ADDRESS_CHARS`]).
 //!
 //! Errors: when no folder could be searched the call fails plainly (`timeout`,
 //! `refused` for a refusal or a server that cannot search the text,
@@ -42,7 +51,7 @@
 //! complete. The search text is never logged; refusals keep the response
 //! code only, never the server's words.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -147,6 +156,14 @@ fn program(query: &ServerSearch, max_chars: usize, max_words: usize) -> Result<S
     };
     let since = date(query.since, "search.since")?;
     let before = date(query.before, "search.before")?;
+    if let (Some(since), Some(before)) = (query.since, query.before) {
+        if since > before {
+            return Err(Error::invalid_config(
+                "search.before",
+                "must not be earlier than the since day",
+            ));
+        }
+    }
     // Control characters are checked on the whole text: `split_whitespace`
     // already takes CR, LF and tabs apart, which must still be refused.
     if query.text.chars().any(char::is_control) {
@@ -221,23 +238,90 @@ async fn search_folder(
         SearchAnswer::BadCharset => return Err(FolderStop::BadCharset),
         SearchAnswer::Refused { .. } => return Err(FolderStop::Refused),
     };
-    found.matched = matched;
+    // The server's count, but never more than the folder holds: repeated
+    // UIDs or a range like `1:4294967295` cannot inflate it.
+    found.matched = matched.min(u64::from(selected.exists));
+    // One answer per asked UID, the first one: repeats and answers for other
+    // UIDs are dropped, so at most `keep` entries are kept.
+    let mut kept: BTreeMap<u32, (Option<i64>, MessageFlags)> = BTreeMap::new();
     for batch in uid_batches(&newest, MAX_UID_SET_LEN) {
         let fetched = session
             .uid_fetch(&uid_set(batch), "UID FLAGS INTERNALDATE", None)
             .await
             .map_err(stop)?;
+        too_many_answers(fetched.len(), batch.len()).map_err(FolderStop::Broken)?;
         // A match expunged meanwhile has no answer and is left out.
-        found.hits.extend(fetched.into_iter().map(|f| {
+        for f in fetched {
+            if batch.binary_search(&f.uid).is_err() || kept.contains_key(&f.uid) {
+                continue;
+            }
+            // Keywords are already within the session's flag limits.
             let flags = MessageFlags::from_imap(f.flags.iter().flatten().map(String::as_str));
-            (
+            kept.insert(
                 f.uid,
-                f.internal_date.as_deref().and_then(parse_internal_date),
-                flags,
-            )
-        }));
+                (
+                    f.internal_date.as_deref().and_then(parse_internal_date),
+                    flags,
+                ),
+            );
+        }
     }
+    found.hits = kept
+        .into_iter()
+        .map(|(uid, (received, flags))| (uid, received, flags))
+        .collect();
     Ok(found)
+}
+
+/// Fails when a server sent far more `FETCH` answers than UIDs were asked
+/// for (a server that repeats them): the folder is not used.
+fn too_many_answers(answers: usize, asked: usize) -> Result<()> {
+    if answers > asked.saturating_mul(2).saturating_add(8) {
+        return Err(Error::protocol(
+            "the server sent far more FETCH answers than were asked for",
+        ));
+    }
+    Ok(())
+}
+
+/// Longest subject kept for a hit that is not downloaded, in characters.
+pub(crate) const HIT_SUBJECT_CHARS: usize = 1_000;
+/// Most addresses kept per list (from, to) of such a hit.
+pub(crate) const HIT_ADDRESSES: usize = 20;
+/// Longest display name or address kept, in characters.
+pub(crate) const HIT_ADDRESS_CHARS: usize = 320;
+/// Longest snippet kept, in characters.
+pub(crate) const HIT_SNIPPET_CHARS: usize = 512;
+fn cut(text: &mut String, chars: usize) {
+    if let Some((at, _)) = text.char_indices().nth(chars) {
+        text.truncate(at);
+    }
+}
+
+/// `message` within the sizes a hit that is not downloaded may have, so a
+/// server cannot make the results (and a later answer to a client) large.
+fn capped(mut message: NewMessage) -> NewMessage {
+    if let Some(subject) = &mut message.subject {
+        cut(subject, HIT_SUBJECT_CHARS);
+    }
+    if let Some(snippet) = &mut message.snippet {
+        cut(snippet, HIT_SNIPPET_CHARS);
+    }
+    for list in [&mut message.from, &mut message.to] {
+        list.truncate(HIT_ADDRESSES);
+        for a in list.iter_mut() {
+            cut(&mut a.address, HIT_ADDRESS_CHARS);
+            if let Some(name) = &mut a.name {
+                cut(name, HIT_ADDRESS_CHARS);
+            }
+        }
+    }
+    // Not returned: dropped rather than kept at any size.
+    message.cc = Vec::new();
+    message.references = Vec::new();
+    message.in_reply_to = Vec::new();
+    message.message_id_header = None;
+    message
 }
 
 /// The details of the messages `uids` (ascending) of `path`, as a sync
@@ -252,25 +336,41 @@ async fn fetch_details(
     if selected.uidvalidity != Some(uidvalidity) {
         return Ok(Vec::new());
     }
-    let mut fetched = Vec::new();
+    let mut out: BTreeMap<u32, NewMessage> = BTreeMap::new();
     for batch in uid_batches(uids, MAX_UID_SET_LEN) {
         let (got, mut too_deep) = session
             .uid_fetch_partial(&uid_set(batch), &new_message_items(false, true), None)
             .await?;
-        fetched.extend(got);
+        too_many_answers(got.len() + too_deep.len(), batch.len())?;
+        let mut fetched = got;
         if !too_deep.is_empty() {
             // A structure nested too deeply: fetched again without it, as the
             // sync does.
             too_deep.sort_unstable();
             too_deep.dedup();
-            fetched.extend(
-                session
-                    .uid_fetch(&uid_set(&too_deep), &new_message_items(false, false), None)
-                    .await?,
-            );
+            let again = session
+                .uid_fetch(&uid_set(&too_deep), &new_message_items(false, false), None)
+                .await?;
+            too_many_answers(again.len(), too_deep.len())?;
+            fetched.extend(again);
+        }
+        // One per asked UID (the first answer), each within the hit sizes;
+        // converted batch by batch, so at most one batch of raw answers is
+        // held at a time.
+        let asked: Vec<u32> = batch.to_vec();
+        let converted = blocking(move || {
+            Ok(fetched
+                .iter()
+                .filter(|f| asked.binary_search(&f.uid).is_ok())
+                .map(|f| capped(to_new_message(f)))
+                .collect::<Vec<_>>())
+        })
+        .await?;
+        for m in converted {
+            out.entry(m.uid).or_insert(m);
         }
     }
-    blocking(move || Ok(fetched.iter().map(to_new_message).collect())).await
+    Ok(out.into_values().collect())
 }
 
 /// One match before the hits are chosen.
@@ -279,6 +379,17 @@ struct Candidate {
     uid: u32,
     received: Option<i64>,
     flags: MessageFlags,
+}
+
+/// Puts candidates in the order hits are returned: newest received first
+/// (`INTERNALDATE`; none last), then folder order, then highest UID.
+fn newest_first(candidates: &mut [Candidate]) {
+    candidates.sort_by(|a, b| {
+        b.received
+            .cmp(&a.received)
+            .then(a.folder.cmp(&b.folder))
+            .then(b.uid.cmp(&a.uid))
+    });
 }
 
 /// The error when no folder could be searched, from the first folder that
@@ -388,8 +499,12 @@ impl Scope {
                 };
                 let mut out = Vec::with_capacity(chosen.len());
                 for f in chosen {
-                    if let Some(path) = s.folder_path(&owner, f.id)? {
-                        out.push((f, path));
+                    match s.folder_path(&owner, f.id)? {
+                        Some(path) => out.push((f, path)),
+                        // A named folder that has no server path cannot be
+                        // searched: not an empty, complete result.
+                        None if named.is_some() => return Err(folder_not_found(f.id)),
+                        None => {}
                     }
                 }
                 Ok(out)
@@ -472,6 +587,10 @@ impl Scope {
                             flags,
                         }
                     }));
+                    // Cut after every folder: never more than `limit` plus
+                    // one folder's `limit` are held.
+                    newest_first(&mut candidates);
+                    candidates.truncate(limit);
                 }
                 Ok(Err(FolderStop::Refused)) => outcomes[i] = ServerFolderOutcome::Refused,
                 Ok(Err(FolderStop::BadCharset)) => {
@@ -503,14 +622,8 @@ impl Scope {
             return Err(nothing_searched(&outcomes, error));
         }
 
-        // The newest matches of all folders.
-        candidates.sort_by(|a, b| {
-            b.received
-                .cmp(&a.received)
-                .then(a.folder.cmp(&b.folder))
-                .then(b.uid.cmp(&a.uid))
-        });
-        candidates.truncate(limit);
+        // The newest matches of all folders (kept in order and cut above).
+        debug_assert!(candidates.len() <= limit);
 
         // Downloaded copies, when the stored UIDVALIDITY is the server's.
         let mut stored: HashMap<(usize, u32), MessageSummary> = HashMap::new();
@@ -639,11 +752,17 @@ impl Scope {
             };
             hits.push(hit);
         }
+        // Each folder gives its newest matches by UID (arrival order on the
+        // server); they are shown newest received first. With more matches
+        // than hits, an older-UID match could have a later received date than
+        // a hit, so the results are complete only when they hold every match
+        // of every folder.
+        let more = matched > u64::try_from(hits.len()).unwrap_or(u64::MAX);
         let complete = !left_out
+            && !more
             && outcomes
                 .iter()
                 .all(|o| matches!(o, ServerFolderOutcome::Searched { .. }));
-        let more = matched > u64::try_from(hits.len()).unwrap_or(u64::MAX);
         Ok(ServerSearchResults {
             hits,
             matched,
@@ -703,5 +822,65 @@ mod tests {
                 ..
             })
         ));
+        // `since` after `before` would match nothing: refused.
+        let mut backwards = query("x");
+        backwards.since = Some(jiff::civil::date(2024, 6, 3));
+        backwards.before = Some(jiff::civil::date(2024, 6, 2));
+        assert!(matches!(
+            program(&backwards, 200, 10),
+            Err(Error::InvalidConfig {
+                field: "search.before",
+                ..
+            })
+        ));
+        backwards.before = backwards.since;
+        assert!(program(&backwards, 200, 10).is_ok());
+    }
+
+    #[test]
+    fn hits_that_are_not_downloaded_are_capped() {
+        use crate::model::EmailAddress;
+        let address = |n: usize| EmailAddress {
+            name: Some("N".repeat(5_000)),
+            address: format!("{n}{}", "a".repeat(5_000)),
+        };
+        let mut m = NewMessage {
+            uid: 1,
+            subject: Some("ü".repeat(10_000)),
+            snippet: Some("s".repeat(10_000)),
+            from: (0..500).map(address).collect(),
+            to: (0..500).map(address).collect(),
+            cc: (0..500).map(address).collect(),
+            ..NewMessage::default()
+        };
+        m.references = vec!["r".repeat(1_000); 100];
+        let m = capped(m);
+        assert_eq!(m.subject.unwrap().chars().count(), HIT_SUBJECT_CHARS);
+        assert_eq!(m.snippet.unwrap().chars().count(), HIT_SNIPPET_CHARS);
+        for list in [&m.from, &m.to] {
+            assert_eq!(list.len(), HIT_ADDRESSES);
+            for a in list {
+                assert_eq!(a.address.chars().count(), HIT_ADDRESS_CHARS);
+                assert_eq!(a.name.as_ref().unwrap().chars().count(), HIT_ADDRESS_CHARS);
+            }
+        }
+        assert!(m.cc.is_empty() && m.references.is_empty());
+    }
+
+    #[test]
+    fn debug_output_never_holds_the_search_text() {
+        let q = query("secretword other");
+        let shown = format!("{q:?} {:?}", program(&q, 200, 10).unwrap());
+        assert!(!shown.contains("secretword"), "{shown}");
+        assert!(shown.contains("text_chars: 16"), "{shown}");
+        assert!(shown.contains("words: 2"), "{shown}");
+    }
+
+    #[test]
+    fn far_too_many_fetch_answers_fail() {
+        assert!(too_many_answers(0, 0).is_ok());
+        assert!(too_many_answers(208, 100).is_ok());
+        assert!(too_many_answers(209, 100).is_err());
+        assert!(too_many_answers(usize::MAX, usize::MAX).is_ok());
     }
 }

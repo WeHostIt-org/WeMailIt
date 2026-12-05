@@ -5,7 +5,10 @@
 use std::time::Duration;
 
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
-use crate::engine::{Engine, EngineLimits, Scope, ServerSearchCaps};
+use crate::engine::{
+    Engine, EngineLimits, Scope, ServerSearchCaps, HIT_ADDRESSES, HIT_ADDRESS_CHARS,
+    HIT_SNIPPET_CHARS, HIT_SUBJECT_CHARS,
+};
 use crate::error::{Error, ErrorCode};
 use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
 use crate::imap::session::Connector;
@@ -311,7 +314,9 @@ async fn hits_are_capped_newest_first_and_more_is_said() {
     assert_eq!(uids, vec![7, 6]);
     assert_eq!(found.matched, 5);
     assert!(found.more);
-    assert!(found.complete);
+    // Matches are left out: not complete (an older-UID match could have a
+    // later received date than a hit).
+    assert!(!found.complete);
     // Only the kept matches are read.
     assert!(f
         .commands()
@@ -475,8 +480,378 @@ async fn a_second_search_of_the_same_person_is_busy() {
     assert_eq!(first.unwrap().matched, 2);
     let err = second.unwrap_err();
     assert_eq!(f.engine.client_error(&err).code, ErrorCode::Busy);
-    // Another person is not held up by this one's turn: refused only as
-    // not found, for the account is not theirs.
+}
+
+#[tokio::test]
+async fn another_person_is_not_held_up_while_one_searches() {
+    let f = setup(|_| {}).await;
+    // Bea has her own account on the same server.
+    let bea = f.engine.for_owner(OwnerId::new("bea").unwrap());
+    let mut config = AccountConfig::mailcow("Bea", "bea@example.org", "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", f.server.port, TransportSecurity::None);
+    // A test-only password the fake accepts for her (same mailboxes).
+    f.server.with(|s| {
+        s.users
+            .push(("bea@example.org".into(), "bea-test-password".into()));
+    });
+    let account = bea
+        .add_account(config, Secret::from("bea-test-password"))
+        .await
+        .unwrap();
+    bea.sync_account(account.id).await.unwrap();
+
+    let hold = Hold::new("UID SEARCH");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let first = f.find(f.query("plan"));
+    let other = async {
+        hold.reached.notified().await;
+        // Ada's search is held on the server; Bea's runs to the end.
+        let found = bea
+            .search_server(ServerSearch::new(account.id, "plan"))
+            .await;
+        hold.release.notify_one();
+        found
+    };
+    let (first, other) = tokio::join!(first, other);
+    assert_eq!(first.unwrap().matched, 2);
+    let other = other.unwrap();
+    assert_eq!(other.matched, 2);
+    assert!(other.hits.iter().all(|h| h.account_id == account.id));
+}
+
+#[tokio::test]
+async fn literals_wait_for_the_server_without_literal_plus() {
+    let f = setup(|s| {
+        s.with(|st| st.no_literal_plus = true);
+        s.add("INBOX", &Spec::new("g@example.org", "Grüße aus Köln"));
+    })
+    .await;
+    let inbox = f.folder("INBOX").await;
+    let mut q = f.query("grüße");
+    q.field = ServerSearchField::Subject;
+    // Sent after the server's `+`: found as with LITERAL+.
+    let found = f.find(q.clone()).await.unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].subject.as_deref(), Some("Grüße aus Köln"));
+
+    // The server refuses the literal instead of `+`: the command ends there
+    // (`CommandFailed { command: "literal" }`), typed by its code.
+    f.server.with(|s| {
+        s.refuse_literal = Some("NO [BADCHARSET (US-ASCII)] No".into());
+        s.commands.clear();
+    });
+    let mut one = q.clone();
+    one.folder = Some(inbox.id);
+    let (code, message) = f.code(one.clone(), caps()).await;
+    assert_eq!(code, ErrorCode::Refused);
+    assert!(message.contains("cannot search for this text"), "{message}");
+    // It was announced as a synchronising literal, `{7}`, not `{7+}`.
+    assert_eq!(
+        f.searches(),
+        vec!["UID SEARCH CHARSET UTF-8 UNDELETED SUBJECT {7}".to_owned()]
+    );
+
+    // Another refusal: that folder is refused, the connection goes on.
+    f.server
+        .with(|s| s.refuse_literal = Some("NO [CANNOT] secret words".into()));
+    let (code, message) = f.code(one, caps()).await;
+    assert_eq!(code, ErrorCode::Refused);
+    assert!(!message.contains("secret"), "{message}");
+    f.server
+        .with(|s| s.refuse_literal = Some("NO [CANNOT] secret words".into()));
+    let found = f.find(q).await.unwrap();
+    assert_eq!(found.folders[0].folder, inbox.id);
+    assert_eq!(found.folders[0].outcome, ServerFolderOutcome::Refused);
+    assert!(found.folders[1..]
+        .iter()
+        .all(|o| matches!(o.outcome, ServerFolderOutcome::Searched { .. })));
+    assert!(!found.complete);
+}
+
+#[tokio::test]
+async fn hostile_search_answers_stay_within_the_folder() {
+    let f = setup(|s| s.with(|st| st.esearch = true)).await;
+    let inbox = f.folder("INBOX").await;
+    let mut q = f.query("plan");
+    q.folder = Some(inbox.id);
+    // Every UID there is, reversed and overlapping ranges, UID 0, on
+    // several lines: kept to the newest few, the count to what the folder
+    // holds (2 messages).
+    f.server.with(|s| {
+        s.inject = vec![
+            ("UID SEARCH".into(), "* ESEARCH UID ALL 1:4294967295".into()),
+            (
+                "UID SEARCH".into(),
+                "* ESEARCH UID ALL 9:2,0,5:5,4:6".into(),
+            ),
+            ("UID SEARCH".into(), "* SEARCH 1 1 1".into()),
+        ];
+    });
+    let found = f.find(q.clone()).await.unwrap();
+    assert_eq!(found.matched, 2);
+    assert_eq!(
+        found.folders[0].outcome,
+        ServerFolderOutcome::Searched { matched: 2 }
+    );
+    // The newest 50 UIDs asked for do not exist: no hits, and said so.
+    assert_eq!(found.hits.len(), 0);
+    assert!(found.more && !found.complete);
+    let fetches: Vec<String> = f
+        .commands()
+        .into_iter()
+        .filter(|c| c.starts_with("UID FETCH"))
+        .collect();
+    assert_eq!(
+        fetches,
+        vec!["UID FETCH 4294967246:4294967295 (UID FLAGS INTERNALDATE)".to_owned()]
+    );
+
+    // `*` is not a UID: the answer cannot be read, plainly refused.
+    f.server
+        .with(|s| s.inject = vec![("UID SEARCH".into(), "* ESEARCH UID ALL 1:*".into())]);
+    let (code, _) = f.code(q, caps()).await;
+    assert_eq!(code, ErrorCode::ServerRejected);
+}
+
+/// An untagged `FETCH` answer for `uid` of the fake's messages.
+fn fetch_answer(uid: u32, flags: &str) -> String {
+    format!("* {uid} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \"09-Jun-2024 10:00:00 +0000\")")
+}
+
+#[tokio::test]
+async fn repeated_and_unasked_fetch_answers_are_dropped() {
+    let f = setup(|_| {}).await;
+    let inbox = f.folder("INBOX").await;
+    let mut q = f.query("");
+    q.folder = Some(inbox.id);
+    q.unread = true;
+    // UIDs 1 and 2 match; the first answer of each counts.
+    f.server.with(|s| {
+        s.inject = vec![
+            ("UID FETCH".into(), fetch_answer(1, "\\Flagged")),
+            ("UID FETCH".into(), fetch_answer(1, "\\Flagged")),
+            ("UID FETCH".into(), fetch_answer(2, "\\Flagged")),
+            ("UID FETCH".into(), fetch_answer(77, "\\Flagged")),
+        ];
+    });
+    let found = f.find(q.clone()).await.unwrap();
+    let uids: Vec<u32> = found.hits.iter().map(|h| h.uid).collect();
+    assert_eq!(uids, vec![2, 1]);
+    assert!(found.hits.iter().all(|h| !h.flags.flagged));
+    assert!(
+        found.complete,
+        "no repeat wastes a hit or marks it incomplete"
+    );
+
+    // Far more answers than asked for: that folder is not used.
+    f.server.with(|s| {
+        s.inject = (0..20)
+            .map(|_| ("UID FETCH".into(), fetch_answer(1, "")))
+            .collect();
+    });
+    let (code, _) = f.code(q, caps()).await;
+    assert_eq!(code, ErrorCode::ServerRejected);
+
+    // The same in the details of a hit that is not downloaded.
+    let new_uid = f.server.add("INBOX", &Spec::new("n@example.org", "Plan B"));
+    let mut plan = f.query("plan");
+    plan.folder = Some(inbox.id);
+    let hold = Hold::new("UID FETCH").after(1);
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let search = f.find(plan);
+    let repeat = async {
+        hold.reached.notified().await;
+        let line = format!(
+            "* {new_uid} FETCH (UID {new_uid} FLAGS () \
+             ENVELOPE (NIL \"Forged\" NIL NIL NIL NIL NIL NIL NIL NIL) \
+             BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 0 0 NIL NIL NIL NIL) \
+             RFC822.SIZE 9)"
+        );
+        f.server.with(|s| {
+            s.inject = vec![
+                ("UID FETCH".into(), line.clone()),
+                ("UID FETCH".into(), line),
+            ];
+        });
+        hold.release.notify_one();
+    };
+    let (found, ()) = tokio::join!(search, repeat);
+    let found = found.unwrap();
+    let new: Vec<_> = found.hits.iter().filter(|h| h.uid == new_uid).collect();
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].subject.as_deref(), Some("Plan B"));
+    assert!(found.complete);
+}
+
+#[tokio::test]
+async fn details_of_hits_that_are_not_downloaded_are_capped() {
+    let f = setup(|_| {}).await;
+    let to: Vec<String> = (0..40)
+        .map(|n| format!("{}{n}@example.org", "r".repeat(400)))
+        .collect();
+    let raw = format!(
+        "From: huge@example.org\r\nTo: {}\r\nSubject: Huge {}\r\n\
+         Date: Mon, 3 Jun 2024 10:00:00 +0000\r\nMessage-ID: <huge@example.org>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n",
+        to.join(", "),
+        "s".repeat(5_000),
+        "b".repeat(5_000)
+    );
+    let uid = f.server.add_raw("INBOX", raw.as_bytes());
+    let mut q = f.query("huge");
+    q.field = ServerSearchField::Subject;
+    let found = f.find(q).await.unwrap();
+    assert_eq!(found.hits.len(), 1);
+    let hit = &found.hits[0];
+    assert_eq!((hit.uid, hit.message), (uid, None));
+    assert_eq!(
+        hit.subject.as_ref().unwrap().chars().count(),
+        HIT_SUBJECT_CHARS
+    );
+    assert_eq!(hit.to.len(), HIT_ADDRESSES);
+    assert!(hit
+        .to
+        .iter()
+        .all(|a| a.address.chars().count() == HIT_ADDRESS_CHARS));
+    assert!(hit.snippet.as_ref().map_or(0, |s| s.chars().count()) <= HIT_SNIPPET_CHARS);
+}
+
+#[tokio::test]
+async fn a_changed_uidvalidity_never_names_the_wrong_message() {
+    let f = setup(|_| {}).await;
+    let inbox = f.folder("INBOX").await;
+    let new_uid = f.server.add("INBOX", &Spec::new("n@example.org", "Plan B"));
+    let mut q = f.query("plan");
+    q.folder = Some(inbox.id);
+
+    // Changed between the search and the details: the stored hit (same
+    // UIDVALIDITY as searched) stays, the other is left out.
+    let hold = Hold::new("EXAMINE").after(1);
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let search = f.find(q.clone());
+    let reset = async {
+        hold.reached.notified().await;
+        f.server.reset_uidvalidity("INBOX");
+        hold.release.notify_one();
+    };
+    let (found, ()) = tokio::join!(search, reset);
+    let found = found.unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].subject.as_deref(), Some("Plan"));
+    assert!(found.hits[0].message.is_some());
+    assert_eq!(found.hits[0].uidvalidity, 1000);
+    assert!(found.more && !found.complete);
+    assert!(found.hits.iter().all(|h| h.uid != new_uid));
+
+    // The stored UIDVALIDITY is not the server's (1001 now, never synced):
+    // nothing is named by a local message.
+    let found = f.find(q).await.unwrap();
+    assert_eq!(found.hits.len(), 2);
+    assert!(found
+        .hits
+        .iter()
+        .all(|h| h.message.is_none() && h.conversation.is_none() && h.uidvalidity == 1001));
+    assert!(found.complete);
+}
+
+#[tokio::test]
+async fn time_outs_in_the_details_or_a_later_folder_keep_what_was_found() {
+    let f = setup(|_| {}).await;
+    let inbox = f.folder("INBOX").await;
+    let new_uid = f.server.add("INBOX", &Spec::new("n@example.org", "Plan B"));
+    let short = ServerSearchCaps {
+        folders: 25,
+        folder_time: Duration::from_millis(500),
+        total_time: Duration::from_secs(10),
+    };
+
+    // The details phase runs out of time: the downloaded hit stays.
+    let mut q = f.query("plan");
+    q.folder = Some(inbox.id);
+    let hold = Hold::new("EXAMINE").after(1);
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let found = f.engine.search_server_within(q, short).await.unwrap();
+    hold.release.notify_one();
+    assert_eq!(
+        found.folders[0].outcome,
+        ServerFolderOutcome::Searched { matched: 2 }
+    );
+    let subjects: Vec<_> = found.hits.iter().map(|h| h.subject.clone()).collect();
+    assert_eq!(subjects, vec![Some("Plan".to_owned())]);
+    assert!(found.more && !found.complete);
+
+    // A later folder runs out of time after INBOX was searched: INBOX's hits
+    // are kept, the hit that is not downloaded read on a second sign-in.
+    let logins = f.logins();
+    let hold = Hold::new("UID SEARCH").after(1);
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let found = f
+        .engine
+        .search_server_within(f.query("plan"), short)
+        .await
+        .unwrap();
+    hold.release.notify_one();
+    assert_eq!(found.folders[0].folder, inbox.id);
+    assert_eq!(
+        found.folders[0].outcome,
+        ServerFolderOutcome::Searched { matched: 2 }
+    );
+    // The second folder that is not empty (an empty one is not searched on
+    // the server) timed out; every folder after it is not searched.
+    let out = found
+        .folders
+        .iter()
+        .position(|o| o.outcome == ServerFolderOutcome::TimedOut)
+        .expect("a folder timed out");
+    assert!(out >= 1);
+    assert!(found.folders[1..out]
+        .iter()
+        .all(|o| o.outcome == ServerFolderOutcome::Searched { matched: 0 }));
+    assert!(found.folders[out + 1..]
+        .iter()
+        .all(|o| o.outcome == ServerFolderOutcome::NotSearched));
+    let new: Vec<_> = found.hits.iter().filter(|h| h.uid == new_uid).collect();
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].subject.as_deref(), Some("Plan B"));
+    assert_eq!(found.hits.len(), 2);
+    assert!(!found.complete);
+    assert_eq!(
+        f.logins(),
+        logins + 2,
+        "the details came on a second sign-in"
+    );
+}
+
+#[tokio::test]
+async fn percent_star_and_tag_shaped_words_are_only_text() {
+    let f = setup(|s| {
+        s.add("INBOX", &Spec::new("p@example.org", "50% *star* A1 LOGOUT"));
+    })
+    .await;
+    let mut q = f.query("50% *star* A1 LOGOUT");
+    q.field = ServerSearchField::Subject;
+    let found = f.find(q).await.unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(
+        f.searches()[0],
+        "UID SEARCH UNDELETED SUBJECT \"50%\" SUBJECT \"*star*\" SUBJECT \"A1\" SUBJECT \"LOGOUT\""
+    );
+    // The session went on after the search: its matches were read before
+    // any LOGOUT reached the server.
+    let commands = f.commands();
+    let search = commands
+        .iter()
+        .position(|c| c.starts_with("UID SEARCH UNDELETED SUBJECT"))
+        .unwrap();
+    let fetch = commands
+        .iter()
+        .position(|c| c.ends_with("(UID FLAGS INTERNALDATE)"))
+        .unwrap();
+    assert!(search < fetch, "{commands:?}");
+    assert!(
+        !commands[..fetch].iter().any(|c| c.starts_with("LOGOUT")),
+        "{commands:?}"
+    );
 }
 
 #[tokio::test]

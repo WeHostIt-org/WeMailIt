@@ -367,6 +367,13 @@ pub(crate) struct FakeState {
     /// e.g. `05-Jun-2024 10:00:00 +0000`); every other message has
     /// `03-Jun-2024 10:00:05 +0000`. `SINCE` and `BEFORE` compare its day.
     pub internal_dates: Vec<(String, u32, String)>,
+    /// `LITERAL+` is not announced: clients must wait for `+` before a
+    /// literal.
+    pub no_literal_plus: bool,
+    /// The next synchronising literal (`{n}`) is refused with this tagged
+    /// status (e.g. `NO [BADCHARSET (US-ASCII)] No`) instead of `+`, once;
+    /// the command ends there.
+    pub refuse_literal: Option<String>,
 }
 
 impl FakeState {
@@ -412,6 +419,8 @@ pub(crate) struct Hold {
     pub reached: Arc<tokio::sync::Notify>,
     /// Notify to let it be answered.
     pub release: Arc<tokio::sync::Notify>,
+    /// Matching commands let through before the one that is held.
+    pub skip: usize,
 }
 
 impl Hold {
@@ -420,7 +429,14 @@ impl Hold {
             verb: verb.into(),
             reached: Arc::new(tokio::sync::Notify::new()),
             release: Arc::new(tokio::sync::Notify::new()),
+            skip: 0,
         }
+    }
+
+    /// Holds the `n + 1`th command with this verb instead of the next one.
+    pub fn after(mut self, n: usize) -> Self {
+        self.skip = n;
+        self
     }
 }
 
@@ -778,6 +794,16 @@ fn capabilities(config: &FakeConfig, conn: &Conn) -> String {
 
 /// Reads one command, inlining literals as `\0LIT<len>\0<bytes>` placeholders.
 async fn read_command<S: Io>(io: &mut BufReader<S>) -> std::io::Result<Option<Vec<u8>>> {
+    read_command_in(io, None).await
+}
+
+/// [`read_command`], refusing a synchronising literal when
+/// [`FakeState::refuse_literal`] is set: the command is answered with that
+/// status and an empty command is returned.
+async fn read_command_in<S: Io>(
+    io: &mut BufReader<S>,
+    state: Option<&Mutex<FakeState>>,
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -798,6 +824,23 @@ async fn read_command<S: Io>(io: &mut BufReader<S>) -> std::io::Result<Option<Ve
                 };
                 if let Ok(len) = num.parse::<usize>() {
                     out.extend_from_slice(&line[..open]);
+                    let refusal = if plus {
+                        None
+                    } else {
+                        state.and_then(|s| s.lock().unwrap().refuse_literal.take())
+                    };
+                    if let (Some(status), Some(state)) = (refusal, state) {
+                        // Logged as sent (with its `{n}`), without the tag.
+                        let sent = String::from_utf8_lossy(&line);
+                        let logged = sent.split_once(' ').map_or("", |(_, rest)| rest);
+                        state.lock().unwrap().commands.push(logged.to_owned());
+                        let tag = out.split(|&b| b == b' ').next().unwrap_or_default();
+                        let mut answer = tag.to_vec();
+                        answer.extend_from_slice(format!(" {status}\r\n").as_bytes());
+                        io.get_mut().write_all(&answer).await?;
+                        io.get_mut().flush().await?;
+                        return Ok(Some(Vec::new()));
+                    }
                     if !plus {
                         io.get_mut().write_all(b"+ go ahead\r\n").await?;
                         io.get_mut().flush().await?;
@@ -823,7 +866,7 @@ async fn session<S: Io>(
     conn: &mut Conn,
 ) -> std::io::Result<End> {
     loop {
-        let Some(line) = read_command(io).await? else {
+        let Some(line) = read_command_in(io, Some(state)).await? else {
             return Ok(End::Closed);
         };
         let Some(space) = line.iter().position(|&b| b == b' ') else {
@@ -868,10 +911,13 @@ async fn session<S: Io>(
             });
         let hold = {
             let mut st = state.lock().unwrap();
-            if st.hold.as_ref().is_some_and(|h| h.verb == verb) {
-                st.hold.take()
-            } else {
-                None
+            match st.hold.as_mut() {
+                Some(h) if h.verb == verb && h.skip > 0 => {
+                    h.skip -= 1;
+                    None
+                }
+                Some(h) if h.verb == verb => st.hold.take(),
+                _ => None,
             }
         };
         if let Some(hold) = hold {
@@ -902,8 +948,15 @@ async fn session<S: Io>(
         match verb.as_str() {
             "CAPABILITY" => {
                 let mut caps = capabilities(config, conn);
-                if state.lock().unwrap().esearch {
+                let (esearch, no_literal_plus) = {
+                    let st = state.lock().unwrap();
+                    (st.esearch, st.no_literal_plus)
+                };
+                if esearch {
                     caps.push_str(" ESEARCH");
+                }
+                if no_literal_plus {
+                    caps = caps.replace(" LITERAL+", "");
                 }
                 let _ = write!(out, "* CAPABILITY {caps}\r\n");
                 status = "OK CAPABILITY done".into();

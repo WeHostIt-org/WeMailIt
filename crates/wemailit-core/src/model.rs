@@ -565,7 +565,10 @@ pub enum ServerSearchField {
 /// mail that is not (or not yet) downloaded. There is no "has attachment"
 /// condition: IMAP search has none, and filtering the results afterwards
 /// would leave out matches past the result cap without saying so.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` leaves the text out (it says only how many characters), so a
+/// search can never be logged with what was searched for.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServerSearch {
     /// The account whose server is searched.
     pub account: AccountId,
@@ -588,6 +591,7 @@ pub struct ServerSearch {
     /// the server's own time zone).
     pub since: Option<jiff::civil::Date>,
     /// Only messages the server received before this day (IMAP `BEFORE`).
+    /// Not earlier than `since` (that is refused as invalid input).
     pub before: Option<jiff::civil::Date>,
     /// Only unread messages.
     pub unread: bool,
@@ -615,6 +619,23 @@ impl ServerSearch {
             flagged: false,
             limit: 0,
         }
+    }
+}
+
+impl std::fmt::Debug for ServerSearch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerSearch")
+            .field("account", &self.account)
+            .field("folder", &self.folder)
+            .field("include_trash_and_junk", &self.include_trash_and_junk)
+            .field("text_chars", &self.text.chars().count())
+            .field("field", &self.field)
+            .field("since", &self.since)
+            .field("before", &self.before)
+            .field("unread", &self.unread)
+            .field("flagged", &self.flagged)
+            .field("limit", &self.limit)
+            .finish()
     }
 }
 
@@ -697,17 +718,23 @@ pub struct ServerSearchHit {
 /// What a server search found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServerSearchResults {
-    /// The hits, newest received first.
+    /// The hits, newest received first (by the server's received date,
+    /// `INTERNALDATE`). Each folder offers its newest matches by UID, the
+    /// order they reached the server; mail copied in with an old received
+    /// date can have a high UID, so when there are `more`, an older-UID match
+    /// left out may have a later received date than a hit.
     pub hits: Vec<ServerSearchHit>,
-    /// Messages that matched in the folders searched.
+    /// Messages that matched in the folders searched (each folder's count at
+    /// most the messages it holds).
     pub matched: u64,
     /// More messages matched than `hits` holds (the cap, or hits whose
     /// details could not be read in time).
     pub more: bool,
     /// Every folder the search was meant to cover, in the order searched.
     pub folders: Vec<ServerSearchFolder>,
-    /// Every folder was searched and every hit kept: the hits are the
-    /// newest matches of the whole account (or folder).
+    /// Every folder was searched and `hits` holds every match. When false,
+    /// matches are missing (`more`, or a folder not searched) and `hits` are
+    /// not necessarily the newest received of the whole account (or folder).
     pub complete: bool,
 }
 
