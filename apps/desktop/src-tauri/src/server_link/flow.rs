@@ -148,6 +148,13 @@ fn unexpected_error(server: &str) -> CommandError {
     ))
 }
 
+/// `503`: the server answered, but is busy for a moment.
+fn busy_error(server: &str) -> CommandError {
+    CommandError::server_unreachable(&format!(
+        "{server} is busy right now. Wait a moment and try again."
+    ))
+}
+
 fn forgotten_error() -> CommandError {
     CommandError::conflict("This server no longer knows this app. Link it again.")
 }
@@ -395,6 +402,7 @@ impl LinkHost {
         match answer.status {
             201 => {}
             429 => return Err(CommandError::rate_limited(answer.retry_after.unwrap_or(60))),
+            503 => return Err(busy_error(&shown)),
             422 => {
                 return Err(CommandError::problem(
                     "serverAddress",
@@ -617,7 +625,10 @@ impl LinkHost {
                     self.end(generation, Ok(WaitOutcome::Expired));
                     break WaitOutcome::Expired;
                 }
-                Ok(a) if a.status == 429 => pause = a.retry_after.unwrap_or(pause).clamp(1, 120),
+                // Busy (`429`, or `503 server_busy`): wait as long as it asks.
+                Ok(a) if a.status == 429 || a.status == 503 => {
+                    pause = a.retry_after.unwrap_or(pause).clamp(1, 120);
+                }
                 // Not reached: try again until the request expires.
                 Ok(_) | Err(_) => {}
             }

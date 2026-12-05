@@ -187,6 +187,12 @@ pub enum ErrorCode {
     /// used for this (422). One answer for every reason; the reason is only in
     /// the audit log.
     KeyRefused,
+    /// The server is busy or its database cannot be reached for a moment (503,
+    /// on any route, without being listed there, like `internal`). Wait
+    /// `retryAfterSeconds` (also the `Retry-After` header) and try again. As
+    /// with `internal`, a change may have been partly made: read the item again
+    /// before repeating it. Details are only in the server log.
+    ServerBusy,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }
@@ -202,7 +208,8 @@ pub struct ApiError {
     /// Field-level problems (`validation_failed`, sometimes `invalid_body`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldError>>,
-    /// Seconds to wait before retrying (`rate_limited`).
+    /// Seconds to wait before retrying (`rate_limited`, `server_busy` and the
+    /// other answers that say so).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_seconds: Option<i64>,
 }
@@ -368,6 +375,46 @@ impl AppError {
             "This server has not been set up yet.",
         )
     }
+
+    /// 503 `server_busy` with [`SERVER_BUSY_RETRY_AFTER`]: the same answer for a
+    /// busy and an unreachable database, so nothing about the cause shows.
+    pub fn server_busy() -> Self {
+        Self::Api {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiError {
+                code: ErrorCode::ServerBusy,
+                message: "The server is busy right now. Wait a moment and try again.".to_owned(),
+                fields: None,
+                retry_after_seconds: Some(SERVER_BUSY_RETRY_AFTER),
+            },
+        }
+    }
+
+    /// An [`AppError::Internal`] whose cause is a busy or unreachable server
+    /// database becomes [`AppError::server_busy`] (logged as a warning);
+    /// everything else is returned as it is.
+    #[must_use]
+    pub fn calm(self) -> Self {
+        match self {
+            Self::Internal(err) if database_unavailable(&err) => {
+                tracing::warn!(error = %format!("{err:#}"), "request refused: database busy or unreachable");
+                Self::server_busy()
+            }
+            other => other,
+        }
+    }
+}
+
+/// Seconds a `503 server_busy` asks the client to wait. A call has already
+/// waited up to [`crate::store::CALL_WAIT`] for the connection, and an
+/// unreachable database is tried again after [`crate::store::CONNECT_BACKOFF`].
+pub const SERVER_BUSY_RETRY_AFTER: i64 = 5;
+
+/// Whether `err` (or anything it wraps) is a
+/// [`crate::store::DatabaseUnavailable`].
+pub fn database_unavailable(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(<dyn std::error::Error>::is::<crate::store::DatabaseUnavailable>)
 }
 
 impl From<crate::password::HashError> for AppError {
@@ -389,13 +436,15 @@ impl From<crate::password::HashError> for AppError {
 
 impl From<anyhow::Error> for AppError {
     fn from(err: anyhow::Error) -> Self {
+        // Answered `503 server_busy` (see [`AppError::calm`]) when the response
+        // is made, so an `Internal` built any other way is answered alike.
         Self::Internal(err)
     }
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        match self {
+        match self.calm() {
             Self::Api { status, body } => {
                 let retry = body.retry_after_seconds;
                 let mut res = (status, Json(body)).into_response();
@@ -426,3 +475,92 @@ impl IntoResponse for AppError {
 
 /// Handler result.
 pub type ApiResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::DatabaseUnavailable;
+    use anyhow::Context as _;
+    use http_body_util::BodyExt as _;
+
+    async fn answer(err: AppError) -> (StatusCode, Option<String>, serde_json::Value) {
+        let res = err.into_response();
+        let status = res.status();
+        let retry = res
+            .headers()
+            .get(header::RETRY_AFTER)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, retry, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_busy_or_unreachable_database_answers_503_server_busy() {
+        let causes = [
+            anyhow::Error::from(DatabaseUnavailable::Busy),
+            anyhow::Error::from(DatabaseUnavailable::Unreachable),
+            // Wrapped in context by a store function, or by a handler.
+            Err::<(), _>(DatabaseUnavailable::Busy)
+                .context("could not read the session")
+                .unwrap_err(),
+            Err::<(), _>(anyhow::Error::from(DatabaseUnavailable::Unreachable))
+                .context("loading settings")
+                .context("GET /settings")
+                .unwrap_err(),
+        ];
+        let mut bodies = Vec::new();
+        for cause in causes {
+            let shown = format!("{cause:#}");
+            let (status, retry, body) = answer(AppError::from(cause)).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{shown}");
+            assert_eq!(retry.as_deref(), Some("5"), "{shown}");
+            assert_eq!(body["code"], "server_busy", "{shown}");
+            assert_eq!(body["retryAfterSeconds"], SERVER_BUSY_RETRY_AFTER);
+            let text = body.to_string().to_lowercase();
+            // Nothing of the cause shows: not the database, not the context.
+            for hidden in ["database", "session", "settings", "unreachable", "postgres"] {
+                assert!(!text.contains(hidden), "{hidden} in {text}");
+            }
+            bodies.push(body);
+        }
+        // Busy and unreachable read exactly alike.
+        assert!(bodies.windows(2).all(|w| w[0] == w[1]), "{bodies:?}");
+        assert_eq!(
+            bodies[0]["message"],
+            "The server is busy right now. Wait a moment and try again."
+        );
+    }
+
+    #[tokio::test]
+    async fn every_other_failure_still_answers_500_internal() {
+        for cause in [
+            anyhow::anyhow!("a broken query"),
+            // Only the type counts, not words that look like it.
+            anyhow::anyhow!("the server database is busy; try again in a moment"),
+        ] {
+            let (status, retry, body) = answer(AppError::from(cause)).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(retry, None);
+            assert_eq!(body["code"], "internal");
+            assert!(body.get("retryAfterSeconds").is_none());
+        }
+    }
+
+    #[test]
+    fn calm_leaves_answers_that_are_not_internal_alone() {
+        let AppError::Api { status, body } = AppError::setup_required().calm() else {
+            panic!("an Api error stays one");
+        };
+        assert_eq!(
+            (status, body.code),
+            (StatusCode::CONFLICT, ErrorCode::SetupRequired)
+        );
+        assert!(matches!(
+            AppError::Internal(anyhow::anyhow!("x")).calm(),
+            AppError::Internal(_)
+        ));
+        assert!(database_unavailable(&anyhow::Error::from(
+            DatabaseUnavailable::Busy
+        )));
+    }
+}

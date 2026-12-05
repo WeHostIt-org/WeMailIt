@@ -23405,7 +23405,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Seconds to wait before retrying (`rate_limited`)."
+            "description": "Seconds to wait before retrying (`rate_limited`, `server_busy` and the\nother answers that say so)."
           }
         }
       },
@@ -27571,6 +27571,7 @@
           "challenge_expired",
           "passkeys_unavailable",
           "key_refused",
+          "server_busy",
           "internal"
         ]
       },

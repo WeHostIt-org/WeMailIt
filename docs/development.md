@@ -5192,8 +5192,14 @@ How `store.rs` uses the database:
   `CALL_WAIT`, 15 s, then `DatabaseUnavailable::Busy`), so a slow or unreachable
   database never parks requests on blocking-pool threads. After a failed connect,
   calls fail at once (`DatabaseUnavailable::Unreachable`) for `CONNECT_BACKOFF`
-  (2 s) instead of each waiting for the connect timeout. Both errors reach the API
-  as any database failure does (500) for now.
+  (2 s) instead of each waiting for the connect timeout. Both errors, wherever they
+  are wrapped, are answered `503 server_busy` with `Retry-After: 5` and the same
+  calm message ("The server is busy right now. Wait a moment and try again."),
+  never with anything about the database; the server log has the detail (as a
+  warning). `AppError::calm` in `api/error.rs` does this when a response is made,
+  so every route answers alike without listing it. Every other failure stays
+  `500 internal`. The web client shows the same busy message for any `503` (a
+  proxy's included) and the desktop app says the server is busy when linking.
 - **Replacing the connection.** It is dropped and made again at the next call
   when it is closed, when the adapter could not confirm that a transaction ended
   (`Conn::is_broken`: a `ROLLBACK` stopped twice, for example by a late cancel),

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 
 import { useAuthClient } from "../api/clientsContext.ts";
-import type { PendingSignIn, SessionUser } from "../api/types.ts";
+import { signInFailureText, type PendingSignIn, type SessionUser } from "../api/types.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -82,8 +82,8 @@ export function RecoveryPage({ onSignedIn, onTwoStep }: RecoveryPageProps) {
           setFormError(throttleMessage(result.retryAfterSeconds));
           break;
       }
-    } catch {
-      setFormError("Cannot reach the server. Check your connection and try again.");
+    } catch (err: unknown) {
+      setFormError(signInFailureText(err));
     } finally {
       setBusy(false);
     }

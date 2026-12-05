@@ -868,6 +868,21 @@ async fn wrong_addresses_and_server_refusals_are_explained() {
         .unwrap_err();
     assert_eq!(err.status, 429);
     assert_eq!(err.retry_after_seconds, Some(9));
+    // The server is busy for a moment (`503 server_busy`): try again, not
+    // "check the address".
+    fake.lock().create_status = Some(503);
+    let err = app
+        .call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 502);
+    assert_eq!(err.code.as_str(), "server_unreachable");
+    assert!(
+        err.message
+            .ends_with("is busy right now. Wait a moment and try again."),
+        "{}",
+        err.message
+    );
     // Nobody there.
     let closed = {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
