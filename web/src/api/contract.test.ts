@@ -4485,7 +4485,7 @@ describe("contract with api/openapi.json", () => {
     const authenticator = new FakeAuthenticator();
     authenticator.install();
     try {
-      const { passkeys, account, auth, twoStep } = fake;
+      const { passkeys, account, auth } = fake;
       await auth.getSession();
       const email = FAKE_ADMIN.email;
       expect(await passkeys.list()).toMatchObject({
@@ -4527,7 +4527,10 @@ describe("contract with api/openapi.json", () => {
         user: { email, secondStep: "passkey" },
       });
       expect(await passkeys.signInFinish(assertion)).toEqual({ kind: "challengeExpired" });
-      expect((await account.security()).sessions[0]).toMatchObject({ current: true, passkey: true });
+      expect((await account.security()).sessions[0]).toMatchObject({
+        current: true,
+        passkey: true,
+      });
 
       // Confirm It Is You with a key; then a second key, and removing the first.
       const confirmStart = await passkeys.confirmBegin();
@@ -4564,9 +4567,9 @@ describe("contract with api/openapi.json", () => {
       const keyStart = await passkeys.secondStepBegin();
       if (keyStart.kind !== "ok") throw new Error(keyStart.kind);
       expect(keyStart.options.allowCredentials).toHaveLength(1);
-      expect(await passkeys.secondStepFinish(await getPasskey(keyStart.options), true)).toMatchObject(
-        { kind: "ok", user: { secondStep: "security_key" } },
-      );
+      expect(
+        await passkeys.secondStepFinish(await getPasskey(keyStart.options), true),
+      ).toMatchObject({ kind: "ok", user: { secondStep: "security_key" } });
 
       // After a password change the keys can be reviewed once, in that session (D28).
       expect(await passkeys.passwordReview([])).toEqual({ kind: "confirmRequired" });
@@ -4579,7 +4582,6 @@ describe("contract with api/openapi.json", () => {
       await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" });
       expect(await account.disable(true)).toEqual({ kind: "ok" });
       expect((await passkeys.list()).keys).toEqual([]);
-      void twoStep;
       expectContract(fake);
     } finally {
       authenticator.uninstall();
@@ -4602,7 +4604,9 @@ describe("contract with api/openapi.json", () => {
       const begun = await passkeys.setUpBegin("YubiKey 5C");
       if (begun.kind !== "ok") throw new Error(begun.kind);
       expect(begun.options.authenticatorSelection.residentKey).toBe("discouraged");
-      expect(await passkeys.setUpFinish(await createPasskey(begun.options))).toEqual({ kind: "ok" });
+      expect(await passkeys.setUpFinish(await createPasskey(begun.options))).toEqual({
+        kind: "ok",
+      });
       expect(await twoStep.getPending()).toMatchObject({ stage: "codes", codesReason: "set_up" });
       expect(await twoStep.newRecoveryCodes()).toMatchObject({ kind: "ok" });
       expect(await twoStep.finish()).toMatchObject({
@@ -4644,7 +4648,10 @@ describe("contract with api/openapi.json", () => {
       const { passkeys, account, people } = fake;
       await fake.auth.getSession();
       seedKey(fake, authenticator, FAKE_USER.email, { name: "Pixel 8", synced: true });
-      seedKey(fake, authenticator, FAKE_USER.email, { name: "Old Phone", rpId: "old.example.test" });
+      seedKey(fake, authenticator, FAKE_USER.email, {
+        name: "Old Phone",
+        rpId: "old.example.test",
+      });
       expect(await passkeys.adminSettings()).toEqual({
         available: true,
         rpId: "webmail.example.test",
@@ -4660,9 +4667,9 @@ describe("contract with api/openapi.json", () => {
       expect(await passkeys.saveAdminSettings(off)).toEqual({ kind: "confirmRequired" });
       await account.confirm({ password: FAKE_ADMIN.password });
       expect(await passkeys.saveAdminSettings(off)).toEqual({ kind: "needsAcknowledge" });
-      expect(
-        await passkeys.saveAdminSettings({ ...off, acknowledgeKeysOnly: true }),
-      ).toMatchObject({ kind: "ok", admin: { secondStep: false } });
+      expect(await passkeys.saveAdminSettings({ ...off, acknowledgeKeysOnly: true })).toMatchObject(
+        { kind: "ok", admin: { secondStep: false } },
+      );
       const page = await people.people();
       const user = page.people.find((p) => p.email === FAKE_USER.email);
       expect(user).toMatchObject({ passkey: true, twoStepEnabled: true });
@@ -4673,9 +4680,9 @@ describe("contract with api/openapi.json", () => {
       expect(await passkeys.removeForPerson(user?.id ?? "", pixel?.id ?? "", "")).toMatchObject({
         kind: "invalid",
       });
-      expect(
-        await passkeys.removeForPerson(user?.id ?? "", pixel?.id ?? "", "Phone lost"),
-      ).toEqual({ kind: "ok" });
+      expect(await passkeys.removeForPerson(user?.id ?? "", pixel?.id ?? "", "Phone lost")).toEqual(
+        { kind: "ok" },
+      );
       expect(await passkeys.personKeys(user?.id ?? "")).toContainEqual(
         expect.objectContaining({ name: "Pixel 8", state: "removed", removedReason: "Phone lost" }),
       );

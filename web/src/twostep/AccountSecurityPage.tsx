@@ -18,6 +18,9 @@ import {
 
 import { LinkedDevicesCard } from "../admin/LinkedDevicesCard.tsx";
 import { useClients } from "../api/clientsContext.ts";
+import type { PasskeyList, PasskeyView } from "../api/passkeyTypes.ts";
+import { notOnThisServer } from "../passkeys/cardModel.ts";
+import { keyMeta, kindTag } from "../passkeys/text.ts";
 import {
   ApiError,
   type AccountClient,
@@ -32,6 +35,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { useFocusOn, useLock } from "./hooks.ts";
 import { ErrorLine, RecoveryCodesBlock, SetupScan } from "./parts.tsx";
+import { knownOf } from "./proofKnown.ts";
 import { useProof } from "./useProof.tsx";
 import {
   CODE_ERRORS,
@@ -47,6 +51,8 @@ interface AccountSecurityPageProps {
   host: string;
   /** Shows a short confirmation at the bottom of the page. */
   toast: (message: string) => void;
+  /** Opens Sign-In Methods, where passkeys are added and removed (D1). */
+  onOpenSignInMethods?: () => void;
   /** After the password changed: the session was replaced. */
   onSessionChanged: (user: SessionUser) => void;
   /** The session ended (e.g. signed out elsewhere): back to the sign-in page. */
@@ -56,13 +62,19 @@ interface AccountSecurityPageProps {
 type Load =
   | { kind: "loading" }
   | { kind: "failed"; message: string }
-  | { kind: "ready"; security: AccountSecurity };
+  /** `keys`: the passkey list (null when it could not be read). */
+  | { kind: "ready"; security: AccountSecurity; keys: PasskeyList | null };
 
 type Dialog =
-  | { kind: "enrol"; mode: "turnOn" | "replace"; setup: TwoStepSetup }
+  | { kind: "enrol"; mode: EnrolMode; setup: TwoStepSetup }
   | { kind: "renew"; codes: string[] }
   | { kind: "turnOff" }
-  | { kind: "password" };
+  | { kind: "password" }
+  /** After Change Password: keep or remove each key (passkeys.html, D28). */
+  | { kind: "review"; keys: PasskeyView[] };
+
+/** `add`: two-step is on with keys only, and an app is added beside them. */
+type EnrolMode = "turnOn" | "replace" | "add";
 
 const ROLE_TEXT = { administrator: " · Administrator", user: "" } as const;
 const ACCOUNT_TEXT = {
@@ -78,10 +90,11 @@ function failureMessage(err: unknown): string {
 export function AccountSecurityPage({
   host,
   toast,
+  onOpenSignInMethods,
   onSessionChanged,
   onSignedOut,
 }: AccountSecurityPageProps) {
-  const { account, auth } = useClients();
+  const { account, auth, passkeys } = useClients();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -107,11 +120,11 @@ export function AccountSecurityPage({
 
   useEffect(() => {
     let cancelled = false;
-    account.security().then(
-      (security) => {
+    Promise.all([account.security(), passkeys.list().catch(() => null)]).then(
+      ([security, keys]) => {
         if (cancelled) return;
-        remember(security.confirm);
-        setLoad({ kind: "ready", security });
+        remember(knownOf(security));
+        setLoad({ kind: "ready", security, keys });
       },
       (err: unknown) => {
         if (cancelled) return;
@@ -122,7 +135,7 @@ export function AccountSecurityPage({
     return () => {
       cancelled = true;
     };
-  }, [account, remember, onSignedOut, revision]);
+  }, [account, passkeys, remember, onSignedOut, revision]);
 
   /** Runs an action, showing a failure above the cards. */
   const act = async (fn: () => Promise<void>) => {
@@ -152,10 +165,14 @@ export function AccountSecurityPage({
     else if (target === "sessions") sessionsRef.current?.focus();
   }, [load]);
 
-  const startEnrol = (mode: "turnOn" | "replace") =>
+  const startEnrol = (mode: EnrolMode) =>
     act(async () => {
       const result = await proof.run(
-        mode === "turnOn" ? "turn on two-step verification" : "replace your authenticator app",
+        mode === "turnOn"
+          ? "turn on two-step verification"
+          : mode === "add"
+            ? "set up an authenticator app"
+            : "replace your authenticator app",
         () => account.startSetup(),
       );
       if (result?.kind === "ok") setDialog({ kind: "enrol", mode, setup: result.setup });
@@ -247,7 +264,12 @@ export function AccountSecurityPage({
     );
 
   const sec = load.security;
+  const keys = load.keys;
   const two = sec.twoStep;
+  const hasApp = two.enabledAt !== null;
+  const usableKeys = keys?.keys.filter((k) => k.state === "usable").length ?? 0;
+  const keysAsSecondStep = keys?.secondStepAllowed === true && usableKeys > 0;
+  const keysRow = <PasskeysRow keys={keys} onOpen={onOpenSignInMethods} />;
   const sso = sec.session.method === "single_sign_on";
   const ssoNotAsked = sso && !two.enabled && !two.askedAfterThisSignIn;
   const requiredWhy = sec.policy === "everyone" ? "everyone" : "administrators";
@@ -299,8 +321,14 @@ export function AccountSecurityPage({
                     Two-Step Verification
                   </h2>
                   <p className="set-desc">
-                    After your {sso ? "single sign-on" : "password"}, WeMailIt asks for a code from
-                    your authenticator app.
+                    After your {sso ? "single sign-on" : "password"}, WeMailIt asks for{" "}
+                    {hasApp && keysAsSecondStep
+                      ? "a code from your authenticator app or one of your keys."
+                      : hasApp
+                        ? "a code from your authenticator app."
+                        : keysAsSecondStep
+                          ? "one of your keys."
+                          : "a recovery code: none of your keys can be used right now and you have no authenticator app."}
                   </p>
                 </div>
                 <span className="tag tag-on">
@@ -312,7 +340,9 @@ export function AccountSecurityPage({
                 <div>
                   <p className="row-t">Authenticator App</p>
                   <p className="row-d">
-                    {two.enabledAt !== null ? `Set up ${formatDay(two.enabledAt)}` : "Set up"}
+                    {two.enabledAt !== null
+                      ? `Set up ${formatDay(two.enabledAt)}`
+                      : "None. Your keys and recovery codes are your second step."}
                     {two.lastUsedAt !== null && ` · Last used ${formatWhen(two.lastUsedAt)}`}
                   </p>
                 </div>
@@ -321,11 +351,11 @@ export function AccountSecurityPage({
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => {
-                      void startEnrol("replace");
+                      void startEnrol(hasApp ? "replace" : "add");
                     }}
                   >
                     <Icon name="phone" size="sm" />
-                    Replace Authenticator App
+                    {hasApp ? "Replace Authenticator App" : "Set Up Authenticator App"}
                   </button>
                 </div>
               </div>
@@ -339,7 +369,8 @@ export function AccountSecurityPage({
                   </p>
                   <p className="row-d">
                     {two.recoveryCodesLeft ?? 0} of 10 left · Each signs you in once if you lose
-                    your phone. They cannot be shown again; make new ones to replace them.
+                    your phone{keys && keys.keys.length > 0 ? " and keys" : ""}. They cannot be
+                    shown again; make new ones to replace them.
                   </p>
                 </div>
                 <div className="row-acts">
@@ -379,7 +410,7 @@ export function AccountSecurityPage({
                   </div>
                 </div>
               )}
-              <PasskeysRow />
+              {keysRow}
               <div className="set-row">
                 <div>
                   <p className="row-t">Turn Off Two-Step Verification</p>
@@ -442,7 +473,7 @@ export function AccountSecurityPage({
                   </button>
                 </div>
               </div>
-              <PasskeysRow />
+              {keysRow}
             </>
           )}
         </section>
@@ -574,12 +605,13 @@ export function AccountSecurityPage({
       )}
       {dialog?.kind === "turnOff" && (
         <TurnOffDialog
+          keys={keys?.keys.filter((k) => k.state !== "removed") ?? []}
           onCancel={() => {
             setDialog(null);
           }}
-          onTurnOff={async () => {
+          onTurnOff={async (alsoRemovePasskeys) => {
             const result = await proof.run("turn off two-step verification", () =>
-              account.disable(),
+              account.disable(alsoRemovePasskeys),
             );
             if (result === null) return;
             if (result.kind === "required") {
@@ -603,7 +635,49 @@ export function AccountSecurityPage({
           }}
           onChanged={(user) => {
             onSessionChanged(user);
+            // D28: a key added by someone who had the old password would survive the change,
+            // so the person's keys are listed next.
+            passkeys.list().then(
+              (list) => {
+                const kept = list.keys.filter((k) => k.state !== "removed");
+                if (kept.length > 0) setDialog({ kind: "review", keys: kept });
+                else afterChange("Password changed. Other sessions were signed out.", "page");
+              },
+              () => {
+                afterChange("Password changed. Other sessions were signed out.", "page");
+              },
+            );
+          }}
+        />
+      )}
+      {dialog?.kind === "review" && (
+        <PasswordReviewDialog
+          keys={dialog.keys}
+          onKeepAll={() => {
+            // Recorded in the audit log as kept; the change itself is done either way.
+            passkeys.passwordReview([]).catch(() => undefined);
             afterChange("Password changed. Other sessions were signed out.", "page");
+          }}
+          onRemove={async (remove) => {
+            // The password just entered is the proof: only the session the change opened may
+            // do this, once, within 15 minutes (`confirm_required` otherwise).
+            const result = await passkeys.passwordReview(remove);
+            switch (result.kind) {
+              case "ok":
+                afterChange(
+                  result.removed > 0
+                    ? `Password changed. ${String(result.removed)} key${result.removed === 1 ? "" : "s"} removed.`
+                    : "Password changed. Other sessions were signed out.",
+                  "page",
+                );
+                return null;
+              case "lastSecondStep":
+                return "One of these keys is your only second step and you have no recovery codes left, so nothing was removed. Replace it on Sign-In Methods first.";
+              case "notFound":
+                return "One of these keys was already removed. Check your keys on Sign-In Methods.";
+              case "confirmRequired":
+                return "The time to review your keys after the password change has passed. Remove keys on Sign-In Methods.";
+            }
           }}
         />
       )}
@@ -612,17 +686,40 @@ export function AccountSecurityPage({
   );
 }
 
-function PasskeysRow() {
+/** The two-step card's line about keys: they are managed on Sign-In Methods (D1). */
+function PasskeysRow({
+  keys,
+  onOpen,
+}: {
+  keys: PasskeyList | null;
+  onOpen?: (() => void) | undefined;
+}) {
+  let text: string;
+  if (!keys) text = "Added and removed on Sign-In Methods.";
+  else if (notOnThisServer(keys)) text = "Not available on this server.";
+  else {
+    const usable = keys.keys.filter((k) => k.state === "usable").length;
+    if (!keys.secondStepAllowed)
+      text =
+        "Security keys as a second step are turned off on this server. Added and removed on Sign-In Methods.";
+    else if (keys.keys.length === 0)
+      text =
+        "None yet. A key can be your second step instead of a code. Add one on Sign-In Methods.";
+    else
+      text = `${usable === 1 ? "1 key" : `${String(usable)} keys`} can be your second step instead of a code. Added and removed on Sign-In Methods.`;
+  }
   return (
     <div className="set-row">
       <div>
         <p className="row-t">Passkeys And Security Keys</p>
-        <p className="row-d">Not Available Yet.</p>
+        <p className="row-d">{text}</p>
       </div>
       <div className="row-acts">
-        <button type="button" className="btn btn-secondary" disabled>
-          Add Security Key
-        </button>
+        {onOpen && (
+          <button type="button" className="btn btn-secondary" onClick={onOpen}>
+            Manage On Sign-In Methods
+          </button>
+        )}
       </div>
     </div>
   );
@@ -671,7 +768,7 @@ function SessionRow({ session: s, onSignOut }: { session: SessionEntry; onSignOu
 
 interface EnrolDialogProps {
   account: AccountClient;
-  mode: "turnOn" | "replace";
+  mode: EnrolMode;
   setup: TwoStepSetup;
   email: string;
   host: string;
@@ -687,7 +784,9 @@ function EnrolDialog({ account, mode, setup, email, host, onCancel, onDone }: En
     { kind: "scan" } | { kind: "codes"; codes: string[] } | { kind: "done" }
   >({ kind: "scan" });
   const [lockSeconds, lock] = useLock();
-  const replace = mode === "replace";
+  const add = mode === "add";
+  // Adding an app beside keys words like a replacement: two-step stays on throughout.
+  const replace = mode === "replace" || add;
   const titleRef = useFocusOn<HTMLHeadingElement>(step.kind);
 
   const verify = async (code: string): Promise<string | null> => {
@@ -723,14 +822,18 @@ function EnrolDialog({ account, mode, setup, email, host, onCancel, onDone }: En
         : null;
   const title =
     step.kind === "scan"
-      ? replace
-        ? "Replace Authenticator App"
-        : "Set Up Two-Step Verification"
+      ? add
+        ? "Set Up Authenticator App"
+        : replace
+          ? "Replace Authenticator App"
+          : "Set Up Two-Step Verification"
       : step.kind === "codes"
         ? "Save Your Recovery Codes"
-        : replace
-          ? "Authenticator App Replaced"
-          : "Two-Step Verification Is On";
+        : add
+          ? "Authenticator App Added"
+          : replace
+            ? "Authenticator App Replaced"
+            : "Two-Step Verification Is On";
 
   return (
     <Modal titleId={titleId} wide onClose={step.kind === "done" ? onDone : onCancel}>
@@ -742,9 +845,11 @@ function EnrolDialog({ account, mode, setup, email, host, onCancel, onDone }: En
         {step.kind === "scan" && (
           <>
             <p className="lede-sm">
-              {replace
-                ? "Add WeMailIt to the app on your new phone. Your current app keeps working until you enter a code from the new one. Your recovery codes do not change."
-                : "After your password, WeMailIt will ask for a code from an authenticator app on your phone."}
+              {add
+                ? "Add WeMailIt to the authenticator app on your phone. Your keys and recovery codes keep working."
+                : replace
+                  ? "Add WeMailIt to the app on your new phone. Your current app keeps working until you enter a code from the new one. Your recovery codes do not change."
+                  : "After your password, WeMailIt will ask for a code from an authenticator app on your phone."}
             </p>
             <SetupScan
               setup={setup}
@@ -786,9 +891,11 @@ function EnrolDialog({ account, mode, setup, email, host, onCancel, onDone }: En
               <Icon name="check" />
             </span>
             <p className="lede-sm">
-              {replace
-                ? "Codes from your old app no longer work. Your recovery codes are unchanged."
-                : "From now on WeMailIt asks for a code from your app after your password. Keep your recovery codes safe."}
+              {add
+                ? "Codes from your app now work beside your keys. Your recovery codes are unchanged."
+                : replace
+                  ? "Codes from your old app no longer work. Your recovery codes are unchanged."
+                  : "From now on WeMailIt asks for a code from your app after your password. Keep your recovery codes safe."}
             </p>
           </>
         )}
@@ -858,25 +965,93 @@ function RenewDialog({
 }
 
 function TurnOffDialog({
+  keys,
   onCancel,
   onTurnOff,
 }: {
+  keys: PasskeyView[];
   onCancel: () => void;
-  onTurnOff: () => Promise<void>;
+  onTurnOff: (alsoRemovePasskeys: boolean) => Promise<void>;
 }) {
   const id = useId();
   const titleId = `${id}-title`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [alsoRemove, setAlsoRemove] = useState(false);
+  // D32: second-step-only keys go with it; keys that sign in stay unless ticked.
+  const secondOnly = keys.filter((k) => k.use === "second_step");
+  const signIn = keys.filter((k) => k.use === "sign_in");
   return (
-    <Modal titleId={titleId} role="alertdialog" onClose={onCancel}>
+    <Modal titleId={titleId} role="alertdialog" wide={keys.length > 0} onClose={onCancel}>
       <h2 className="dlg-title" id={titleId} tabIndex={-1}>
         Turn Off Two-Step Verification?
       </h2>
-      <p className="dlg-text">
-        Your password alone will protect this account. Your authenticator app and recovery codes
-        stop working, and trusted browsers are forgotten. This is recorded in the audit log.
-      </p>
+      {keys.length === 0 ? (
+        <p className="dlg-text">
+          Your password alone will protect this account. Your authenticator app and recovery codes
+          stop working, and trusted browsers are forgotten. This is recorded in the audit log.
+        </p>
+      ) : (
+        <>
+          <ul className="dlg-list">
+            <li>
+              <Icon name="check" size="sm" />
+              <span>
+                Removes your authenticator app, recovery codes and trusted browsers. You stay signed
+                in everywhere. This is recorded in the audit log.
+              </span>
+            </li>
+            {secondOnly.length > 0 && (
+              <li>
+                <Icon name="check" size="sm" />
+                <span>
+                  <b>Removed with it, because they only work as a second step:</b>{" "}
+                  {secondOnly.map((k) => `${k.name} (Second Step Only)`).join(", ")}. Sessions where{" "}
+                  {secondOnly.length === 1 ? "it was" : "they were"} the second step end.
+                </span>
+              </li>
+            )}
+            {signIn.length > 0 && (
+              <li>
+                <Icon name="passkey" size="sm" />
+                <span>
+                  {alsoRemove ? (
+                    <>
+                      <b>Removed too, as you chose:</b> {signIn.map((k) => k.name).join(", ")}.
+                      Sessions signed in with them end.
+                    </>
+                  ) : (
+                    <>
+                      <b>Kept as passkeys that sign you in:</b>{" "}
+                      {signIn.map((k) => k.name).join(", ")}. A passkey sign-in still checks your
+                      fingerprint, face or PIN, so it counts as two steps by itself.
+                    </>
+                  )}
+                </span>
+              </li>
+            )}
+          </ul>
+          {signIn.length > 0 && (
+            <div className="dlg-body">
+              <div className="check">
+                <input
+                  type="checkbox"
+                  id={`${id}-also`}
+                  checked={alsoRemove}
+                  aria-describedby={`${id}-also-help`}
+                  onChange={(e) => {
+                    setAlsoRemove(e.target.checked);
+                  }}
+                />
+                <label htmlFor={`${id}-also`}>Also Remove My Passkeys</label>
+                <p className="help" id={`${id}-also-help`}>
+                  Then you sign in with your password alone.
+                </p>
+              </div>
+            </div>
+          )}
+        </>
+      )}
       <ErrorLine id={`${id}-err`} message={error} />
       <div className="acts">
         <button type="button" className="btn btn-secondary" data-autofocus onClick={onCancel}>
@@ -889,7 +1064,7 @@ function TurnOffDialog({
           onClick={() => {
             setBusy(true);
             setError(null);
-            onTurnOff().then(
+            onTurnOff(alsoRemove).then(
               () => {
                 setBusy(false);
               },
@@ -902,6 +1077,124 @@ function TurnOffDialog({
         >
           Turn Off
         </button>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * After Change Password (passkeys.html, view 5; D28): the person's keys with their dates.
+ * Each can be marked for removal (all kept unless chosen), then one request removes the
+ * chosen ones: the server allows this once, right after the change.
+ */
+function PasswordReviewDialog({
+  keys,
+  onKeepAll,
+  onRemove,
+}: {
+  keys: PasskeyView[];
+  onKeepAll: () => void;
+  /** Resolves to a message when nothing was removed, or null. */
+  onRemove: (remove: string[] | "all") => Promise<string | null>;
+}) {
+  const id = useId();
+  const titleId = `${id}-title`;
+  const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = (remove: string[] | "all") => {
+    setBusy(true);
+    setError(null);
+    onRemove(remove).then(
+      (message) => {
+        setBusy(false);
+        if (message) setError(message);
+      },
+      (err: unknown) => {
+        setBusy(false);
+        setError(failureMessage(err));
+      },
+    );
+  };
+
+  return (
+    <Modal titleId={titleId} wide onClose={busy ? () => undefined : onKeepAll} className="pk-sheet">
+      <h2 className="dlg-title" id={titleId} tabIndex={-1}>
+        Password Changed. Check Your Passkeys.
+      </h2>
+      <p className="dlg-text">
+        Your other sessions were signed out. If someone else knew your old password, they may have
+        added a passkey or key. Keep the ones you recognise and remove the rest.
+      </p>
+      <ul className="dlg-list pk-review" aria-label="Your Passkeys And Security Keys">
+        {keys.map((k) => {
+          const remove = marked.has(k.id);
+          return (
+            <li key={k.id} className={remove ? "with-act gone" : "with-act"}>
+              <Icon name={kindTag(k) === "Passkey" ? "passkey" : "usbKey"} size="sm" />
+              <span>
+                <b>{k.name}</b> · {keyMeta(k)}
+                {remove && <span className="tag tag-warn">Will Be Removed</span>}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                aria-label={remove ? `Keep ${k.name}` : `Remove ${k.name}`}
+                disabled={busy}
+                onClick={() => {
+                  setMarked((m) => {
+                    const next = new Set(m);
+                    if (next.has(k.id)) next.delete(k.id);
+                    else next.add(k.id);
+                    return next;
+                  });
+                }}
+              >
+                {remove ? "Keep" : "Remove"}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="dlg-body">
+        <ErrorLine id={`${id}-err`} message={error} />
+      </div>
+      <div className="acts">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={busy}
+          onClick={() => {
+            send("all");
+          }}
+        >
+          Remove All Keys
+        </button>
+        {marked.size > 0 ? (
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={busy}
+            onClick={() => {
+              send([...marked]);
+            }}
+          >
+            {busy
+              ? "Removing…"
+              : `Remove ${String(marked.size)} Key${marked.size === 1 ? "" : "s"}, Keep The Rest`}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-autofocus
+            disabled={busy}
+            onClick={onKeepAll}
+          >
+            Keep These Keys
+          </button>
+        )}
       </div>
     </Modal>
   );

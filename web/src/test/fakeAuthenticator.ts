@@ -287,7 +287,12 @@ export class FakeAuthenticator {
 
   private assertion(c: FakeCredential, challenge: string, check: boolean): Credential {
     const response = {
-      clientDataJSON: bytes({ type: "webauthn.get", challenge, origin: this.origin, crossOrigin: false }),
+      clientDataJSON: bytes({
+        type: "webauthn.get",
+        challenge,
+        origin: this.origin,
+        crossOrigin: false,
+      }),
       authenticatorData: bytes({
         rpId: c.rpId,
         uv: check,

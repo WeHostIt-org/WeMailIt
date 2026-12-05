@@ -92,6 +92,7 @@ import "./layout/narrow.css";
 import "./settings/settings.css";
 import "./settings/filters.css";
 import "./settings/vacation.css";
+import "./passkeys/passkeys.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -300,9 +301,9 @@ export function App({
     [runtime, takePendingReturn],
   );
 
-  /** The password was accepted; the second step comes next. */
-  const openTwoStep = useCallback((pending: PendingSignIn) => {
-    setStart({ kind: "twoStep", pending });
+  /** The password (or a passkey) was accepted; the second step or saving codes comes next. */
+  const openTwoStep = useCallback((pending: PendingSignIn, passkey?: boolean) => {
+    setStart(passkey ? { kind: "twoStep", pending, passkey } : { kind: "twoStep", pending });
   }, []);
 
   // The browser reads the signed-in person's mail from the server. A new source after
@@ -483,6 +484,7 @@ export function App({
         <TwoStepPage
           key={start.pending.expiresAt}
           pending={start.pending}
+          passkey={start.passkey === true}
           host={window.location.host}
           onSignedIn={openMail}
           onRestart={recheck}
@@ -556,6 +558,9 @@ export function App({
               <AccountSecurityPage
                 host={window.location.host}
                 toast={showToast}
+                onOpenSignInMethods={() => {
+                  setOwnPage("sign-in-methods");
+                }}
                 onSessionChanged={(next) => {
                   setStart({ kind: "mail", user: next });
                 }}

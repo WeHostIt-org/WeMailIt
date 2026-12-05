@@ -63,6 +63,8 @@ export function firstFactorLine(pending: PendingSignIn): string {
 
 /** "WeMailIt password + code" for the list of sessions. */
 export function sessionMethodLabel(method: SessionMethod, secondStep: SecondStep): string {
+  // A passkey sign-in is recorded under its root (D7): both steps at once.
+  if (secondStep === "passkey") return "Signed in with a passkey";
   const first =
     method === "mailbox_login"
       ? "Mailbox password"
@@ -78,7 +80,9 @@ export function sessionMethodLabel(method: SessionMethod, secondStep: SecondStep
         ? " + recovery code"
         : secondStep === "trusted_browser"
           ? " + trusted browser"
-          : "";
+          : secondStep === "security_key"
+            ? " + security key"
+            : "";
   return first + second;
 }
 

@@ -6748,7 +6748,9 @@ class HttpPasskeysClient implements PasskeysClient {
   }
 
   private throttled(reply: Reply): { kind: "throttled"; retryAfterSeconds: number } | null {
-    return reply.status === 429 ? { kind: "throttled", retryAfterSeconds: retryAfter(reply) } : null;
+    return reply.status === 429
+      ? { kind: "throttled", retryAfterSeconds: retryAfter(reply) }
+      : null;
   }
 
   private unavailable(reply: Reply): boolean {
@@ -6914,12 +6916,9 @@ class HttpPasskeysClient implements PasskeysClient {
 
   /** POST /account/passkeys/register/finish { credential } → 200 `{ key, recoveryCodes }`. */
   async registerFinish(credential: RegistrationJSON): Promise<RegisterResult> {
-    const reply = await this.http.request(
-      "POST",
-      "/account/passkeys/register/finish",
-      "session",
-      { credential },
-    );
+    const reply = await this.http.request("POST", "/account/passkeys/register/finish", "session", {
+      credential,
+    });
     if (reply.status === 200 && isObject(reply.body)) {
       const key = keyViewOf(reply.body.key);
       const codes = reply.body.recoveryCodes;
@@ -7078,7 +7077,10 @@ class HttpPasskeysClient implements PasskeysClient {
       return { kind: "confirmRequired" };
     if (reply.status === 404) return { kind: "notFound" };
     if (reply.status === 422)
-      return { kind: "invalid", message: errorFields(reply.body)[0]?.message ?? "Check the reason." };
+      return {
+        kind: "invalid",
+        message: errorFields(reply.body)[0]?.message ?? "Check the reason.",
+      };
     throw accountFailure(reply, "Removing the key");
   }
 }

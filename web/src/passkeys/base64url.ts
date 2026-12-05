@@ -5,7 +5,7 @@
  */
 
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const VALUES = new Map<string, number>([...ALPHABET].map((c, i) => [c, i]));
+const VALUES = new Map<string, number>(Array.from(ALPHABET, (c, i) => [c, i]));
 
 /** Bytes to base64url without padding. */
 export function encodeBase64url(bytes: Uint8Array): string {
@@ -63,12 +63,12 @@ export function decodeBase64url(text: string): Uint8Array<ArrayBuffer> | null {
   if (left === 2) {
     const n = ((values[i] ?? 0) << 18) | ((values[i + 1] ?? 0) << 12);
     if ((n & 0xffff) !== 0) return null;
-    out[o++] = (n >> 16) & 255;
+    out[o] = (n >> 16) & 255;
   } else if (left === 3) {
     const n = ((values[i] ?? 0) << 18) | ((values[i + 1] ?? 0) << 12) | ((values[i + 2] ?? 0) << 6);
     if ((n & 0xff) !== 0) return null;
-    out[o++] = (n >> 16) & 255;
-    out[o++] = (n >> 8) & 255;
+    out[o] = (n >> 16) & 255;
+    out[o + 1] = (n >> 8) & 255;
   }
   return out;
 }

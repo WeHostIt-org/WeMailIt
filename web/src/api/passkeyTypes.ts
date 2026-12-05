@@ -43,11 +43,7 @@ export interface PasskeyView {
 
 /** Wire: `AddBlocked`: why this session cannot add a key now. */
 export type AddBlocked =
-  | "unavailable"
-  | "recovery_session"
-  | "limit"
-  | "no_second_step_yet"
-  | "second_step_never_asked";
+  "unavailable" | "recovery_session" | "limit" | "no_second_step_yet" | "second_step_never_asked";
 
 /** Wire: `PasskeysResponse` (`GET /account/passkeys`). */
 export interface PasskeyList {
@@ -105,10 +101,7 @@ export type PasskeySignInResult =
 type Stage = { kind: "wrongStep" } | { kind: "expired" };
 
 export type KeyStepBegin =
-  | { kind: "ok"; options: RequestOptionsJSON }
-  | { kind: "unavailable" }
-  | Stage
-  | Throttled;
+  { kind: "ok"; options: RequestOptionsJSON } | { kind: "unavailable" } | Stage | Throttled;
 
 export type KeyStepResult =
   /** `user` is null when recovery codes must be saved first (stage `codes`). */

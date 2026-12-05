@@ -968,8 +968,9 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
 People can add a second step to their sign-in: a 6-digit code from an authenticator
 app (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, the codes of the step before and
 after are accepted too), or one of ten single-use recovery codes. There are no text
-message or email codes. Passkeys and security keys are not available yet. How it looks
-for people: [Signing In](signing-in.md#two-step-verification).
+message or email codes. A passkey or security key can also be the second step: see
+[Passkeys And Security Keys](#passkeys-and-security-keys). How it looks for people:
+[Signing In](signing-in.md#two-step-verification).
 
 ### Policy And Settings
 
@@ -1067,8 +1068,8 @@ confirm_required`. What confirms depends on the person and the session:
 | Off; Mail Account session, no WeMailIt password | The mailbox password (checked by the mail server that checked it at sign-in) |
 | Off; single sign-on session | Cannot confirm (`409 conflict`) |
 
-The web client's dialog takes the 6-digit code; a recovery code is accepted by the API
-only for now. Linking a single sign-on provider does not use this proof: its request
+The web client's dialog takes the 6-digit code, a recovery code (it says how many are
+left), or one of the person's passkeys or security keys. Linking a single sign-on provider does not use this proof: its request
 carries the WeMailIt password, and the code when two-step verification is on (see
 [Linking Single Sign-On Yourself](#linking-single-sign-on-yourself)).
 
@@ -1084,6 +1085,139 @@ the trusted browsers; the new session for the browser that changed it keeps its 
 step. When the mail server rejects a stored mailbox password ("password rejected"),
 the person's Mail Account sessions from before it end as before; their pending
 sign-ins end with them, and two-step verification itself is not changed.
+
+## Passkeys And Security Keys
+
+Available in the **web client**. The desktop app shows nothing about passkeys; it links
+and signs in again through the server's sign-in page in the browser, where a passkey
+works like anywhere else.
+
+A **passkey** lets someone sign in with their phone, this computer's Windows Hello or
+Touch ID, a password manager, or a USB key, by fingerprint, face or PIN, instead of a
+password. A **security key** is the same kind of key used only as the **second step**
+after a password, a mailbox password or single sign-on. Both are checked by the
+browser's own window; WeMailIt never draws a fake prompt.
+
+### What It Needs
+
+- WeMailIt reached at an **https** address, set in `WEMAILIT_PUBLIC_URL`. Passkeys
+  belong to that address: a key made for one address does not work at another. Without
+  an https address nobody can add or use keys, and the administrator's page says so.
+- A browser with passkeys (current Edge, Chrome, Firefox or Safari). In a browser
+  without them, the sign-in page simply does not show the button, and Sign-In Methods
+  says why keys cannot be added there.
+
+### Who Gets What
+
+| How the person signs in | What they can add | What it does |
+|---|---|---|
+| WeMailIt password (signed in with it, or with one of their passkeys) | **Add A Passkey** or **Add A Security Key** | Signs them in by itself, and works as their second step |
+| WeMailIt password, but signed in with a mailbox password or single sign-on this time | **Add A Second-Step Key** | Second step only: a key added from another sign-in must not outlast that access |
+| Mailbox password only (Mail Account) | **Add A Security Key** | Second step only. It never signs in by itself, so changing the mailbox password always closes every way in |
+| Single sign-on only | **Add A Security Key** | Second step only, once WeMailIt asks for a second step after single sign-on. If the provider offers passkeys, they work through **Sign In With** the provider |
+
+Keys are added, renamed and removed on **Settings → Sign-In Methods**, in the
+**Passkeys And Security Keys** card (Account Security points there). Each key shows its
+name, **Passkey** or **Security Key**, **Signs In** or **Second Step Only**, when it was
+added and last used, and whether it is synced to the person's other devices. A key
+used only as a second step is never called a passkey. Up to 10 keys per person; a name
+has at most 64 characters. No key's id or public key is ever shown.
+
+### Signing In With A Passkey
+
+The sign-in page shows **Sign In With A Passkey** when the server offers passkeys and
+the browser has them. No address is asked first: the passkey says whose account it is.
+Where the browser offers it, passkeys also appear in the email field's suggestions.
+
+- A passkey sign-in counts as **both steps**, because the key itself checked the
+  fingerprint, face or PIN. If two-step verification is required and was not on yet,
+  it is turned on and the person saves new recovery codes before mail opens.
+- Every refusal reads the same: "This passkey cannot sign you in to WeMailIt. Sign in
+  another way, or ask your administrator." (unknown, removed or paused key, a key of a
+  person who is blocked or has no WeMailIt password, a second-step-only key). Refusals
+  share the sign-in throttle for the browser's address.
+- Closing the browser's window says "No passkey was used"; waiting too long (5 minutes)
+  says "That took too long". Neither counts as a failed sign-in.
+- Opening WeMailIt at another address than the one passkeys belong to says which
+  address to use.
+
+### A Key As The Second Step
+
+After the first step, a person with a usable key is offered **Use Security Key** first,
+with **Use A Code Instead** (when they have an authenticator app) and **Use A Recovery
+Code**. The page remembers which one the person used last in this browser. A key that is
+not on their account is refused and counts with wrong codes (the same lock). The
+recovery sign-in (`/recovery`) accepts a key as the second step too.
+
+- **First key at sign-in:** when two-step verification must be set up, the person can
+  choose **Use A Security Key Or Passkey** instead of an authenticator app. That key is
+  a second step only. Then they save their recovery codes.
+- **No usable key:** if none of their keys can be used (made for an old address, paused,
+  or security keys turned off by the administrator) and they have no authenticator
+  app, the page asks for a recovery code and says why. Two-step verification stays on.
+
+### Adding, Removing And Replacing
+
+- **Confirm It Is You first, for each key.** Adding a key adds a way into the account,
+  so every key needs its own confirmation: the code from the app, one of the person's
+  other keys, a recovery code (the dialog says how many are left), or the password when
+  two-step verification is off.
+- **The first key** of someone without two-step verification turns it on: they save
+  ten new recovery codes, and their other sessions are signed out.
+- **Remove** ends every session the key signed in, or where it was the second step. If
+  the key is the person's only second step, the dialog says only a recovery code will
+  pass the second step afterwards, and how many are left. With no recovery codes left,
+  removing it is refused; **Replace With A New Key** adds the new key and removes the old
+  one when the new one is saved.
+- **Rename** needs no confirmation.
+- **Turn Off Two-Step Verification** removes keys that only work as a second step. Keys
+  that sign in are kept unless **Also Remove My Passkeys** is ticked.
+- **After a password change**, the person's keys are listed right away: someone who knew
+  the old password could have added one. They keep the ones they recognise and remove
+  the rest (once, within 15 minutes of the change, from the session the change opened).
+
+### Lost Keys
+
+- With other keys: sign in with another one and remove the lost key on Sign-In Methods.
+- WeMailIt password person: sign in with the password, then the second step (an app code
+  or a recovery code), and remove the lost key.
+- Keys are the only second step and the recovery codes are gone too: an administrator
+  can remove the key for them, or reset their two-step verification.
+
+Someone who finds a device cannot use its key without the fingerprint, face or PIN:
+WeMailIt requires that check for every key.
+
+### For Administrators
+
+**Administration → Two-Step Verification** has a **Passkeys And Security Keys** card:
+
+- The address keys belong to and how many people have how many keys.
+- **Sign In With A Passkey** (On/Off): off ends the sessions passkeys opened and keeps
+  every key.
+- **Security Keys As A Second Step** (On/Off): off never turns anyone's two-step
+  verification off. When some people have only keys as their second step, a dialog
+  says how many, and how many of them have no recovery codes left (they would need a
+  reset), and asks for a tick before turning it off.
+- A notice when WeMailIt's address changed and some keys were made for the old one, and
+  a notice when there is no https address.
+- Changes ask Confirm It Is You and are recorded in the audit log. Passkeys that sign in
+  belong to the WeMailIt password: turning **Local Accounts** off on Single Sign-On stops
+  them too and ends their sessions.
+
+**Administration → People** shows a **Passkey** tag in the sign-in column, and a
+person's panel lists their keys, including removed ones with when, by whom and why.
+**Remove** (per key, after Confirm It Is You, with an optional reason of up to 200
+characters) ends every session where the key was the first or second step. A blank
+reason is recorded as "No reason given". **Reset** on the Two-Step Verification page now
+also removes all of the person's passkeys and security keys and lists them first; so
+does `wemailit-server reset-two-step`.
+
+The API: `/api/v1/auth/passkey/begin` and `/finish` (sign-in),
+`/api/v1/auth/two-step/security-key/begin` and `/finish` (second step),
+`/api/v1/account/passkeys` (list, register, rename, remove, the review after a password
+change), `/api/v1/account/confirm/passkey/begin` and `/finish`, and
+`/api/v1/admin/passkeys` (settings), and `/api/v1/admin/people/{userId}/passkeys` (a
+person's keys, and `/{keyId}/remove` with the reason).
 
 ## Administrator Settings and Audit Log
 
@@ -1352,6 +1486,8 @@ read-only.
   provider is first contacted when someone presses its button. Detecting the Mail
   Server's settings works (see
   [First Time Setup: Detect Settings](first-time-setup.md#detect-settings)).
-- Passkeys and security keys for two-step verification.
+- Passkeys and security keys in the desktop app. They work in the web client (see
+  [Passkeys And Security Keys](#passkeys-and-security-keys)); the desktop app links and
+  signs in again through the server's page in the browser, where a passkey works.
 - Self-registration, and adding more users through the web
   (people who use Mailbox Login are created when they first sign in).

@@ -22,6 +22,7 @@ import { formatDay } from "../twostep/text.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import type { SsoReturn } from "./ownPages.ts";
+import { PasskeysCard } from "./PasskeysCard.tsx";
 
 interface SignInMethodsPageProps {
   toast: (message: string) => void;
@@ -159,6 +160,18 @@ export function SignInMethodsPage({
     );
 
   const failed = failedReturn ? failureText(failedReturn.why, state.address) : null;
+  const linkedSso = state.providers.find((p) => p.linked) ?? null;
+  // After the password card; for someone who signs in only with single sign-on, after the
+  // Mail Account card (passkeys.html, view 3).
+  const passkeysFirst = state.hasPassword || linkedSso === null;
+  const passkeysCard = (
+    <PasskeysCard
+      toast={toast}
+      hasPassword={state.hasPassword}
+      ssoName={linkedSso?.name ?? null}
+      onSignedOut={onSignedOut}
+    />
+  );
   return (
     <>
       <h1 className="page-title">Sign-In Methods</h1>
@@ -196,6 +209,7 @@ export function SignInMethodsPage({
           </div>
         </header>
       </section>
+      {passkeysFirst && passkeysCard}
       <section className="set-card" aria-labelledby="sm-mb-h">
         <header className="set-head">
           <span className={state.linkedMailbox ? "set-icon on" : "set-icon"}>
@@ -221,6 +235,7 @@ export function SignInMethodsPage({
           </div>
         </header>
       </section>
+      {!passkeysFirst && passkeysCard}
       {state.providers.map((p) => (
         <ProviderCard
           key={p.id}

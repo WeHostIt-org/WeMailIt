@@ -3036,7 +3036,8 @@ export class FakeServer implements ApiClients {
         const gone = this.passkeyState
           .keysOf(account.id)
           .filter((k) => also || k.use === "second_step");
-        for (const k of gone) this.passkeyState.markRemoved(k, account.email, "two_step_turned_off");
+        for (const k of gone)
+          this.passkeyState.markRemoved(k, account.email, "two_step_turned_off");
         this.endKeySessions(gone.map((k) => k.id));
         return { status: 204 };
       }
@@ -3557,7 +3558,11 @@ export class FakeServer implements ApiClients {
         replaces = old.id;
       }
       if (pk.keysOf(account.id).length - (replaces ? 1 : 0) >= FAKE_MAX_KEYS)
-        return err(409, "conflict", "You have 10 keys, the most allowed. Remove one to add another.");
+        return err(
+          409,
+          "conflict",
+          "You have 10 keys, the most allowed. Remove one to add another.",
+        );
       // D29: starting a registration uses up the proof.
       session.confirmedUntil = 0;
       const challenge = pk.issue("register", token, {
@@ -3577,13 +3582,12 @@ export class FakeServer implements ApiClients {
       if (taken.kind === "expired" || (taken.kind === "taken" && !taken.intent))
         return this.challengeExpired();
       const intent = taken.kind === "taken" ? taken.intent : null;
-      if (
-        !pk.secondStep &&
-        (!pk.signIn || intent?.use === "second_step" || !isOn(account))
-      )
+      if (!pk.secondStep && (!pk.signIn || intent?.use === "second_step" || !isOn(account)))
         return this.passkeysUnavailable();
       const reg =
-        taken.kind === "taken" ? pk.readRegistration(credential as unknown as RegistrationJSON) : null;
+        taken.kind === "taken"
+          ? pk.readRegistration(credential as unknown as RegistrationJSON)
+          : null;
       const replacing = intent?.replaces ?? null;
       if (
         !reg ||
@@ -3640,7 +3644,12 @@ export class FakeServer implements ApiClients {
         if (!chosen.includes(k)) chosen.push(k);
       }
       if (input.removeAll === true) chosen = keys;
-      if (this.lastSecondStepWithoutCodes(account, chosen.map((k) => k.id)))
+      if (
+        this.lastSecondStepWithoutCodes(
+          account,
+          chosen.map((k) => k.id),
+        )
+      )
         return err(
           409,
           "conflict",

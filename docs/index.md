@@ -79,7 +79,7 @@ run by hand.
 | Web server setup wizard with Mailcow Detect Settings, sign-in with local accounts, sign-out, administrator recovery sign-in (see [First Time Setup](first-time-setup.md#detect-settings) and [Sign-In](sign-in.md)) | Available; Test Connection for a single sign-on provider planned |
 | Mailbox Login: sign in with your mail account, mailbox added automatically (see [Sign-In](sign-in.md#mailbox-login)) | Available |
 | Two-step verification in the web client: authenticator app codes, recovery codes, trusted browsers, Account Security, administrator policy and resets (see [Signing In](signing-in.md#two-step-verification) and [Sign-In](sign-in.md#two-step-verification)) | Available |
-| Passkeys and security keys | Planned |
+| Passkeys and security keys: sign in with a passkey, a key as the second step, Sign-In Methods, administrator settings and removal (see [Passkeys And Security Keys](sign-in.md#passkeys-and-security-keys)) | Available in the web client; desktop app not included |
 | Self-registration | Planned (settings can be saved) |
 | Single Sign-On (OpenID Connect) sign-in (see [Sign-In](sign-in.md#single-sign-on)); mail for single sign-on sessions | Sign-in available; mail opens once the person has linked a mailbox (see [Whose Mail A Session Opens](sign-in.md#whose-mail-a-session-opens)); mail without a linked mailbox planned |
 | Settings → Mail Accounts: Link Mailbox, Replace Password, Unlink Mailbox (see [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)); Settings → Sign-In Methods: linking single sign-on yourself (see [Linking Single Sign-On Yourself](sign-in.md#linking-single-sign-on-yourself)) | Available in the web client; one mailbox per person (Add Another Mailbox planned) |

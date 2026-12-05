@@ -62,7 +62,7 @@ export async function autofillSupported(): Promise<boolean> {
   const pkc = (window as { PublicKeyCredential?: ConditionalCapable }).PublicKeyCredential;
   if (typeof pkc?.isConditionalMediationAvailable !== "function") return false;
   try {
-    return (await pkc.isConditionalMediationAvailable()) === true;
+    return await pkc.isConditionalMediationAvailable();
   } catch {
     return false;
   }
@@ -105,7 +105,9 @@ function descriptor(d: CredentialDescriptorJSON): PublicKeyCredentialDescriptor 
 
 /** An ArrayBuffer, also one made in another realm (a frame, or a test's environment). */
 function isArrayBuffer(value: unknown): value is ArrayBuffer {
-  return value instanceof ArrayBuffer || Object.prototype.toString.call(value) === "[object ArrayBuffer]";
+  return (
+    value instanceof ArrayBuffer || Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+  );
 }
 
 function encode(value: unknown): string {
