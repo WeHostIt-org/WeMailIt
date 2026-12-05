@@ -201,6 +201,19 @@ impl FakeImap {
         self.server.add_mailbox(name, special_use);
     }
 
+    /// With `true`, `SELECT` leaves `\*` out of `PERMANENTFLAGS` and lists only
+    /// the keywords the mailbox's messages already have, as a Dovecot folder
+    /// that keeps no new keywords (tags); `false` goes back to keeping all.
+    pub fn refuse_new_keywords(&self, refuse: bool) {
+        self.server.with(|s| {
+            s.permanent_flags = if refuse {
+                crate::imap::fake::PermanentFlags::KeywordsListed
+            } else {
+                crate::imap::fake::PermanentFlags::All
+            };
+        });
+    }
+
     /// Answers the next command with this verb (for example `UID MOVE`) with
     /// `status` (for example `NO [NOPERM] Denied`) without carrying it out.
     pub fn fail_next(&self, verb: &str, status: &str) {

@@ -76,6 +76,7 @@ mod inbox_watch;
 mod mail_settings;
 pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
+mod tags;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
     DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind,
@@ -2177,6 +2178,8 @@ struct Inner {
     /// [`crate::remote_images`]).
     pictures: Arc<crate::remote_images::Fetcher>,
     kept_loads: crate::remote_images::KeptLoads,
+    /// What each folder said about keeping keywords (tags, D8).
+    keyword_rules: tags::KeywordRulesMemory,
     load_claims: crate::remote_images::LoadClaims,
     load_slots: Arc<Semaphore>,
     picture_budget: crate::remote_images::OwnerBudget,
@@ -2896,6 +2899,7 @@ impl Engine {
                 changes: Mutex::new(HashMap::new()),
                 pictures: Arc::new(pictures),
                 kept_loads: crate::remote_images::KeptLoads::default(),
+                keyword_rules: tags::KeywordRulesMemory::default(),
                 load_claims: crate::remote_images::LoadClaims::default(),
                 load_slots: Arc::new(Semaphore::new(crate::remote_images::LOADS_AT_ONCE)),
                 picture_budget: crate::remote_images::OwnerBudget::default(),
@@ -8097,6 +8101,60 @@ owner_operations! {
     ///
     /// As [`OwnerHandle::set_flags`].
     MarkReadOnOpen => fn mark_read_on_open(folder: FolderId, conversation: ConversationId) -> ActionReport;
+
+    /// Puts a tag's keyword on the selected messages **in their folder**, or
+    /// takes it off ([`crate::tags`], design/mockups/tags.html). The keyword
+    /// is a checked [`crate::tags::Keyword`] the host took from the person's
+    /// own tag list, never client text. Putting it on is refused before
+    /// anything is sent when the folder's `PERMANENTFLAGS` keeps no new
+    /// keywords and does not list this one (D8). Each result's `before`
+    /// says whether the message had the keyword just before (`keyword`), for
+    /// Undo (D15).
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::set_flags`]; [`ErrorCode::Refused`] also for a folder
+    /// that keeps no new keywords.
+    SetKeyword => fn set_keyword(selection: ActionSelection, change: crate::tags::KeywordChange) -> ActionReport;
+
+    /// What `folder`'s mail server said about keeping keywords the last time
+    /// WeMailIt opened it to change tags (D8); `None` when not known yet.
+    /// Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a folder that is not the owner's (or not
+    /// visible to this handle).
+    KeywordRulesOf => fn keyword_rules(folder: FolderId) -> Option<crate::tags::KeywordRules>;
+
+    /// Every keyword on the owner's stored messages (the accounts this handle
+    /// sees, folders other than Junk and Trash), with how many conversations
+    /// and messages carry it; system flags and marks left out. For the tag
+    /// counts and Found In Your Mail. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordCounts => fn keyword_counts() -> Vec<crate::tags::KeywordCount>;
+
+    /// A tag's own list (D9): the conversations with a stored message
+    /// carrying `keyword`, in every account this handle sees and every folder
+    /// except Junk and Trash, newest first, each with the folder of its
+    /// newest such message. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordConversations => fn keyword_conversations(keyword: crate::tags::Keyword, paging: Paging) -> SearchPage;
+
+    /// Where `keyword` is on the owner's stored messages, folder by folder,
+    /// in every folder except Trash (for taking a tag off all mail when it
+    /// is removed from the list, D16). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordPlacesOf => fn keyword_places(keyword: crate::tags::Keyword) -> crate::tags::KeywordPlaces;
 
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT

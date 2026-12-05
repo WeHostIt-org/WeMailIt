@@ -172,6 +172,9 @@ async fn attempt(
         | Operation::SetCalendarSettings
         | Operation::CalendarReminders
         | Operation::ForgetRecent
+        | Operation::KeywordCounts
+        | Operation::KeywordConversations
+        | Operation::KeywordPlacesOf
         | Operation::TrustedSenders => Vec::new(),
         // No owner's sender has this id; a foreign sender is covered in
         // `pictures_tests` (engine).
@@ -1023,6 +1026,20 @@ async fn attempt(
             }
             out
         }
+        Operation::SetKeyword => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                for add in [true, false] {
+                    let change = crate::tags::KeywordChange {
+                        keyword: crate::tags::Keyword::new("finance").unwrap(),
+                        add,
+                    };
+                    out.push(handle.set_keyword(selection.clone(), change).await.map(drop));
+                }
+            }
+            out
+        }
+        Operation::KeywordRulesOf => vec![handle.keyword_rules(ids.folder).await.map(drop)],
         Operation::MarkReadOnOpen => vec![
             handle
                 .mark_read_on_open(ids.folder, ids.conversation)

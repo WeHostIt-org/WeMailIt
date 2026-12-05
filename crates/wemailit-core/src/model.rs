@@ -310,6 +310,11 @@ pub struct ConversationSummary {
     pub latest_date: Option<i64>,
     /// Snippet of the newest message.
     pub snippet: Option<String>,
+    /// The keywords (tags, and other programs' marks) of its messages **in
+    /// the listed folder** (for a search or tag result: in the result's
+    /// folder), without system flags, sorted, each once (compared without
+    /// case). Empty in the Drafts folder.
+    pub keywords: Vec<String>,
     /// Only when the listed folder is the account's Drafts folder, where each
     /// row is one draft message (not a conversation): the draft the row
     /// stands for.
@@ -865,6 +870,11 @@ pub struct FlagState {
     pub seen: bool,
     /// Flagged (`\Flagged`).
     pub flagged: bool,
+    /// After a tag change ([`crate::tags::KeywordChange`]): whether the
+    /// message had the tag's keyword just before it (D15). `None` for other
+    /// changes.
+    #[serde(default)]
+    pub keyword: Option<bool>,
 }
 
 /// The outcome of a mail action, per message.

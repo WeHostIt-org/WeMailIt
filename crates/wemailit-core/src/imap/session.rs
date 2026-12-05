@@ -168,6 +168,7 @@ impl Connector {
             qresync_enabled: false,
             selected: false,
             unsolicited: Unsolicited::default(),
+            keyword_rules: None,
             permit: None,
             activity: None,
             idled: false,
@@ -443,6 +444,9 @@ pub(crate) struct Session {
     /// `FETCH`, `EXISTS`) arriving while none is selected is ignored.
     selected: bool,
     unsolicited: Unsolicited,
+    /// What the selected mailbox's `PERMANENTFLAGS` says about keywords
+    /// (tags, D8): `None` until a mailbox is selected.
+    keyword_rules: Option<crate::tags::KeywordRules>,
     /// The connection's share of the engine's connection limits.
     #[allow(dead_code)] // held for its Drop
     permit: Option<ConnectionPermit>,
@@ -934,6 +938,11 @@ impl Session {
         self.unsolicited = Unsolicited::default();
         let mut selected = Selected::default();
         let mut permanent_flags = false;
+        self.keyword_rules = None;
+        let mut keyword_rules = crate::tags::KeywordRules {
+            any_new: true,
+            keywords: Vec::new(),
+        };
         let done = self
             .run(&cmd, |u| match u {
                 Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
@@ -951,6 +960,7 @@ impl Session {
                         selected.junk_keywords = has("\\*") || (has("$Junk") && has("$NotJunk"));
                         selected.forwarded_keyword = has("\\*") || has("$Forwarded");
                         selected.answered_flag = has("\\Answered");
+                        keyword_rules = permanent_keyword_rules(&flags);
                         permanent_flags = true;
                     }
                     _ => {
@@ -978,6 +988,7 @@ impl Session {
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
         self.selected = true;
+        self.keyword_rules = Some(keyword_rules);
         if selected.nomodseq {
             selected.highestmodseq = None;
         }
@@ -1290,6 +1301,35 @@ impl Session {
         self.run_changing(&cmd, &set).await
     }
 
+    /// What the selected mailbox's `PERMANENTFLAGS` says about keywords;
+    /// `None` when no mailbox is selected.
+    pub(crate) fn keyword_rules(&self) -> Option<&crate::tags::KeywordRules> {
+        self.keyword_rules.as_ref().filter(|_| self.selected)
+    }
+
+    /// `UID STORE <uids> +FLAGS/-FLAGS[.SILENT] (<keyword>)` for one tag
+    /// keyword (D22): the keyword is a checked [`crate::tags::Keyword`],
+    /// never caller text. Otherwise as [`Self::uid_store`].
+    pub async fn uid_store_keyword(
+        &mut self,
+        uids: &[u32],
+        add: bool,
+        keyword: &crate::tags::Keyword,
+        silent: bool,
+    ) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        // Checked again here: nothing but a keyword atom joins the command.
+        let atom = crate::tags::Keyword::new(keyword.as_str())
+            .map_err(|e| Error::protocol(format!("refused to send a keyword: {e}")))?;
+        let cmd = Command::new("UID STORE ")
+            .text(&set)
+            .text(if add { " +FLAGS" } else { " -FLAGS" })
+            .text(if silent { ".SILENT (" } else { " (" })
+            .text(atom.as_str())
+            .text(")");
+        self.run_changing(&cmd, &set).await
+    }
+
     /// `UID MOVE <uids> <mailbox>` (RFC 6851).
     pub async fn uid_move(&mut self, uids: &[u32], target: &str) -> Result<Changed> {
         let set = checked_set(uids)?;
@@ -1558,6 +1598,7 @@ impl Session {
             qresync_enabled: false,
             selected: false,
             unsolicited: Unsolicited::default(),
+            keyword_rules: None,
             permit: None,
             activity: None,
             idled: false,
@@ -2010,6 +2051,22 @@ fn unescape_quoted(text: &str) -> String {
 /// 0 and duplicates, so the set names exactly those messages and never `*`, and
 /// its set at most [`MAX_UID_SET_LEN`] bytes long (callers split with
 /// [`uid_batches`]).
+/// The keyword rules of a `PERMANENTFLAGS` list (D8): `\*` lets new keywords
+/// be kept; the keywords listed (not `\...` flags) are kept already. At most
+/// 200 keywords of at most [`MAX_KEYWORD_LEN`] bytes are remembered.
+fn permanent_keyword_rules<S: AsRef<str>>(flags: &[S]) -> crate::tags::KeywordRules {
+    crate::tags::KeywordRules {
+        any_new: flags.iter().any(|f| f.as_ref() == "\\*"),
+        keywords: flags
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|f| !f.starts_with('\\') && f.len() <= MAX_KEYWORD_LEN)
+            .take(200)
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
 fn checked_set(uids: &[u32]) -> Result<String> {
     if uids.is_empty() || uids[0] == 0 || uids.windows(2).any(|w| w[0] >= w[1]) {
         return Err(Error::Internal(

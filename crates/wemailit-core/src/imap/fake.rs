@@ -380,6 +380,10 @@ pub(crate) enum PermanentFlags {
     NoKeywords,
     /// Leaves out `\Answered`.
     NoAnswered,
+    /// Leaves out `\*` but lists the keywords the mailbox's messages have
+    /// (a Dovecot folder that keeps no new keywords: those already used still
+    /// work).
+    KeywordsListed,
     /// No `PERMANENTFLAGS` at all (a minimal server).
     Missing,
 }
@@ -997,15 +1001,27 @@ async fn session<S: Io>(
                         mb.uidnext,
                     );
                     if st.permanent_flags != PermanentFlags::Missing {
+                        let mut used: Vec<String> = Vec::new();
+                        if st.permanent_flags == PermanentFlags::KeywordsListed {
+                            for f in mb.messages.iter().flat_map(|m| m.flags.iter()) {
+                                if !f.starts_with('\\') && !used.contains(f) {
+                                    used.push(f.clone());
+                                }
+                            }
+                        }
                         let _ = write!(
                             out,
-                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
+                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{}{})] Limited\r\n",
                             if st.permanent_flags == PermanentFlags::NoAnswered {
                                 ""
                             } else {
                                 "\\Answered "
                             },
-                            if st.permanent_flags == PermanentFlags::NoKeywords {
+                            used.iter().fold(String::new(), |acc, f| acc + " " + f),
+                            if matches!(
+                                st.permanent_flags,
+                                PermanentFlags::NoKeywords | PermanentFlags::KeywordsListed
+                            ) {
                                 ""
                             } else {
                                 " \\*"
