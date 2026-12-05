@@ -809,16 +809,21 @@ a WeMailIt password. Write down the browser and device for each.
 
 ### M33: A USB Security Key
 
-1. Add a USB key (for example a YubiKey) with **Add A Security Key**. Set its PIN if the
-   browser asks.
-2. Sign out, sign in with it (a key that keeps no passkey on itself may only work as the
-   second step, after the password).
+1. As person A (WeMailIt password), add a USB key (for example a YubiKey) with **Add A
+   Security Key**. Set its PIN if the browser asks. From a WeMailIt password session every
+   key is saved on the key itself and signs in, so a key that cannot keep a passkey on
+   itself is refused here with a message: write that down.
+2. Sign out, press **Sign In With A Passkey** and use the key.
 3. Remove it, then try it again.
+4. As person B (Mail Account only), add the same kind of key with **Add A Security Key**.
+   It is listed as **Second Step Only**. Sign out, sign in with B's mailbox password and use
+   the key when the second step asks for it.
 
 **Write down:**
 - Step 1: **Added** / the message · the card says **Synced** or **On one device**: ___
-- Step 2: **Worked** (as **sign-in** / **second step**) / the message
+- Step 2: **Signed in** / the message
 - Step 3: **Refused** / worked (a fault)
+- Step 4: **Second Step Only** shown and **worked as the second step** / the message
 
 ---
 
@@ -870,6 +875,6 @@ test you skipped.
 | M30 Another person's key | Second step: ___ · Sign-in: ___ | |
 | M31 Removed key | Own removal: ___ · Administrator removal: ___ · Panel: ___ | |
 | M32 Windows Hello, Android, iPhone | Windows Hello: ___ · Android: ___ · iPhone: ___ · Installed app: ___ | |
-| M33 USB key | Added: ___ · Signed in as: ___ · After removal: ___ | |
+| M33 USB key | Added: ___ · Signed in: ___ · After removal: ___ · Person B second step: ___ | |
 
 Also write down your Mailcow version (shown in Mailcow's admin page) and whether you used the web client or the desktop app for each part.

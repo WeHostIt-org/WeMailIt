@@ -35,6 +35,8 @@ export interface Call {
   mediation: string | undefined;
   /** How many credentials the page asked for (allow or exclude list). */
   listed: number;
+  /** The WebAuthn `hints` a create call sent (which window to show first). */
+  hints?: string[];
 }
 
 const encoder = new TextEncoder();
@@ -232,7 +234,13 @@ export class FakeAuthenticator {
     const publicKey = options.publicKey;
     if (!publicKey) throw domError("NotSupportedError");
     const exclude = (publicKey.excludeCredentials ?? []).map((d) => toBase64url(d.id));
-    this.calls.push({ kind: "create", mediation: undefined, listed: exclude.length });
+    const hints = (publicKey as { hints?: string[] }).hints;
+    this.calls.push({
+      kind: "create",
+      mediation: undefined,
+      listed: exclude.length,
+      ...(hints ? { hints } : {}),
+    });
     let outcome = this.outcome();
     if (outcome === "wait") {
       await this.hold(options.signal);

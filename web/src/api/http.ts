@@ -7039,8 +7039,8 @@ class HttpPasskeysClient implements PasskeysClient {
   /** PUT /admin/passkeys → 200 [needs proof]; 422 `acknowledgeKeysOnly`. */
   async saveAdminSettings(input: PasskeySettingsInput): Promise<SavePasskeySettingsResult> {
     const body: PasskeySettingsInput = {
-      signIn: input.signIn,
-      secondStep: input.secondStep,
+      ...(input.signIn === undefined ? {} : { signIn: input.signIn }),
+      ...(input.secondStep === undefined ? {} : { secondStep: input.secondStep }),
       ...(input.acknowledgeKeysOnly === true ? { acknowledgeKeysOnly: true } : {}),
     };
     const reply = await this.http.request("PUT", "/admin/passkeys", "session", body);

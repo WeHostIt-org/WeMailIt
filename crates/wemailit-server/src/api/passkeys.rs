@@ -800,6 +800,20 @@ fn conflict(message: &str) -> AppError {
     AppError::new(StatusCode::CONFLICT, ErrorCode::Conflict, message)
 }
 
+/// The recovery sign-in is for getting back in: it cannot add, rename or
+/// remove keys, remove another person's key, or change the passkey switches
+/// (design: "Not from the recovery sign-in").
+fn refuse_recovery(current: &CurrentSession) -> ApiResult<()> {
+    if current.session.kind == SessionKind::Recovery {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            "The recovery sign-in cannot change passkeys or security keys. Sign in normally to do this.",
+        ));
+    }
+    Ok(())
+}
+
 /// The key's name: trimmed, 1 to 64 characters, one line.
 fn valid_name(name: &str) -> ApiResult<String> {
     let name = name.trim();
@@ -2335,7 +2349,7 @@ pub struct RenameRequest {
     responses(
         (status = 204, description = "Renamed"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, or `forbidden`: the recovery sign-in cannot change keys", body = ApiError),
         (status = 404, description = "`not_found`: none of yours has this id", body = ApiError),
         (status = 422, description = "`validation_failed`: `name`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
@@ -2347,6 +2361,7 @@ pub async fn rename(
     Path(key_id): Path<String>,
     ApiJson(body): ApiJson<RenameRequest>,
 ) -> ApiResult<StatusCode> {
+    refuse_recovery(&current)?;
     let name = valid_name(&body.name)?;
     let uid = current.session.user.id;
     limit_person(&state, uid, state.clock().now())?;
@@ -2420,7 +2435,7 @@ fn last_second_step_without_codes(
     responses(
         (status = 200, description = "Removed", body = RemovedResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, `confirm_required`, or `forbidden`: the recovery sign-in cannot change keys", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict`: your last second step, and no recovery codes are left", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
@@ -2433,6 +2448,7 @@ pub async fn remove(
     Path(key_id): Path<String>,
     ApiJson(_empty): ApiJson<EmptyBody>,
 ) -> ApiResult<Json<RemovedResponse>> {
+    refuse_recovery(&current)?;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     limit_person(&state, current.session.user.id, now)?;
@@ -2863,14 +2879,18 @@ pub async fn admin_get(
     ))
 }
 
-/// New passkey settings.
+/// New passkey settings. Send only the switch you change: a switch left out
+/// keeps its stored value, so a page with an old copy of the other switch does
+/// not turn it back (passkeysweb-sec L5).
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PasskeySettingsInput {
-    /// Sign In With A Passkey.
-    pub sign_in: bool,
-    /// Security Keys As A Second Step.
-    pub second_step: bool,
+    /// Sign In With A Passkey; left out keeps the stored value.
+    #[serde(default)]
+    pub sign_in: Option<bool>,
+    /// Security Keys As A Second Step; left out keeps the stored value.
+    #[serde(default)]
+    pub second_step: Option<bool>,
     /// Needed to turn Security Keys As A Second Step off while some people
     /// have keys as their only second step (D19, N7).
     #[serde(default)]
@@ -2903,6 +2923,7 @@ pub async fn admin_put(
     current: CurrentSession,
     ApiJson(body): ApiJson<PasskeySettingsInput>,
 ) -> ApiResult<Json<PasskeyAdminResponse>> {
+    refuse_recovery(&current)?;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let rp_id = relying_party(&state).map(|rp| rp.id);
@@ -2913,8 +2934,12 @@ pub async fn admin_put(
         .call(move |c| {
             let tx = store::write_tx(c)?;
             let before = pk::settings(&tx)?;
+            let after = pk::PasskeySettings {
+                sign_in: body.sign_in.unwrap_or(before.sign_in),
+                second_step: body.second_step.unwrap_or(before.second_step),
+            };
             let counts = pk::counts(&tx, rp_id.as_deref())?;
-            if before.second_step && !body.second_step && counts.keys_only > 0 && !body.acknowledge_keys_only {
+            if before.second_step && !after.second_step && counts.keys_only > 0 && !body.acknowledge_keys_only {
                 let mut e = Errors::default();
                 e.add(
                     "acknowledgeKeysOnly",
@@ -2923,10 +2948,6 @@ pub async fn admin_put(
                 );
                 return Ok(Err(AppError::validation(e.into_vec())));
             }
-            let after = pk::PasskeySettings {
-                sign_in: body.sign_in,
-                second_step: body.second_step,
-            };
             pk::put_settings(&tx, after, now)?;
             let mut ended = 0;
             let mut forgotten = 0;
@@ -3003,9 +3024,11 @@ fn person_by_public_id(conn: &Connection, id: &str) -> anyhow::Result<Option<Use
 )]
 pub async fn admin_person_keys(
     State(state): State<AppState>,
-    _current: CurrentSession,
+    current: CurrentSession,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<PersonKeysResponse>> {
+    // As every other People route: the recovery sign-in cannot see people.
+    refuse_recovery(&current)?;
     let rp_id = relying_party(&state).map(|rp| rp.id);
     let keys = state
         .db()
@@ -3076,6 +3099,7 @@ pub async fn admin_remove(
     Path((user_id, key_id)): Path<(String, String)>,
     ApiJson(body): ApiJson<AdminRemoveRequest>,
 ) -> ApiResult<StatusCode> {
+    refuse_recovery(&current)?;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let reason = body.reason.trim().to_owned();

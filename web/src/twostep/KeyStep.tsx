@@ -12,6 +12,7 @@ import type { PendingSignIn, SessionUser } from "../api/types.ts";
 import { rememberStep } from "../passkeys/lastStep.ts";
 import {
   ADD_TEXT,
+  addWrongAddress,
   guessKeyName,
   KEY_NAME_MAX,
   KEY_STEP_TEXT,
@@ -304,7 +305,7 @@ export function SetUpKeyPrompt({
       const pressedAt = Date.now();
       let credential;
       try {
-        credential = await createPasskey(begun.options);
+        credential = await createPasskey(begun.options, "key");
       } catch (err: unknown) {
         const p = err instanceof WebAuthnError ? err.problem : "failed";
         if (p === "aborted") return;
@@ -316,7 +317,9 @@ export function SetUpKeyPrompt({
               : { tone: "info", text: ADD_TEXT.cancelled }
             : p === "alreadyAdded"
               ? { tone: "bad", text: ADD_TEXT.already }
-              : { tone: "bad", text: ADD_TEXT.failed },
+              : p === "wrongAddress"
+                ? { tone: "bad", text: addWrongAddress(begun.options.rp.id) }
+                : { tone: "bad", text: ADD_TEXT.failed },
         );
         return;
       }

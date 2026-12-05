@@ -6,7 +6,7 @@
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App.tsx";
 import { FAKE_ADMIN, FAKE_USER, FakeServer, type FakeOptions } from "../api/fake.ts";
@@ -140,7 +140,129 @@ describe("Account Security with keys", () => {
     expect(await screen.findByText("Password changed. 1 key removed.")).toBeInTheDocument();
     expect(fake.sent("/account/passkeys/password-change-review")).toHaveLength(1);
   });
+
+  it("does not keep a marked key on Escape: the one-time review waits for a choice (M1)", async () => {
+    const fake = await openPage("Account Security", {}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
+      seedKey(f, authenticator, ADMIN, { name: "Unknown Phone" });
+    });
+    await pageTitle("Account Security");
+    await changePassword();
+    const review = await screen.findByRole("dialog", {
+      name: "Password Changed. Check Your Passkeys.",
+    });
+    fireEvent.click(within(review).getByRole("button", { name: "Remove Unknown Phone" }));
+    fireEvent.keyDown(review, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    // Still open, still marked, and nothing sent: the review is not used up.
+    expect(
+      screen.getByRole("dialog", { name: "Password Changed. Check Your Passkeys." }),
+    ).toHaveTextContent("Will Be Removed");
+    expect(fake.sent("/account/passkeys/password-change-review")).toHaveLength(0);
+    expect(review).toHaveTextContent("keys can also be removed later on Sign-In Methods");
+    fireEvent.click(within(review).getByRole("button", { name: "Remove 1 Key, Keep The Rest" }));
+    expect(await screen.findByText("Password changed. 1 key removed.")).toBeInTheDocument();
+  });
+
+  it("warns before Remove All Keys takes a keys-only person's every second step (L3)", async () => {
+    const fake = await openPage("Account Security", {}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "YubiKey 5C", use: "second_step" });
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
+    });
+    await pageTitle("Account Security");
+    await changePassword();
+    const review = await screen.findByRole("dialog", {
+      name: "Password Changed. Check Your Passkeys.",
+    });
+    fireEvent.click(within(review).getByRole("button", { name: "Remove All Keys" }));
+    expect(await within(review).findByRole("alert")).toHaveTextContent(
+      "These keys are your only second step.",
+    );
+    expect(review).toHaveTextContent("you would pass it only with a recovery code (10 left)");
+    expect(fake.sent("/account/passkeys/password-change-review")).toHaveLength(0);
+    fireEvent.click(within(review).getByRole("button", { name: "Go Back" }));
+    expect(within(review).queryByRole("alert")).toBeNull();
+    fireEvent.click(within(review).getByRole("button", { name: "Remove All Keys" }));
+    fireEvent.click(within(review).getByRole("button", { name: "Remove Anyway" }));
+    expect(await screen.findByText("Password changed. 2 keys removed.")).toBeInTheDocument();
+    expect(fake.sent("/account/passkeys/password-change-review")).toHaveLength(1);
+  });
+
+  it("says so when the keys cannot be shown after a password change (L2)", async () => {
+    const fake = await openPage("Account Security", {}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
+    });
+    await pageTitle("Account Security");
+    const list = vi.spyOn(fake.passkeys, "list").mockRejectedValue(new Error("Failed to fetch"));
+    await changePassword();
+    expect(
+      await screen.findByText(
+        "Password changed. Your passkeys could not be shown: check them on Sign-In Methods.",
+      ),
+    ).toBeInTheDocument();
+    // Tried twice before saying so.
+    expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
+    list.mockRestore();
+  });
+
+  it("does not open Turn Off on a key list it could not read (L4, L8)", async () => {
+    const fake = await openPage(
+      "Account Security",
+      { twoStep: { policy: "optional", enabledFor: [ADMIN] } },
+      (f) => {
+        seedKey(f, authenticator, ADMIN, { name: "Pixel 8", leaveTwoStep: true });
+      },
+    );
+    await pageTitle("Account Security");
+    const list = vi.spyOn(fake.passkeys, "list").mockRejectedValueOnce(new Error("Failed"));
+    click("Turn Off");
+    expect(
+      await screen.findByText(
+        "Your passkeys and security keys could not be read, so nothing was changed. Try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByText(/Your password alone will protect this account/)).toBeNull();
+    list.mockRestore();
+  });
+
+  it("names no authenticator app when Turn Off is for a keys-only person (L8)", async () => {
+    await openPage("Account Security", { twoStep: { policy: "optional" } }, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "YubiKey 5C", use: "second_step" });
+    });
+    await pageTitle("Account Security");
+    click("Turn Off");
+    await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    click("Use A Passkey Or Security Key");
+    const off = await screen.findByRole("alertdialog", { name: "Turn Off Two-Step Verification?" });
+    expect(off).toHaveTextContent("Removes your recovery codes and trusted browsers.");
+    expect(off).not.toHaveTextContent("authenticator app");
+  });
+
+  it("says when none of the keys can be used right now (L9)", async () => {
+    await openPage("Account Security", {}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Old Key", use: "second_step", paused: true });
+    });
+    await pageTitle("Account Security");
+    expect(await screen.findByText(/None of your keys can be used right now/)).toBeInTheDocument();
+    expect(screen.queryByText(/0 keys can be your second step/)).toBeNull();
+  });
 });
+
+async function changePassword() {
+  click("Change Password");
+  const dialog = await screen.findByRole("dialog", { name: "Change Password" });
+  fireEvent.change(within(dialog).getByLabelText("Current Password"), {
+    target: { value: FAKE_ADMIN.password },
+  });
+  fireEvent.change(within(dialog).getByLabelText("New Password"), {
+    target: { value: "a brand new password" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Confirm New Password"), {
+    target: { value: "a brand new password" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Change Password" }));
+}
 
 describe("view 6: the administrator", () => {
   it("shows the Passkey tag, a person's keys with removed ones, and removes one with a reason", async () => {
@@ -195,6 +317,104 @@ describe("view 6: the administrator", () => {
       expect(within(panel).getByText("Removed")).toBeInTheDocument();
     });
     expect(panel).not.toHaveTextContent("No reason given");
+  });
+
+  it("shows why a key was removed in plain words, never the server's codes (M2)", async () => {
+    await openPage("Administration", {}, (f) => {
+      seedKey(f, authenticator, FAKE_USER.email, { name: "Own Phone" });
+      seedKey(f, authenticator, FAKE_USER.email, { name: "Old Key" });
+      seedKey(f, authenticator, FAKE_USER.email, { name: "Reset Key" });
+      seedKey(f, authenticator, FAKE_USER.email, { name: "Pw Key" });
+      seedKey(f, authenticator, FAKE_USER.email, { name: "Off Key" });
+      const reasons: Record<string, string> = {
+        "Own Phone": "removed",
+        "Old Key": "replaced",
+        "Reset Key": "two_step_reset",
+        "Pw Key": "password_changed",
+        "Off Key": "two_step_turned_off",
+      };
+      for (const k of f.passkeyState.keys) {
+        const reason = reasons[k.name];
+        if (reason) f.passkeyState.markRemoved(k, FAKE_USER.email, reason);
+      }
+    });
+    fireEvent.click(await screen.findByRole("button", { name: FAKE_USER.name }));
+    const panel = await screen.findByRole("complementary", { name: FAKE_USER.name });
+    expect(await within(panel).findByText("Own Phone")).toBeInTheDocument();
+    for (const words of [
+      "They removed it",
+      "Replaced with a new key",
+      "Two-step verification reset",
+      "After a password change",
+      "Two-step verification turned off",
+    ])
+      expect(panel).toHaveTextContent(words);
+    for (const code of ["removed”", "replaced", "two_step_reset", "password_changed", "turned_off"])
+      expect(panel).not.toHaveTextContent(code);
+  });
+
+  it("keeps the reason and shows the answer when Confirm It Is You was open (L6, L12)", async () => {
+    const fake = await openPage("Administration", {}, (f) => {
+      seedKey(f, authenticator, FAKE_USER.email, { name: "Pixel 8" });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: FAKE_USER.name }));
+    const panel = await screen.findByRole("complementary", { name: FAKE_USER.name });
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: `Remove Pixel 8 for ${FAKE_USER.name}` }),
+    );
+    let dialog = await screen.findByRole("alertdialog");
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "Phone lost" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
+    // Cancelling the proof brings the same dialog back with the reason typed.
+    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByLabelText(/Reason/)).toHaveValue("Phone lost");
+    // Someone else removes the key meanwhile: the answer is shown in the dialog.
+    for (const k of fake.passkeyState.keys) fake.passkeyState.markRemoved(k, ADMIN, "Gone");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
+    await confirmWithPassword();
+    expect(
+      await within(await screen.findByRole("alertdialog")).findByText(
+        "This key was already removed. Close this and look again.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("cannot close Remove For A Person while the request runs (L12)", async () => {
+    const fake = await openPage("Administration", {}, (f) => {
+      seedKey(f, authenticator, FAKE_USER.email, { name: "Pixel 8" });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: FAKE_USER.name }));
+    const panel = await screen.findByRole("complementary", { name: FAKE_USER.name });
+    fireEvent.click(
+      await within(panel).findByRole("button", { name: `Remove Pixel 8 for ${FAKE_USER.name}` }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    let release: () => void = () => undefined;
+    const original = fake.passkeys.removeForPerson.bind(fake.passkeys);
+    const held = vi.spyOn(fake.passkeys, "removeForPerson").mockImplementation(
+      (...args) =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve(original(...args));
+          };
+        }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Key" }));
+    await confirmWithPassword();
+    const busy = await screen.findByRole("alertdialog");
+    await waitFor(() => {
+      expect(within(busy).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    });
+    fireEvent.keyDown(busy, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    release();
+    await waitFor(() => {
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+    held.mockRestore();
   });
 
   it("lists the keys a reset removes (D20)", async () => {
@@ -257,6 +477,11 @@ describe("view 6: the administrator", () => {
       within(dialog).getByLabelText("I Understand This Person Will Need A Recovery Code"),
     );
     fireEvent.click(turnOff);
+    // One modal at a time: the keys-off dialog hides while Confirm It Is You is open.
+    await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    expect(
+      screen.queryByRole("alertdialog", { name: "Turn Off Security Keys As A Second Step?" }),
+    ).toBeNull();
     await confirmWithPassword();
     await waitFor(() => {
       expect(within(group).getByRole("button", { name: "Off" })).toHaveAttribute(
@@ -264,11 +489,55 @@ describe("view 6: the administrator", () => {
         "true",
       );
     });
+    // Only the switch that changed is sent (passkeysweb-sec L5).
     expect(fake.sent("/admin/passkeys").at(-1)).toEqual({
-      signIn: true,
       secondStep: false,
       acknowledgeKeysOnly: true,
     });
+  });
+
+  it("never turns back a switch another administrator changed meanwhile (L5)", async () => {
+    const fake = await openPage("Administration");
+    await screen.findByRole("heading", { level: 1, name: "People" });
+    const nav = screen.getByRole("navigation", { name: "Administration" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Two-Step Verification" }));
+    const card = await screen.findByRole("region", { name: "Passkeys And Security Keys" });
+    const signIn = await within(card).findByRole("group", { name: "Sign In With A Passkey" });
+    // Someone else turns passkey sign-in off; this page still shows it on.
+    fake.passkeyState.signIn = false;
+    const second = within(card).getByRole("group", { name: "Security Keys As A Second Step" });
+    fireEvent.click(within(second).getByRole("button", { name: "Off" }));
+    await confirmWithPassword();
+    await waitFor(() => {
+      expect(within(second).getByRole("button", { name: "Off" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+    expect(fake.sent("/admin/passkeys").at(-1)).toEqual({ secondStep: false });
+    expect(fake.passkeyState.signIn).toBe(false);
+    expect(within(signIn).getByRole("button", { name: "Off" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("reads the counts again when the server asks for the tick the page did not expect (L3)", async () => {
+    const fake = await openPage("Administration");
+    await screen.findByRole("heading", { level: 1, name: "People" });
+    const nav = screen.getByRole("navigation", { name: "Administration" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Two-Step Verification" }));
+    const card = await screen.findByRole("region", { name: "Passkeys And Security Keys" });
+    await within(card).findByText(/Nobody has added a key yet/);
+    // Meanwhile someone made keys their only second step.
+    seedKey(fake, authenticator, FAKE_USER.email, { name: "YubiKey 5C", use: "second_step" });
+    const group = within(card).getByRole("group", { name: "Security Keys As A Second Step" });
+    fireEvent.click(within(group).getByRole("button", { name: "Off" }));
+    await confirmWithPassword();
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Turn Off Security Keys As A Second Step?",
+    });
+    expect(dialog).toHaveTextContent("1 person has only keys as their second step.");
   });
 
   it("says passkeys need an https address when there is none", async () => {

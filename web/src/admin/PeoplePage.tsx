@@ -969,10 +969,11 @@ export function PeoplePage({
           }}
         />
       )}
-      {dialog?.kind === "removeKey" && !proof.asking && (
+      {dialog?.kind === "removeKey" && (
         <RemoveForPersonDialog
           person={dialog.person}
           passkey={dialog.key}
+          hidden={proof.asking}
           remove={(reason) =>
             proof.run(`remove ${dialog.key.name} for ${dialog.person.name}`, () =>
               passkeys.removeForPerson(dialog.person.id, dialog.key.id, reason),

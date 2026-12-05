@@ -4670,6 +4670,15 @@ describe("contract with api/openapi.json", () => {
       expect(await passkeys.saveAdminSettings({ ...off, acknowledgeKeysOnly: true })).toMatchObject(
         { kind: "ok", admin: { secondStep: false } },
       );
+      // Only the switch that changes is sent; the other keeps its stored value.
+      expect(await passkeys.saveAdminSettings({ signIn: false })).toMatchObject({
+        kind: "ok",
+        admin: { signIn: false, secondStep: false },
+      });
+      expect(await passkeys.saveAdminSettings({ signIn: true })).toMatchObject({
+        kind: "ok",
+        admin: { signIn: true, secondStep: false },
+      });
       const page = await people.people();
       const user = page.people.find((p) => p.email === FAKE_USER.email);
       expect(user).toMatchObject({ passkey: true, twoStepEnabled: true });

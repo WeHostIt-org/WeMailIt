@@ -1203,9 +1203,13 @@ WeMailIt requires that check for every key.
 - Changes ask Confirm It Is You and are recorded in the audit log. Passkeys that sign in
   belong to the WeMailIt password: turning **Local Accounts** off on Single Sign-On stops
   them too and ends their sessions.
+- The recovery sign-in can read this card but not change it, and cannot add, rename or
+  remove anyone's keys (`403 forbidden`).
 
 **Administration → People** shows a **Passkey** tag in the sign-in column, and a
-person's panel lists their keys, including removed ones with when, by whom and why.
+person's panel lists their keys, including removed ones with when, by whom and why (in
+plain words when the person removed or replaced it, or it went with a password change, a
+reset or turning two-step verification off).
 **Remove** (per key, after Confirm It Is You, with an optional reason of up to 200
 characters) ends every session where the key was the first or second step. A blank
 reason is recorded as "No reason given". **Reset** on the Two-Step Verification page now
@@ -1216,8 +1220,9 @@ The API: `/api/v1/auth/passkey/begin` and `/finish` (sign-in),
 `/api/v1/auth/two-step/security-key/begin` and `/finish` (second step),
 `/api/v1/account/passkeys` (list, register, rename, remove, the review after a password
 change), `/api/v1/account/confirm/passkey/begin` and `/finish`, and
-`/api/v1/admin/passkeys` (settings), and `/api/v1/admin/people/{userId}/passkeys` (a
-person's keys, and `/{keyId}/remove` with the reason).
+`/api/v1/admin/passkeys` (settings; `PUT` takes only the switch that changes, and one
+left out keeps its value), and `/api/v1/admin/people/{userId}/passkeys` (a person's keys,
+and `/{keyId}/remove` with the reason).
 
 ## Administrator Settings and Audit Log
 

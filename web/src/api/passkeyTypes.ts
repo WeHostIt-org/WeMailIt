@@ -72,9 +72,13 @@ export interface PasskeyAdmin {
   oldAddressKeys: number;
 }
 
+/**
+ * Wire: `PasskeySettingsInput`. Send only the switch that changes: one left out keeps the
+ * stored value, so an old copy of the other switch never turns it back.
+ */
 export interface PasskeySettingsInput {
-  signIn: boolean;
-  secondStep: boolean;
+  signIn?: boolean;
+  secondStep?: boolean;
   acknowledgeKeysOnly?: boolean;
 }
 

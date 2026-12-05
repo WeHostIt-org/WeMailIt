@@ -68,10 +68,11 @@ type Load =
 type Dialog =
   | { kind: "enrol"; mode: EnrolMode; setup: TwoStepSetup }
   | { kind: "renew"; codes: string[] }
-  | { kind: "turnOff" }
+  /** `keys`: read when Turn Off was pressed, never a list that failed to load. */
+  | { kind: "turnOff"; keys: PasskeyView[]; hasApp: boolean }
   | { kind: "password" }
   /** After Change Password: keep or remove each key (passkeys.html, D28). */
-  | { kind: "review"; keys: PasskeyView[] };
+  | { kind: "review"; keys: PasskeyView[]; list: PasskeyList };
 
 /** `add`: two-step is on with keys only, and an app is added beside them. */
 type EnrolMode = "turnOn" | "replace" | "add";
@@ -184,10 +185,26 @@ export function AccountSecurityPage({
       if (result?.kind === "ok") setDialog({ kind: "renew", codes: result.codes });
     });
 
-  const turnOff = () =>
+  // The dialog says which keys go and which stay (D32), so it never opens on an unknown list:
+  // the keys are read again when Turn Off is pressed.
+  const turnOff = (hasApp: boolean) =>
     act(async () => {
+      let list: PasskeyList;
+      try {
+        list = await passkeys.list();
+      } catch {
+        setActionError(
+          "Your passkeys and security keys could not be read, so nothing was changed. Try again.",
+        );
+        return;
+      }
       const ok = await proof.run("turn off two-step verification", () => Promise.resolve(true));
-      if (ok) setDialog({ kind: "turnOff" });
+      if (ok)
+        setDialog({
+          kind: "turnOff",
+          keys: list.keys.filter((k) => k.state !== "removed"),
+          hasApp,
+        });
     });
 
   const forgetBrowsers = () =>
@@ -427,7 +444,7 @@ export function AccountSecurityPage({
                     aria-describedby="sc-off-why"
                     disabled={two.required}
                     onClick={() => {
-                      void turnOff();
+                      void turnOff(hasApp);
                     }}
                   >
                     Turn Off
@@ -605,7 +622,8 @@ export function AccountSecurityPage({
       )}
       {dialog?.kind === "turnOff" && (
         <TurnOffDialog
-          keys={keys?.keys.filter((k) => k.state !== "removed") ?? []}
+          keys={dialog.keys}
+          hasApp={dialog.hasApp}
           onCancel={() => {
             setDialog(null);
           }}
@@ -637,22 +655,32 @@ export function AccountSecurityPage({
             onSessionChanged(user);
             // D28: a key added by someone who had the old password would survive the change,
             // so the person's keys are listed next.
-            passkeys.list().then(
-              (list) => {
-                const kept = list.keys.filter((k) => k.state !== "removed");
-                if (kept.length > 0) setDialog({ kind: "review", keys: kept });
-                else afterChange("Password changed. Other sessions were signed out.", "page");
-              },
-              () => {
-                afterChange("Password changed. Other sessions were signed out.", "page");
-              },
-            );
+            // If the list cannot be read (tried twice), the person is told to check their keys:
+            // the review is never skipped without a word.
+            passkeys
+              .list()
+              .catch(() => passkeys.list())
+              .then(
+                (list) => {
+                  const kept = list.keys.filter((k) => k.state !== "removed");
+                  if (kept.length > 0) setDialog({ kind: "review", keys: kept, list });
+                  else afterChange("Password changed. Other sessions were signed out.", "page");
+                },
+                () => {
+                  afterChange(
+                    "Password changed. Your passkeys could not be shown: check them on Sign-In Methods.",
+                    "twoStep",
+                  );
+                },
+              );
           }}
         />
       )}
       {dialog?.kind === "review" && (
         <PasswordReviewDialog
           keys={dialog.keys}
+          keysOnly={dialog.list.twoStepOn && sec.twoStep.enabledAt === null}
+          codesLeft={dialog.list.recoveryCodesLeft}
           onKeepAll={() => {
             // Recorded in the audit log as kept; the change itself is done either way.
             passkeys.passwordReview([]).catch(() => undefined);
@@ -705,6 +733,9 @@ function PasskeysRow({
     else if (keys.keys.length === 0)
       text =
         "None yet. A key can be your second step instead of a code. Add one on Sign-In Methods.";
+    else if (usable === 0)
+      text =
+        "None of your keys can be used right now (paused or made for an old address). Check them on Sign-In Methods.";
     else
       text = `${usable === 1 ? "1 key" : `${String(usable)} keys`} can be your second step instead of a code. Added and removed on Sign-In Methods.`;
   }
@@ -966,10 +997,12 @@ function RenewDialog({
 
 function TurnOffDialog({
   keys,
+  hasApp,
   onCancel,
   onTurnOff,
 }: {
   keys: PasskeyView[];
+  hasApp: boolean;
   onCancel: () => void;
   onTurnOff: (alsoRemovePasskeys: boolean) => Promise<void>;
 }) {
@@ -988,8 +1021,9 @@ function TurnOffDialog({
       </h2>
       {keys.length === 0 ? (
         <p className="dlg-text">
-          Your password alone will protect this account. Your authenticator app and recovery codes
-          stop working, and trusted browsers are forgotten. This is recorded in the audit log.
+          Your password alone will protect this account.{" "}
+          {hasApp ? "Your authenticator app and recovery codes stop" : "Your recovery codes stop"}{" "}
+          working, and trusted browsers are forgotten. This is recorded in the audit log.
         </p>
       ) : (
         <>
@@ -997,8 +1031,8 @@ function TurnOffDialog({
             <li>
               <Icon name="check" size="sm" />
               <span>
-                Removes your authenticator app, recovery codes and trusted browsers. You stay signed
-                in everywhere. This is recorded in the audit log.
+                Removes your {hasApp ? "authenticator app, " : ""}recovery codes and trusted
+                browsers. You stay signed in everywhere. This is recorded in the audit log.
               </span>
             </li>
             {secondOnly.length > 0 && (
@@ -1089,10 +1123,15 @@ function TurnOffDialog({
  */
 function PasswordReviewDialog({
   keys,
+  keysOnly,
+  codesLeft,
   onKeepAll,
   onRemove,
 }: {
   keys: PasskeyView[];
+  /** Two-step verification is on and keys are the only second step (no app). */
+  keysOnly: boolean;
+  codesLeft: number;
   onKeepAll: () => void;
   /** Resolves to a message when nothing was removed, or null. */
   onRemove: (remove: string[] | "all") => Promise<string | null>;
@@ -1102,8 +1141,21 @@ function PasswordReviewDialog({
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** A removal that takes every usable second step, waiting for Remove Anyway. */
+  const [warned, setWarned] = useState<string[] | "all" | null>(null);
+
+  const takesEverySecondStep = (remove: string[] | "all") => {
+    if (!keysOnly) return false;
+    const usable = keys.filter((k) => k.state === "usable");
+    return usable.length > 0 && (remove === "all" || usable.every((k) => remove.includes(k.id)));
+  };
 
   const send = (remove: string[] | "all") => {
+    if (warned === null && takesEverySecondStep(remove)) {
+      setWarned(remove);
+      return;
+    }
+    setWarned(null);
     setBusy(true);
     setError(null);
     onRemove(remove).then(
@@ -1119,13 +1171,16 @@ function PasswordReviewDialog({
   };
 
   return (
-    <Modal titleId={titleId} wide onClose={busy ? () => undefined : onKeepAll} className="pk-sheet">
+    // Escape or a click outside never answers for the person: this review happens once, so
+    // it closes only through Keep These Keys or a removal (passkeysweb-sec M1).
+    <Modal titleId={titleId} wide onClose={() => undefined} className="pk-sheet">
       <h2 className="dlg-title" id={titleId} tabIndex={-1}>
         Password Changed. Check Your Passkeys.
       </h2>
       <p className="dlg-text">
         Your other sessions were signed out. If someone else knew your old password, they may have
-        added a passkey or key. Keep the ones you recognise and remove the rest.
+        added a passkey or key. Keep the ones you recognise and remove the rest. Nothing is removed
+        until you choose below; keys can also be removed later on Sign-In Methods.
       </p>
       <ul className="dlg-list pk-review" aria-label="Your Passkeys And Security Keys">
         {keys.map((k) => {
@@ -1143,6 +1198,7 @@ function PasswordReviewDialog({
                 aria-label={remove ? `Keep ${k.name}` : `Remove ${k.name}`}
                 disabled={busy}
                 onClick={() => {
+                  setWarned(null);
                   setMarked((m) => {
                     const next = new Set(m);
                     if (next.has(k.id)) next.delete(k.id);
@@ -1158,42 +1214,84 @@ function PasswordReviewDialog({
         })}
       </ul>
       <div className="dlg-body">
+        {warned !== null && (
+          <div className="callout warn" role="alert">
+            <Icon name="alert" />
+            <p>
+              <b>
+                {warned === "all" ? "These keys are" : "The keys you chose are"} your only second
+                step.
+              </b>{" "}
+              Two-step verification stays on, and you would pass it only with a recovery code (
+              {codesLeft === 1 ? "1 left" : `${String(codesLeft)} left`}) until you add a key or an
+              authenticator app.
+            </p>
+          </div>
+        )}
         <ErrorLine id={`${id}-err`} message={error} />
       </div>
       <div className="acts">
-        <button
-          type="button"
-          className="btn btn-secondary"
-          disabled={busy}
-          onClick={() => {
-            send("all");
-          }}
-        >
-          Remove All Keys
-        </button>
-        {marked.size > 0 ? (
-          <button
-            type="button"
-            className="btn btn-danger"
-            disabled={busy}
-            onClick={() => {
-              send([...marked]);
-            }}
-          >
-            {busy
-              ? "Removing…"
-              : `Remove ${String(marked.size)} Key${marked.size === 1 ? "" : "s"}, Keep The Rest`}
-          </button>
+        {warned !== null ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              data-autofocus
+              disabled={busy}
+              onClick={() => {
+                setWarned(null);
+              }}
+            >
+              Go Back
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={busy}
+              onClick={() => {
+                send(warned);
+              }}
+            >
+              {busy ? "Removing…" : "Remove Anyway"}
+            </button>
+          </>
         ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            data-autofocus
-            disabled={busy}
-            onClick={onKeepAll}
-          >
-            Keep These Keys
-          </button>
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => {
+                send("all");
+              }}
+            >
+              Remove All Keys
+            </button>
+            {marked.size > 0 ? (
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={busy}
+                onClick={() => {
+                  send([...marked]);
+                }}
+              >
+                {busy
+                  ? "Removing…"
+                  : `Remove ${String(marked.size)} Key${marked.size === 1 ? "" : "s"}, Keep The Rest`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-autofocus
+                disabled={busy}
+                onClick={onKeepAll}
+              >
+                Keep These Keys
+              </button>
+            )}
+          </>
         )}
       </div>
     </Modal>

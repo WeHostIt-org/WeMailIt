@@ -64,6 +64,8 @@ export function usePasskeySignIn(
   const alive = useRef(true);
   const autofillOn = useRef(false);
   const renewTimer = useRef<number | null>(null);
+  /** When the armed challenge should be renewed (ms); a hidden tab may delay the timer. */
+  const renewDue = useRef<number | null>(null);
   const done = useRef({ onSignedIn, onTwoStep });
   useEffect(() => {
     done.current = { onSignedIn, onTwoStep };
@@ -117,12 +119,11 @@ export function usePasskeySignIn(
       options = begun.options;
     }
     const lifetime = options.timeout;
-    renewTimer.current = window.setTimeout(
-      () => {
-        void armRef.current();
-      },
-      Math.max(MIN_RENEW_MS, lifetime - RENEW_EARLY_MS),
-    );
+    const renewIn = Math.max(MIN_RENEW_MS, lifetime - RENEW_EARLY_MS);
+    renewDue.current = Date.now() + renewIn;
+    renewTimer.current = window.setTimeout(() => {
+      void armRef.current();
+    }, renewIn);
     let credential;
     try {
       credential = await getPasskey(options, "conditional");
@@ -134,16 +135,25 @@ export function usePasskeySignIn(
     }
     if (!isCurrent(mine)) return;
     clearRenew();
+    renewDue.current = null;
     setNotice(null);
+    // The pick is being checked: the button waits too, so pressing it cannot open a second
+    // browser window that a re-arm would then close (passkeysweb-cr M1).
+    setWaiting(true);
     let result: PasskeySignInResult;
     try {
       result = await client.signInFinish(credential);
     } catch {
+      if (!isCurrent(mine)) return;
+      setWaiting(false);
       setNotice({ kind: "network" });
       void armRef.current();
       return;
     }
     if (!isAlive() || finished(result)) return;
+    // A newer request (the button) owns the page now: say nothing and do not re-arm.
+    if (!isCurrent(mine)) return;
+    setWaiting(false);
     switch (result.kind) {
       case "refused":
         setNotice({ kind: "refused" });
@@ -199,13 +209,28 @@ export function usePasskeySignIn(
     };
   }, [client, enabled]);
 
-  // Pressing again is allowed once a throttle runs out.
+  // Background tabs delay timers: coming back to the page renews a challenge that is due.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const due = renewDue.current;
+      if (due !== null && Date.now() >= due) void armRef.current();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
+  // Pressing again is allowed once a throttle runs out, and the autofill list is armed
+  // again (a throttled begin left it without passkeys).
   useEffect(() => {
     if (blockedUntil === null) return;
     const timer = window.setTimeout(
       () => {
         setBlockedUntil(null);
         setNotice((n) => (n?.kind === "throttled" ? null : n));
+        void armRef.current();
       },
       Math.max(0, blockedUntil - Date.now()),
     );

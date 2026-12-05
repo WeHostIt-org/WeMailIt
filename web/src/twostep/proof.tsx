@@ -80,7 +80,10 @@ export function ConfirmDialog({
         : "recovery"
       : isCode && recoveryCode
         ? "recovery"
-        : "typed",
+        : // No password can confirm here: a usable key is the way, not a field that fails.
+          kind === "unavailable" && keyOk
+          ? "key"
+          : "typed",
   );
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);

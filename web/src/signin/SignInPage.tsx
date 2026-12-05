@@ -78,6 +78,9 @@ export function SignInPage({ methods, onSignedIn, onTwoStep }: SignInPageProps) 
           passkeyNotice={passkey.notice ? <PasskeyNoticeLine notice={passkey.notice} /> : undefined}
           passkeyAutofill={passkey.autofill}
           onSignIn={async (kind, email, password) => {
+            // The password form answers for itself: an older passkey notice would sit above
+            // its own error as a second alert.
+            passkey.clearNotice();
             const result = await auth.login(kind, email, password);
             if (result.kind === "ok") onSignedIn(result.user);
             else if (result.kind === "twoStep") onTwoStep(result.pending);

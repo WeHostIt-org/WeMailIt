@@ -70,6 +70,8 @@ type View =
   | { kind: "renewed"; user: SessionUser; codes: string[] }
   | { kind: "done"; user: SessionUser }
   | { kind: "expired" }
+  /** The key must turn two-step verification on, and this browser has no passkeys. */
+  | { kind: "keyBrowser" }
   | { kind: "failed"; message: string };
 
 /** The server offers a key and this browser can use one. */
@@ -82,9 +84,13 @@ function initialView(pending: PendingSignIn): View {
     // A usable key is offered first, unless a code was used last in this browser.
     if (keysHere(pending))
       return pending.appOffered && lastStep() === "code" ? { kind: "code" } : { kind: "key" };
-    // Keys exist but this browser cannot use them: the app, or a recovery code.
-    if (pending.securityKeyOffered)
-      return pending.appOffered ? { kind: "code" } : { kind: "recovery" };
+    // Keys exist but this browser cannot use them: the app, or a recovery code. While two-step
+    // verification is still off (`codeOffered` false) only the key can turn it on: no code
+    // field that could never work (passkeysweb-cr M4, passkeysweb-sec L7).
+    if (pending.securityKeyOffered) {
+      if (pending.appOffered) return { kind: "code" };
+      return pending.codeOffered ? { kind: "recovery" } : { kind: "keyBrowser" };
+    }
     if (!pending.appOffered && pending.codeOffered) return { kind: "noUsable" };
     return { kind: "code" };
   }
@@ -823,6 +829,40 @@ export function TwoStepPage({
       );
       break;
     }
+    case "keyBrowser":
+      // Two-step verification must be turned on with the person's key (D9), and this
+      // browser cannot use keys: no code or recovery code can work here, so none is asked.
+      card = (
+        <AuthCard
+          title="This Browser Cannot Use Your Key"
+          host={host}
+          recovery={recovery}
+          focusKey="keyBrowser"
+          who={who(firstFactor)}
+        >
+          <div className="callout warn" role="alert">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <strong>This server now needs a second step, and yours is your passkey.</strong>{" "}
+                This browser cannot use passkeys or security keys. Sign in from a browser that has
+                them, such as a current Edge, Chrome, Firefox or Safari, or ask your administrator
+                for help.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-block signin-go"
+            onClick={() => {
+              void signOut();
+            }}
+          >
+            <GoLabel label="Back To Sign In" />
+          </button>
+        </AuthCard>
+      );
+      break;
     case "expired":
       card = (
         <AuthCard title="Sign In Again" host={host} recovery={recovery} focusKey="expired">

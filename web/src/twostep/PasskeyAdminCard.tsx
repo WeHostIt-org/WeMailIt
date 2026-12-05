@@ -25,6 +25,8 @@ interface PasskeyAdminCardProps {
   passkeys: PasskeysClient;
   /** Runs a change after Confirm It Is You; null when the person cancelled it. */
   run: <T>(action: string, fn: () => Promise<T>) => Promise<T | null>;
+  /** Confirm It Is You is open: the keys-off dialog hides meanwhile (one modal at a time). */
+  proofOpen: boolean;
   toast: (message: string) => void;
 }
 
@@ -36,7 +38,7 @@ function keysText(n: number): string {
   return n === 1 ? "1 key" : `${String(n)} keys`;
 }
 
-export function PasskeyAdminCard({ passkeys, run, toast }: PasskeyAdminCardProps) {
+export function PasskeyAdminCard({ passkeys, run, proofOpen, toast }: PasskeyAdminCardProps) {
   const [data, setData] = useState<PasskeyAdmin | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -44,6 +46,8 @@ export function PasskeyAdminCard({ passkeys, run, toast }: PasskeyAdminCardProps
   const [error, setError] = useState<string | null>(null);
   /** Turning second-step keys off while some people have only keys. */
   const [asking, setAsking] = useState<PasskeySettingsInput | null>(null);
+  /** The dialog's tick, kept here so it survives the dialog hiding under Confirm It Is You. */
+  const [understood, setUnderstood] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -136,9 +140,15 @@ export function PasskeyAdminCard({ passkeys, run, toast }: PasskeyAdminCardProps
           );
           return;
         }
-        case "needsAcknowledge":
-          setAsking(input);
+        case "needsAcknowledge": {
+          // The counts on the page may be old: read them again so the dialog never says
+          // "0 people have only keys".
+          const fresh = await passkeys.adminSettings().catch(() => null);
+          if (fresh) setData(fresh);
+          setUnderstood(false);
+          setAsking({ secondStep: false });
           return;
+        }
         case "confirmRequired":
           setError("Confirm it is you, then try again.");
           return;
@@ -150,11 +160,12 @@ export function PasskeyAdminCard({ passkeys, run, toast }: PasskeyAdminCardProps
     }
   };
 
-  const change = (patch: Partial<PasskeySettingsInput>) => {
-    const input = { signIn: data.signIn, secondStep: data.secondStep, ...patch };
+  /** Sends only the switch that changes, so an old copy of the other one never turns it back. */
+  const change = (input: PasskeySettingsInput) => {
     // Turning second-step keys off while some people have only keys asks first.
-    if (data.secondStep && !input.secondStep && data.keysOnlyPeople > 0) {
+    if (data.secondStep && input.secondStep === false && data.keysOnlyPeople > 0) {
       setError(null);
+      setUnderstood(false);
       setAsking(input);
       return;
     }
@@ -241,11 +252,13 @@ export function PasskeyAdminCard({ passkeys, run, toast }: PasskeyAdminCardProps
         <div className="row-acts" />
       </div>
       <ControlsRow />
-      {asking && (
+      {asking && !proofOpen && (
         <KeysOffDialog
           admin={data}
           busy={busy}
           error={error}
+          understood={understood}
+          onUnderstood={setUnderstood}
           onCancel={() => {
             setAsking(null);
             setError(null);
@@ -336,18 +349,21 @@ function KeysOffDialog({
   admin,
   busy,
   error,
+  understood,
+  onUnderstood,
   onCancel,
   onTurnOff,
 }: {
   admin: PasskeyAdmin;
   busy: boolean;
   error: string | null;
+  understood: boolean;
+  onUnderstood: (on: boolean) => void;
   onCancel: () => void;
   onTurnOff: () => void;
 }) {
   const id = useId();
   const titleId = `${id}-t`;
-  const [understood, setUnderstood] = useState(false);
   const n = admin.keysOnlyPeople;
   const none = admin.keysOnlyWithoutCodes;
   return (
@@ -404,7 +420,7 @@ function KeysOffDialog({
             id={`${id}-ack`}
             checked={understood}
             onChange={(e) => {
-              setUnderstood(e.target.checked);
+              onUnderstood(e.target.checked);
             }}
           />
           <label htmlFor={`${id}-ack`}>

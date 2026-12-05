@@ -9,7 +9,7 @@
 import { useEffect, useId, useState } from "react";
 
 import type { AdminRemoveResult, PasskeyView } from "../api/passkeyTypes.ts";
-import { adminKeyMeta, kindTag, NO_REASON } from "../passkeys/text.ts";
+import { adminKeyMeta, kindTag, NO_REASON, removalWhy } from "../passkeys/text.ts";
 import { formatDay, NETWORK_ERROR } from "../twostep/text.ts";
 import { ErrorLine } from "../twostep/parts.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
@@ -84,9 +84,8 @@ export function PersonKeys({ person, blocked, load, revision, onRemove }: Person
                   Removed
                   {k.removedAt !== undefined && ` ${formatDay(k.removedAt)}`}
                   {k.removedBy !== undefined && ` by ${k.removedBy}`}
-                  {k.removedReason !== undefined &&
-                    k.removedReason !== NO_REASON &&
-                    ` · “${k.removedReason}”`}
+                  {removalWhy(k.removedReason) !== null &&
+                    ` · ${removalWhy(k.removedReason) ?? ""}`}
                 </div>
               </div>
             </div>
@@ -150,6 +149,11 @@ interface RemoveForPersonDialogProps {
   passkey: PasskeyView;
   /** Removes the key after Confirm It Is You; null when that was cancelled. */
   remove: (reason: string) => Promise<AdminRemoveResult | null>;
+  /**
+   * Confirm It Is You is open on top: the dialog hides but stays mounted, so the typed
+   * reason, the waiting state and any error from the request are kept.
+   */
+  hidden: boolean;
   onCancel: () => void;
   onDone: () => void;
 }
@@ -158,6 +162,7 @@ export function RemoveForPersonDialog({
   person,
   passkey,
   remove,
+  hidden,
   onCancel,
   onDone,
 }: RemoveForPersonDialogProps) {
@@ -195,8 +200,11 @@ export function RemoveForPersonDialog({
   };
 
   const kind = kindTag(passkey);
+  if (hidden) return null;
+  // While the request runs, the dialog cannot be closed: its answer is shown here.
+  const close = busy ? () => undefined : onCancel;
   return (
-    <Modal titleId={titleId} role="alertdialog" wide onClose={onCancel}>
+    <Modal titleId={titleId} role="alertdialog" wide onClose={close}>
       <h2 className="dlg-title" id={titleId} tabIndex={-1}>
         Remove {passkey.name} For {person.name}?
       </h2>
@@ -253,7 +261,7 @@ export function RemoveForPersonDialog({
         <ErrorLine id={`${id}-err`} message={error} />
       </div>
       <div className="acts">
-        <button type="button" className="btn btn-secondary" onClick={onCancel}>
+        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onCancel}>
           Cancel
         </button>
         <button

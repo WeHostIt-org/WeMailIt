@@ -338,13 +338,54 @@ describe("view 4: adding a key", () => {
     const codes = await screen.findByRole("dialog", { name: "Save Your Recovery Codes" });
     expect(codes).toHaveTextContent("Two-step verification is now on");
     expect(codes).toHaveTextContent("“Pixel 8”");
+    // The list behind reloads with the new key, and the focus stays in the codes (M3).
+    await within(
+      await screen.findByRole("list", { name: "Your Passkeys And Security Keys" }),
+    ).findByText("Pixel 8");
+    expect(codes.contains(document.activeElement)).toBe(true);
+    // Add A Passkey hints this device or a phone first (L2).
+    expect(authenticator.calls.at(-1)?.hints).toEqual(["client-device", "hybrid"]);
     fireEvent.click(within(codes).getByLabelText("I Have Saved These Codes"));
     fireEvent.click(within(codes).getByRole("button", { name: "Done" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(await screen.findByText("Pixel 8")).toBeInTheDocument();
+    // Only then the new key's row takes the focus.
+    await waitFor(() => {
+      expect(document.activeElement).toHaveTextContent("Pixel 8");
+    });
     expect(fake.sent("/account/passkeys/register/begin")).toEqual([{ name: "Pixel 8" }]);
+  });
+
+  it("keeps a proof the server did not use: a refused start asks no second proof (L1)", async () => {
+    const { fake } = await renderPage();
+    vi.spyOn(fake.passkeys, "registerBegin").mockResolvedValueOnce({
+      kind: "throttled",
+      retryAfterSeconds: 30,
+    });
+    click("Add A Passkey");
+    await confirmWithPassword();
+    const add = await screen.findByRole("dialog", { name: "Add A Passkey" });
+    fireEvent.change(within(add).getByLabelText("Name"), { target: { value: "Pixel 8" } });
+    fireEvent.click(within(add).getByRole("button", { name: "Continue" }));
+    expect(await within(add).findByText(/Too many/)).toBeInTheDocument();
+    fireEvent.click(within(add).getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("dialog", { name: "Save Your Recovery Codes" })).toBeVisible();
+    expect(fake.sent("/account/confirm")).toHaveLength(1);
+  });
+
+  it("asks for a new proof on Try Again after a cancel (D29)", async () => {
+    const { fake } = await renderPage();
+    click("Add A Passkey");
+    await confirmWithPassword();
+    const add = await screen.findByRole("dialog", { name: "Add A Passkey" });
+    authenticator.next.push("cancel");
+    fireEvent.click(within(add).getByRole("button", { name: "Continue" }));
+    fireEvent.click(await within(add).findByRole("button", { name: "Try Again" }));
+    await confirmWithPassword();
+    expect(await screen.findByRole("dialog", { name: "Save Your Recovery Codes" })).toBeVisible();
+    expect(fake.sent("/account/confirm")).toHaveLength(2);
   });
 
   it("asks again for the next key (one proof per key, D29)", async () => {
@@ -448,6 +489,71 @@ describe("view 5: rename, remove and replace", () => {
     await screen.findByRole("dialog", { name: "Confirm It Is You" });
     click("Use A Passkey Or Security Key");
     expect(await screen.findByRole("dialog", { name: "Replace YubiKey 5C" })).toBeInTheDocument();
+  });
+
+  it("finishes a Replace: the new key is saved and the old one removed", async () => {
+    const { fake, toast } = await renderPage({}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "YubiKey 5C", use: "second_step" });
+    });
+    click("Remove YubiKey 5C");
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove YubiKey 5C?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace With A New Key" }));
+    await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    click("Use A Passkey Or Security Key");
+    const replace = await screen.findByRole("dialog", { name: "Replace YubiKey 5C" });
+    authenticator.device = "usb";
+    fireEvent.change(within(replace).getByLabelText("Name"), {
+      target: { value: "YubiKey 5 NFC" },
+    });
+    fireEvent.click(within(replace).getByRole("button", { name: "Continue" }));
+    await waitFor(() => {
+      expect(toast).toHaveBeenCalledWith("YubiKey 5 NFC Added. YubiKey 5C Removed.");
+    });
+    // The old key was a security key: the new one hints a key too (L7, L2).
+    expect(authenticator.calls.at(-1)?.hints).toEqual(["security-key"]);
+    expect(fake.sent("/account/passkeys/register/begin").at(-1)).toMatchObject({
+      name: "YubiKey 5 NFC",
+    });
+    expect(await screen.findByText("YubiKey 5 NFC")).toBeInTheDocument();
+    expect(screen.queryByText("YubiKey 5C")).toBeNull();
+  });
+
+  it("offers Replace at the 10-key limit, since a replace adds nothing (L7)", async () => {
+    await renderPage({}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "YubiKey 5C", use: "second_step" });
+      for (let i = 1; i <= 9; i++)
+        seedKey(f, authenticator, ADMIN, { name: `Paused ${String(i)}`, paused: true });
+    });
+    click("Remove YubiKey 5C");
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove YubiKey 5C?" });
+    expect(dialog).toHaveTextContent("This is your only second step.");
+    expect(
+      within(dialog).getByRole("button", { name: "Replace With A New Key" }),
+    ).toBeInTheDocument();
+  });
+
+  it("removes the key this session signed in with, and says this browser is signed out", async () => {
+    const { fake } = await renderPage({}, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
+      seedKey(f, authenticator, ADMIN, { name: "Work Laptop" });
+      const key = f.passkeyState.keys.find((k) => k.name === "Pixel 8");
+      if (key) f.sessionsFromPasskey(key.id);
+    });
+    click("Remove Pixel 8");
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove Pixel 8?" });
+    expect(dialog).toHaveTextContent(
+      "If you signed in with it here, this browser is signed out too.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Pixel 8" }));
+    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Use A Recovery Code Instead" }));
+    fireEvent.change(within(confirm).getByLabelText("Recovery Code"), {
+      target: { value: fake.recoveryCodesOf(ADMIN)[0] },
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Continue" }));
+    await waitFor(() => {
+      expect(fake.session).toBeNull();
+    });
   });
 
   it("refuses to remove the only second step when no recovery codes are left", async () => {

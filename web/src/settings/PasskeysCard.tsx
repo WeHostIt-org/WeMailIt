@@ -24,6 +24,7 @@ import { ApiError, type AccountSecurity } from "../api/types.ts";
 import { cardModel, type CardModel } from "../passkeys/cardModel.ts";
 import {
   ADD_TEXT,
+  addWrongAddress,
   guessKeyName,
   KEY_NAME_MAX,
   keyMeta,
@@ -82,7 +83,9 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
   const [adding, setAdding] = useState<Adding | null>(null);
   const [renaming, setRenaming] = useState<PasskeyView | null>(null);
   const [removing, setRemoving] = useState<Removing | null>(null);
-  const [firstKey, setFirstKey] = useState<{ name: string; codes: string[] } | null>(null);
+  const [firstKey, setFirstKey] = useState<{ id: string; name: string; codes: string[] } | null>(
+    null,
+  );
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => {
@@ -211,10 +214,11 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
         patchAdding({ busy: false });
         return;
       }
-      // Starting the registration used the proof up (D29).
-      proof.forget();
       switch (begun.kind) {
         case "ok":
+          // Starting the registration used the proof up (D29). A refusal did not: the next
+          // Continue reuses it, so a recovery-code proof is not paid twice.
+          proof.forget();
           break;
         case "invalid":
           patchAdding({ busy: false, nameError: begun.message });
@@ -245,7 +249,7 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
       const pressedAt = Date.now();
       let credential;
       try {
-        credential = await createPasskey(begun.options);
+        credential = await createPasskey(begun.options, current.kind);
       } catch (err: unknown) {
         const p = err instanceof WebAuthnError ? err.problem : "failed";
         if (p === "aborted") {
@@ -263,10 +267,7 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
               : p === "alreadyAdded"
                 ? { tone: "bad", text: ADD_TEXT.already }
                 : p === "wrongAddress"
-                  ? {
-                      tone: "bad",
-                      text: `Passkeys work only at https://${begun.options.rp.id}. Open WeMailIt at that address to add one. Nothing was added.`,
-                    }
+                  ? { tone: "bad", text: addWrongAddress(begun.options.rp.id) }
                   : { tone: "bad", text: ADD_TEXT.failed },
         });
         return;
@@ -275,15 +276,18 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
       switch (result.kind) {
         case "ok":
           setAdding(null);
-          setFocusKey(result.key.id);
+          // With recovery codes, the codes dialog keeps the focus until Done; the new row
+          // takes it only then, never behind the open dialog (passkeysweb-cr M3).
           if (result.recoveryCodes)
-            setFirstKey({ name: result.key.name, codes: result.recoveryCodes });
-          else
+            setFirstKey({ id: result.key.id, name: result.key.name, codes: result.recoveryCodes });
+          else {
+            setFocusKey(result.key.id);
             toast(
               current.replaces
                 ? `${result.key.name} Added. ${current.replaces.name} Removed.`
                 : `${result.key.name} Added.`,
             );
+          }
           reload();
           return;
         case "refused":
@@ -464,7 +468,10 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
           last={lastSecondStep(removing.key)}
           codesLeft={list.recoveryCodesLeft}
           signedInWithPasskey={signedInWithPasskey}
-          canReplace={list.addBlocked === null && passkeysSupported()}
+          canReplace={
+            // A replace does not add to the count, so the 10-key limit does not stop it.
+            (list.addBlocked === null || list.addBlocked === "limit") && passkeysSupported()
+          }
           onCancel={() => {
             if (!removing.busy) setRemoving(null);
           }}
@@ -472,7 +479,7 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
             void doRemove(removing);
           }}
           onReplace={() => {
-            void startAdd("key", removing.key);
+            void startAdd(removing.key.label === "passkey" ? "passkey" : "key", removing.key);
           }}
         />
       )}
@@ -482,6 +489,7 @@ export function PasskeysCard({ toast, hasPassword, ssoName, onSignedOut }: Passk
           codes={firstKey.codes}
           email={security.user.email}
           onDone={() => {
+            setFocusKey(firstKey.id);
             setFirstKey(null);
             toast("Two-step verification is on.");
           }}

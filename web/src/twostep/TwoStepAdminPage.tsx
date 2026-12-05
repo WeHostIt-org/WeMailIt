@@ -367,7 +367,12 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
           </div>
         </section>
 
-        <PasskeyAdminCard passkeys={passkeys} run={proof.run} toast={toast} />
+        <PasskeyAdminCard
+          passkeys={passkeys}
+          run={proof.run}
+          proofOpen={proof.asking}
+          toast={toast}
+        />
 
         <section className="set-card" aria-labelledby="ad-ppl-h">
           <header className="set-head no-icon">

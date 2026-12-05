@@ -216,6 +216,112 @@ describe("view 1: Sign In With A Passkey", () => {
     expect(notice).toHaveTextContent("You opened WeMailIt at another address");
   });
 
+  it("holds the button while an autofill pick is checked, and a late answer closes nothing (M1)", async () => {
+    const fake = await signInPage({}, { autofill: true }, (f) => {
+      seedKey(f, authenticator, FAKE_USER.email, {
+        name: "Second Step Key",
+        use: "second_step",
+        discoverable: true,
+      });
+    });
+    await waitFor(() => {
+      expect(authenticator.autofillWaiting).toBe(1);
+    });
+    let release: () => void = () => undefined;
+    const original = fake.passkeys.signInFinish.bind(fake.passkeys);
+    vi.spyOn(fake.passkeys, "signInFinish").mockImplementationOnce(
+      (credential) =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve(original(credential));
+          };
+        }),
+    );
+    await act(async () => {
+      authenticator.pickFromAutofill();
+      await Promise.resolve();
+    });
+    const waiting = await screen.findByRole("button", { name: "Waiting For Your Passkey…" });
+    expect(waiting).toBeDisabled();
+    fireEvent.click(waiting);
+    const modal = authenticator.calls.filter(
+      (c) => c.kind === "get" && c.mediation !== "conditional",
+    );
+    expect(modal).toHaveLength(0);
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(SIGN_IN_TEXT.refused);
+    expect(await passkeyButton()).toBeEnabled();
+    // Re-armed for the next pick.
+    await waitFor(() => {
+      expect(authenticator.autofillWaiting).toBe(1);
+    });
+  });
+
+  it("clears the passkey notice when the password form is used (L4)", async () => {
+    await signInPage({}, { autofill: false });
+    authenticator.next.push("cancel");
+    fireEvent.click(await passkeyButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(SIGN_IN_TEXT.cancelled);
+    await signInWithPassword(ADMIN, "not the password");
+    expect(
+      await screen.findByText("The email address or WeMailIt password is not right."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText(SIGN_IN_TEXT.cancelled)).toBeNull();
+  });
+
+  it("arms the autofill list again once a throttle runs out (L6)", async () => {
+    const fake = await signInPage({}, { autofill: true }, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
+    });
+    await waitFor(() => {
+      expect(authenticator.autofillWaiting).toBe(1);
+    });
+    const begin = vi
+      .spyOn(fake.passkeys, "signInBegin")
+      .mockResolvedValueOnce({ kind: "throttled", retryAfterSeconds: 1 })
+      .mockResolvedValueOnce({ kind: "throttled", retryAfterSeconds: 1 });
+    fireEvent.click(await passkeyButton());
+    expect(await screen.findByText(/Too many sign-in attempts/)).toBeInTheDocument();
+    // The press and its re-arm were both throttled: nothing is armed with a fresh challenge.
+    await waitFor(() => {
+      expect(begin).toHaveBeenCalledTimes(2);
+    });
+    // When the wait ends, a fresh challenge arms the list again.
+    await waitFor(
+      () => {
+        expect(begin).toHaveBeenCalledTimes(3);
+      },
+      { timeout: 4000 },
+    );
+    await waitFor(() => {
+      expect(authenticator.autofillWaiting).toBe(1);
+    });
+    expect(await passkeyButton()).toBeEnabled();
+  });
+
+  it("renews a challenge that fell due while the tab was hidden (L5)", async () => {
+    const fake = await signInPage({}, { autofill: true }, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
+    });
+    await waitFor(() => {
+      expect(authenticator.autofillWaiting).toBe(1);
+    });
+    const begun = fake.sent("/auth/passkey/begin").length;
+    // The timer has not run (a hidden tab), but the renewal time has passed.
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60_000);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => {
+      expect(fake.sent("/auth/passkey/begin").length).toBe(begun + 1);
+    });
+  });
+
   it("goes on to Save Your Recovery Codes when none are left", async () => {
     await signInPage({}, { autofill: false }, (f) => {
       seedKey(f, authenticator, ADMIN, { name: "Pixel 8" });
@@ -345,6 +451,35 @@ describe("view 2: a security key as the second step", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(await heading("Save Your Recovery Codes")).toBeInTheDocument();
     expect(screen.getByText("Security key added.")).toBeInTheDocument();
+    expect(fake.session).toBeNull();
+  });
+
+  it("names the right address when the first key is added at the wrong one (L10)", async () => {
+    await signInPage({ twoStep: { policy: "administrators_only" } }, { autofill: false });
+    await signInWithPassword(ADMIN, FAKE_ADMIN.password);
+    await heading("Set Up A Second Step");
+    click("Use A Security Key Or Passkey");
+    await heading("Add A Security Key");
+    authenticator.next.push("wrongAddress");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByText(/Passkeys work only at https:\/\/webmail\.example\.test/),
+    ).toBeInTheDocument();
+    // Add A Security Key hints the browser to show a key first (L2).
+    expect(authenticator.calls.at(-1)?.hints).toEqual(["security-key"]);
+  });
+
+  it("explains, without a code field, when only the key can turn two-step on here (M4)", async () => {
+    const fake = await signInPage({ twoStep: { policy: "administrators_only" } }, false, (f) => {
+      seedKey(f, authenticator, ADMIN, { name: "Pixel 8", leaveTwoStep: true });
+    });
+    await signInWithPassword(ADMIN, FAKE_ADMIN.password);
+    expect(await heading("This Browser Cannot Use Your Key")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Sign in from a browser that has them");
+    expect(screen.queryByLabelText("Recovery Code")).toBeNull();
+    expect(screen.queryByLabelText("6-Digit Code")).toBeNull();
+    click("Back To Sign In");
+    expect(await heading("Sign In")).toBeInTheDocument();
     expect(fake.session).toBeNull();
   });
 

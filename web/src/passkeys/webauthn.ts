@@ -207,12 +207,26 @@ export async function getPasskey(
   }
 }
 
+/**
+ * WebAuthn `hints` (Level 3): which window the browser shows first. Add A Security Key
+ * hints a key; Add A Passkey this device or a phone. They only hint: any key is accepted,
+ * and browsers without hints ignore them.
+ */
+const HINTS: Record<"passkey" | "key", string[]> = {
+  passkey: ["client-device", "hybrid"],
+  key: ["security-key"],
+};
+
 /** Asks the browser to make a new passkey or security key for this account. */
-export async function createPasskey(options: CreationOptionsJSON): Promise<RegistrationJSON> {
+export async function createPasskey(
+  options: CreationOptionsJSON,
+  kind: "passkey" | "key" = "passkey",
+): Promise<RegistrationJSON> {
   if (!passkeysSupported()) throw new WebAuthnError("unsupported");
   const controller = begin();
   try {
-    const publicKey: PublicKeyCredentialCreationOptions = {
+    const publicKey: PublicKeyCredentialCreationOptions & { hints?: string[] } = {
+      hints: HINTS[kind],
       rp: { id: options.rp.id, name: options.rp.name },
       user: {
         id: bytes(options.user.id),

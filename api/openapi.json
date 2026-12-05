@@ -978,7 +978,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`",
+            "description": "`csrf_rejected`, or `forbidden`: the recovery sign-in cannot change keys",
             "content": {
               "application/json": {
                 "schema": {
@@ -1077,7 +1077,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected` or `confirm_required`",
+            "description": "`csrf_rejected`, `confirm_required`, or `forbidden`: the recovery sign-in cannot change keys",
             "content": {
               "application/json": {
                 "schema": {
@@ -32205,23 +32205,25 @@
       },
       "PasskeySettingsInput": {
         "type": "object",
-        "description": "New passkey settings.",
-        "required": [
-          "signIn",
-          "secondStep"
-        ],
+        "description": "New passkey settings. Send only the switch you change: a switch left out\nkeeps its stored value, so a page with an old copy of the other switch does\nnot turn it back (passkeysweb-sec L5).",
         "properties": {
           "acknowledgeKeysOnly": {
             "type": "boolean",
             "description": "Needed to turn Security Keys As A Second Step off while some people\nhave keys as their only second step (D19, N7)."
           },
           "secondStep": {
-            "type": "boolean",
-            "description": "Security Keys As A Second Step."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Security Keys As A Second Step; left out keeps the stored value."
           },
           "signIn": {
-            "type": "boolean",
-            "description": "Sign In With A Passkey."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Sign In With A Passkey; left out keeps the stored value."
           }
         },
         "additionalProperties": false

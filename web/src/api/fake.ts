@@ -1654,6 +1654,11 @@ export class FakeServer implements ApiClients {
     for (const s of this.sessions.values()) s.method = "single_sign_on";
   }
 
+  /** Tests: the open sessions count as signed in with this key (`FakeKey.id`). */
+  sessionsFromPasskey(keyId: string): void {
+    for (const s of this.sessions.values()) s.passkeyId = keyId;
+  }
+
   /** Tests: the open sessions count as recovery sign-ins. */
   sessionsFromRecovery(): void {
     for (const s of this.sessions.values()) s.kind = "recovery";
@@ -3691,6 +3696,12 @@ export class FakeServer implements ApiClients {
     }
     const parts = path.split("/").slice(3); // ["pk-1"] or ["pk-1", "remove"]
     const key = pk.keysOf(account.id).find((k) => k.id === decodeURIComponent(parts[0] ?? ""));
+    if (session.kind === "recovery" && (method === "PUT" || parts[1] === "remove"))
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot change passkeys or security keys. Sign in normally to do this.",
+      );
     if (method === "PUT" && parts.length === 1) {
       if (typeof input.name !== "string")
         return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
@@ -3742,20 +3753,30 @@ export class FakeServer implements ApiClients {
       return err(403, "forbidden", "Only administrators can do this.");
     const pk = this.passkeyState;
     const input = isObject(body) ? body : {};
+    // As the server (passkeysweb-sec L1): the recovery sign-in reads the settings only.
+    if (session.kind === "recovery" && !(path === "/admin/passkeys" && method === "GET"))
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot change passkeys or security keys. Sign in normally to do this.",
+      );
     if (path === "/admin/passkeys") {
       if (method === "GET") return ok(this.passkeyAdminView());
       if (method !== "PUT") return err(404, "not_found", "No such API endpoint");
       if (
-        typeof input.signIn !== "boolean" ||
-        typeof input.secondStep !== "boolean" ||
+        (input.signIn !== undefined && typeof input.signIn !== "boolean") ||
+        (input.secondStep !== undefined && typeof input.secondStep !== "boolean") ||
         (input.acknowledgeKeysOnly !== undefined && typeof input.acknowledgeKeysOnly !== "boolean")
       )
         return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
       if (!this.proofOk(session)) return this.confirmRequired();
+      // A switch left out keeps its stored value (passkeysweb-sec L5).
+      const nextSignIn = typeof input.signIn === "boolean" ? input.signIn : pk.signIn;
+      const nextSecond = typeof input.secondStep === "boolean" ? input.secondStep : pk.secondStep;
       const view = this.passkeyAdminView() as { keysOnlyPeople: number };
       if (
         pk.secondStep &&
-        !input.secondStep &&
+        !nextSecond &&
         view.keysOnlyPeople > 0 &&
         input.acknowledgeKeysOnly !== true
       )
@@ -3768,10 +3789,10 @@ export class FakeServer implements ApiClients {
             },
           ],
         });
-      const signInOff = pk.signIn && !input.signIn;
-      const secondOff = pk.secondStep && !input.secondStep;
-      pk.signIn = input.signIn;
-      pk.secondStep = input.secondStep;
+      const signInOff = pk.signIn && !nextSignIn;
+      const secondOff = pk.secondStep && !nextSecond;
+      pk.signIn = nextSignIn;
+      pk.secondStep = nextSecond;
       for (const [t, s] of this.sessions)
         if ((signInOff && s.passkeyId) || (secondOff && s.keyStepId)) this.sessions.delete(t);
       return ok(this.passkeyAdminView());

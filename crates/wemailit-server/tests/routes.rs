@@ -653,6 +653,56 @@ async fn recovery_sessions_get_403_on_every_mail_route() {
     }
 }
 
+/// The passkey routes that change keys or switches, or show a person's keys,
+/// refuse the recovery sign-in (passkeysweb-sec L1) before any id is looked at.
+const PASSKEY_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str, &str)] = &[
+    ("PUT", "/account/passkeys/{keyId}", r#"{"name":"x"}"#),
+    ("POST", "/account/passkeys/{keyId}/remove", "{}"),
+    ("PUT", "/admin/passkeys", r#"{"signIn":true}"#),
+    ("GET", "/admin/people/{userId}/passkeys", ""),
+    (
+        "POST",
+        "/admin/people/{userId}/passkeys/{keyId}/remove",
+        r#"{"reason":"x"}"#,
+    ),
+];
+
+#[tokio::test]
+async fn recovery_sessions_get_403_on_passkey_changes() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let mut a = s.client();
+    let r = a
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": common::ADMIN_EMAIL, "password": common::ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let (_, table) = routes(&s.state);
+    for (m, p, body) in PASSKEY_ROUTES_REFUSED_TO_RECOVERY {
+        assert!(
+            table
+                .iter()
+                .any(|r| r.method.as_str() == *m && r.path == *p),
+            "{m} {p} is a route"
+        );
+        let method = Method::from_bytes(m.as_bytes()).unwrap();
+        let body: Option<serde_json::Value> =
+            (!body.is_empty()).then(|| serde_json::from_str(body).unwrap());
+        let res = a
+            .send(method, &common::concrete(p, "1"), body.as_ref(), &[])
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{m} {p} answered {}",
+            res.body
+        );
+    }
+}
+
 #[tokio::test]
 async fn every_route_is_in_the_openapi_document_and_vice_versa() {
     use utoipa::OpenApi;

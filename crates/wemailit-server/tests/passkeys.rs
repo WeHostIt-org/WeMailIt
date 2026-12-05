@@ -2141,6 +2141,107 @@ async fn administrators_see_counts_change_switches_reset_and_remove() {
     );
 }
 
+/// passkeysweb-sec L1: the recovery sign-in cannot rename or remove keys,
+/// remove another person's key, read a person's keys or change the switches,
+/// even after Confirm It Is You ("Not from the recovery sign-in").
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (_c, _a, _) = person_with_passkey(&s, USER).await;
+    let mut r_client = s.client();
+    let r = r_client
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(&mut r_client, &r);
+    // A fresh proof, so the refusal is the recovery rule, not a missing proof.
+    r_client.confirm_password(ADMIN_PASSWORD).await;
+    let forbidden = |r: &Res, what: &str| {
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{what}: {}",
+            r.body
+        );
+    };
+    let r = r_client
+        .put("/api/v1/account/passkeys/k-any", &json!({ "name": "New" }))
+        .await;
+    forbidden(&r, "rename");
+    let r = r_client
+        .post("/api/v1/account/passkeys/k-any/remove", &json!({}))
+        .await;
+    forbidden(&r, "remove");
+    let r = r_client
+        .put("/api/v1/admin/passkeys", &json!({ "signIn": false }))
+        .await;
+    forbidden(&r, "switches");
+    let path = format!("/api/v1/admin/people/{USER_ID}/passkeys");
+    forbidden(&r_client.get(&path).await, "person's keys");
+    let key_id: String = {
+        let mut admin = s.client();
+        let r = admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        admin.get(&path).await.json()["keys"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let r = r_client
+        .post(
+            &format!("{path}/{key_id}/remove"),
+            &json!({ "reason": "x" }),
+        )
+        .await;
+    forbidden(&r, "remove for a person");
+    // Nothing changed.
+    assert_eq!(
+        count(&s, "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NULL"),
+        1
+    );
+    let mut admin = s.client();
+    let r = admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        admin.get("/api/v1/admin/passkeys").await.json()["signIn"],
+        true
+    );
+}
+
+/// passkeysweb-sec L5: a switch left out keeps its stored value, so an old
+/// copy of the other switch cannot turn it back.
+#[tokio::test]
+async fn a_switch_left_out_keeps_its_stored_value() {
+    let s = server();
+    let mut admin = s.set_up().await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
+    let r = admin
+        .put("/api/v1/admin/passkeys", &json!({ "signIn": false }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["signIn"], false);
+    assert_eq!(r.json()["secondStep"], true);
+    let r = admin
+        .put("/api/v1/admin/passkeys", &json!({ "secondStep": false }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["signIn"], false, "not turned back on");
+    assert_eq!(r.json()["secondStep"], false);
+    let r = admin
+        .put(
+            "/api/v1/admin/passkeys",
+            &json!({ "signIn": true, "secondStep": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["signIn"], true);
+    assert_eq!(r.json()["secondStep"], true);
+}
+
 /// A changed public address (D4): keys made for the old one are kept, shown
 /// with Remove only, and their sessions end at start.
 #[tokio::test]

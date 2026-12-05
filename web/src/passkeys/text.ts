@@ -51,6 +51,11 @@ export function keyCancelledText(codeOffered: boolean, appOffered: boolean): str
   return "Try again.";
 }
 
+/** Adding a key at the wrong address: names the one where keys work (Settings and sign-in). */
+export function addWrongAddress(rpId: string): string {
+  return `Passkeys work only at https://${rpId}. Open WeMailIt at that address to add one. Nothing was added.`;
+}
+
 /** The Add dialog's messages (view 4). */
 export const ADD_TEXT = {
   lead: "Your browser will open its own window to save a passkey: on this computer (Windows Hello), on your phone, in your password manager, or on a USB key. You will be asked for your fingerprint, face or PIN.",
@@ -138,6 +143,27 @@ export function adminKeyMeta(key: PasskeyView): string {
 
 /** The server needs an administrator's removal reason of 1 to 200 characters. */
 export const NO_REASON = "No reason given";
+
+/**
+ * The fixed reasons the server stores when a key is removed some other way than an
+ * administrator's Remove For A Person, in plain words. Never shown as the raw code.
+ */
+const REMOVAL_WORDS: ReadonlyMap<string, string> = new Map([
+  ["removed", "They removed it"],
+  ["replaced", "Replaced with a new key"],
+  ["password_changed", "After a password change"],
+  ["two_step_turned_off", "Two-step verification turned off"],
+  ["two_step_reset", "Two-step verification reset"],
+]);
+
+/**
+ * Why a key was removed, for the administrator's panel: plain words for the server's
+ * fixed reasons, the administrator's own words in quotes, nothing for a blank reason.
+ */
+export function removalWhy(reason: string | undefined): string | null {
+  if (reason === undefined || reason === NO_REASON) return null;
+  return REMOVAL_WORDS.get(reason) ?? `“${reason}”`;
+}
 
 /** The use tag of a key: what it may do on this server now. */
 export function useTag(key: PasskeyView, list: Pick<PasskeyList, "signInAllowed">): string {
