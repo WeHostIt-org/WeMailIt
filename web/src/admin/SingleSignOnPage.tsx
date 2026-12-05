@@ -6,7 +6,7 @@
  * Provider, which opens the provider form (ProviderForm.tsx) with Remove Provider.
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import type {
@@ -18,7 +18,7 @@ import type {
   SsoProviderPeople,
 } from "../api/types.ts";
 import { Avatar } from "../ui/Avatar.tsx";
-import { focusIfReady } from "../ui/focusRequest.ts";
+import { DROP, useLayoutPendingFocus } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { ErrorLine } from "../twostep/parts.tsx";
@@ -96,9 +96,19 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
   const [copied, setCopied] = useState<Record<string, string>>({});
   const proof = useProof(account);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  // An element id to focus after the next render, or "page" for the title.
-  const focusNext = useRef<string | null>("page");
   const [revision, setRevision] = useState(0);
+  // An element id to focus, or "page" for the title (asked for when the page opens). It
+  // waits for the page to load, then until the title or button is shown, enabled and
+  // focused.
+  const askFocus = useLayoutPendingFocus(
+    (target: string) => {
+      if (!data && !loadError) return null;
+      // A dialog opened before the page finished loading keeps the focus.
+      if (document.activeElement?.closest('[aria-modal="true"]')) return DROP;
+      return target === "page" ? titleRef.current : document.getElementById(target);
+    },
+    { initial: "page" },
+  );
 
   const reload = useCallback(() => {
     setRevision((n) => n + 1);
@@ -120,19 +130,6 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
       cancelled = true;
     };
   }, [admin, revision]);
-
-  useLayoutEffect(() => {
-    const target = focusNext.current;
-    if (!target || (!data && !loadError)) return;
-    // A dialog opened before the page finished loading keeps the focus.
-    if (document.activeElement?.closest('[aria-modal="true"]')) {
-      focusNext.current = null;
-      return;
-    }
-    // Kept until the title or button is shown, enabled and focused.
-    const el = target === "page" ? titleRef.current : document.getElementById(target);
-    if (focusIfReady(el)) focusNext.current = null;
-  });
 
   const nowMs = now();
 
@@ -192,17 +189,17 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
           onlyProvider={data.providers.length === 1}
           proof={proof.run}
           onCancel={() => {
-            focusNext.current = changeId(editingProvider);
+            askFocus(changeId(editingProvider));
             setEditing(null);
           }}
           onSaved={(page, message) => {
-            focusNext.current = "page";
+            askFocus("page");
             setEditing(null);
             setData(page);
             toast(message);
           }}
           onRemoved={(page, message) => {
-            focusNext.current = "page";
+            askFocus("page");
             setEditing(null);
             setData(page);
             toast(message);
@@ -241,7 +238,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
       const result = await admin.cancelPerson(provider.id, invitation.id);
       switch (result.kind) {
         case "ok":
-          focusNext.current = peopleId(provider);
+          askFocus(peopleId(provider));
           setData(result.page);
           toast(
             `Invitation cancelled for ${invitation.name}. Nobody was created. Recorded in the audit log.`,
@@ -289,7 +286,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
       const result = await admin.cancelRelink(provider.id, person.id);
       switch (result.kind) {
         case "ok":
-          focusNext.current = actId(provider, person);
+          askFocus(actId(provider, person));
           setData(result.page);
           toast(
             `Re-link cancelled for ${person.name}. They cannot sign in with ${provider.buttonName} until you allow it again. Recorded in the audit log.`,
@@ -414,7 +411,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
           }}
           onDone={(page) => {
             const { provider, person } = unlinking;
-            focusNext.current = actId(provider, person);
+            askFocus(actId(provider, person));
             setUnlinking(null);
             setData(page);
             toast(
@@ -439,7 +436,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
             const invitation = fresh?.invitations.find(
               (i) => i.email.toLowerCase() === email.toLowerCase(),
             );
-            focusNext.current = invitation ? actId(adding, invitation) : peopleId(adding);
+            askFocus(invitation ? actId(adding, invitation) : peopleId(adding));
             const until = formatDay(
               invitation?.expiresAt ?? Math.floor(nowMs / 1000) + INVITATION_DAYS * DAY,
             );
@@ -472,7 +469,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
           }}
           onDone={(page, message) => {
             const only = allowing.people.length === 1 ? allowing.people[0] : undefined;
-            focusNext.current = only ? actId(allowing.provider, only) : peopleId(allowing.provider);
+            askFocus(only ? actId(allowing.provider, only) : peopleId(allowing.provider));
             setAllowing(null);
             setData(page);
             toast(message);

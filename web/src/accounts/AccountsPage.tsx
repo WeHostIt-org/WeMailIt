@@ -10,7 +10,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
-import { focusIfReady } from "../ui/focusRequest.ts";
+import { usePendingFocus } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ChangePasswordDialog } from "./ChangePasswordDialog.tsx";
 import { RemoveAccountDialog } from "./RemoveAccountDialog.tsx";
@@ -200,19 +200,12 @@ export function AccountsPage({
 }: AccountsPageProps) {
   const [dialog, setDialog] = useState<Dialog>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const focusNext = useRef<string | null>(null);
+  // Waits while a dialog is open, then until the button is shown, enabled and focused.
+  const askFocus = usePendingFocus((id: string) => (dialog ? null : document.getElementById(id)));
 
   useEffect(() => {
     title.current?.focus();
   }, []);
-
-  useEffect(() => {
-    const target = focusNext.current;
-    if (!target || dialog) return;
-    // Kept until the button is shown, enabled and focused (an effect from an earlier
-    // render must not use it up).
-    if (focusIfReady(document.getElementById(target))) focusNext.current = null;
-  });
 
   const list = accounts ?? [];
   const today = now();
@@ -303,7 +296,7 @@ export function AccountsPage({
           }}
           onSaved={(saved) => {
             setDialog(null);
-            focusNext.current = `acct-${saved.id}-pw`;
+            askFocus(`acct-${saved.id}-pw`);
             toast(
               `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
             );
@@ -320,7 +313,7 @@ export function AccountsPage({
           }}
           onSaved={(saved, mailRemoved) => {
             setDialog(null);
-            focusNext.current = `acct-${saved.id}-srv`;
+            askFocus(`acct-${saved.id}-srv`);
             toast(
               mailRemoved
                 ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Sync to download it from ${saved.imap.host}.`
@@ -342,7 +335,7 @@ export function AccountsPage({
           }}
           onRemoved={(removed) => {
             setDialog(null);
-            focusNext.current = list.length > 1 ? "acct-h" : "acct-add-empty";
+            askFocus(list.length > 1 ? "acct-h" : "acct-add-empty");
             toast(
               `${removed.email} was removed from this computer. Nothing was deleted on the mail server.`,
             );

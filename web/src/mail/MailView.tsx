@@ -20,7 +20,7 @@ import { PartialResult, SentToast } from "../compose/SendResults.tsx";
 import { useBackStep, useMediaQuery } from "../layout/hooks.ts";
 import { FLAG_IN_MORE_QUERY, JUNK_IN_MORE_QUERY, useLayout } from "../layout/layout.ts";
 import { PhoneAppBar, PhoneSearchBar, StatusLine, type PhoneChrome } from "../shell/PhoneBars.tsx";
-import { focusIfReady } from "../ui/focusRequest.ts";
+import { DROP, useLayoutPendingFocus } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { NOT_AVAILABLE } from "../ui/inertProps.ts";
@@ -2299,34 +2299,28 @@ export function MailView({
   // Where the focus goes after a phone or two-pane screen change: the reading screen
   // heading when a conversation opens (the list behind it is inert), its row when it
   // closes, and More when Contact Details closes.
-  const focusNext = useRef<
-    { kind: "heading" } | { kind: "row"; id: string } | { kind: "more" } | null
-  >(null);
-  useLayoutEffect(() => {
-    const want = focusNext.current;
-    if (!want) return;
-    if (want.kind === "row") {
-      focusNext.current = null;
-      focusRow(want.id);
-      return;
-    }
-    // The heading takes the focus only on a phone; wider, the request is dropped.
-    if (want.kind === "heading" && !isPhone) {
-      focusNext.current = null;
-      return;
-    }
-    const target =
-      want.kind === "heading" ? document.getElementById("conv-title") : readerMoreRef.current;
-    // Kept until the heading or More is shown and focused (the conversation may still be
-    // loading when it opens).
-    if (focusIfReady(target)) focusNext.current = null;
-  });
+  const askFocus = useLayoutPendingFocus(
+    (want: { kind: "heading" } | { kind: "row"; id: string } | { kind: "more" }) => {
+      if (want.kind === "row") {
+        // Tried once, as before.
+        focusRow(want.id);
+        return DROP;
+      }
+      // The heading takes the focus only on a phone; wider, the request is dropped.
+      if (want.kind === "heading" && !isPhone) return DROP;
+      // Kept until the heading or More is shown and focused (the conversation may still
+      // be loading when it opens).
+      return want.kind === "heading"
+        ? document.getElementById("conv-title")
+        : readerMoreRef.current;
+    },
+  );
   const closeContact = () => {
     setContactFor(null);
-    focusNext.current = { kind: "more" };
+    askFocus({ kind: "more" });
   };
   const closeReading = () => {
-    if (selectedId !== null) focusNext.current = { kind: "row", id: selectedId };
+    if (selectedId !== null) askFocus({ kind: "row", id: selectedId });
     setSelectedId(null);
     setAutoOpenedId(null);
     setContactFor(null);
@@ -2660,7 +2654,7 @@ export function MailView({
             void compose.openDraft(tapped.draft.messageId, tapped.folderId, { toast: true });
             return;
           }
-          if (isPhone) focusNext.current = { kind: "heading" };
+          if (isPhone) askFocus({ kind: "heading" });
           setSelectedId(id);
           setAutoOpenedId(null);
           setChosenIds([]);

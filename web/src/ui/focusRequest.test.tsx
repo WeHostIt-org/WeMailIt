@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -15,15 +15,29 @@ interface HarnessProps {
   /** The target button is disabled (as Detect Settings is while it runs). */
   disabled: boolean;
   layout?: boolean;
+  /**
+   * The commit that answers the request also moves the focus to Elsewhere, as a dialog
+   * that closes gives the focus back to the button that opened it.
+   */
+  restore?: boolean;
+}
+
+/** Focuses Elsewhere in a layout effect each time `tick` changes (after the first). */
+function Restorer({ tick }: { tick: number }) {
+  useLayoutEffect(() => {
+    if (tick > 0) document.getElementById("elsewhere")?.focus();
+  }, [tick]);
+  return null;
 }
 
 interface BodyProps extends HarnessProps {
   ask: AskFocus;
   /** Renders the component that holds the request again. */
   bump: () => void;
+  tick: number;
 }
 
-function Body({ ask, bump, shown, disabled }: BodyProps) {
+function Body({ ask, bump, tick, shown, disabled, restore }: BodyProps) {
   return (
     <>
       <button
@@ -35,7 +49,10 @@ function Body({ ask, bump, shown, disabled }: BodyProps) {
       >
         Ask
       </button>
-      <button type="button">Elsewhere</button>
+      <button type="button" id="elsewhere">
+        Elsewhere
+      </button>
+      {restore && <Restorer tick={tick} />}
       {shown && (
         <button type="button" id="target" disabled={disabled}>
           Target
@@ -47,20 +64,20 @@ function Body({ ask, bump, shown, disabled }: BodyProps) {
 
 function Passive(props: HarnessProps) {
   const ask = useFocusRequest();
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const bump = () => {
     setTick((t) => t + 1);
   };
-  return <Body ask={ask} bump={bump} {...props} />;
+  return <Body ask={ask} bump={bump} tick={tick} {...props} />;
 }
 
 function Layout(props: HarnessProps) {
   const ask = useLayoutFocusRequest();
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const bump = () => {
     setTick((t) => t + 1);
   };
-  return <Body ask={ask} bump={bump} {...props} />;
+  return <Body ask={ask} bump={bump} tick={tick} {...props} />;
 }
 
 function Harness(props: HarnessProps) {
@@ -98,6 +115,67 @@ describe("focus requests", () => {
       rerender(<Harness shown disabled layout={layout} />);
       rerender(<Harness shown disabled={false} layout={layout} />);
       expect(document.activeElement).toBe(elsewhere);
+    });
+
+    it(`takes the focus when the target is ready a few renders later, with no interaction (${kind})`, () => {
+      const { rerender } = render(<Harness shown disabled layout={layout} />);
+      fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+      rerender(<Harness shown={false} disabled layout={layout} />);
+      rerender(<Harness shown disabled layout={layout} />);
+      expect(document.activeElement).toBe(document.body);
+      rerender(<Harness shown disabled={false} layout={layout} />);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Target" }));
+    });
+
+    it(`does not take the focus late after the person focused something else (${kind})`, () => {
+      const { rerender } = render(<Harness shown disabled layout={layout} />);
+      fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      // A screen reader or Tab moved the focus on while the target was still disabled.
+      elsewhere.focus();
+      rerender(<Harness shown disabled={false} layout={layout} />);
+      expect(document.activeElement).toBe(elsewhere);
+    });
+
+    it(`is dropped by a key press (${kind})`, () => {
+      const { rerender } = render(<Harness shown={false} disabled={false} layout={layout} />);
+      fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+      fireEvent.keyDown(document.body, { key: "a" });
+      rerender(<Harness shown disabled={false} layout={layout} />);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it(`is dropped by a pointer press (${kind})`, () => {
+      const { rerender } = render(<Harness shown={false} disabled={false} layout={layout} />);
+      fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+      fireEvent.pointerDown(document.body);
+      rerender(<Harness shown disabled={false} layout={layout} />);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it(`is kept when the commit that answers it moves the focus elsewhere (${kind})`, () => {
+      const { rerender } = render(<Harness shown disabled restore layout={layout} />);
+      fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+      // The "dialog" gave the focus back in that same commit, before the request tried.
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Elsewhere" }));
+      rerender(<Harness shown disabled={false} restore layout={layout} />);
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Target" }));
+    });
+
+    it(`is dropped when the component that asked is gone (${kind})`, () => {
+      const { rerender } = render(<Harness shown={false} disabled={false} layout={layout} />);
+      fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+      rerender(
+        <button type="button" id="target">
+          Target
+        </button>,
+      );
+      rerender(
+        <button type="button" id="target" disabled={false}>
+          Target
+        </button>,
+      );
+      expect(document.activeElement).toBe(document.body);
     });
   }
 });

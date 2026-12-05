@@ -27,7 +27,7 @@ import {
 import { dateWords, wallText, withoutControls } from "../calendar/eventEdit.ts";
 import { addedOf, replyStateOf, replyText } from "../calendar/meetingWords.ts";
 import { writeErrorText } from "../calendar/writeHelpers.ts";
-import { focusIfReady } from "../ui/focusRequest.ts";
+import { usePendingFocus } from "../ui/focusRequest.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { shownConflicts, tileDay } from "./invitationDays.ts";
 import "./invitation.css";
@@ -350,19 +350,13 @@ function Card({
     };
   }, [asMenu]);
   /** Where the focus goes once the actions change under it (Answer As chosen, an action done). */
-  const focusNext = useRef<"answer" | "note" | null>(null);
+  // Kept until the target has really taken the focus: the answer buttons are disabled
+  // while an action runs.
   const firstAnswer = useRef<HTMLButtonElement>(null);
   const noteRef = useRef<HTMLDivElement>(null);
-  // Kept until the target has really taken the focus: the answer buttons are disabled
-  // while an action runs, so the request waits for `busy` to end.
-  useEffect(() => {
-    const next = focusNext.current;
-    if (next === "answer" && answerAs) {
-      if (focusIfReady(firstAnswer.current)) focusNext.current = null;
-    } else if (next === "note" && note) {
-      if (focusIfReady(noteRef.current)) focusNext.current = null;
-    }
-  }, [answerAs, note, busy]);
+  const focusNext = usePendingFocus((next: "answer" | "note") =>
+    next === "answer" ? (answerAs ? firstAnswer.current : null) : note ? noteRef.current : null,
+  );
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const askYes = useRef<HTMLButtonElement>(null);
@@ -435,7 +429,7 @@ function Card({
       }
       setNote(actionNote(result, action, inv, answer, target, sendReply));
       // The Add, Update or Remove button goes away: the focus moves to what it did.
-      if (action !== "answer") focusNext.current = "note";
+      if (action !== "answer") focusNext("note");
       if (action === "answer" && (result.outcome === "saved" || result.outcome === "sent")) {
         setGiven(answer);
         setChanging(false);
@@ -901,7 +895,7 @@ function Card({
                 ref={asItem}
                 onClick={() => {
                   setAsMenu(false);
-                  focusNext.current = "answer";
+                  focusNext("answer");
                   setAnswerAs(true);
                   setNote(null);
                 }}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { AccountFields } from "../../accounts/AccountFields.tsx";
 import { checkingText, detectControls, useAccountForm } from "../../accounts/useAccountForm.ts";
@@ -7,7 +7,7 @@ import { useLinkState } from "../../link/linkState.ts";
 import { serverName } from "../../link/linkText.ts";
 import { ServerLinkFlow } from "../../link/ServerLinkPage.tsx";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
-import { focusIfReady } from "../../ui/focusRequest.ts";
+import { usePendingFocus } from "../../ui/focusRequest.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { InertButton } from "../../ui/Inert.tsx";
 import { inertProps } from "../../ui/inertProps.ts";
@@ -79,21 +79,19 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
   const [reached, setReached] = useState(0);
   const [attempted, setAttempted] = useState<ReadonlySet<DesktopStepId>>(new Set());
   const contentRef = useRef<HTMLDivElement>(null);
-  const focusNext = useRef<string | null>(null);
-
-  useEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    // Kept until the heading or field is shown, enabled and focused (the account fields
-    // are disabled while Add Account checks).
-    const heading = target === "heading";
-    const el = heading
-      ? (contentRef.current?.querySelector<HTMLElement>("h1") ?? null)
-      : document.getElementById(target);
-    if (!focusIfReady(el)) return;
-    focusNext.current = null;
-    if (heading && contentRef.current) contentRef.current.scrollTop = 0;
-  });
+  // "heading" or a field id; kept until it is shown, enabled and focused (the account
+  // fields are disabled while Add Account checks).
+  const askFocus = usePendingFocus(
+    (target: string) =>
+      target === "heading"
+        ? contentRef.current?.querySelector<HTMLElement>("h1")
+        : document.getElementById(target),
+    {
+      after: (target) => {
+        if (target === "heading" && contentRef.current) contentRef.current.scrollTop = 0;
+      },
+    },
+  );
 
   const stepId: DesktopStepId = DESKTOP_STEPS[current]?.id ?? "welcome";
   const shownState: DesktopState = {
@@ -108,7 +106,7 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
     const next = Math.max(0, Math.min(DESKTOP_STEPS.length - 1, index));
     setCurrent(next);
     setReached((r) => Math.max(r, next));
-    focusNext.current = "heading";
+    askFocus("heading");
   };
 
   const next = () => {
@@ -137,14 +135,14 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
         const following = index + 1;
         setCurrent(following);
         setReached((r) => Math.max(r, following));
-        focusNext.current = "heading";
+        askFocus("heading");
       });
       return;
     }
     const found = validateDesktopStep(stepId, shownState, linked);
     if (Object.keys(found).length > 0) {
       setAttempted((a) => new Set(a).add(stepId));
-      focusNext.current = Object.keys(found)[0] ?? null;
+      askFocus(Object.keys(found)[0] ?? null);
       return;
     }
     if (stepId === "server")
