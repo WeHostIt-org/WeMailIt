@@ -65,6 +65,7 @@ pub mod mail_actions;
 pub mod mail_html;
 pub mod mail_images;
 pub mod mail_pictures;
+pub mod mail_tags;
 pub mod mailbox_login;
 pub mod mailcow;
 pub mod oidc;
@@ -1386,6 +1387,36 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
             send::sent_copy,
         )
+        // Tags on mail (see `mail_tags`). Before the flag and move routes: the
+        // route sweep in `tests/mail.rs` tags a message before it is moved, and
+        // removes a tag from the list before restoring it.
+        .mail(Method::GET, "/mail/tags", mail_tags::list_tags)
+        .mail(Method::POST, "/mail/tags", mail_tags::create_tag)
+        .mail(Method::POST, "/mail/tags/adopt", mail_tags::adopt_tag)
+        .mail(Method::POST, "/mail/tags/common", mail_tags::add_common_tags)
+        .mail(Method::PUT, "/mail/tags/{tagId}", mail_tags::change_tag)
+        .mail(
+            Method::GET,
+            "/mail/tags/{tagId}/conversations",
+            mail_tags::tag_conversations,
+        )
+        .mail(Method::GET, "/mail/tags/{tagId}/places", mail_tags::tag_places)
+        .mail(Method::POST, "/mail/tags/{tagId}/remove", mail_tags::remove_tag)
+        .mail(
+            Method::POST,
+            "/mail/tags/{tagId}/restore",
+            mail_tags::restore_tag,
+        )
+        .mail(
+            Method::GET,
+            "/mail/folders/{folderId}/tag-rules",
+            mail_tags::folder_tag_rules,
+        )
+        .mail(
+            Method::POST,
+            "/mail/folders/{folderId}/tags",
+            mail_tags::tag_mail,
+        )
         // Changing mail (see `mail_actions`). Last in the table: the route sweep in
         // `tests/mail.rs` moves a message with the move route.
         .mail(
@@ -1824,6 +1855,17 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::search,
         mail_actions::set_flags,
         mail_actions::move_messages,
+        mail_tags::list_tags,
+        mail_tags::create_tag,
+        mail_tags::adopt_tag,
+        mail_tags::add_common_tags,
+        mail_tags::change_tag,
+        mail_tags::tag_conversations,
+        mail_tags::tag_places,
+        mail_tags::remove_tag,
+        mail_tags::restore_tag,
+        mail_tags::folder_tag_rules,
+        mail_tags::tag_mail,
         download::attachment,
         send::limits,
         send::send,

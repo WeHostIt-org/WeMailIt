@@ -299,11 +299,11 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
         .await
         .json();
     assert_eq!(conv["messages"][0]["subject"], "Quarterly Numbers");
-    // The marks of a reply or forward: not set on a fresh message.
+    // The marks of a reply or forward: not set on a fresh message; no tags.
     assert_eq!(
         conv["messages"][0]["flags"],
         json!({ "seen": false, "answered": false, "flagged": false, "draft": false,
-            "forwarded": false }),
+            "forwarded": false, "keywords": [] }),
         "{conv}"
     );
     let page = c
@@ -445,6 +445,12 @@ END:VCARD
     // B trusts no sender: an id that would be one (see tests/pictures.rs for
     // a sender another person really trusts).
     b_ids.insert("senderId", "1".to_owned());
+    // A tag on B's list (tests/tags.rs covers the list in full).
+    let r = b
+        .post("/api/v1/mail/tags", &json!({ "name": "Finance" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
     // B's event as the editor opens it: the revision and fields B's own
     // change is made over.
     let editor = b
@@ -609,6 +615,11 @@ END:VCARD
             )
         } else if path.ends_with("/shown") {
             Some(json!({ "shown": true }))
+        } else if path == "/mail/tags/{tagId}" {
+            Some(json!({ "color": "blue" }))
+        } else if path == "/mail/folders/{folderId}/tags" {
+            // B's own tag on B's message (before it is moved to Trash).
+            Some(json!({ "messageIds": [b_ids["messageId"]], "tagId": b_ids["tagId"], "add": true }))
         } else if path.ends_with("/flags") {
             Some(json!({ "messageIds": [b_ids["messageId"]], "seen": true }))
         } else if path.ends_with("/move") {
@@ -837,8 +848,11 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 31,
-        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET \
+        without_ids, 35,
+        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and POST \
+         /mail/tags, adopting a found keyword and the five common tags (each \
+         person's own list; ids in the body: see \
+         other_peoples_tags_are_not_found in tests/mail_security.rs), GET \
          /mail/trusted-senders (each person's own; see tests/pictures.rs), GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
          tests/background_sync.rs), GET /mail/address-books and the contacts \
@@ -1237,6 +1251,12 @@ async fn administrators_cannot_read_other_peoples_mail() {
     b_ids.insert("mergeId", "1".to_owned());
     // A calendar file read for an import: a token no one has.
     b_ids.insert("token", "0123456789abcdef0123456789abcdef".to_owned());
+    // A tag of B's.
+    let r = b
+        .post("/api/v1/mail/tags", &json!({ "name": "Finance" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
 
     let mut admin = s.client();
     assert_eq!(

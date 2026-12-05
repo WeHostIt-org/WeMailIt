@@ -92,6 +92,9 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("mergeId", "1".to_owned()),
         // A calendar file read for an import: a token no one has.
         ("token", "0123456789abcdef0123456789abcdef".to_owned()),
+        // A tag id no one has (other_peoples_tags_are_not_found covers real
+        // tags of another person).
+        ("tagId", "AAAAAAAAAAAAAAAA".to_owned()),
     ])
 }
 
@@ -227,9 +230,22 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
     });
+    // Tags: a valid change of the list, and a tag put on the messages.
+    if path == "/mail/tags" {
+        return Some(json!({ "name": "Spy" }));
+    }
+    if path == "/mail/tags/adopt" {
+        return Some(json!({ "keyword": "spy" }));
+    }
+    if path == "/mail/tags/{tagId}" {
+        return Some(json!({ "name": "Spy", "color": "pink" }));
+    }
     let mut body = targets;
     if path.ends_with("/flags") {
         body["seen"] = json!(true);
+    } else if path == "/mail/folders/{folderId}/tags" {
+        body["tagId"] = json!(ids["tagId"]);
+        body["add"] = json!(true);
     } else if path.ends_with("/move") {
         body["target"] = json!("trash");
     } else {
@@ -521,6 +537,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "transferId",
         "mergeId",
         "token",
+        "tagId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
@@ -607,6 +624,16 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/calendars/imports/{token}/preview",
         "/mail/calendars/imports/{token}/events",
         "/mail/calendars/imports/{token}",
+        "/mail/tags",
+        "/mail/tags/adopt",
+        "/mail/tags/common",
+        "/mail/tags/{tagId}",
+        "/mail/tags/{tagId}/conversations",
+        "/mail/tags/{tagId}/places",
+        "/mail/tags/{tagId}/remove",
+        "/mail/tags/{tagId}/restore",
+        "/mail/folders/{folderId}/tag-rules",
+        "/mail/folders/{folderId}/tags",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }
@@ -1768,4 +1795,109 @@ async fn flag_changes_never_report_another_persons_earlier_state() {
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     assert!(!r.body.contains("wasSeen"), "{}", r.body);
     assert_eq!(snapshot(), before, "nothing changed");
+}
+
+/// Tags (design/mockups/tags.html, D22): another person's tag id, in the
+/// path or in the body of a tag change on one's own mail, reads exactly like
+/// a tag that does not exist; nothing of theirs changes, their list is never
+/// shown, and their keywords cannot be adopted from mail one has not got.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn other_peoples_tags_are_not_found() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let r = b
+        .post("/api/v1/mail/tags", &json!({ "name": "Secret Project" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let b_tag = r.json()["tagId"].as_str().unwrap().to_owned();
+    let b_list = b.get("/api/v1/mail/tags").await.body;
+
+    // A's list does not show it, and A can make a tag of the same name.
+    let list = a.get("/api/v1/mail/tags").await.json();
+    assert_eq!(list["tags"], json!([]), "{list}");
+    let r = a
+        .post("/api/v1/mail/tags", &json!({ "name": "Secret Project" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let a_tag = r.json()["tagId"].as_str().unwrap().to_owned();
+    assert_ne!(a_tag, b_tag);
+
+    // B's tag in the path: exactly the answer of one that does not exist.
+    let paths = [
+        (Method::PUT, "", Some(json!({ "name": "Mine Now" }))),
+        (Method::GET, "/conversations", None),
+        (Method::GET, "/places", None),
+        (Method::POST, "/remove", None),
+        (Method::POST, "/restore", None),
+    ];
+    for (method, rest, body) in &paths {
+        let foreign = a
+            .send(
+                method.clone(),
+                &format!("/api/v1/mail/tags/{b_tag}{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        let absent = a
+            .send(
+                method.clone(),
+                &format!("/api/v1/mail/tags/AAAAAAAAAAAAAAAA{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{method} {rest}: {}", foreign.body);
+        assert_eq!(foreign.body, absent.body, "{method} {rest}");
+    }
+
+    // B's tag in the body of a change of A's own message: the same, and the
+    // message keeps its flags (the keyword never reaches the mail server).
+    let a_tags = format!("/api/v1/mail/folders/{}/tags", a_ids["folderId"]);
+    let uid = fake.uids("INBOX")[0];
+    let before = fake.flags("INBOX", uid);
+    for add in [true, false] {
+        let body = |tag: &str| json!({ "messageIds": [a_ids["messageId"]], "tagId": tag, "add": add });
+        let foreign = a.post(&a_tags, &body(&b_tag)).await;
+        let absent = a.post(&a_tags, &body("AAAAAAAAAAAAAAAA")).await;
+        let malformed = a.post(&a_tags, &body("../../x")).await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body);
+        assert_eq!(foreign.body, malformed.body);
+        assert!(!foreign.body.contains("wasTagged"), "{}", foreign.body);
+    }
+    assert_eq!(fake.flags("INBOX", uid), before, "nothing changed");
+    // A's own tag on B's message (through B's folder): not found either.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{}/tags", b_ids["folderId"]),
+            &json!({ "messageIds": [b_ids["messageId"]], "tagId": a_tag, "add": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(fake.flags("INBOX", uid), before, "nothing changed");
+
+    // A keyword only on B's stored mail (B synced after it was set, A did
+    // not) is not A's to adopt.
+    fake.set_flags("INBOX", uid, &["bearsonly"]);
+    let sync = format!("/api/v1/mail/accounts/{}/sync", b_ids["accountId"]);
+    let r = b.send(Method::POST, &sync, None, &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let found = b.get("/api/v1/mail/tags").await.json();
+    assert_eq!(found["found"][0]["keyword"], "bearsonly", "{found}");
+    let r = a
+        .post("/api/v1/mail/tags/adopt", &json!({ "keyword": "bearsonly" }))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["code"], "not_found", "{}", r.body);
+
+    // B's list is as it was (found aside, which follows B's mail).
+    let after = b.get("/api/v1/mail/tags").await.json();
+    let earlier: Value = serde_json::from_str(&b_list).unwrap();
+    assert_eq!(after["tags"], earlier["tags"]);
+    assert_eq!(after["recentlyRemoved"], json!([]));
 }

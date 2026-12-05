@@ -363,6 +363,31 @@ pub fn same_tag_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
+/// The name a keyword found in the mail gets when it is added to the list
+/// (D4): a common label's name, otherwise the keyword with modified UTF-7
+/// decoded and `_` shown as a space, shortened to [`MAX_TAG_NAME_CHARS`]
+/// characters. Always a valid tag name.
+pub fn name_for_keyword(keyword: &Keyword) -> String {
+    if let Some(c) = COMMON_TAGS
+        .iter()
+        .find(|c| c.keyword.eq_ignore_ascii_case(keyword.as_str()))
+    {
+        return c.name.to_owned();
+    }
+    let decoded = crate::imap::utf7::decode(keyword.as_str()).replace('_', " ");
+    let cleaned: String = decoded
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{85}'))
+        .take(MAX_TAG_NAME_CHARS)
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        keyword.as_str().chars().take(MAX_TAG_NAME_CHARS).collect()
+    } else {
+        cleaned.to_owned()
+    }
+}
+
 /// Put a tag on messages, or take it off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeywordChange {
@@ -533,5 +558,19 @@ mod tests {
         };
         assert!(rules.accepts("finance"));
         assert!(!rules.accepts("legal"));
+    }
+
+    #[test]
+    fn a_found_keyword_gets_a_readable_name() {
+        let name = |k: &str| name_for_keyword(&Keyword::new(k).unwrap());
+        assert_eq!(name("$Label4"), "To Do");
+        assert_eq!(name("project_harbor"), "project harbor");
+        assert_eq!(name("entw&APw-rfe"), "entwürfe");
+        assert_eq!(name("___"), "___");
+        let long = name(&"x".repeat(50));
+        assert_eq!(long.chars().count(), MAX_TAG_NAME_CHARS);
+        for k in ["a&AAo-b", "&AAc-", "x"] {
+            assert!(check_tag_name(&name(k)).is_ok(), "{k}");
+        }
     }
 }
