@@ -1,0 +1,1601 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Passkeys And Security Keys Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as people-and-devices.html and sign-in.html
+   (web/src/styles/tokens.css, WeManageIt "Graphite"), trimmed to what
+   this mockup uses. "Sign-In" tokens are sign-in.html's, unchanged.
+   "Mockup-only" ones belong to the review strip, the notes and the
+   drawn frames, not to the product. This mockup adds no product token.
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --avatar-3-bg: var(--tag-blue-bg); --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --reader-max: 860px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --spin-duration: 900ms;
+  --transition-fast: 120ms ease;
+
+  /* Administration (as single-sign-on-people.html / people-and-devices.html) */
+  --admin-nav-w: 200px;
+  --kv-label-w: 150px;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --z-toast: 6;
+  --toast-w: 460px;
+  --dialog-w: 440px;
+  --dialog-wide-w: 580px;
+  --pd-content-wide: 1060px;
+  --pd-panel-w: 420px;
+  --pd-control-sm-h: 26px;
+  --pd-pair-size: 28px;
+  --pd-pair-spacing: 0.18em;
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+
+  /* Touch (as people-and-devices.html) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --gutter-touch: 16px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* Sign-In (as sign-in.html) */
+  --signin-story-fr: 1.05fr;
+  --signin-form-fr: 1fr;
+  --signin-story-pad-y: 48px;
+  --signin-story-pad-x: 55px;
+  --signin-form-pad-y: 45px;
+  --signin-form-pad-x: 35px;
+  --signin-text: 14px;
+  --signin-h1-min: 36px;
+  --signin-h1-fluid: 3.6cqi;
+  --signin-h1-max: 57px;
+  --signin-h1-lh: 1.14;
+  --signin-h1-tracking: -1.8px;
+  --signin-h1-mt: 22px;
+  --signin-h1-mb: 25px;
+  --signin-story-p-max: 380px;
+  --signin-footer-tracking: 1.25px;
+  --signin-footer-gap: 10px;
+  --signin-wordmark-size: 22px;
+  --signin-wordmark-lh: 1.6;
+  --signin-mobile-wordmark: 18px;
+  --signin-mobile-brand-mb: 32px;
+  --signin-step-tracking: 1.5px;
+  --signin-title-size: 29px;
+  --signin-title-tracking: -0.7px;
+  --signin-title-mt: 17px;
+  --signin-title-mb: 12px;
+  --signin-form-mt: 30px;
+  --signin-field-mb: 18px;
+  --signin-control-h: 41px;
+  --signin-btn-h: 39px;
+  --signin-btn-pad-x: 14px;
+  --signin-full-mt: 9px;
+  --signin-disabled-opacity: 0.5;
+  --signin-story-bg-1: #1f252b;
+  --signin-story-bg-2: #15191d;
+  --signin-story-bg-3: #101316;
+  --signin-story-text: #f3f5f7;
+  --signin-story-muted: #aab4bf;
+  --signin-story-em: #c3ccd5;
+  --signin-brand-mail: #00cbea;
+  --signin-brand-it: #f331c5;
+  --signin-hover: 140ms ease-out;
+  --signin-press-shift: 1px;
+  --font-pixel: "Press Start 2P", "Cascadia Code", Consolas, ui-monospace, monospace;
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-new-mark: var(--color-brand);
+  --mock-web-min-h: 720px;
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-browser-w: 640px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  --color-account-1: #00cbea;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+input { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin var(--spin-duration) linear infinite; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-danger { background: var(--color-danger); color: var(--color-surface); font-weight: var(--font-weight-bold); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn:disabled { opacity: var(--signin-disabled-opacity); }
+.btn.sm { height: var(--pd-control-sm-h); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); font-size: var(--font-size-sm); }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong, .callout b { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; max-width: var(--field-max); }
+.field > label { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.input { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: 0 0 0 var(--border-width) var(--color-danger); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.busy-line { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as the other mockups)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: "D" counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); margin-top: var(--space-5); }
+.mock-note:empty { display: none; }
+.mock-browser-ui { display: grid; gap: var(--space-3); padding: var(--space-6) var(--space-7); border: var(--border-width) dashed var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text-muted); }
+.mock-browser-ui .sub-head { margin-bottom: var(--space-0); }
+.mock-browser-ui b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+
+/* =====================================================================
+   SIGN-IN PAGE (as sign-in.html, trimmed: the story panel is drawn plain)
+   ===================================================================== */
+.auth { container: auth / inline-size; height: 100%; min-height: var(--mock-web-min-h); }
+.auth.in-phone { min-height: var(--space-0); }
+.auth-grid { display: grid; grid-template-columns: var(--signin-story-fr) var(--signin-form-fr); min-height: 100%; height: 100%; background: var(--color-bg-app); }
+.auth-story { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; gap: var(--space-10); padding: var(--signin-story-pad-y) var(--signin-story-pad-x); color: var(--signin-story-text); background: radial-gradient(ellipse at 70% 40%, var(--signin-story-bg-1) 0%, var(--signin-story-bg-2) 60%, var(--signin-story-bg-3) 100%); container: story / inline-size; }
+.wordmark { display: flex; align-items: center; gap: var(--space-5); font-family: var(--font-pixel); font-weight: var(--font-weight-regular); line-height: var(--signin-wordmark-lh); font-size: var(--signin-wordmark-size); white-space: nowrap; }
+.wordmark .icon { width: calc(var(--signin-wordmark-size) * 1.3); height: calc(var(--signin-wordmark-size) * 1.3); color: var(--signin-brand-it); }
+.auth-story .wordmark .m { color: var(--signin-brand-mail); }
+.auth-story .wordmark .i { color: var(--signin-brand-it); }
+.auth-story h2.story-h { font-size: clamp(var(--signin-h1-min), var(--signin-h1-fluid), var(--signin-h1-max)); line-height: var(--signin-h1-lh); font-weight: var(--font-weight-regular); letter-spacing: var(--signin-h1-tracking); margin: var(--signin-h1-mt) var(--space-0) var(--signin-h1-mb); }
+.auth-story h2.story-h em { font-style: normal; color: var(--signin-story-em); }
+.auth-story p { font-size: var(--signin-text); color: var(--signin-story-muted); max-width: var(--signin-story-p-max); line-height: var(--line-height-body); }
+.auth-story footer { font-size: var(--signin-text); letter-spacing: var(--signin-footer-tracking); color: var(--signin-story-muted); text-transform: uppercase; }
+.auth-story footer span { margin: var(--space-0) var(--signin-footer-gap); }
+.auth-form { width: 100%; max-width: var(--field-max); align-self: center; justify-self: center; padding: var(--signin-form-pad-y) var(--signin-form-pad-x); font-size: var(--signin-text); }
+.auth-mobile-brand { display: none; margin-bottom: var(--signin-mobile-brand-mb); }
+.auth-mobile-brand .wordmark { font-size: var(--signin-mobile-wordmark); }
+.auth-mobile-brand .wordmark .m { color: var(--color-accent-text); }
+.auth-mobile-brand .wordmark .i, .auth-mobile-brand .wordmark .icon { color: var(--color-brand); }
+.auth-step { display: block; font-size: var(--signin-text); letter-spacing: var(--signin-step-tracking); font-weight: var(--font-weight-semibold); color: var(--color-text-faint); text-transform: uppercase; }
+.auth-step.amber { color: var(--color-warning-text); }
+.auth-form h1 { font-size: var(--signin-title-size); letter-spacing: var(--signin-title-tracking); font-weight: var(--font-weight-bold); margin: var(--signin-title-mt) var(--space-0) var(--signin-title-mb); line-height: var(--line-height-tight); }
+.auth-form > p.host, .auth-form > p.lead { color: var(--color-text-muted); line-height: var(--line-height-body); }
+.auth-form .form-like { margin-top: var(--signin-form-mt); }
+.a-field { position: relative; display: flex; flex-direction: column; gap: var(--space-4); margin-bottom: var(--signin-field-mb); }
+.a-field > label { font-weight: var(--font-weight-semibold); }
+.a-input { width: 100%; min-height: var(--signin-control-h); padding: var(--space-0) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-size: var(--signin-text); }
+.a-input.focus { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--border-width); }
+.a-input.code { font-family: var(--font-mono); letter-spacing: var(--signin-step-tracking); }
+.a-hint { color: var(--color-text-muted); line-height: var(--line-height-body); font-size: var(--signin-text); }
+.kind { display: flex; width: 100%; margin-bottom: var(--signin-field-mb); }
+.kind button { flex: 1; min-height: calc(var(--signin-btn-h) - var(--space-3)); font-size: var(--signin-text); }
+.a-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-4); min-height: var(--signin-btn-h); padding: var(--space-0) var(--signin-btn-pad-x); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font-weight: var(--font-weight-semibold); font-size: var(--signin-text); transition: background-color var(--signin-hover), border-color var(--signin-hover); }
+.a-btn:hover:not(:disabled) { background: var(--color-surface-hover); }
+.a-btn:active:not(:disabled) { transform: translateY(var(--signin-press-shift)); }
+.a-btn:disabled { opacity: var(--signin-disabled-opacity); cursor: not-allowed; }
+.a-btn.primary { background: var(--color-action); border-color: transparent; color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.a-btn.primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.a-btn.full { width: 100%; margin-top: var(--signin-full-mt); justify-content: space-between; }
+.a-btn.full.start { justify-content: flex-start; gap: var(--space-5); }
+.text-btn { display: inline-flex; align-items: center; gap: var(--space-3); min-height: var(--space-9); color: var(--color-accent-text); font-size: var(--signin-text); font-weight: var(--font-weight-semibold); margin-top: var(--space-6); }
+.text-btn:hover:not(:disabled) { text-decoration: underline; }
+.text-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-9); }
+.a-err, .a-ok, .a-warn, .a-info { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-5) var(--space-6); margin-bottom: var(--signin-field-mb); border-radius: var(--radius-sm); line-height: var(--line-height-body); }
+.a-err { background: var(--color-danger-soft); color: var(--color-danger); font-weight: var(--font-weight-medium); }
+.a-ok { background: var(--color-success-soft); color: var(--color-success); }
+.a-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.a-info { background: var(--color-surface-sunken); color: var(--color-text); border: var(--border-width) solid var(--color-border); }
+.a-err .icon, .a-ok .icon, .a-warn .icon, .a-info .icon { margin-top: var(--space-1); }
+.a-info .icon { color: var(--color-accent-text); }
+.a-warn b, .a-err b, .a-info b { color: inherit; font-weight: var(--font-weight-semibold); }
+.or { display: flex; align-items: center; gap: var(--space-5); margin: var(--space-9) var(--space-0) var(--space-2); color: var(--color-text-muted); }
+.or::before, .or::after { content: ""; flex: 1; height: var(--border-width); background: var(--color-divider); }
+.check { display: flex; align-items: flex-start; gap: var(--space-5); margin-bottom: var(--signin-field-mb); line-height: var(--line-height-body); }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-md); height: var(--icon-md); accent-color: var(--color-accent); flex: none; }
+.busy-a { display: flex; align-items: center; gap: var(--space-4); color: var(--color-text-muted); margin-top: var(--space-5); line-height: var(--line-height-body); }
+/* The browser's own autofill list, drawn only to show where passkeys appear (mockup-only look) */
+.autofill { position: absolute; left: var(--space-0); right: var(--space-0); top: calc(100% - var(--space-2)); z-index: var(--z-menu); display: grid; padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) dashed var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); }
+.autofill .af-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-5); align-items: center; padding: var(--space-4) var(--space-5); border-radius: var(--radius-xs); text-align: left; }
+.autofill .af-row:first-of-type { background: var(--color-surface-hover); }
+.autofill .af-row small { grid-column: 2; color: var(--color-text-muted); }
+.autofill .af-cap { padding: var(--space-2) var(--space-5); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+@container auth (max-width: 800px) {
+  .auth-grid { grid-template-columns: minmax(0, 1fr); }
+  .auth-story { display: none; }
+  .auth-mobile-brand { display: block; }
+  .auth-form { padding: var(--signin-form-pad-y) var(--space-9); }
+}
+.auth.in-phone .auth-form { padding: var(--space-9) var(--gutter-touch); align-self: start; }
+.auth.in-phone .a-input { font-size: var(--font-size-touch-input); min-height: var(--touch-min); }
+.auth.in-phone .a-btn { min-height: var(--touch-min); }
+
+/* =====================================================================
+   WEB APP SHELL, SETTINGS AND ADMINISTRATION (as people-and-devices.html)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; overflow: hidden; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.win-cap { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; container: page / inline-size; }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.page-inner.wide { max-width: var(--pd-content-wide); }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+.side-layout { display: grid; grid-template-columns: var(--admin-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.side-nav { position: sticky; top: var(--space-0); }
+.side-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.side-nav ul { display: grid; gap: var(--space-1); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+@container page (max-width: 760px) {
+  .side-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+  .side-nav { position: static; }
+  .side-nav .sub-head { display: none; }
+  .side-nav ul { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .side-nav .nav-item { width: auto; border: var(--border-width) solid var(--color-border); }
+}
+
+.set-card { container: card / inline-size; background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); row-gap: var(--space-5); align-items: center; padding: var(--space-7); }
+.set-icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.set-icon.on { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.set-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.set-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.set-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.head-act { display: flex; flex-wrap: wrap; gap: var(--space-4); justify-content: flex-end; }
+.set-body { padding: var(--space-0) var(--space-7) var(--space-7) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); display: grid; gap: var(--space-6); }
+.set-body.flush { padding-left: var(--space-7); }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4) var(--space-6); align-items: center; padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.row-t { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.row-d { margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.row-acts { display: flex; flex-wrap: wrap; gap: var(--space-3); justify-content: flex-end; }
+
+/* Passkey rows (new in this mockup, built from .set-row and .ob-row) */
+.pk-row { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); row-gap: var(--space-3); align-items: start; padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.pk-name { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.pk-meta { margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.pk-row > .callout { grid-column: 2 / -1; }
+.pk-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-6); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.pk-foot .help { flex: 1; min-width: 0; }
+@container card (max-width: 620px) {
+  .set-head, .pk-row { grid-template-columns: var(--avatar-md) minmax(0, 1fr); }
+  .set-head > .head-act, .pk-row > .head-act { grid-column: 2; justify-content: flex-start; }
+  .set-body { padding-left: var(--space-7); }
+  .set-row { grid-template-columns: minmax(0, 1fr); }
+  .row-acts { justify-content: flex-start; }
+}
+
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3) var(--space-6); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.kv dt { color: var(--color-text-muted); }
+.kv dd { min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
+
+/* People table and panel (as people-and-devices.html) */
+.tbl-wrap { overflow-x: auto; }
+table.people { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.people th, .people td { text-align: left; padding: var(--space-5) var(--space-6); border-top: var(--border-width) solid var(--color-divider); vertical-align: middle; }
+.people th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); background: var(--color-surface-sunken); white-space: nowrap; }
+.people th:first-child, .people td:first-child { padding-left: var(--space-7); }
+.people tr[aria-selected="true"] { background: var(--color-surface-selected); }
+.people .person { display: flex; gap: var(--space-4); align-items: center; min-width: 0; }
+.people .person b { display: block; font-weight: var(--font-weight-semibold); }
+.people .pm, .people .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.panel { position: absolute; top: var(--topbar-h); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-menu); width: var(--pd-panel-w); max-width: 100%; display: flex; flex-direction: column; background: var(--color-surface); border-left: var(--border-width) solid var(--color-border-strong); overflow-y: auto; }
+.panel-head { display: grid; grid-template-columns: var(--avatar-lg) minmax(0, 1fr) auto; gap: var(--space-6); align-items: center; padding: var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.panel-head .avatar { width: var(--avatar-lg); height: var(--avatar-lg); font-size: var(--font-size-md); }
+.panel-head h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.panel-head .pm { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); overflow-wrap: anywhere; }
+.panel-sec { padding: var(--space-6) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); display: grid; gap: var(--space-4); }
+.panel-sec > h3 { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.panel-sec .help { font-size: var(--font-size-xs); }
+.item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-5); padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.item > .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.item b { font-weight: var(--font-weight-semibold); }
+.item .sub { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.item .row-acts { justify-content: flex-start; margin-top: var(--space-3); }
+.item.gone { border-style: dashed; color: var(--color-text-muted); }
+
+/* Dialog and toast (as people-and-devices.html) */
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; place-items: center; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.dlg-list .icon.ok { color: var(--color-success); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.dlg-who { margin-top: var(--space-5); display: flex; align-items: center; gap: var(--space-4); padding: var(--space-5) var(--space-6); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); }
+.dlg-who b { font-weight: var(--font-weight-semibold); }
+.dlg-who .pm { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+.acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.toast { position: absolute; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: var(--space-8); margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7)); display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); align-items: start; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+
+/* Desktop link page in a browser (as people-and-devices.html view 7) */
+.browser-stage { padding: var(--space-9); display: grid; justify-items: center; gap: var(--space-5); }
+.browser { width: var(--mock-browser-w); max-width: 100%; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); overflow: hidden; background: var(--color-bg-app); }
+.browser-bar { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-4) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.browser-url { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-pill); font-family: var(--font-mono); overflow: hidden; white-space: nowrap; }
+.browser-page { padding: var(--space-10) var(--space-9); display: grid; place-items: center; }
+.signin-card { width: 100%; max-width: var(--field-max); display: grid; gap: var(--space-6); padding: var(--space-9); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.signin-card h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+
+/* Phone (as people-and-devices.html view 8) */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--color-bg-chrome); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.danger { background: var(--color-danger); color: var(--color-surface); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: var(--space-0); padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-body { display: grid; gap: var(--space-7); padding: var(--gutter-touch); }
+.ph-body .help, .ph-body .callout { font-size: var(--font-size-touch-xs); }
+.ph-body .input { height: var(--touch-min); font-size: var(--font-size-touch-input); }
+.ph-body .pk-row { padding: var(--space-6) var(--gutter-touch); }
+.ph-sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); max-height: 92%; overflow-y: auto; background: var(--color-surface-raised); border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); border-top: var(--border-width) solid var(--color-border-strong); }
+.ph-sheet .dialog { width: 100%; border: var(--space-0); border-radius: var(--space-0); padding: var(--space-8) var(--gutter-touch); }
+.ph-sheet .acts { display: grid; gap: var(--space-4); }
+.ph-scrim { position: absolute; inset: var(--space-0); background: var(--color-scrim); }
+
+/* =====================================================================
+   REFERENCE PAGES (lost passkey, desktop, decisions)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref-block > p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><path d="M3.5 18.5c.8-2.8 2.8-4.2 5.5-4.2s4.7 1.4 5.5 4.2"/><circle cx="16.5" cy="8.5" r="2.5"/><path d="M15.5 13.5c2.4 0 4.2 1.3 5 3.8"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-passkey" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 19.5c.9-3 3.2-4.6 6-4.6 1.2 0 2.3.3 3.2.8"/><circle cx="17" cy="13.5" r="2.5"/><path d="M17 16v4.5M17 18.5h1.8"/></symbol>
+    <symbol id="i-usbkey" viewBox="0 0 24 24"><rect x="8" y="8.5" width="8" height="12" rx="2"/><path d="M10 8.5V4h4v4.5M11 5.8h.1M13 5.8h.1"/><circle cx="12" cy="14.5" r="1.6"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.5h2"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M10 9v6M14 9v6"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1M17.5 3.5v3.4h-3.4M6.5 20.5v-3.4h3.4"/></symbol>
+    <symbol id="i-signout" viewBox="0 0 24 24"><path d="M14 4.5h4a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-4M10 16l-4-4 4-4M6 12h10"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="signin" aria-pressed="true">1 Sign-In Page</button>
+    <button type="button" data-view="second" aria-pressed="false">2 Second Step</button>
+    <button type="button" data-view="methods" aria-pressed="false">3 Sign-In Methods</button>
+    <button type="button" data-view="add" aria-pressed="false">4 Add</button>
+    <button type="button" data-view="remove" aria-pressed="false">5 Rename And Remove</button>
+    <button type="button" data-view="admin" aria-pressed="false">6 Administrator</button>
+    <button type="button" data-view="lost" aria-pressed="false">7 Lost Passkey</button>
+    <button type="button" data-view="phone" aria-pressed="false">8 Phone And Installed App</button>
+    <button type="button" data-view="desktop" aria-pressed="false">9 Desktop App</button>
+    <button type="button" data-view="decisions" aria-pressed="false">10 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent and no browser prompt opens; all names are fictional. "Today" is Friday 4 December 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Sign-In Page ===================== -->
+  <section class="view fill" data-view="signin" aria-label="Sign-In Page With A Passkey" hidden>
+    <div class="view-main" data-host="signin"></div>
+    <aside class="notes" aria-labelledby="n-si-h">
+      <h2 class="notes-h" id="n-si-h">About This View</h2>
+      <p class="notes-p">The web sign-in page (sign-in.html, as built) with one new button, <b>Sign In With A Passkey</b>, under the password form and above the single sign-on buttons. The email field also offers passkeys in the browser's own autofill list (D2).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-si">Sign-In Page</span>
+        <div class="segmented" role="group" aria-labelledby="c-si" data-ctl="signin">
+          <button type="button" data-v="ready">Ready</button>
+          <button type="button" data-v="autofill">Autofill List</button>
+          <button type="button" data-v="waiting">Waiting For The Passkey</button>
+          <button type="button" data-v="cancelled">Cancelled Or No Passkey</button>
+          <button type="button" data-v="expired">Took Too Long</button>
+          <button type="button" data-v="refused">Cannot Sign In</button>
+          <button type="button" data-v="throttled">Too Many Attempts</button>
+          <button type="button" data-v="wrongsite">Wrong Address</button>
+          <button type="button" data-v="nowebauthn">Browser Without Passkeys</button>
+          <button type="button" data-v="off">Passkeys Off Or No HTTPS</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>No address first.</b> The button asks the browser for any passkey WeMailIt knows (a discoverable credential). The passkey itself says whose account it is, so the page never asks "who are you" before it and never reveals whether an address has passkeys (D2).</li>
+          <li><b>One step, counted as two.</b> The passkey must check the person (fingerprint, face or PIN), so a passkey sign-in opens the session with no code asked, and it satisfies Require Two-Step Verification (D5, D7).</li>
+          <li><b>Mail Account / WeMailIt Account does not matter</b> for a passkey; the toggle only steers the password form.</li>
+          <li><b>Waiting:</b> the button turns to "Waiting For Your Passkey…" and the browser draws its own window. Cancel there to stop. The page never draws a fake prompt.</li>
+          <li><b>Cancelled and timed out look the same to the page</b> (the browser reports both as "not allowed"), so one calm line covers both: nothing happened, try again or use the password. Only the server's own 5-minute limit gets "Took Too Long".</li>
+          <li><b>Every refusal by the server reads the same</b> (unknown, removed or paused passkey, blocked person, method off since the page loaded): "This passkey cannot sign you in…". The reason is in the audit log (D18).</li>
+          <li><b>Wrong Address:</b> passkeys belong to the server's public address. Opened at another name or an IP address, the browser refuses; the page names the right address because it is public (D3).</li>
+          <li><b>Not offered at all</b> when the browser has no passkey support, when passkeys are off, or when the server has no <code>https</code> public address. The buttons that remain are unchanged.</li>
+          <li>Single sign-on buttons are unchanged and stay below.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>Order: account type, Email Address, Password, Sign In, Sign In With A Passkey, single sign-on buttons.</li>
+          <li>The email field has <code>autocomplete="username webauthn"</code>; the browser's list is the browser's, reached with the arrow keys as usual.</li>
+          <li>While waiting, the button is <code>aria-busy</code> and a polite status says "Waiting for your passkey. Follow your browser's window." Results are <code>role="alert"</code>; focus moves to them, as for wrong passwords today.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D2</b>, <b>D3</b>, <b>D5</b>, <b>D7</b>, <b>D17</b>, <b>D18</b>, <b>D27</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Second Step ===================== -->
+  <section class="view fill" data-view="second" aria-label="Security Key As The Second Step" hidden>
+    <div class="view-main" data-host="second"></div>
+    <aside class="notes" aria-labelledby="n-ss-h">
+      <h2 class="notes-h" id="n-ss-h">About This View</h2>
+      <p class="notes-p">After a password, a person who has a passkey or security key gets <b>Use Your Security Key</b> first, with the authenticator code and recovery code still beside it (D8).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-ss">Second Step</span>
+        <div class="segmented" role="group" aria-labelledby="c-ss" data-ctl="second">
+          <button type="button" data-v="key">Use Your Security Key</button>
+          <button type="button" data-v="waiting">Waiting</button>
+          <button type="button" data-v="cancelled">Cancelled</button>
+          <button type="button" data-v="code">Code Instead</button>
+          <button type="button" data-v="keyonly">Key But No App</button>
+          <button type="button" data-v="recovery">Administrator Recovery</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Which key:</b> any passkey or security key on the account works here, including one that also signs in without a password. The person is known after the password, so the browser is told which keys to ask for.</li>
+          <li><b>Code Instead</b> shows today's code page, with "Use Your Security Key Instead" under it. Whichever was used last is offered first next time in this browser (kept in the page, not on the server).</li>
+          <li><b>Trust This Browser For 30 Days</b> stays, under the same rules; a key is quick, so most people will not need it.</li>
+          <li><b>Key But No App:</b> a person whose second step is only keys (D9) gets the key and recovery codes, no code field.</li>
+          <li><b>Administrator Recovery</b> (<code>/recovery</code>) accepts a security key as the second step too; it never trusts the browser and never signs in with a passkey alone (D13).</li>
+          <li>Wrong or refused key: "This key is not on your account. Try another, or use a code." Counted with wrong codes in the same lock per account (5, then 30 seconds doubling).</li>
+          <li>The pending sign-in lasts 5 minutes, as today; past that the page says to sign in again, before any key is checked.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D8</b>, <b>D9</b>, <b>D13</b>, <b>D17</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Sign-In Methods ===================== -->
+  <section class="view fill" data-view="methods" aria-label="Settings: Sign-In Methods" hidden>
+    <div class="view-main" data-host="methods"></div>
+    <aside class="notes" aria-labelledby="n-sm-h">
+      <h2 class="notes-h" id="n-sm-h">About This View</h2>
+      <p class="notes-p">Settings → Sign-In Methods as built (WeMailIt Password, Mail Account, one card per provider) with a new card, <b>Passkeys And Security Keys</b>, after the password card. On Account Security, the two-step card's "Not Available Yet" row becomes a line pointing here (D1).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl">
+          <span class="ctl-l" id="c-smp">Who Is Signed In</span>
+          <div class="segmented" role="group" aria-labelledby="c-smp" data-ctl="methodsWho">
+            <button type="button" data-v="password">WeMailIt Password</button>
+            <button type="button" data-v="mailbox">Mail Account Only</button>
+            <button type="button" data-v="sso">Single Sign-On Only</button>
+            <button type="button" data-v="recovery">Recovery Session</button>
+          </div>
+        </div>
+        <div class="ctl">
+          <span class="ctl-l" id="c-sms">Card State (WeMailIt Password)</span>
+          <div class="segmented" role="group" aria-labelledby="c-sms" data-ctl="methods">
+            <button type="button" data-v="list">Three Keys</button>
+            <button type="button" data-v="empty">None Yet</button>
+            <button type="button" data-v="loading">Loading</button>
+            <button type="button" data-v="loaderr">Could Not Load</button>
+            <button type="button" data-v="paused">A Key Paused</button>
+            <button type="button" data-v="oldaddr">Old Address</button>
+            <button type="button" data-v="nobrowser">This Browser Cannot</button>
+            <button type="button" data-v="unavailable">Not On This Server</button>
+            <button type="button" data-v="limit">Ten Keys</button>
+            <button type="button" data-v="security">Account Security Line</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>One list for both kinds.</b> Each row says what the key can do: <b>Passkey</b> signs in without a password (the authenticator keeps it, a discoverable credential); <b>Security Key</b> is used after the password. Both work as the second step (D8, D27).</li>
+          <li>Each row: the name the person gave it, Added, Last Used, and whether it is <b>Synced</b> to their other devices or <b>On One Device</b> (from the backup flags the browser reports). No maker or model is shown: attestation is none (D6).</li>
+          <li><b>Add A Passkey</b> and <b>Add A Security Key</b> both open the same dialog (view 4); they only hint the browser which kind of window to show.</li>
+          <li><b>Mail Account Only</b>: may add passkeys; they open only the mail that a Mail Account sign-in opens (D10, D11).</li>
+          <li><b>Single Sign-On Only</b>: no passkey sign-in, so leaving the organisation at the provider still shuts the door. Security keys for the second step only, when one is asked after single sign-on (D12).</li>
+          <li><b>Recovery Session</b>: read-only, as the other settings it cannot change.</li>
+          <li><b>Paused</b> (a key that looked copied) and <b>Old Address</b> rows stay listed, kept, with Remove only (D4, D16).</li>
+          <li>Removed keys are not listed to the person; they are kept on the server and shown to administrators (D15).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The card is a <code>section</code> named by its title; each row is a <code>listitem</code> in a list named "Your Passkeys And Security Keys". Rename and Remove are named with the key: "Rename Pixel 8", "Remove Pixel 8".</li>
+          <li>Kind, Synced and Paused are words, never colour alone.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D1</b>, <b>D4</b>, <b>D6</b>, <b>D10</b> to <b>D12</b>, <b>D16</b>, <b>D24</b>, <b>D27</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Add ===================== -->
+  <section class="view fill" data-view="add" aria-label="Add A Passkey" hidden>
+    <div class="view-main" data-host="add"></div>
+    <aside class="notes" aria-labelledby="n-ad-h">
+      <h2 class="notes-h" id="n-ad-h">About This View</h2>
+      <p class="notes-p">Adding a passkey adds a way in, so it starts with <b>Confirm It Is You</b> (the existing dialog, at most every 5 minutes), then a name, then the browser's own window.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-ad">Add</span>
+        <div class="segmented" role="group" aria-labelledby="c-ad" data-ctl="add">
+          <button type="button" data-v="confirm">Confirm It Is You</button>
+          <button type="button" data-v="name">Name It</button>
+          <button type="button" data-v="waiting">Waiting</button>
+          <button type="button" data-v="cancelled">Cancelled</button>
+          <button type="button" data-v="expired">Took Too Long</button>
+          <button type="button" data-v="already">Already Added</button>
+          <button type="button" data-v="failed">Could Not Be Checked</button>
+          <button type="button" data-v="added">Added</button>
+          <button type="button" data-v="firstkey">First Second Step</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Name first.</b> The field is filled with a guess from the browser ("Edge On Windows"); the person can change it now or later. 1 to 64 characters, any letters; two keys may share a name.</li>
+          <li><b>Continue</b> asks the server for a one-time challenge (5 minutes), then hands it to the browser. The browser window is the browser's: Windows Hello, a phone by QR code, a password manager or a USB key.</li>
+          <li><b>Cancelled:</b> "Nothing was added." The name stays in the field for another try.</li>
+          <li><b>Already Added:</b> the browser refuses a key that is already on the account (the page lists them to the browser so it can tell). The page cannot know which row it is, so it does not guess.</li>
+          <li><b>Could Not Be Checked:</b> the server refused the answer (wrong address, no fingerprint or PIN check, an unsupported key type). Nothing was added.</li>
+          <li><b>Added:</b> a toast, the new row at the top, and focus on its name. Audited as <code>passkey.added</code>.</li>
+          <li><b>First Second Step:</b> when two-step verification was off, a first key turns it on and shows today's Save Your Recovery Codes step before the dialog closes (D9). Other sessions are signed out, as when two-step verification is turned on today.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D5</b>, <b>D6</b>, <b>D9</b>, <b>D14</b>, <b>D24</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Rename And Remove ===================== -->
+  <section class="view fill" data-view="remove" aria-label="Rename And Remove A Passkey" hidden>
+    <div class="view-main" data-host="remove"></div>
+    <aside class="notes" aria-labelledby="n-rm-h">
+      <h2 class="notes-h" id="n-rm-h">About This View</h2>
+      <p class="notes-p">Rename needs no proof. Remove uses the existing pattern (Unlink single sign-on): a dialog that says what happens, then Confirm It Is You if the last proof is older than 5 minutes.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-rm">Rename And Remove</span>
+        <div class="segmented" role="group" aria-labelledby="c-rm" data-ctl="remove">
+          <button type="button" data-v="rename">Rename</button>
+          <button type="button" data-v="confirm">Remove</button>
+          <button type="button" data-v="thisone">Remove The One You Signed In With</button>
+          <button type="button" data-v="lastsecond">Last Second Step</button>
+          <button type="button" data-v="lastway">Only Way In</button>
+          <button type="button" data-v="done">Removed</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Removed, not deleted:</b> the key is marked removed with who and when, kept on the server, never offered again and never restored. A removed key that is tried at sign-in gets the uniform refusal (D15).</li>
+          <li><b>Sessions opened with that key end now.</b> Removing the key the current session used signs this browser out too, and says so first.</li>
+          <li><b>The key stays on the device.</b> The dialog says to remove it from the phone or password manager too; where the browser supports telling the passkey manager, WeMailIt does (D15).</li>
+          <li><b>Last Second Step:</b> when keys are the only second step and the server requires one, Remove is refused until an app or another key is added; when it is optional, the dialog says two-step verification turns off with it.</li>
+          <li><b>Only Way In:</b> refused (<code>409</code>) when nothing else could sign the person in, as Unlink is today.</li>
+          <li>Audited as <code>passkey.renamed</code> and <code>passkey.removed</code> (by the person).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D9</b>, <b>D15</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Administrator ===================== -->
+  <section class="view fill" data-view="admin" aria-label="Administrator View" hidden>
+    <div class="view-main" data-host="admin"></div>
+    <aside class="notes" aria-labelledby="n-am-h">
+      <h2 class="notes-h" id="n-am-h">About This View</h2>
+      <p class="notes-p">Administration → People (people-and-devices.html view 4) and Administration → Two-Step Verification (two-step-verification.html view 5), each with a little added.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-am">Administrator</span>
+        <div class="segmented" role="group" aria-labelledby="c-am" data-ctl="admin">
+          <button type="button" data-v="panel">A Person's Keys</button>
+          <button type="button" data-v="removefor">Remove For A Person</button>
+          <button type="button" data-v="reset">Reset Two-Step Verification</button>
+          <button type="button" data-v="settings">Settings</button>
+          <button type="button" data-v="unavailable">Settings: No HTTPS Address</button>
+          <button type="button" data-v="oldaddr">Settings: Address Changed</button>
+          <button type="button" data-v="blocked">Blocked Person</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Who has passkeys:</b> the People table's Sign-In column gains a "Passkey" tag; the person's panel lists their keys (name, kind, added, last used, synced or one device, paused) and the removed ones, dashed, with who removed them.</li>
+          <li><b>Remove For A Person:</b> per key, after Confirm It Is You, with an optional reason. Ends the sessions that key opened. Not from the recovery sign-in. Audited as <code>passkey.removed</code> with the administrator as actor. An administrator removes their own keys on their own Sign-In Methods page, like anyone.</li>
+          <li><b>Reset Two-Step Verification</b> now also removes every passkey and security key of the person: a lost phone is often the passkey too (D20).</li>
+          <li><b>Settings</b> sit on the Two-Step Verification page as one new card: Sign In With A Passkey, and Security Keys As A Second Step. Changing either asks Confirm It Is You. Turning passkey sign-in off ends the sessions it opened (as turning a method off does today) and keeps every key (D19).</li>
+          <li><b>Require Two-Step Verification</b> is unchanged; an authenticator app or a key satisfies it, and a passkey sign-in counts as two steps (D7, D9).</li>
+          <li><b>Blocked Person:</b> their keys are kept and listed; passkey sign-in is refused like every other sign-in; Unblock makes them work again.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D4</b>, <b>D7</b>, <b>D15</b>, <b>D19</b>, <b>D20</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Lost Passkey ===================== -->
+  <section class="view" data-view="lost" aria-label="When The Only Passkey Is Lost" hidden>
+    <div class="view-main" data-host="lost"></div>
+    <aside class="notes" aria-labelledby="n-lo-h">
+      <h2 class="notes-h" id="n-lo-h">About This View</h2>
+      <p class="notes-p">What a person does when the phone or key holding their passkey is lost, by how they sign in. No new recovery mechanism: passkeys never replace the password, mailbox password or provider, so those stay the way back in.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>No passkey-only accounts</b> in this version: a person always keeps another way in, so losing every passkey never locks anyone out by itself (D15's "only way in" rule protects that from the other side).</li>
+          <li>After signing in another way, the person removes the lost key on Sign-In Methods. A synced passkey removed on the server stops working on every device that has it.</li>
+          <li>If the lost key was also their only second step, a recovery code gets them in; if those are gone too, an administrator's Reset (or <code>reset-two-step</code> on the server for the last administrator) removes the keys and the app together (D20).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D9</b>, <b>D13</b>, <b>D15</b>, <b>D20</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. Phone And Installed App ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone And Installed Web App" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The same pages at phone width (390 px), in the browser and as the installed web app. Nothing is phone-only.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-ph">Phone</span>
+        <div class="segmented" role="group" aria-labelledby="c-ph" data-ctl="phone">
+          <button type="button" data-v="signin">Sign In And Settings</button>
+          <button type="button" data-v="sheet">Add As A Sheet</button>
+          <button type="button" data-v="remove">Remove As A Sheet</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Installed web app:</b> passkeys belong to the server's address, so the installed app and the browser on that phone share them. No separate setup.</li>
+          <li>On a phone the browser usually offers the phone's own passkey (face or fingerprint). On a computer it can also offer "use a phone" by QR code: that is the browser's window, not WeMailIt's.</li>
+          <li>Buttons are full width and 44 px high; the Add and Remove dialogs become bottom sheets, as other dialogs do at this width.</li>
+          <li>Rows put Rename and Remove under the text.</li>
+        </ul>
+        <span class="unsure">Passkeys inside an installed web app on iPhone and Android, and the QR code flow, must be tried on real devices at build time.</span>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D26</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 9. Desktop App ===================== -->
+  <section class="view" data-view="desktop" aria-label="Desktop App" hidden>
+    <div class="view-main" data-host="desktop"></div>
+    <aside class="notes" aria-labelledby="n-dk-h">
+      <h2 class="notes-h" id="n-dk-h">About This View</h2>
+      <p class="notes-p"><b>The desktop app is out of scope.</b> It is a mail client that links to the server by a device token and has no sign-in page of its own. Nothing in the app changes.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Linking still happens in the browser.</b> The person signs in on the server's page (now also with a passkey) and types the app's code. The passkey never reaches the app.</li>
+          <li><b>The device token cannot manage passkeys:</b> it never reaches <code>/account/*</code> or setup routes, so the app cannot list, add or remove keys. Open In Your Browser → Sign-In Methods (desktop-open-in-browser.html) is the way to manage them.</li>
+          <li>Sign In Again on a desktop lock screen opens the browser in the same way, so a passkey works there too.</li>
+          <li>Passkeys inside the desktop window itself (its web view) are not planned.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D25</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 10. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with a reason. Approve by number ("all as recommended", or "all except D9"). Items marked <span class="tag tag-warn">Security</span> change who can get in, as whom, or whose mail a session opens. Nothing below changes the desktop app's authority, shows a secret, or deletes anything permanently.</p>
+
+        <div class="ref-block">
+          <h2>Where It Lives And How People Sign In</h2>
+          <ol class="decisions">
+            <li><b>Where passkeys are managed.</b><span class="opts">Options: a new card on Settings → Sign-In Methods, with Account Security's two-step card pointing to it; a row on Account Security's two-step card (where "Not Available Yet" is today); or a page of their own.</span><span class="rec">The card on Sign-In Methods. A passkey is a way to sign in first and a second step only second, Sign-In Methods already lists every way in, and the desktop app's Open In Your Browser already opens that page. Account Security keeps one line ("2 keys can be your second step · Manage On Sign-In Methods").</span></li>
+            <li><b>Discoverable passkeys or address first.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: discoverable credentials, with a Sign In With A Passkey button and the browser's autofill list on the email field (conditional mediation); address first, then the server lists that person's keys to the browser; or both.</span><span class="rec">Discoverable, button and autofill, no address-first flow. Address first would tell anyone typing an address whether it has passkeys (or need fake key lists to hide it), and adds a step. Keys that are not discoverable still work as the second step, where the person is already known.</span></li>
+            <li><b>Relying party id.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the exact host of <code>WEMAILIT_PUBLIC_URL</code> (<code>webmail.example.com</code>); the parent domain (<code>example.com</code>); or a separate setting.</span><span class="rec">The exact host, and passkeys only when <code>WEMAILIT_PUBLIC_URL</code> is <code>https</code> (as single sign-on needs it). A parent domain would let every other site under it, such as the Mailcow or SOGo pages, ask for WeMailIt's passkeys. Origins are checked against the public URL exactly; <code>http://localhost</code> works for development only.</span></li>
+            <li><b>When the server's address changes.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: keep each key's relying party id; keys for an old address are marked "For An Old Address", kept, not offered, and listed with Remove, with a notice for administrators and a warning in the log at start; or accept the old address through the newer "related origins" file (<code>/.well-known/webauthn</code>); or delete them.</span><span class="rec">Mark and keep. Browsers will not use a passkey at another address anyway, so people sign in another way and add a new one. Related origins can come later if an owner moves servers often; it widens which sites can ask.</span></li>
+            <li><b>User verification.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: required (fingerprint, face or PIN every time); preferred (a bare key tap is enough); required for passkey sign-in, preferred for the second step.</span><span class="rec">Required for everything. Then every key is good for both uses, a passkey sign-in really is two factors (D7), and the rule is one sentence. Old keys without a PIN are asked by the browser to set one; very old U2F-only keys will not work.</span></li>
+            <li><b>Attestation.</b><span class="opts">Options: none; indirect (the maker's certificate, to show the model or allow only some models).</span><span class="rec">None. WeMailIt does not need to know the maker, it avoids a list of trusted makers to maintain, and browsers show a simpler window. The person's own name for each key is what the list shows.</span></li>
+            <li><b>Does a passkey sign-in count as two steps.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: yes (with user verification required); no, ask a code after it when two-step verification is on or required.</span><span class="rec">Yes. Possession of the key plus the fingerprint, face or PIN is two factors and resists phishing better than password and code. The session records <code>method = passkey</code> and <code>second_step = passkey</code>, and Require Two-Step Verification is met.</span></li>
+            <li><b>A security key as the second step.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: every key on the account works as the second step after a password, offered first, with the code and recovery code beside it, also on <code>/recovery</code>; keys only for passkey sign-in; second step only.</span><span class="rec">Every key, offered first, codes kept, also on <code>/recovery</code>. The same lock per account counts wrong keys and wrong codes together.</span></li>
+            <li><b>Can keys alone be someone's second step.</b><span class="opts">Options: yes, and adding the first key while two-step verification is off turns it on and makes recovery codes then; no, an authenticator app must come first.</span><span class="rec">Yes, with recovery codes made at that moment (today's Save Your Recovery Codes step). Asking for an app first would push people to the weaker method to use the stronger one.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Mail, Kinds Of People And Proofs</h2>
+          <ol class="decisions" start="10" style="counter-reset: d 9">
+            <li><b>Whose mail a passkey session opens.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: each key records the mail scope of the session that added it, and its sessions get that scope (a key added with the WeMailIt password opens all the person's mail; one added in a Mail Account session opens only mail at the server that checked that password); every passkey session opens like a single sign-on session (only the mailbox linked at the Mail Server, with a saved password); or every passkey session opens all the person's mail.</span><span class="rec">Record the scope with the key (a <code>verified_endpoint</code> column, as sessions have). Otherwise a Mail Account session could add a passkey and get more than a Mail Account sign-in gives, which is the trap "Whose Mail A Session Opens" was written against. A passkey session has no mailbox password: it opens mail only through the stored mailbox password, so with none stored mail answers <code>403</code> as for single sign-on. When the checking server changes (<code>mail.trust_withdrawn</code>), keys scoped to the old one are paused and their sessions end.</span></li>
+            <li><b>Mail Account people (no WeMailIt password).</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: may add passkeys, scoped as in D10; may not add any.</span><span class="rec">May add, scoped. Their proof to add one is Confirm It Is You with the mailbox password (or code), as today. Administrators never sign in with a Mail Account, so no administrator key comes from one; if a person is made an administrator, keys added outside a WeMailIt-password session are paused.</span></li>
+            <li><b>Single sign-on people.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: no passkey sign-in for anyone whose only way in is single sign-on, security keys for the second step only (when the server asks one after single sign-on), and a pointer to the provider's own passkeys; full passkeys like everyone; or nothing at all.</span><span class="rec">Second step only. An organisation that switches someone off at its provider expects that to end their access; a WeMailIt passkey would be a door the provider cannot close. People who also have a WeMailIt password get the full card, since they have that door already.</span></li>
+            <li><b>Administrators.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: may sign in with a passkey, adding keys only from a session signed in with the WeMailIt password (or a passkey that was), never from the recovery sign-in, and <code>/recovery</code> stays password plus second step; administrators not allowed passkeys.</span><span class="rec">Allowed, with those limits. A passkey is the strongest sign-in an administrator can have; <code>/recovery</code> stays the password route it is meant to be when everything else is broken.</span></li>
+            <li><b>Confirm It Is You with a passkey.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: any session of a person who has a key may confirm with one (beside the code or password, as the table in docs/sign-in.md says today); keys never confirm.</span><span class="rec">Keys may confirm. A passkey session has no password to type, and a key is a stronger proof than a code. It also gives single sign-on people with a security key a way to confirm, which today they lack.</span></li>
+            <li><b>Removing a key.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: mark removed (who, when, why), keep, never restore, end the sessions it opened, refuse when it is the only way in or the last required second step, and tell the browser's passkey manager where the browser supports it (the WebAuthn signals); or delete the row.</span><span class="rec">Mark and keep, no restore: restoring a removed key would undo a security decision. Keeping it lets the server recognise it if it is tried again and keeps the history for the audit log. The public key is not a secret.</span><span class="unsure">The browser signals (telling Chrome or a password manager that a key is gone) are new; which browsers support them is to be checked at build time. Without them the dialog just tells the person to remove it on the device.</span></li>
+            <li><b>Counters and copied keys.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: when a key's counter was above 0 and the new one is not higher, refuse that sign-in, pause the key (kept, Remove only), audit <code>passkey.counter_regressed</code>; only log it; ignore counters.</span><span class="rec">Refuse and pause. Synced passkeys always report 0, so they are never flagged; a key whose counter goes backwards may have been copied. The person sees why on Sign-In Methods and adds a new key; the administrator sees it in the panel.</span></li>
+            <li><b>Sign-in limits.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: as listed here; or no extra limits (there is no password to guess).</span><span class="rec">Starting a passkey sign-in: 30 per minute per client address; at most 20 challenges waiting per address (a newer one drops the oldest, as for single sign-on); each challenge single-use and 5 minutes. A refused passkey counts in "failed sign-ins per client address" (30 per 15 minutes). No lock per account from passkeys, so nobody can lock another person out with them. Wrong keys at the second step share the existing lock per account. All refusals answer <code>401</code> or <code>429</code> with <code>Retry-After</code> as today.</span></li>
+            <li><b>What a refused passkey sign-in says.</b><span class="opts">Options: one message for every server refusal ("This passkey cannot sign you in to WeMailIt. Sign in another way, or ask your administrator."); separate messages for removed, paused, blocked.</span><span class="rec">One message, as for passwords. The reason goes to the audit log (<code>auth.passkey_refused</code>: <code>unknown_credential</code>, <code>removed</code>, <code>paused</code>, <code>old_address</code>, <code>blocked</code>, <code>method_off</code>, <code>signature</code>, <code>origin</code>, <code>no_user_verification</code>, <code>counter</code>, <code>expired</code>). Browser-side states (cancelled, no passkey support, wrong address) keep their own words: they reveal nothing about accounts.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Administration</h2>
+          <ol class="decisions" start="19" style="counter-reset: d 18">
+            <li><b>Administrator settings and defaults.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: a card on Administration → Two-Step Verification with Sign In With A Passkey (on) and Security Keys As A Second Step (on), both behind Confirm It Is You and in the sign-in settings API; both off by default; or settings only in the API.</span><span class="rec">The card, both on by default when the public URL is <code>https</code>. Turning passkey sign-in off ends the sessions it opened and keeps every key, as turning a method off does today.</span></li>
+            <li><b>Reset Two-Step Verification removes keys.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: Reset (and <code>reset-two-step</code> on the server) also marks every passkey and security key of the person removed; Reset leaves keys.</span><span class="rec">Removes them, and the Reset dialog lists them. People ask for a reset because a device is lost, and that device is often where the passkey lives.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Building It</h2>
+          <ol class="decisions" start="21" style="counter-reset: d 20">
+            <li><b>Which Rust crate.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: <code>webauthn-rs</code> (the Kanidm project's library; handles challenges, counters, backup flags and credProps); a small verifier written here on <code>ring</code> (already in Cargo.lock and used for ES256 and RS256 in <code>oidc/jwt.rs</code>) plus a CBOR decoder, possible because attestation is none; or 1Password's <code>passkey</code> crates.</span><span class="rec"><code>webauthn-rs</code>, to be checked at build time. Parsing and checking WebAuthn answers is security-critical and a maintained library is safer than our own.</span><span class="unsure">Not in Cargo.lock today; nothing WebAuthn-related is. To check at build time: its current version and licence; that it builds with this project's MinGW toolchain on Windows and in the Docker image (I believe it uses OpenSSL, which the server avoids so far by using rustls with ring); and that its state can be stored between start and finish. If OpenSSL is refused, the ring-based verifier is the fallback, with the WebAuthn test vectors and a security review. I do not know the 1Password crates well enough to recommend them.</span></li>
+            <li><b>Storage.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: as below, in Postgres 18, as a new migration at the end of <code>PG_MIGRATIONS</code>; or keys inside <code>two_step_credentials</code>.</span><span class="rec">New tables. <code>passkey_people</code>: <code>user_id</code> (primary key, references users), <code>user_handle</code> (32 random bytes, unique; never the id or address), <code>created_at</code>. <code>passkeys</code>: <code>id</code>, <code>public_id</code>, <code>user_id</code>, <code>credential_id</code> (bytes, unique), <code>public_key</code> (COSE, bytes), <code>algorithm</code> (ES256, EdDSA, RS256), <code>rp_id</code>, <code>name</code>, <code>discoverable</code> (true, false or unknown), <code>backup_eligible</code>, <code>backup_state</code>, <code>transports</code>, <code>aaguid</code> (stored, not shown), <code>sign_count</code>, <code>verified_endpoint</code> (D10), <code>added_from</code> (the session's method), <code>created_at</code>, <code>last_used_at</code>, <code>paused</code> (<code>counter</code>, <code>old_address</code>, <code>trust_withdrawn</code>, <code>role_changed</code>) with <code>paused_at</code>, and <code>removed_at</code>, <code>removed_by</code>, <code>removed_reason</code>. <code>sessions</code> gains <code>passkey_id</code> and the values <code>passkey</code> (method) and <code>passkey</code>, <code>security_key</code> (second step); <code>pending_sign_ins.second_step</code> gains <code>security_key</code>. Nothing here is secret: no encryption, and nothing is ever answered but names, dates and flags.</span></li>
+            <li><b>Where challenges are kept.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: in server memory under the hash of a random token in its own cookie (<code>__Host-wemailit_webauthn</code>, <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Strict</code>), 5 minutes, removed before checking so each is used once; or a Postgres table.</span><span class="rec">Memory, as single sign-on's sign-ins in progress are. A restart only means pressing the button again. A registration challenge is also bound to the session that asked for it.</span></li>
+            <li><b>Limits per person and names.</b><span class="opts">Options: 10 keys per person (removed ones do not count), names 1 to 64 characters; 20 keys; no limit.</span><span class="rec">10, shown as "You have 10 keys, the most allowed. Remove one to add another." Enough for a phone, two computers and spare keys.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Other Clients And Wording</h2>
+          <ol class="decisions" start="25" style="counter-reset: d 24">
+            <li><b>The desktop app.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: out of scope (it links and signs in again through the browser, where passkeys work, and its device token never reaches <code>/account/*</code>); passkeys inside the desktop window.</span><span class="rec">Out of scope. It keeps the desktop's authority exactly as approved.</span></li>
+            <li><b>Phone and the installed web app.</b><span class="opts">Options: the same pages and flows at every width, dialogs as bottom sheets on phones; phone-only screens.</span><span class="rec">The same flows. Passkeys follow the server's address, so the installed app and the browser share them.</span><span class="unsure">To try on real iPhone and Android devices, installed and in the browser, at build time.</span></li>
+            <li><b>Words people see.</b><span class="opts">Options: "Passkey" for a key that signs in without a password and "Security Key" for one used after the password, in one list called Passkeys And Security Keys, with Add A Passkey and Add A Security Key; one word ("Passkey") for everything; or "Security Key" for everything.</span><span class="rec">Both words, decided by what the key can do (whether the browser made it discoverable), not by what it looks like. A USB key that holds a passkey then shows as a Passkey, which is true. The sign-in button says Sign In With A Passkey.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>No WebAuthn crate was built or tried (D21); no browser prompt was opened. The states follow the WebAuthn API's documented errors (<code>NotAllowedError</code> for cancel and timeout, <code>InvalidStateError</code> for a key already added, <code>SecurityError</code> for a wrong address).</li>
+            <li>Whether a blocked person's password sign-in today answers the uniform <code>401</code>: I assumed the passkey refusal should match whatever it does.</li>
+            <li>Whether people can be made administrators after they were created; D11's pausing rule only matters if they can.</li>
+            <li>Browser support for the WebAuthn signals (D15), and passkeys in installed web apps on phones (D26).</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>People stay local accounts linked with a Mailcow mailbox and optionally single sign-on; a passkey is one more way into that same account.</li>
+          <li>No secret is shown: keys show names, dates and flags only; no credential id, public key or user handle reaches a screen.</li>
+          <li>Nothing is deleted permanently: removed keys are marked and kept, like unlinked mailboxes.</li>
+          <li>The desktop app gains no authority; the device token still never reaches <code>/account/*</code>.</li>
+          <li>All data stays in Postgres 18.</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var WEB = 'webmail.example.com';
+  var ME = { n: 'Priya Natarajan', a: 'priya@example.com', av: 3, ini: 'PN' };
+  var ADMIN = { n: 'Dana Okafor', a: 'dana@example.com', av: 6, ini: 'DO' };
+  var SSO = 'Example SSO';
+  var KEYS = [
+    { id: 'k1', n: 'Pixel 8', kind: 'passkey', synced: true, added: 'Monday 12 October 2026', used: 'Today at 09:14' },
+    { id: 'k2', n: 'Work Laptop', kind: 'passkey', synced: false, added: 'Tuesday 3 November 2026', used: 'Yesterday at 17:40' },
+    { id: 'k3', n: 'YubiKey 5C', kind: 'key', synced: false, added: 'Tuesday 3 November 2026', used: 'Monday 30 November 2026' }
+  ];
+
+  /* =====================================================================
+     SHARED PIECES
+     ===================================================================== */
+  function tag(t, k) { return '<span class="tag' + (k ? ' tag-' + k : '') + '">' + t + '</span>'; }
+  var NOOP = ' data-act="noop"';
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="btn ' + cls + '"' + (attrs === undefined ? NOOP : attrs) + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  function av(p, cls) { return '<span class="avatar av-' + p.av + (cls ? ' ' + cls : '') + '" aria-hidden="true">' + p.ini + '</span>'; }
+  function kv(rows) { return '<dl class="kv">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>'; }
+  function callout(kind, ic, html, alert) { return '<div class="callout ' + (kind || '') + '"' + (alert ? ' role="alert"' : '') + '>' + icon(ic) + '<div>' + html + '</div></div>'; }
+  function setHead(ic, icCls, title, desc, act, titleId) {
+    return '<div class="set-head"><span class="set-icon ' + (icCls || '') + '">' + icon(ic) + '</span><div><h2 class="set-title"' + (titleId ? ' id="' + titleId + '"' : '') + '>' + title + '</h2>' + (desc ? '<p class="set-desc">' + desc + '</p>' : '') + '</div><div class="head-act">' + (act || '') + '</div></div>';
+  }
+
+  /* ---------- Web shell: Settings or Administration (as the built web client) ---------- */
+  function railHtml(area) {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m) { return '<li><button type="button" class="rail-btn" aria-label="' + m[0] + '" title="' + m[0] + '"' + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-current="page" aria-label="' + (area === 'admin' ? 'Administration' : 'Settings') + '" title="Settings"' + NOOP + '>' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  var NAV = {
+    own: { label: 'Your Settings', head: 'Your Account', items: [['security', 'i-shield', 'Account Security'], ['mail', 'i-mail', 'Mail Accounts'], ['methods', 'i-key', 'Sign-In Methods']] },
+    admin: { label: 'Administration', head: 'Administration', items: [['people', 'i-users', 'People'], ['devices', 'i-laptop', 'Devices'], ['twostep', 'i-shield', 'Two-Step Verification'], ['sso', 'i-link', 'Single Sign-On'], ['mailcow', 'i-mail', 'Mailcow']] }
+  };
+  function navHtml(area, cur) {
+    var n = NAV[area];
+    return '<nav class="side-nav" aria-label="' + n.label + '"><p class="sub-head">' + n.head + '</p><ul>' + n.items.map(function (it) {
+      return '<li><button type="button" class="nav-item"' + NOOP + (it[0] === cur ? ' aria-current="page"' : '') + '>' + icon(it[1], 'sm') + '<span>' + it[2] + '</span></button></li>';
+    }).join('') + '</ul></nav>';
+  }
+  function shell(o) {
+    var who = o.me || ME;
+    return '<div class="shell">' + railHtml(o.area) +
+      '<header class="topbar">' + btn('Back To Mail', 'btn-ghost', NOOP, 'i-chevron-left') +
+        '<span class="sep" aria-hidden="true"></span><span class="title">' + (o.area === 'admin' ? 'Administration' : 'Settings') + '</span>' +
+        (o.cap ? '<span class="win-cap">' + o.cap + '</span>' : '') +
+        '<span class="spacer"></span><button type="button" class="account-btn" aria-label="Account: ' + who.n + '" title="' + who.n + '"' + NOOP + '>' + av(who) + '</button></header>' +
+      '<div class="page"><div class="side-layout">' + navHtml(o.area, o.cur) +
+        '<div class="page-inner' + (o.wide ? ' wide' : '') + '">' + o.content + '<p class="mock-note" data-note></p></div></div></div>' +
+      (o.panel || '') + (o.overlay || '') + (o.toast ? '<div class="toast" role="status">' + icon('i-check-circle') + '<span>' + o.toast + '</span></div>' : '') + '</div>';
+  }
+  function dialog(o) {
+    return '<div class="scrim"><div class="dialog' + (o.wide ? ' wide' : '') + ' is-new" role="dialog" aria-modal="true" aria-labelledby="' + o.id + '"><h2 class="dlg-title" id="' + o.id + '" tabindex="-1">' + o.title + '</h2>' + o.body + '<div class="acts">' + o.acts + '</div></div></div>';
+  }
+
+  /* =====================================================================
+     1. SIGN-IN PAGE
+     ===================================================================== */
+  function story() {
+    return '<section class="auth-story" aria-label="About WeMailIt"><div><div class="wordmark">' + icon('i-logo') + '<span><span class="m">WeMail</span><span class="i">It</span></span></div>' +
+      '<h2 class="story-h">Your mail, <em>your server.</em></h2><p>WeMailIt reads and sends the mail on your organisation’s mail server. Sign in with the account your administrator set up for you.</p></div>' +
+      '<footer>Example Ltd<span>·</span>' + WEB + '</footer></section>';
+  }
+  function authPage(form, phone) {
+    return '<div class="auth' + (phone ? ' in-phone' : '') + '"><div class="auth-grid">' + (phone ? '' : story()) +
+      '<section class="auth-form" aria-label="Sign In"><div class="auth-mobile-brand"><div class="wordmark">' + icon('i-logo') + '<span><span class="m">WeMail</span><span class="i">It</span></span></div></div>' + form + '<p class="mock-note" data-note></p></section></div></div>';
+  }
+  function passkeyBtn(st) {
+    if (st === 'waiting') return '<button type="button" class="a-btn full start is-new" aria-busy="true" disabled>' + icon('i-loader', 'spin') + 'Waiting For Your Passkey…</button>' +
+      '<p class="busy-a" role="status">' + icon('i-info', 'sm') + '<span>Follow your browser’s window. To stop, cancel it there.</span></p>';
+    return '<button type="button" class="a-btn full start is-new" data-act="pk">' + icon('i-passkey') + 'Sign In With A Passkey</button>';
+  }
+  function signInForm(st, phone) {
+    var notice = '';
+    if (st === 'cancelled') notice = '<p class="a-info is-new" role="alert" tabindex="-1">' + icon('i-info', 'sm') + '<span><b>No passkey was used.</b> Try again, or sign in with your password.</span></p>';
+    if (st === 'expired') notice = '<p class="a-warn is-new" role="alert" tabindex="-1">' + icon('i-clock', 'sm') + '<span><b>That took too long.</b> Press Sign In With A Passkey again.</span></p>';
+    if (st === 'refused') notice = '<p class="a-err is-new" role="alert" tabindex="-1">' + icon('i-alert', 'sm') + '<span>This passkey cannot sign you in to WeMailIt. Sign in another way, or ask your administrator.</span></p>';
+    if (st === 'throttled') notice = '<p class="a-err" role="alert" tabindex="-1">' + icon('i-alert', 'sm') + '<span>Too many sign-in attempts. Wait 30 seconds, then try again.</span></p>';
+    if (st === 'wrongsite') notice = '<p class="a-warn is-new" role="alert" tabindex="-1">' + icon('i-globe', 'sm') + '<span><b>Passkeys work only at https://' + WEB + '.</b> You opened WeMailIt at another address (<span class="mono">10.20.0.15:8080</span>). Open it at that address to use your passkey, or sign in with your password here.</span></p>';
+    var showPk = st !== 'nowebauthn' && st !== 'off';
+    var auto = st === 'autofill' ? '<div class="autofill" role="listbox" aria-label="Your Browser’s Suggestions"><p class="af-cap">Drawn by the browser, not WeMailIt</p>' +
+      '<div class="af-row" role="option" aria-selected="true">' + icon('i-passkey') + '<span>' + ME.a + '</span><small>Passkey · Google Password Manager</small></div>' +
+      '<div class="af-row" role="option" aria-selected="false">' + icon('i-key') + '<span>' + ME.a + '</span><small>Saved password</small></div></div>' : '';
+    var form = '<span class="auth-step">Welcome Back</span><h1 tabindex="-1">Sign In</h1><p class="host">' + WEB + '</p>' +
+      '<div class="form-like">' + notice +
+      '<div class="segmented kind" role="group" aria-label="Account Type"><button type="button" aria-pressed="false"' + NOOP + '>Mail Account</button><button type="button" aria-pressed="true"' + NOOP + '>WeMailIt Account</button></div>' +
+      '<div class="a-field"><label for="si-e' + (phone ? 'p' : '') + '">Email Address</label><input class="a-input' + (st === 'autofill' ? ' focus' : '') + '" id="si-e' + (phone ? 'p' : '') + '" type="email" placeholder="name@example.com" autocomplete="username webauthn">' + auto + '</div>' +
+      '<div class="a-field"><label for="si-p' + (phone ? 'p' : '') + '">Password</label><input class="a-input" id="si-p' + (phone ? 'p' : '') + '" type="password" autocomplete="current-password"></div>' +
+      '<button type="button" class="a-btn primary full"' + (st === 'throttled' ? ' disabled' : NOOP) + '>Sign In' + icon('i-chevron-right') + '</button>' +
+      '<div class="or">Or</div>' + (showPk ? passkeyBtn(st) : '') +
+      '<button type="button" class="a-btn full start"' + NOOP + '>' + icon('i-key') + 'Sign In With ' + SSO + '</button></div>';
+    if (st === 'nowebauthn') form += '<p class="mock-note">Mockup: this browser has no passkey support (<code>window.PublicKeyCredential</code> is missing), so the button is left out. Nothing says so on the sign-in page; Sign-In Methods explains it (view 3).</p>';
+    if (st === 'off') form += '<p class="mock-note">Mockup: passkeys are off on this server, or the server has no https public address (<code>GET /api/v1/auth/methods</code> says <code>passkeys: off</code> or <code>notAvailable</code>). The button is left out, as a method that is off is today.</p>';
+    return form;
+  }
+
+  /* =====================================================================
+     2. SECOND STEP
+     ===================================================================== */
+  function secondForm(st) {
+    var rec = st === 'recovery';
+    var head = (rec ? '<span class="auth-step amber">Administrator Recovery</span>' : '<span class="auth-step">Step 2 Of 2</span>') +
+      '<h1 tabindex="-1">' + (st === 'code' ? 'Enter Your Code' : 'Use Your Security Key') + '</h1>' +
+      '<p class="lead">' + (rec ? ADMIN.a : ME.a) + ' · ' + WEB + '</p>';
+    var body = '';
+    if (st === 'code') {
+      body = '<div class="a-field"><label for="ss-c">Code From Your Authenticator App</label><input class="a-input code" id="ss-c" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456"></div>' +
+        '<label class="check"><input type="checkbox">Trust This Browser For 30 Days</label>' +
+        '<button type="button" class="a-btn primary full"' + NOOP + '>Verify' + icon('i-chevron-right') + '</button>' +
+        '<div class="text-row"><button type="button" class="text-btn is-new" data-goto="second:key">' + icon('i-usbkey', 'sm') + 'Use Your Security Key Instead</button><button type="button" class="text-btn"' + NOOP + '>Use A Recovery Code</button></div>';
+    } else {
+      var lead = '<p class="a-hint">Use any passkey or security key you added to your account: your phone, this computer’s Windows Hello, or a USB key.</p>';
+      var notice = st === 'cancelled' ? '<p class="a-info" role="alert" tabindex="-1">' + icon('i-info', 'sm') + '<span><b>No key was used.</b> Try again, or use a code.</span></p>' : '';
+      var go = st === 'waiting' ? '<button type="button" class="a-btn primary full" aria-busy="true" disabled>' + icon('i-loader', 'spin') + 'Waiting For Your Key…</button><p class="busy-a" role="status">' + icon('i-info', 'sm') + '<span>Follow your browser’s window.</span></p>'
+        : '<button type="button" class="a-btn primary full is-new"' + NOOP + '>Use Security Key' + icon('i-usbkey') + '</button>';
+      var trust = rec ? '' : '<label class="check" style="margin-top: var(--space-7)"><input type="checkbox">Trust This Browser For 30 Days</label>';
+      var links = st === 'keyonly' ? '<div class="text-row"><button type="button" class="text-btn"' + NOOP + '>Use A Recovery Code</button></div>'
+        : '<div class="text-row"><button type="button" class="text-btn" data-goto="second:code">Use A Code Instead</button><button type="button" class="text-btn"' + NOOP + '>Use A Recovery Code</button></div>';
+      body = '<div class="form-like is-new">' + notice + lead + trust + go + links + '</div>';
+      if (st === 'keyonly') body += '<p class="mock-note">Mockup: this person has no authenticator app; keys and recovery codes are their second step (D9).</p>';
+      if (rec) body += '<p class="mock-note">Mockup: the recovery page never offers Trust This Browser and never signs in with a passkey alone (D13).</p>';
+    }
+    return head + (st === 'code' ? '<div class="form-like">' + body + '</div>' : body) +
+      '<div class="text-row" style="margin-top: var(--space-6)"><button type="button" class="text-btn"' + NOOP + '>' + icon('i-signout', 'sm') + 'Sign Out</button></div>';
+  }
+
+  /* =====================================================================
+     3. SIGN-IN METHODS
+     ===================================================================== */
+  function keyRow(k, o) {
+    o = o || {};
+    var kindTag = k.kind === 'passkey' ? tag('Passkey', 'blue') : tag('Security Key');
+    var where = k.synced ? icon('i-sync', 'sm') + ' Synced to your other devices' : 'On one device';
+    var what = k.kind === 'passkey' ? 'Signs you in without a password, or as your second step.' : 'Used after your password, as your second step.';
+    var state = '';
+    if (k.paused === 'counter') state = callout('warn', 'i-pause', '<p><b>Paused On Thursday 3 December.</b> This key answered as if it had been copied, so WeMailIt stopped accepting it. Remove it, and add the key again if you still have it.</p>');
+    if (k.paused === 'old') state = callout('', 'i-globe', '<p><b>Made for old-mail.example.com.</b> Passkeys work only at the address they were made for, and WeMailIt is now at ' + WEB + '. Remove it and add a new one.</p>');
+    var acts = o.readOnly ? '' : (k.paused ? btn('Remove', 'btn-secondary sm', ' data-goto="remove:confirm" aria-label="Remove ' + k.n + '"') :
+      btn('Rename', 'btn-ghost sm', ' data-goto="remove:rename" aria-label="Rename ' + k.n + '"', 'i-pencil') + btn('Remove', 'btn-secondary sm', ' data-goto="remove:confirm" aria-label="Remove ' + k.n + '"'));
+    return '<li class="pk-row' + (o.isNew ? ' is-new' : '') + '"><span class="set-icon' + (k.paused ? ' warn' : ' on') + '">' + icon(k.kind === 'passkey' ? 'i-passkey' : 'i-usbkey') + '</span>' +
+      '<div><p class="pk-name"' + (o.focusId ? ' id="' + o.focusId + '" tabindex="-1"' : '') + '>' + k.n + kindTag + (k.paused === 'counter' ? tag('Paused', 'warn') : '') + (k.paused === 'old' ? tag('For An Old Address', 'warn') : '') + (o.thisOne ? tag('Signed In With This') : '') + '</p>' +
+      '<p class="pk-meta">' + what + '</p><p class="pk-meta">Added ' + k.added + ' · Last used ' + k.used + ' · ' + where + '</p></div>' +
+      '<div class="head-act">' + acts + '</div>' + state + '</li>';
+  }
+  function keyList(keys, o) { return '<ul aria-label="Your Passkeys And Security Keys">' + keys.map(function (k, i) { return keyRow(k, { readOnly: o && o.readOnly, thisOne: o && o.thisOne && i === 0, isNew: o && o.newFirst && i === 0, focusId: o && o.newFirst && i === 0 ? 'pk-new' : '' }); }).join('') + '</ul>'; }
+  function addButtons(disabled, why) {
+    var d = disabled ? ' disabled aria-describedby="pk-why"' : '';
+    return '<button type="button" class="btn btn-primary"' + (disabled ? d : ' data-goto="add:name"') + '>' + icon('i-plus', 'sm') + 'Add A Passkey</button>' +
+      '<button type="button" class="btn btn-secondary"' + (disabled ? d : ' data-goto="add:name"') + '>' + icon('i-usbkey', 'sm') + 'Add A Security Key</button>';
+  }
+  function passkeyCard(who, st, keysOverride) {
+    var title = 'Passkeys And Security Keys';
+    var desc = 'Sign in with your phone, this computer or a USB key instead of your password. Each one also works as your second step.';
+    var c = '';
+    if (who === 'sso') {
+      return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-usbkey', '', '<span id="pk-h">Security Keys</span>' + tag('Second Step Only'), 'You sign in with ' + SSO + ', so your organisation decides who can sign in there. WeMailIt adds no passkey sign-in for you. If WeMailIt asks for a second step after ' + SSO + ', a security key can be that step.', btn('Add A Security Key', 'btn-secondary', ' data-goto="add:name"', 'i-usbkey')) +
+        '<div class="pk-foot"><p class="help">Want to sign in without a password? Ask whether ' + SSO + ' offers passkeys: then they work for WeMailIt too, through Sign In With ' + SSO + '.</p></div></section>';
+    }
+    if (who === 'recovery') {
+      return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', 'on', '<span id="pk-h">' + title + '</span>', 'You are signed in with the recovery sign-in, which cannot change passkeys. Sign in normally to add or remove them.') +
+        keyList(KEYS.slice(0, 2), { readOnly: true }) + '</section>';
+    }
+    if (st === 'loading') return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', '', '<span id="pk-h">' + title + '</span>', '') + '<div class="pk-foot"><span class="busy-line" role="status">' + icon('i-loader', 'sm spin') + 'Loading your passkeys…</span></div></section>';
+    if (st === 'loaderr') return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', '', '<span id="pk-h">' + title + '</span>', '') + '<div class="set-body flush">' + callout('bad', 'i-alert', '<p><strong>Your Passkeys Could Not Be Loaded.</strong> Cannot reach the server. Check your connection.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary') + '</div>', true) + '</div></section>';
+    if (st === 'unavailable') return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', '', '<span id="pk-h">' + title + '</span>' + tag('Not Available On This Server'), 'Passkeys need WeMailIt to be reached at a secure https address, and your administrator has not set one up (or has turned passkeys off).') + '</section>';
+    var keys = (keysOverride || KEYS).slice();
+    if (st === 'paused') keys[2] = Object.assign({}, KEYS[2], { paused: 'counter' });
+    if (st === 'oldaddr') keys.push({ id: 'k4', n: 'Old Phone', kind: 'passkey', synced: true, added: 'Friday 5 June 2026', used: 'Monday 2 November 2026', paused: 'old' });
+    var foot = '';
+    var disabled = false;
+    if (st === 'empty') {
+      c = '<div class="set-body flush"><p class="help">You have no passkeys yet. A passkey signs you in with your fingerprint, face or PIN, cannot be guessed, and does not work on a fake WeMailIt page.</p></div>';
+      keys = [];
+    }
+    if (st === 'nobrowser') { disabled = true; foot = '<div class="pk-foot"><p class="help" id="pk-why">' + icon('i-info', 'sm') + ' This browser cannot add or use passkeys. Your keys still work in other browsers. Use a current Edge, Chrome, Firefox or Safari to add one.</p></div>'; }
+    if (st === 'limit') {
+      keys = keys.concat([1, 2, 3, 4, 5, 6, 7].map(function (i) { return { id: 'x' + i, n: 'Spare Key ' + i, kind: 'key', synced: false, added: 'Tuesday 3 November 2026', used: 'Not used yet' }; }));
+      disabled = true; foot = '<div class="pk-foot"><p class="help" id="pk-why">You have 10 keys, the most allowed. Remove one to add another.</p></div>';
+    }
+    if (who === 'mailbox') desc = 'Sign in with your phone, this computer or a USB key instead of your mailbox password. Like a Mail Account sign-in, they open only your mailbox at mail.example.com.';
+    return '<section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', keys.length ? 'on' : '', '<span id="pk-h">' + title + '</span>' + (keys.length ? tag(keys.length + ' Added', 'on') : tag('None')), desc, addButtons(disabled)) +
+      c + (keys.length ? keyList(keys) : '') + foot + '</section>';
+  }
+  function methodsPage(who, st, extra) {
+    extra = extra || {};
+    var c = '<h1 class="page-title" tabindex="-1">Sign-In Methods</h1><div class="page-sections">';
+    if (who === 'password' || who === 'recovery') c += '<section class="set-card">' + setHead('i-key', 'on', 'WeMailIt Password' + tag('On', 'on'), 'Sign in with your address and WeMailIt password. Change it on Account Security.') + '</section>';
+    if (who === 'mailbox' || who === 'sso') c += '<section class="set-card">' + setHead('i-key', '', 'WeMailIt Password' + tag('Off'), 'You have no WeMailIt password.') + '</section>';
+    if (who !== 'sso') c += passkeyCard(who, st, extra.keys);
+    c += '<section class="set-card">' + setHead('i-mail', 'on', 'Mail Account' + tag('Linked', 'on'), ME.a + ' is linked. Manage it on Mail Accounts.' + (who === 'sso' ? '' : ' You can also sign in with your mailbox password.')) + '</section>';
+    if (who === 'sso') c += passkeyCard(who, st);
+    c += '<section class="set-card">' + setHead('i-link', who === 'sso' ? 'on' : '', 'Single Sign-On · ' + SSO + (who === 'sso' ? tag('Linked', 'on') : tag('Not Linked')), who === 'sso' ? 'Sign In With ' + SSO + ' opens this account. Linked Monday 7 September 2026, last used today.' : (who === 'password' ? 'Its address must be ' + ME.a + '. You will be asked for your WeMailIt password first.' : 'Link ' + SSO + ' while signed in with your WeMailIt password.'), who === 'password' ? btn('Link ' + SSO, 'btn-primary') : (who === 'sso' ? btn('Unlink', 'btn-secondary') : '')) + '</section>';
+    c += '</div>';
+    return shell({ area: 'own', cur: 'methods', content: c, overlay: extra.overlay, toast: extra.toast });
+  }
+
+  /* Account Security's two-step card: the "Not Available Yet" row becomes a pointer (D1) */
+  function securityPage() {
+    var c = '<h1 class="page-title" tabindex="-1">Account Security</h1><div class="page-sections"><section class="set-card">' +
+      setHead('i-shield', 'on', 'Two-Step Verification' + tag('On', 'on'), 'Turned on Tuesday 3 November 2026 · Required for administrators only.') +
+      '<div class="set-row"><div><p class="row-t">Authenticator App</p><p class="row-d">Last used Monday 30 November 2026.</p></div><div class="row-acts">' + btn('Replace Authenticator App', 'btn-secondary') + '</div></div>' +
+      '<div class="set-row is-new"><div><p class="row-t">Passkeys And Security Keys</p><p class="row-d">3 keys can be your second step instead of a code. Added and removed on Sign-In Methods.</p></div><div class="row-acts">' + btn('Manage On Sign-In Methods', 'btn-secondary', ' data-goto="methods:list"') + '</div></div>' +
+      '<div class="set-row"><div><p class="row-t">Recovery Codes</p><p class="row-d">8 of 10 left · Each signs you in once if you lose your phone and keys.</p></div><div class="row-acts">' + btn('Make New Codes', 'btn-secondary') + '</div></div>' +
+      '</section><section class="set-card">' + setHead('i-lock', '', 'Where You Are Signed In', '3 sessions. Sign out any you do not recognise.') +
+      '<div class="set-row"><div><p class="row-t">Edge On Windows · This Browser</p><p class="row-d is-new">Signed in today at 09:14 with a passkey (Pixel 8) · Active now</p></div><div class="row-acts"></div></div>' +
+      '<div class="set-row"><div><p class="row-t">Firefox On Linux</p><p class="row-d">Signed in with the WeMailIt password and a security key · Last active 2 hours ago</p></div><div class="row-acts">' + btn('Sign Out', 'btn-secondary sm') + '</div></div>' +
+      '</section></div>';
+    return shell({ area: 'own', cur: 'security', content: c });
+  }
+
+  /* =====================================================================
+     4. ADD
+     ===================================================================== */
+  function nameField(err) {
+    return '<div class="field"><label for="ad-n">Name</label><input class="input" id="ad-n" value="Edge On Windows" maxlength="64" aria-describedby="ad-nh"' + (err ? ' aria-invalid="true"' : '') + '><p class="help" id="ad-nh">So you can tell your keys apart, for example “Pixel 8” or “Blue USB Key”.</p></div>';
+  }
+  function addDialog(st) {
+    if (st === 'confirm') {
+      return dialog({ id: 'cf-t', title: 'Confirm It Is You', body: '<p class="dlg-text">Adding a passkey adds a way into your account. Enter the code shown now in your authenticator app, or use one of your keys.</p>' +
+        '<div class="dlg-body"><div class="field"><label for="cf-c">Code</label><input class="input mono" id="cf-c" inputmode="numeric" autocomplete="one-time-code" placeholder="123 456"></div>' +
+        '<button type="button" class="link-btn is-new" style="justify-self: start"' + NOOP + '>Use A Passkey Or Security Key Instead</button></div>',
+        acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list"') + btn('Confirm', 'btn-primary', ' data-goto="add:name"') });
+    }
+    var msg = '';
+    if (st === 'cancelled') msg = '<p class="error" role="alert">' + icon('i-info', 'sm') + 'Nothing was added. Your browser’s window was closed or no key was chosen. Try again when you are ready.</p>';
+    if (st === 'expired') msg = '<p class="error" role="alert">' + icon('i-clock', 'sm') + 'That took too long, so nothing was added. Press Continue to try again.</p>';
+    if (st === 'already') msg = '<p class="error" role="alert">' + icon('i-alert', 'sm') + 'This passkey or key is already on your account, so nothing was added. Choose another one, or keep the one you have.</p>';
+    if (st === 'failed') msg = '<p class="error" role="alert">' + icon('i-alert', 'sm') + 'WeMailIt could not check this key, so nothing was added. It must ask for your fingerprint, face or PIN. Try another key or another way to save the passkey.</p>';
+    var busy = st === 'waiting';
+    var body = '<p class="dlg-text">Your browser will open its own window to save a passkey: on this computer (Windows Hello), on your phone, in your password manager, or on a USB key. You will be asked for your fingerprint, face or PIN.</p>' +
+      '<div class="dlg-body">' + nameField(false) + msg + (busy ? '<p class="busy-line" role="status">' + icon('i-loader', 'sm spin') + 'Waiting for your browser’s window…</p>' : '') + '</div>';
+    return dialog({ id: 'ad-t', title: 'Add A Passkey', body: body,
+      acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list"' + (busy ? ' disabled' : '')) + (busy ? '<button type="button" class="btn btn-primary" aria-busy="true" disabled>Waiting…</button>' : btn(st === 'name' ? 'Continue' : 'Try Again', 'btn-primary', ' data-goto="add:waiting"')) });
+  }
+  function firstKeyDialog() {
+    var codes = ['ABCDE-FGH23', 'JKLMN-PQR45', 'STUVW-XYZ67', 'AB2CD-EF3GH', 'JK4LM-NP5QR', 'ST6UV-WX7YZ', 'A8BCD-E9FGH', 'JKL2M-NPQ3R', 'STU4V-WXY5Z', 'ABC6D-EFG7H'];
+    return dialog({ id: 'fk-t', wide: true, title: 'Save Your Recovery Codes', body: '<p class="dlg-text"><b>Two-step verification is now on</b>, with “Edge On Windows” as your second step. Each code below signs you in once if you lose your keys. They are not shown again. Your other sessions were signed out.</p>' +
+      '<div class="dlg-body"><p class="mono" style="columns: 2; line-height: var(--line-height-body)">' + codes.join('<br>') + '</p>' +
+      '<div class="acts-row" style="display:flex; gap: var(--space-4)">' + btn('Download', 'btn-secondary') + btn('Print', 'btn-secondary') + btn('Copy', 'btn-secondary') + '</div>' +
+      '<label class="check" style="display:flex; gap: var(--space-4); font-size: var(--font-size-sm)"><input type="checkbox">I Have Saved These Codes</label></div>',
+      acts: btn('Done', 'btn-primary', ' data-goto="add:added"') });
+  }
+
+  /* =====================================================================
+     5. RENAME AND REMOVE
+     ===================================================================== */
+  function removeDialog(st) {
+    var k = KEYS[0];
+    if (st === 'rename') {
+      return dialog({ id: 'rn-t', title: 'Rename ' + k.n, body: '<div class="dlg-body"><div class="field"><label for="rn-n">Name</label><input class="input" id="rn-n" value="' + k.n + '" maxlength="64"></div></div>',
+        acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list"') + btn('Save', 'btn-primary', ' data-goto="methods:list"') });
+    }
+    if (st === 'lastway') {
+      return dialog({ id: 'rm-t', title: 'Remove Pixel 8?', body: callout('bad', 'i-ban', '<p><strong>This Is Your Only Way To Sign In.</strong> Signing in with a WeMailIt password and with your Mail Account are both off for you on this server, so removing it would lock you out. Nothing was removed. Ask your administrator to turn another way on first.</p>', true),
+        acts: btn('Close', 'btn-primary', ' data-goto="methods:list"') });
+    }
+    if (st === 'lastsecond') {
+      return dialog({ id: 'rm-t', title: 'Remove YubiKey 5C?', body: callout('warn', 'i-alert', '<p><b>This is your only second step.</b> This server requires two-step verification for you, so it cannot be removed yet. Add another key or an authenticator app on Account Security first. Nothing was removed.</p>') +
+        '<p class="dlg-text">On a server where two-step verification is optional, this dialog says instead: “Two-step verification turns off with it. Your password alone would protect this account.”</p>',
+        acts: btn('Close', 'btn-secondary', ' data-goto="methods:list"') + btn('Open Account Security', 'btn-primary') });
+    }
+    var thisOne = st === 'thisone';
+    var items = [
+      [icon('i-check', 'sm'), '<span>It no longer signs you in to WeMailIt and is no longer your second step.</span>'],
+      [icon('i-check', 'sm'), thisOne ? '<span><b>You signed in with it, so this browser is signed out too.</b> Sign in again another way.</span>' : '<span>Sessions signed in with it end now.</span>'],
+      [icon('i-phone', 'sm'), '<span>It stays on your phone or password manager. Remove it there too, under passwords or passkeys.' + (k.synced ? ' It is synced, so it goes from WeMailIt on all your devices at once.' : '') + '</span>'],
+      [icon('i-check', 'sm ok'), '<span><b>You keep your password, your other keys and your mail.</b> You can add it again later.</span>']
+    ];
+    return dialog({ id: 'rm-t', wide: true, title: 'Remove ' + k.n + '?', body: '<ul class="dlg-list">' + items.map(function (i) { return '<li>' + i[0] + i[1] + '</li>'; }).join('') + '</ul>',
+      acts: btn('Cancel', 'btn-secondary', ' data-goto="methods:list" data-autofocus') + btn('Remove ' + k.n, 'btn-danger', ' data-goto="remove:done"') });
+  }
+
+  /* =====================================================================
+     6. ADMINISTRATOR
+     ===================================================================== */
+  var PEOPLE = [
+    { p: ME, role: 'User', sign: [tag('WeMailIt Password'), tag('Passkey', 'blue')], two: 'On · App And 3 Keys', state: tag('Active', 'on') },
+    { p: { n: 'Tomás Ferreira', a: 'tomas@example.com', av: 6, ini: 'TF' }, role: 'User', sign: [tag('Mail Account'), tag('Passkey', 'blue')], two: 'Passkey Sign-In', state: tag('Active', 'on') },
+    { p: { n: 'Mei Lin', a: 'mei@example.com', av: 6, ini: 'ML' }, role: 'User', sign: [tag(SSO)], two: 'Off', state: tag('Active', 'on') },
+    { p: ADMIN, role: 'Administrator', sign: [tag('WeMailIt Password'), tag('Passkey', 'blue')], two: 'On · 2 Keys', state: tag('Active', 'on') }
+  ];
+  function peopleTable(sel, blocked) {
+    return '<div class="tbl-wrap"><table class="people"><thead><tr><th>Person</th><th>Role</th><th>Sign-In</th><th>Second Step</th><th>Status</th></tr></thead><tbody>' + PEOPLE.map(function (r, i) {
+      var st = (blocked && i === 0) ? tag('Blocked', 'bad') : r.state;
+      return '<tr' + (i === sel ? ' aria-selected="true"' : '') + '><td><div class="person">' + av(r.p) + '<span><b>' + r.p.n + '</b><span class="pm">' + r.p.a + '</span></span></div></td><td>' + r.role + '</td><td><span class="is-new" style="display:inline-flex; gap: var(--space-2); flex-wrap: wrap">' + r.sign.join('') + '</span></td><td class="is-new">' + r.two + '</td><td>' + st + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+  }
+  function adminPanel(blocked) {
+    var items = KEYS.map(function (k) {
+      return '<div class="item">' + icon(k.kind === 'passkey' ? 'i-passkey' : 'i-usbkey') + '<div><b>' + k.n + '</b> ' + (k.kind === 'passkey' ? tag('Passkey', 'blue') : tag('Security Key')) +
+        '<div class="sub">Added ' + k.added + ' · Last used ' + k.used + ' · ' + (k.synced ? 'Synced' : 'One device') + '</div>' +
+        '<div class="row-acts">' + btn('Remove', 'btn-secondary sm', ' data-goto="admin:removefor" aria-label="Remove ' + k.n + ' for ' + ME.n + '"') + '</div></div></div>';
+    }).join('');
+    items += '<div class="item gone">' + icon('i-passkey') + '<div><b>Old Phone</b> ' + tag('Removed') + '<div class="sub">Removed Thursday 1 October 2026 by ' + ADMIN.n + ' · “Phone lost”</div></div></div>';
+    return '<aside class="panel" aria-label="' + ME.n + '"><div class="panel-head">' + av(ME) + '<div><h2>' + ME.n + '</h2><p class="pm">' + ME.a + '</p></div>' + '<button type="button" class="icon-btn" aria-label="Close"' + NOOP + '>' + icon('i-x') + '</button></div>' +
+      (blocked ? '<div class="panel-sec">' + callout('bad', 'i-ban', '<p><strong>Blocked</strong> on Friday 4 December 2026 by ' + ADMIN.n + '. Every sign-in is refused, passkeys included. The keys below are kept and work again after Unblock Person.</p>') + '</div>' : '') +
+      '<div class="panel-sec"><h3>Sign-In</h3>' + kv([['Ways In', 'WeMailIt Password, Passkey'], ['Last Sign-In', 'Today at 09:14 · Passkey · Pixel 8']]) + '</div>' +
+      '<div class="panel-sec is-new"><h3>Passkeys And Security Keys</h3>' + items + '<p class="help">Removing a key ends the sessions it opened. People manage their own keys on Sign-In Methods.</p></div>' +
+      '<div class="panel-sec"><h3>Two-Step Verification</h3>' + kv([['Status', 'On · Authenticator app and 3 keys'], ['Recovery Codes', '8 of 10 left']]) + '<div class="row-acts" style="justify-content:flex-start">' + btn('Reset Two-Step Verification', 'btn-secondary', ' data-goto="admin:reset"') + '</div></div>' +
+      '<div class="panel-sec">' + (blocked ? btn('Unblock Person', 'btn-primary') : btn('Block Person', 'btn-secondary', NOOP, 'i-ban')) + '</div></aside>';
+  }
+  function adminPeople(st) {
+    var c = '<h1 class="page-title" tabindex="-1">People</h1><p class="lede">Everyone with a WeMailIt sign-in. People are never deleted.</p><div class="page-sections"><section class="set-card">' + peopleTable(0, st === 'blocked') + '</section></div>';
+    var overlay = '';
+    if (st === 'removefor') overlay = dialog({ id: 'rf-t', wide: true, title: 'Remove YubiKey 5C For ' + ME.n + '?', body:
+      '<div class="dlg-who">' + av(ME) + '<span><b>' + ME.n + '</b><span class="pm">' + ME.a + ' · YubiKey 5C · Security Key · added Tuesday 3 November 2026</span></span></div>' +
+      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>It no longer signs ' + ME.n + ' in and is no longer their second step.</span></li><li>' + icon('i-check', 'sm') + '<span>Sessions it opened end now.</span></li><li>' + icon('i-info', 'sm') + '<span>It is kept, marked removed by you, and cannot be restored. They can add it again themselves.</span></li></ul>' +
+      '<div class="dlg-body"><div class="field"><label for="rf-r">Reason (Optional)</label><input class="input" id="rf-r" placeholder="For example: key lost" maxlength="200"><p class="help">Shown to administrators and kept in the audit log.</p></div></div>',
+      acts: btn('Cancel', 'btn-secondary', ' data-goto="admin:panel"') + btn('Remove Key', 'btn-danger', ' data-goto="admin:panel"') });
+    if (st === 'reset') overlay = dialog({ id: 'rs-t', wide: true, title: 'Reset Two-Step Verification For ' + ME.n + '?', body:
+      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>Turns two-step verification off and removes their authenticator app, recovery codes and trusted browsers.</span></li>' +
+      '<li class="is-new">' + icon('i-check', 'sm') + '<span><b>Removes their 3 passkeys and security keys:</b> Pixel 8, Work Laptop, YubiKey 5C. A lost device is often where a passkey is kept.</span></li>' +
+      '<li>' + icon('i-check', 'sm') + '<span>Signs them out everywhere. If two-step verification is required, they set it up again at their next sign-in.</span></li></ul>' +
+      '<div class="dlg-body"><div class="field"><label for="rs-r">Reason (Optional)</label><input class="input" id="rs-r" placeholder="For example: lost phone"></div></div>',
+      acts: btn('Cancel', 'btn-secondary', ' data-goto="admin:panel"') + btn('Reset', 'btn-danger', ' data-goto="admin:panel"') });
+    return shell({ area: 'admin', cur: 'people', wide: true, me: ADMIN, content: c, panel: adminPanel(st === 'blocked'), overlay: overlay });
+  }
+  function seg(on) { return '<div class="segmented" role="group"><button type="button" aria-pressed="' + on + '"' + NOOP + '>On</button><button type="button" aria-pressed="' + !on + '"' + NOOP + '>Off</button></div>'; }
+  function adminSettings(st) {
+    var c = '<h1 class="page-title" tabindex="-1">Two-Step Verification</h1><p class="lede">Who must use a second step, what counts as one, and passkeys.</p><div class="page-sections">' +
+      '<section class="set-card">' + setHead('i-shield', 'on', 'Require Two-Step Verification', 'An authenticator app or a security key counts. A passkey sign-in counts as two steps.') +
+      '<div class="set-row"><div><p class="row-t">Who Must Use It</p></div><div class="row-acts"><div class="segmented" role="group"><button type="button" aria-pressed="true"' + NOOP + '>Administrators Only</button><button type="button" aria-pressed="false"' + NOOP + '>Everyone</button><button type="button" aria-pressed="false"' + NOOP + '>Optional</button></div></div></div></section>';
+    var unavailable = st === 'unavailable';
+    c += '<section class="set-card is-new" aria-labelledby="ps-h">' + setHead('i-passkey', unavailable ? '' : 'on', '<span id="ps-h">Passkeys And Security Keys</span>' + (unavailable ? tag('Not Available', 'warn') : ''), unavailable ? '' : 'Passkeys belong to <span class="mono">' + WEB + '</span>, the address in <code>WEMAILIT_PUBLIC_URL</code>. 3 people have 7 keys.');
+    if (unavailable) c += '<div class="set-body flush">' + callout('warn', 'i-alert', '<p><b>Passkeys need an https address.</b> Set <code>WEMAILIT_PUBLIC_URL</code> to the https address people use (for example <span class="mono">https://' + WEB + '</span>) and restart. Until then nobody can add or use passkeys or security keys.</p>') + '</div>';
+    if (st === 'oldaddr') c += '<div class="set-body flush">' + callout('warn', 'i-globe', '<p><b>WeMailIt’s address changed from old-mail.example.com.</b> 4 keys of 3 people were made for the old address and no longer work. They are kept and shown to their owners as For An Old Address; people sign in another way and add new ones.</p>') + '</div>';
+    c += '<div class="set-row"><div><p class="row-t">Sign In With A Passkey</p><p class="row-d">People can sign in with a passkey instead of a password. Not for people whose only way in is single sign-on. Turning it off ends the sessions it opened; keys are kept.</p></div><div class="row-acts">' + (unavailable ? '' : seg(true)) + '</div></div>' +
+      '<div class="set-row"><div><p class="row-t">Security Keys As A Second Step</p><p class="row-d">After a password, a passkey or security key can replace the code. Codes and recovery codes keep working.</p></div><div class="row-acts">' + (unavailable ? '' : seg(true)) + '</div></div>' +
+      '<div class="set-row"><div><p class="row-t">Changes Ask Confirm It Is You</p><p class="row-d">As every two-step setting does, and they are recorded in the audit log.</p></div><div class="row-acts"></div></div></section></div>';
+    return shell({ area: 'admin', cur: 'twostep', me: ADMIN, content: c });
+  }
+
+  /* =====================================================================
+     7. LOST PASSKEY
+     ===================================================================== */
+  function lostPage() {
+    var rows = [
+      ['WeMailIt password', 'Sign in with the password (and the code or a recovery code if two-step verification is on), then remove the lost key on Sign-In Methods.', 'Nothing else changes.'],
+      ['WeMailIt password, keys are the only second step', 'Sign in with the password, then Use A Recovery Code. Remove the lost key; add a new key or an app.', 'If the recovery codes are gone too: ask an administrator to Reset Two-Step Verification (it removes all their keys, D20).'],
+      ['Mail Account (no WeMailIt password)', 'Sign in with the mailbox password, then remove the lost key.', 'If the mailbox password is forgotten: it is reset in Mailcow, not WeMailIt.'],
+      ['Single sign-on with a security key as second step', 'Sign In With the provider, then Use A Recovery Code if WeMailIt asks a second step. Remove the lost key.', 'Recovery codes gone: an administrator resets.'],
+      ['Administrator', 'Same as the first two rows, also on /recovery when Local Accounts is off.', 'The last administrator with nothing left: <code>wemailit-server reset-two-step</code> on the server removes the app, codes and keys.']
+    ];
+    return '<div class="ref"><h1>When The Only Passkey Is Lost</h1><p class="lede">A passkey is never someone’s only way in (D15 refuses removing the last one, and nobody has a passkey-only account), so a lost passkey means signing in the other way and removing it.</p>' +
+      '<div class="ref-block"><h2>By How The Person Signs In</h2><table class="ref-t"><thead><tr><th>Signs In With</th><th>What They Do</th><th>If That Fails Too</th></tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+      '<div class="ref-block"><h2>What Someone Who Finds The Device Can Do</h2><ul class="notes-list"><li><b>Nothing without the fingerprint, face or PIN:</b> user verification is required for every key (D5).</li><li>A security key without its PIN locks itself after a few wrong PINs (the key does that, not WeMailIt).</li><li>Once the person or an administrator removes it, it is refused with the uniform message, and its sessions have ended.</li></ul></div>' +
+      '<div class="ref-block"><h2>What The Person Sees After Signing In</h2>' + '<div class="set-card">' + setHead('i-passkey', 'on', 'Passkeys And Security Keys' + tag('3 Added', 'on'), 'Lost a phone or key? Remove it here. Your other keys keep working.') + keyList(KEYS) + '</div></div></div>';
+  }
+
+  /* =====================================================================
+     8. PHONE
+     ===================================================================== */
+  function phoneFrame(cap, sub, inner) {
+    return '<div class="device"><div class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></div><div class="phone"><div class="sys-top"><span>9:41</span><span>' + icon('i-lock', 'sm') + '</span></div><div class="screen">' + inner + '</div><div class="sys-bottom"><span class="home-ind"></span></div></div></div>';
+  }
+  function phoneSettings(sheet) {
+    var body = '<div class="appbar"><button type="button" class="tap" aria-label="Back"' + NOOP + '>' + icon('i-chevron-left', 'lg') + '</button><div class="ab-title"><h2>Sign-In Methods</h2></div></div><div class="scroll"><div class="ph-body">' +
+      '<section class="set-card is-new" aria-labelledby="ph-pk">' + setHead('i-passkey', 'on', '<span id="ph-pk">Passkeys And Security Keys</span>', 'Sign in with your phone instead of your password.') +
+      '<div class="pk-foot" style="display:grid">' + '<button type="button" class="btn-touch primary block" data-goto="phone:sheet">' + icon('i-plus', 'sm') + 'Add A Passkey</button><button type="button" class="btn-touch secondary block"' + NOOP + '>' + icon('i-usbkey', 'sm') + 'Add A Security Key</button></div>' +
+      keyList(KEYS.slice(0, 2)) + '</section></div></div>';
+    if (sheet === 'add') body += '<div class="ph-scrim"></div><div class="ph-sheet">' + '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ph-ad"><h2 class="dlg-title" id="ph-ad">Add A Passkey</h2><p class="dlg-text">Your phone will ask to save a passkey for ' + WEB + ', with your face or fingerprint.</p><div class="dlg-body ph-body" style="padding:0">' +
+      '<div class="field"><label for="ph-n">Name</label><input class="input" id="ph-n" value="Pixel 8"></div></div><div class="acts"><button type="button" class="btn-touch primary block"' + NOOP + '>Continue</button><button type="button" class="btn-touch secondary block" data-goto="phone:signin">Cancel</button></div></div></div>';
+    if (sheet === 'remove') body += '<div class="ph-scrim"></div><div class="ph-sheet">' + '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ph-rm"><h2 class="dlg-title" id="ph-rm">Remove Pixel 8?</h2><ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>It no longer signs you in. Sessions signed in with it end now.</span></li><li>' + icon('i-phone', 'sm') + '<span>It stays on this phone: remove it in your passwords too.</span></li></ul>' +
+      '<div class="acts"><button type="button" class="btn-touch danger block"' + NOOP + '>Remove Pixel 8</button><button type="button" class="btn-touch secondary block" data-goto="phone:signin">Cancel</button></div></div></div>';
+    return body;
+  }
+  function phoneView(st) {
+    return '<div class="devices">' +
+      phoneFrame('Sign-In Page', 'Phone browser, 390 px', '<div class="scroll">' + authPage(signInForm('ready', true), true) + '</div>') +
+      phoneFrame('Sign-In Methods', 'Installed web app', phoneSettings(st === 'sheet' ? 'add' : st === 'remove' ? 'remove' : '')) + '</div>';
+  }
+
+  /* =====================================================================
+     9. DESKTOP
+     ===================================================================== */
+  function desktopView() {
+    return '<div class="ref"><h1>Desktop App: Out Of Scope</h1><p class="lede">The desktop app is a mail client that links to the server by a device token. It has no WeMailIt sign-in page, and the token never reaches <code>/account/*</code> or setup routes, so the app neither uses nor manages passkeys. Nothing in the app changes.</p>' +
+      '<div class="ref-block"><h2>Where A Passkey Still Helps The Desktop Person</h2><p>Linking (and Sign In Again after a block) happens on the server’s page in the browser. That page is the sign-in page from view 1, so a passkey works there; the app only ever sees its own device token.</p>' +
+      '<div class="browser-stage"><div class="browser"><div class="browser-bar">' + icon('i-lock', 'sm') + '<span class="browser-url">https://' + WEB + '/link</span></div><div class="browser-page"><div class="signin-card">' +
+      '<h1>Link To A WeMailIt Server</h1><p class="help">Sign in to link the desktop app on <b>PRIYA-LAPTOP</b>.</p>' +
+      '<button type="button" class="btn btn-secondary is-new" style="height: var(--signin-btn-h)"' + NOOP + '>' + icon('i-passkey', 'sm') + 'Sign In With A Passkey</button><p class="help">Or sign in with your password or ' + SSO + '. Then type the code the app shows.</p></div></div></div>' +
+      '<span class="win-cap">' + icon('i-globe', 'sm') + 'The browser page the desktop app opens; only the passkey button is new.</span></div></div>' +
+      '<div class="ref-block"><h2>Managing Passkeys From The Desktop</h2><p>Settings → WeMailIt Server → Your WeMailIt Account → Sign-In Methods → <b>Open In Your Browser</b> (desktop-open-in-browser.html) opens the page from view 3 in the browser. The app shows nothing about passkeys itself.</p></div></div>';
+  }
+
+  /* =====================================================================
+     VIEWS AND STATE
+     ===================================================================== */
+  var CTL = { signin: 'ready', second: 'key', methodsWho: 'password', methods: 'list', add: 'confirm', remove: 'confirm', admin: 'panel', phone: 'signin' };
+  var RENDER = {
+    signin: function () { return authPage(signInForm(CTL.signin)); },
+    second: function () { return authPage(secondForm(CTL.second)); },
+    methods: function () { return CTL.methods === 'security' ? securityPage() : methodsPage(CTL.methodsWho, CTL.methods); },
+    add: function () {
+      var s = CTL.add;
+      if (s === 'added') {
+        var keys = [{ id: 'kn', n: 'Edge On Windows', kind: 'passkey', synced: false, added: 'Today', used: 'Not used yet' }].concat(KEYS);
+        var c = '<h1 class="page-title" tabindex="-1">Sign-In Methods</h1><div class="page-sections"><section class="set-card is-new" aria-labelledby="pk-h">' + setHead('i-passkey', 'on', '<span id="pk-h">Passkeys And Security Keys</span>' + tag('4 Added', 'on'), 'Sign in with your phone, this computer or a USB key instead of your password. Each one also works as your second step.', addButtons(false)) + keyList(keys, { newFirst: true }) + '</section></div>';
+        return shell({ area: 'own', cur: 'methods', content: c, toast: 'Passkey Added. You can now sign in with “Edge On Windows”.' });
+      }
+      return methodsPage('password', 'list', { overlay: s === 'firstkey' ? firstKeyDialog() : addDialog(s) });
+    },
+    remove: function () {
+      var s = CTL.remove;
+      if (s === 'done') return methodsPage('password', 'list', { keys: KEYS.slice(1), toast: 'Pixel 8 Removed. Remove it from your phone too.' });
+      return methodsPage('password', 'list', { overlay: removeDialog(s) });
+    },
+    admin: function () { var s = CTL.admin; return (s === 'settings' || s === 'unavailable' || s === 'oldaddr') ? adminSettings(s) : adminPeople(s); },
+    lost: function () { return lostPage(); },
+    phone: function () { return phoneView(CTL.phone); },
+    desktop: function () { return desktopView(); }
+  };
+  var CTL_VIEW = { methodsWho: 'methods' };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) {
+    var host = hostOf(v); if (!host || !RENDER[v]) return;
+    host.innerHTML = RENDER[v]();
+    var nf = $('#pk-new', host); if (nf) nf.focus({ preventScroll: true });
+  }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+  function setState(name, s) {
+    CTL[name] = s;
+    /* Card states are drawn for people with a password or a Mail Account; switch away from the others. */
+    if (name === 'methods' && (CTL.methodsWho === 'sso' || CTL.methodsWho === 'recovery')) { CTL.methodsWho = 'password'; pressCtl('methodsWho'); }
+    pressCtl(name); render(CTL_VIEW[name] || name);
+  }
+
+  /* =====================================================================
+     EVENTS (delegated)
+     ===================================================================== */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var g = e.target.closest('[data-goto]');
+    if (g && !g.disabled) {
+      var p = g.getAttribute('data-goto').split(':');
+      if (p[0] === 'methods') { CTL.methodsWho = 'password'; CTL.methods = p[1]; setView('methods'); return; }
+      if (p[0] === v) { setState(p[0], p[1]); return; }
+      CTL[p[0]] = p[1]; setView(p[0]); return;
+    }
+    if (e.target.closest('[data-act="pk"]')) { setState('signin', 'waiting'); return; }
+    var a = e.target.closest('[data-act="noop"]');
+    if (a && !a.disabled) note(v, 'Not part of this mockup.');
+  });
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (b) setState(g.getAttribute('data-ctl'), b.getAttribute('data-v')); });
+  });
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    Object.keys(CTL).forEach(pressCtl);
+    render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'signin');
+})();
+</script>
+</body>
+</html>
