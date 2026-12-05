@@ -16,8 +16,9 @@
 //! Removing a tag sets `removed_at` (Recently Removed, D16); it can be
 //! restored for [`RECENTLY_REMOVED_SECONDS`], and creating a tag of the same
 //! name within that time brings that row back. A row removed **more than**
-//! 30 days ago is deleted ([`delete_old_removed`], before every reading of
-//! the list and every create, adopt and Add The Five Common Tags): the
+//! 30 days ago is hidden from every read and deleted
+//! ([`delete_old_removed`]) before every create, adopt and Add The Five
+//! Common Tags, so reading the list never writes: the
 //! owner's one narrow exception to "nothing is deleted". Only the list entry
 //! (name, colour, keyword) goes; mail is never touched and keeps its
 //! keyword.
@@ -323,26 +324,32 @@ fn restore(conn: &Conn, owner: &OwnerId, id: i64, now: i64) -> Result<TagChange>
     bring_back(conn, owner, id, tag.color, now)
 }
 
+/// Whether `tag` is on the list or in Recently Removed at `now`: an entry
+/// removed [`RECENTLY_REMOVED_SECONDS`] or more before `now` is hidden, as
+/// if already deleted (it is, at the next create, adopt or Add The Five
+/// Common Tags).
+fn shown(tag: &TagEntry, now: i64) -> bool {
+    tag.removed_at
+        .is_none_or(|at| at > now - RECENTLY_REMOVED_SECONDS)
+}
+
 impl Store {
     /// `owner`'s listed tags by name (D21), then those removed less than
     /// [`RECENTLY_REMOVED_SECONDS`] before `now`, the latest removal first.
-    /// Entries removed longer ago are deleted first.
-    pub(crate) fn tag_list(&mut self, owner: &OwnerId, now: i64) -> Result<Vec<TagEntry>> {
-        let tx = self.conn.write()?;
-        delete_old_removed(&tx, owner, now)?;
-        let mut all = rows(&tx, owner)?;
-        tx.commit()?;
-        all.retain(|t| {
-            t.removed_at
-                .is_none_or(|at| at > now - RECENTLY_REMOVED_SECONDS)
-        });
+    /// Only reads (on any connection, never waiting for the writer): entries
+    /// removed longer ago are left out here and deleted by the next create,
+    /// adopt or Add The Five Common Tags, as the server's list reads too.
+    pub(crate) fn tag_list(&self, owner: &OwnerId, now: i64) -> Result<Vec<TagEntry>> {
+        let mut all = rows(&self.conn, owner)?;
+        all.retain(|t| shown(t, now));
         all.sort_by(list_order);
         Ok(all)
     }
 
-    /// `owner`'s tag `id`, listed or removed (until its entry is deleted).
-    pub(crate) fn tag_entry(&self, owner: &OwnerId, id: i64) -> Result<Option<TagEntry>> {
-        get(&self.conn, owner, id)
+    /// `owner`'s tag `id`, listed or removed less than
+    /// [`RECENTLY_REMOVED_SECONDS`] before `now`; `None` for any other id.
+    pub(crate) fn tag_entry(&self, owner: &OwnerId, id: i64, now: i64) -> Result<Option<TagEntry>> {
+        Ok(get(&self.conn, owner, id)?.filter(|t| shown(t, now)))
     }
 
     /// Creates a tag called `name` (already checked with

@@ -117,7 +117,10 @@ export function DesktopSettings({
   startAccountId,
   link,
 }: DesktopSettingsProps) {
-  const [page, setPage] = useState<Page>(startPage ?? "accounts");
+  // Tags only when there is a tag client (Manage Tags needs one too).
+  const [page, setPage] = useState<Page>(
+    startPage === "tags" && !tags ? "accounts" : (startPage ?? "accounts"),
+  );
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);

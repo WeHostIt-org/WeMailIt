@@ -8351,17 +8351,19 @@ owner_operations! {
 
     /// The desktop app's tag list (D5; the server keeps its own): the
     /// owner's listed tags by name (D21), then those removed in the last 30
-    /// days, the latest removal first. Entries removed more than 30 days ago
-    /// are deleted first (only the list entry; the mail keeps its keyword).
-    /// One list for all the owner's accounts (D19). Never connects.
+    /// days, the latest removal first. Only reads, so it never waits for a
+    /// sync's writes: entries removed 30 days ago or more are left out, and
+    /// the next create, adopt or Add The Five Common Tags deletes them (only
+    /// the list entry; the mail keeps its keyword). One list for all the
+    /// owner's accounts (D19). Never connects.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Internal`] if the store fails.
     TagList => fn tag_list() -> Vec<crate::tags::TagEntry>;
 
-    /// The owner's tag `id`, listed or removed; `None` for an id that is not
-    /// one of the owner's tags.
+    /// The owner's tag `id`, listed or removed in the last 30 days; `None`
+    /// for an id that is not one of the owner's tags (or removed longer ago).
     ///
     /// # Errors
     ///

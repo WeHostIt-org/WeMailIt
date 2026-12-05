@@ -23,17 +23,19 @@ fn checked(name: &str) -> Result<String> {
 
 impl Scope {
     /// The owner's listed tags by name, then those removed in the last 30
-    /// days (entries removed longer ago are deleted first).
+    /// days. A read: it never waits for the writer (a sync's writes).
     pub(crate) async fn tag_list(&self) -> Result<Vec<TagEntry>> {
         let owner = self.owner.clone();
         let now = unix_now();
-        self.db().call(move |s| s.tag_list(&owner, now)).await
+        self.db().read(move |s| s.tag_list(&owner, now)).await
     }
 
-    /// The owner's tag `id`, listed or removed; `None` for any other id.
+    /// The owner's tag `id`, listed or removed in the last 30 days; `None`
+    /// for any other id.
     pub(crate) async fn tag(&self, id: i64) -> Result<Option<TagEntry>> {
         let owner = self.owner.clone();
-        self.db().read(move |s| s.tag_entry(&owner, id)).await
+        let now = unix_now();
+        self.db().read(move |s| s.tag_entry(&owner, id, now)).await
     }
 
     /// Creates a tag (its keyword made from the name), or brings back a

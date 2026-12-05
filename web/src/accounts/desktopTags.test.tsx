@@ -14,14 +14,15 @@ import { tagsClient } from "../settings/tagsModel.ts";
 import { DesktopSettings } from "./DesktopSettings.tsx";
 
 const EMPTY = { tags: [], recentlyRemoved: [], found: [], maxTags: 20, maxNameLength: 40 };
-const COMMON = ["Important", "To Do", "Waiting", "Personal", "Work"].map((name, i) => ({
-  id: String(i + 1),
-  name,
-  color: "blue",
-  keyword: name.toLowerCase().replace(" ", "_"),
-  conversationCount: 0,
-  messageCount: 0,
-}));
+// The five common tags (D3) as the app answers them, by name: the keywords and colours
+// of `COMMON_TAGS` in crates/wemailit-core/src/tags.rs.
+const COMMON = [
+  { name: "Important", keyword: "$label1", color: "pink" },
+  { name: "Later", keyword: "$label5", color: "grey" },
+  { name: "Personal", keyword: "$label3", color: "green" },
+  { name: "To Do", keyword: "$label4", color: "blue" },
+  { name: "Work", keyword: "$label2", color: "amber" },
+].map((t, i) => ({ id: String(i + 1), ...t, conversationCount: 0, messageCount: 0 }));
 
 function app() {
   const calls: string[] = [];
@@ -68,6 +69,9 @@ describe("Settings → Tags in the desktop app", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: /Your Tags\s*5 of 20/ })).toBeInTheDocument();
     });
+    for (const name of ["Important", "Later", "Personal", "To Do", "Work"]) {
+      expect(screen.getByRole("button", { name: `Rename ${name}` })).toBeInTheDocument();
+    }
     expect(calls).toContain("mail_tags_common");
   });
 

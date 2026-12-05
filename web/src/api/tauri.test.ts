@@ -142,6 +142,23 @@ describe("tags in the desktop app (D5)", () => {
     ]);
   });
 
+  it("asks for a tag's own list with the page as top-level arguments", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_tag_conversations: { ...page, offset: 50, limit: 25 },
+    });
+    const mail = new TauriMailClient(invoke);
+    const own = await mail.tagConversations("4", { offset: 50, limit: 25 });
+    expect(own).toMatchObject({ items: [], offset: 50, limit: 25 });
+    expect(calls).toEqual([
+      { command: "mail_tag_conversations", args: { tagId: 4, offset: 50, limit: 25 } },
+    ]);
+    // A tag the app does not know (removed long ago, or another's) is not found.
+    const gone = fakeInvoke({ mail_tag_conversations: reject(commandError(404, "not_found")) });
+    await expect(
+      new TauriMailClient(gone.invoke).tagConversations("4", { offset: 0, limit: 50 }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
   it("answers ids that are no whole numbers as not found, without asking the app", async () => {
     const { invoke, calls } = fakeInvoke({});
     const mail = new TauriMailClient(invoke);

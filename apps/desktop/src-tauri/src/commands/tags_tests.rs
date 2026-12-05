@@ -331,3 +331,33 @@ async fn unknown_fields_and_wrong_types_are_bad_bodies() {
         assert_eq!(status, 400, "{name}: {body}");
     }
 }
+
+/// What `mail_tags` shows of a keyword whose tag was removed: not under Found
+/// while the tag is under Recently Removed (the store's read still returns
+/// it); under Found again once the entry is past its 30 days (the read leaves
+/// it out, and the next create deletes it). The keyword stays on the mail.
+#[test]
+fn a_removed_tags_keyword_shows_under_found_once_its_entry_is_gone() {
+    use wemailit_core::tags::{KeywordCount, TagColor, TagEntry};
+    let removed = TagEntry {
+        id: 4,
+        name: "Project Harbor".into(),
+        color: TagColor::Blue,
+        keyword: "project_harbor".into(),
+        removed_at: Some(1_800_000_000),
+    };
+    let counts = [KeywordCount {
+        keyword: "Project_Harbor".into(),
+        conversations: 2,
+        messages: 3,
+    }];
+    let while_removed = list_view(std::slice::from_ref(&removed), &[], &counts);
+    assert_eq!(while_removed.recently_removed.len(), 1);
+    assert!(while_removed.found.is_empty());
+    let after = list_view(&[], &[], &counts);
+    assert!(after.recently_removed.is_empty());
+    assert_eq!(after.found.len(), 1);
+    assert_eq!(after.found[0].keyword, "Project_Harbor");
+    assert_eq!(after.found[0].name, "Project Harbor");
+    assert_eq!(after.found[0].conversation_count, 2);
+}
