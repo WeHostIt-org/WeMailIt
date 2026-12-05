@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 
 import { useClients } from "../api/clientsContext.ts";
 import type { DevicesPage as DevicesData, DeviceView } from "../api/peopleTypes.ts";
+import { focusIfReady } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { formatDay, formatWhen } from "../twostep/text.ts";
 import { DeviceDialog } from "./DeviceDialogs.tsx";
@@ -65,10 +66,12 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
   useLayoutEffect(() => {
     const want = focusDevice.current;
     if (!want || want.unless === data) return;
-    focusDevice.current = null;
-    Array.from(document.querySelectorAll<HTMLElement>("[data-device-act]"))
-      .find((el) => el.getAttribute("data-device-act") === want.id)
-      ?.focus();
+    // Kept until the button is shown, enabled and focused (it is disabled while its
+    // action runs).
+    const el = Array.from(document.querySelectorAll<HTMLElement>("[data-device-act]")).find(
+      (x) => x.getAttribute("data-device-act") === want.id,
+    );
+    if (focusIfReady(el)) focusDevice.current = null;
   });
 
   const unlock = async (d: DeviceView) => {

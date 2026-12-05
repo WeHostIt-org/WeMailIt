@@ -7,6 +7,7 @@ import { useLinkState } from "../../link/linkState.ts";
 import { serverName } from "../../link/linkText.ts";
 import { ServerLinkFlow } from "../../link/ServerLinkPage.tsx";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
+import { focusIfReady } from "../../ui/focusRequest.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { InertButton } from "../../ui/Inert.tsx";
 import { inertProps } from "../../ui/inertProps.ts";
@@ -83,13 +84,15 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
   useEffect(() => {
     const target = focusNext.current;
     if (!target) return;
+    // Kept until the heading or field is shown, enabled and focused (the account fields
+    // are disabled while Add Account checks).
+    const heading = target === "heading";
+    const el = heading
+      ? (contentRef.current?.querySelector<HTMLElement>("h1") ?? null)
+      : document.getElementById(target);
+    if (!focusIfReady(el)) return;
     focusNext.current = null;
-    if (target === "heading") {
-      if (contentRef.current) contentRef.current.scrollTop = 0;
-      contentRef.current?.querySelector<HTMLElement>("h1")?.focus();
-    } else {
-      document.getElementById(target)?.focus();
-    }
+    if (heading && contentRef.current) contentRef.current.scrollTop = 0;
   });
 
   const stepId: DesktopStepId = DESKTOP_STEPS[current]?.id ?? "welcome";

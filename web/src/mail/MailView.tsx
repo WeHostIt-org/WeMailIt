@@ -20,6 +20,7 @@ import { PartialResult, SentToast } from "../compose/SendResults.tsx";
 import { useBackStep, useMediaQuery } from "../layout/hooks.ts";
 import { FLAG_IN_MORE_QUERY, JUNK_IN_MORE_QUERY, useLayout } from "../layout/layout.ts";
 import { PhoneAppBar, PhoneSearchBar, StatusLine, type PhoneChrome } from "../shell/PhoneBars.tsx";
+import { focusIfReady } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { NOT_AVAILABLE } from "../ui/inertProps.ts";
@@ -2309,10 +2310,16 @@ export function MailView({
       focusRow(want.id);
       return;
     }
+    // The heading takes the focus only on a phone; wider, the request is dropped.
+    if (want.kind === "heading" && !isPhone) {
+      focusNext.current = null;
+      return;
+    }
     const target =
       want.kind === "heading" ? document.getElementById("conv-title") : readerMoreRef.current;
-    focusNext.current = null;
-    target?.focus();
+    // Kept until the heading or More is shown and focused (the conversation may still be
+    // loading when it opens).
+    if (focusIfReady(target)) focusNext.current = null;
   });
   const closeContact = () => {
     setContactFor(null);

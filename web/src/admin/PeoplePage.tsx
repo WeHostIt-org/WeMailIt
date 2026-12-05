@@ -27,6 +27,7 @@ import type {
   PersonSummary,
 } from "../api/peopleTypes.ts";
 import { Avatar } from "../ui/Avatar.tsx";
+import { focusIfReady } from "../ui/focusRequest.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { useProof } from "../twostep/useProof.tsx";
 import { formatWhen } from "../twostep/text.ts";
@@ -258,10 +259,8 @@ export function PeoplePage({
       const el = Array.from(document.querySelectorAll<HTMLElement>(`[${want.attr}]`)).find(
         (x) => x.getAttribute(want.attr) === want.value,
       );
-      if (el) {
-        pendingFocus.current = null;
-        el.focus();
-      }
+      // Kept until the button is shown, enabled and focused.
+      if (focusIfReady(el)) pendingFocus.current = null;
     }
   });
 

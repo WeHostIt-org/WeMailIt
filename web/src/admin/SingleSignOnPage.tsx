@@ -18,6 +18,7 @@ import type {
   SsoProviderPeople,
 } from "../api/types.ts";
 import { Avatar } from "../ui/Avatar.tsx";
+import { focusIfReady } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { ErrorLine } from "../twostep/parts.tsx";
@@ -123,11 +124,14 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
   useLayoutEffect(() => {
     const target = focusNext.current;
     if (!target || (!data && !loadError)) return;
-    focusNext.current = null;
     // A dialog opened before the page finished loading keeps the focus.
-    if (document.activeElement?.closest('[aria-modal="true"]')) return;
-    if (target === "page") titleRef.current?.focus();
-    else document.getElementById(target)?.focus();
+    if (document.activeElement?.closest('[aria-modal="true"]')) {
+      focusNext.current = null;
+      return;
+    }
+    // Kept until the title or button is shown, enabled and focused.
+    const el = target === "page" ? titleRef.current : document.getElementById(target);
+    if (focusIfReady(el)) focusNext.current = null;
   });
 
   const nowMs = now();

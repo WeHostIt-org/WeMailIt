@@ -4,6 +4,7 @@ import { useSetupClient } from "../../api/clientsContext.ts";
 import type { PendingSignIn, SessionUser } from "../../api/types.ts";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
 import { formatWait } from "../../signin/signInText.ts";
+import { focusIfReady } from "../../ui/focusRequest.ts";
 import { SetupFrame, WizardFooter } from "../SetupFrame.tsx";
 import { AdminStep } from "./AdminStep.tsx";
 import { CompleteStep } from "./CompleteStep.tsx";
@@ -100,15 +101,17 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
   useLayoutEffect(() => {
     const target = focusNext.current;
     if (!target) return;
+    // Kept until the heading or field is shown, enabled and focused: an effect that runs
+    // before the target can take the focus does not use the request up.
+    const heading = target === "heading";
+    const box = contentRef.current;
+    const el = heading
+      ? (box?.querySelector<HTMLElement>("h1") ?? null)
+      : document.getElementById(target);
+    if (!focusIfReady(el)) return;
     focusNext.current = null;
-    if (target === "heading") {
-      const box = contentRef.current;
-      // The step's own scroller, or the sign-in frame (it scrolls as one) on Welcome.
-      if (box) (box.closest<HTMLElement>(".signin-frame") ?? box).scrollTop = 0;
-      box?.querySelector<HTMLElement>("h1")?.focus();
-    } else {
-      document.getElementById(target)?.focus();
-    }
+    // The step's own scroller, or the sign-in frame (it scrolls as one) on Welcome.
+    if (heading && box) (box.closest<HTMLElement>(".signin-frame") ?? box).scrollTop = 0;
   });
 
   const update: Update = (change) => {

@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
+import { focusIfReady } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ChangePasswordDialog } from "./ChangePasswordDialog.tsx";
 import { RemoveAccountDialog } from "./RemoveAccountDialog.tsx";
@@ -208,10 +209,9 @@ export function AccountsPage({
   useEffect(() => {
     const target = focusNext.current;
     if (!target || dialog) return;
-    const el = document.getElementById(target);
-    if (!el) return;
-    focusNext.current = null;
-    el.focus();
+    // Kept until the button is shown, enabled and focused (an effect from an earlier
+    // render must not use it up).
+    if (focusIfReady(document.getElementById(target))) focusNext.current = null;
   });
 
   const list = accounts ?? [];

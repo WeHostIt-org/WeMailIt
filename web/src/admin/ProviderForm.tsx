@@ -10,15 +10,7 @@
  * read back; it is sent only when the administrator replaces it.
  */
 
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type SubmitEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useState, type SubmitEvent, type ReactNode } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import type {
@@ -34,6 +26,7 @@ import type {
 } from "../api/types.ts";
 import { PRESETS, PRESET_ORDER } from "../setup/web/presets.ts";
 import { Avatar } from "../ui/Avatar.tsx";
+import { useLayoutFocusRequest } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { ErrorLine } from "../twostep/parts.tsx";
@@ -286,8 +279,9 @@ export function ProviderForm({
   );
   const [warning, setWarning] = useState<Warning | null>(null);
   const [removing, setRemoving] = useState(false);
-  // An element id to focus after the next render; the title when the form opens.
-  const focusNext = useRef<string | null>(`${id}-title`);
+  // An element id to focus after a render, kept until it is shown, enabled and focused;
+  // the title when the form opens.
+  const askFocus = useLayoutFocusRequest(`${id}-title`);
 
   const name = provider.buttonName;
   const redirect = provider.redirectUri ?? provider.redirectPath;
@@ -300,13 +294,6 @@ export function ProviderForm({
   const preset = PRESETS[v.type];
   const fieldId = (k: FieldKey) =>
     k === "clientSecret" && !secretOpen ? `${id}-clientSecret-btn` : `${id}-${k}`;
-
-  useLayoutEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    document.getElementById(target)?.focus();
-  });
 
   // The dry run: what saving these values would do. Never sends the secret.
   useEffect(() => {
@@ -335,7 +322,7 @@ export function ProviderForm({
   const showErrors = (next: Errors) => {
     setErrors(next);
     const first = FIELD_ORDER.find((k) => next.fields[k]);
-    focusNext.current = first ? fieldId(first) : `${id}-errsum`;
+    askFocus(first ? fieldId(first) : `${id}-errsum`);
   };
 
   const savedMessage = (saved: string, removed: number, e: ProviderChangeEffects | null) => {
@@ -366,12 +353,12 @@ export function ProviderForm({
         return;
       case "notFound":
         setFormError("This provider no longer exists. Go back to Single Sign-On.");
-        focusNext.current = `${id}-errsum`;
+        askFocus(`${id}-errsum`);
         return;
       case "stale":
         // Someone else saved this provider after the form opened: nothing was saved.
         setFormError(result.message);
-        focusNext.current = `${id}-errsum`;
+        askFocus(`${id}-errsum`);
         return;
       case "linksAtRisk": {
         // The server says saving removes links: show who, from its dry run.
@@ -414,7 +401,7 @@ export function ProviderForm({
       await handle(await admin.changeProvider(provider.id, sent), sent, exact);
     } catch (err: unknown) {
       setFormError(failureMessage(err));
-      focusNext.current = `${id}-errsum`;
+      askFocus(`${id}-errsum`);
     } finally {
       setBusy(false);
     }
@@ -641,7 +628,7 @@ export function ProviderForm({
                           delete fields.clientSecret;
                           return { ...old, fields };
                         });
-                        focusNext.current = `${sid}-btn`;
+                        askFocus(`${sid}-btn`);
                       }}
                     >
                       Keep Current Secret
@@ -673,7 +660,7 @@ export function ProviderForm({
                       onClick={() => {
                         setSecretOpen(true);
                         setSecret("");
-                        focusNext.current = sid;
+                        askFocus(sid);
                       }}
                     >
                       Replace Secret

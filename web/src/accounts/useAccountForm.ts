@@ -24,6 +24,7 @@ import {
   type LookupConfirm,
 } from "../api/lookup.ts";
 import type { MailSettingsLookup } from "../api/types.ts";
+import { useFocusRequest } from "../ui/focusRequest.ts";
 import type { DetectControls } from "./AccountFields.tsx";
 import { isEmail } from "../setup/web/model.ts";
 import {
@@ -97,7 +98,9 @@ export function useAccountForm(
   const [detect, setDetect] = useState<DetectState>({ kind: "idle" });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const focusNext = useRef<string | null>(null);
+  // Kept until the field or button is shown, enabled and focused: Detect Settings is
+  // disabled while it runs, and every field while Add Account checks.
+  const askFocus = useFocusRequest();
   const alive = useRef(true);
 
   useEffect(() => {
@@ -106,13 +109,6 @@ export function useAccountForm(
       alive.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    document.getElementById(target)?.focus();
-  });
 
   /** Which Detect Settings run is current; an answer for an older one is dropped. */
   const detectRun = useRef(0);
@@ -191,7 +187,7 @@ export function useAccountForm(
     const email = draft.email.trim();
     if (!isEmail(email)) {
       setProblems((p) => ({ ...p, email: EMAIL_MESSAGE }));
-      focusNext.current = `${idPrefix}-email`;
+      askFocus(`${idPrefix}-email`);
       return;
     }
     setProblems((p) => ({ ...p, email: undefined, lookup: undefined }));
@@ -230,7 +226,7 @@ export function useAccountForm(
         if (lookup !== null && !mayTryMailcowLayout(lookup)) {
           setDetect({ kind: "notUsable", lookup });
           setDraft((d) => ({ ...d, manual: true }));
-          focusNext.current = `${idPrefix}-imap`;
+          askFocus(`${idPrefix}-imap`);
           return;
         }
       }
@@ -241,17 +237,17 @@ export function useAccountForm(
         if (found.found) {
           setDetect({ kind: "found", host: found.imap.host, lookup });
           setDraft((d) => withDetected(d, found.imap.host));
-          focusNext.current = `${idPrefix}-password`;
+          askFocus(`${idPrefix}-password`);
         } else {
           setDetect({ kind: "notFound", domain, lookup });
           setDraft((d) => ({ ...d, manual: true }));
-          if (lookup) focusNext.current = `${idPrefix}-imap`;
+          if (lookup) askFocus(`${idPrefix}-imap`);
         }
       } catch (err) {
         if (current()) failedDetect(err);
       }
     })();
-  }, [client, draft.email, failedDetect, idPrefix]);
+  }, [askFocus, client, draft.email, failedDetect, idPrefix]);
 
   /**
    * Stop (D10): ends the running lookup or Mailcow-layout check; nothing is filled in. The
@@ -260,9 +256,9 @@ export function useAccountForm(
   const stopDetect = useCallback(() => {
     detectRun.current += 1;
     setDetect({ kind: "idle" });
-    focusNext.current = `${idPrefix}-detect`;
+    askFocus(`${idPrefix}-detect`);
     void client.cancelAdd().catch(() => undefined);
-  }, [client, idPrefix]);
+  }, [askFocus, client, idPrefix]);
 
   const confirmLookup = useCallback((patch: Partial<LookupConfirm>) => {
     setDetect((s) => (s.kind === "lookedUp" ? { ...s, confirm: { ...s.confirm, ...patch } } : s));
@@ -293,8 +289,8 @@ export function useAccountForm(
         privateHosts,
       ),
     );
-    focusNext.current = `${idPrefix}-password`;
-  }, [detect, idPrefix]);
+    askFocus(`${idPrefix}-password`);
+  }, [askFocus, detect, idPrefix]);
 
   /**
    * Shows `found` and moves the focus to the first one. A problem inside closed Server
@@ -305,9 +301,9 @@ export function useAccountForm(
       setProblems(found);
       if (found.imapHost ?? found.smtpHost ?? found.username)
         setDraft((d) => (d.manual ? d : { ...d, manual: true }));
-      focusNext.current = firstProblemField(idPrefix, found);
+      askFocus(firstProblemField(idPrefix, found));
     },
-    [idPrefix],
+    [askFocus, idPrefix],
   );
 
   const submit = useCallback(async () => {
@@ -339,13 +335,13 @@ export function useAccountForm(
         }));
         setProblems(shown);
         setFailed(!stopped);
-        focusNext.current = firstProblemField(idPrefix, shown);
+        askFocus(firstProblemField(idPrefix, shown));
       }
       return { account: null, stopped };
     } finally {
       if (alive.current) setBusy(false);
     }
-  }, [client, detect, draft, idPrefix, showProblems]);
+  }, [askFocus, client, detect, draft, idPrefix, showProblems]);
 
   const cancel = useCallback(() => {
     void client.cancelAdd().catch(() => undefined);
