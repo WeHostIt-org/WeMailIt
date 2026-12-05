@@ -16393,6 +16393,159 @@
         ]
       }
     },
+    "/mail/messages/{messageId}/attachment-archive": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Save All on the web: the message's listed attachments in one ZIP.",
+        "description": "The same rules as one attachment (owner only, a download: 2 at once, 60 a\nminute, the sending deadline). The ZIP only **stores** the files (nothing is\ncompressed or unpacked on the server), has no folders and no times, and its\nentry names are cleaned by the shared file-name rule (no path separators,\n`..`, control or direction characters, Windows device names; at most 120\ncharacters) and made unique ignoring case (`photo (2).jpg`). Every\nattachment the reading pane lists is in it, except a picture shown in the\ntext. At most 100 files and the one-attachment limit (40 MiB by default)\ntogether. An attachment whose bytes do not fit is left out and named by\n`X-Attachments-Left-Out`. The message is not marked as read. `HEAD` answers\n`405`.",
+        "operationId": "attachment_archive",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ZIP",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              },
+              "Connection": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`close`"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment; filename=\"attachments.zip\"`"
+              },
+              "X-Attachments-Left-Out": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Only when some were left out: the `index` of each attachment that could not be read, comma-separated"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`nosniff`"
+              }
+            },
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours, or it lists no attachment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`HEAD` is not supported; empty body, `Allow: GET`"
+          },
+          "413": {
+            "description": "`message_too_large`: more than 100 attachments, or larger together than one attachment may be",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: more than 60 downloads of yours in a minute, or the mail connections are busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/messages/{messageId}/attachments/{index}": {
       "get": {
         "tags": [

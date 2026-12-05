@@ -196,9 +196,11 @@ struct Inner {
     in_flight: InFlight,
     /// The Save dialog of `mail_save_attachment` ([`MailHost::set_save_dialog`]).
     save_dialog: OnceLock<Arc<dyn SaveDialog>>,
-    /// The folder choice of `mail_save_pictures`
+    /// The folder choice of `mail_save_pictures` and `mail_save_attachments`
     /// ([`MailHost::set_folder_dialog`]).
     folder_dialog: OnceLock<Arc<dyn FolderDialog>>,
+    /// Save All of attachments: the runs and what waits for Try Again.
+    save_all: Mutex<super::save_all::SaveAllState>,
     /// The confirmation of a new mail server in Server Settings
     /// ([`MailHost::set_server_confirm`]).
     server_confirm: OnceLock<Arc<dyn ServerConfirm>>,
@@ -360,6 +362,7 @@ impl MailHost {
                 in_flight: InFlight::default(),
                 save_dialog: OnceLock::new(),
                 folder_dialog: OnceLock::new(),
+                save_all: Mutex::new(super::save_all::SaveAllState::default()),
                 server_confirm: OnceLock::new(),
                 background: Mutex::new(None),
                 sync_slots: SyncSlots::new(),
@@ -386,6 +389,11 @@ impl MailHost {
             .swap(locked, std::sync::atomic::Ordering::SeqCst);
         if was == locked {
             return false;
+        }
+        if locked {
+            // Save All forgets what waits for Try Again (folder paths and
+            // attachment names) and every run stops before its next file.
+            self.save_all_state().lock();
         }
         let resume = self
             .inner
@@ -578,6 +586,17 @@ impl MailHost {
             .get()
             .cloned()
             .ok_or_else(CommandError::internal)
+    }
+
+    /// The state of Save All for attachments (`mail_save_attachments`).
+    pub(super) fn save_all_state(
+        &self,
+    ) -> std::sync::MutexGuard<'_, super::save_all::SaveAllState> {
+        // Lists only: a panic while holding the lock leaves nothing unsafe.
+        self.inner
+            .save_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Counts one filter request (`mail_filters`, `mail_save_filters`) or
@@ -785,6 +804,8 @@ impl MailHost {
     pub(super) fn forget_account(&self, account: AccountId) {
         self.bump_password_epoch(account);
         self.inner.lock_copies().forget_account(account.0);
+        // Save All results are kept by message, not account: forget them all.
+        self.save_all_state().forget_results();
     }
 
     /// What a finished sync of `account` (started at password epoch `epoch`)

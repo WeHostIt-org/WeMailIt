@@ -1885,3 +1885,103 @@ async fn flag_changes_report_the_servers_earlier_state() {
     assert!(result.get("wasSeen").is_none(), "{result}");
     assert!(result.get("wasFlagged").is_none(), "{result}");
 }
+
+/// Save All (`GET /mail/messages/{messageId}/attachment-archive`): the owner
+/// gets one stored ZIP of the listed attachments, without the message being
+/// marked read; a picture shown in the text is not in it (it has its own Save
+/// All); a message that lists no attachment has no ZIP (`404`). Another
+/// person's message is covered by the route sweep above and `mail_security`.
+#[tokio::test]
+async fn save_all_answers_one_zip_of_the_listed_attachments() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message(
+        "INBOX",
+        b"From: Sam <sam@example.org>\r\n\
+To: ada@example.com\r\n\
+Subject: Pack\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <pack@example.org>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/html\r\n\
+\r\n\
+<p>Hi</p><img src=\"cid:logo\">\r\n\
+--b\r\n\
+Content-Type: image/png\r\n\
+Content-ID: <logo>\r\n\
+Content-Disposition: inline; filename=\"logo.png\"\r\n\
+\r\n\
+png\r\n\
+--b\r\n\
+Content-Type: application/pdf\r\n\
+Content-Disposition: attachment; filename=\"plan.pdf\"\r\n\
+\r\n\
+plan\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+\r\n\
+notes\r\n\
+--b--\r\n",
+    );
+    fake.add_raw_message(
+        "INBOX",
+        b"From: Sam <sam@example.org>\r\n\
+To: ada@example.com\r\n\
+Subject: Only Text\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <text@example.org>\r\n\
+\r\n\
+No files.\r\n",
+    );
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let inbox = ids_of(&mut ada).await["folderId"].clone();
+    let page = ada
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let mut by_subject = HashMap::new();
+    for item in page["items"].as_array().unwrap() {
+        let conv = ada
+            .get(&format!(
+                "/api/v1/mail/conversations/{}",
+                item["id"].as_str().unwrap()
+            ))
+            .await
+            .json();
+        for m in conv["messages"].as_array().unwrap() {
+            by_subject.insert(
+                m["subject"].as_str().unwrap().to_owned(),
+                m["id"].as_str().unwrap().to_owned(),
+            );
+        }
+    }
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&by_subject["Pack"])).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.headers.get("content-type").unwrap(), "application/zip");
+    let entries: Vec<(String, Vec<u8>)> = common::zip_entries(&r.bytes)
+        .into_iter()
+        .map(|(n, d, _)| (n, d))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("plan.pdf".to_owned(), b"plan".to_vec()),
+            ("notes.txt".to_owned(), b"notes".to_vec())
+        ]
+    );
+    // Downloading changed nothing on the mail server (BODY.PEEK only).
+    assert!(!fake.received("STORE"));
+
+    let r = ada.get(&path(&by_subject["Only Text"])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::NOT_FOUND, "not_found"),
+        "{}",
+        r.body
+    );
+}

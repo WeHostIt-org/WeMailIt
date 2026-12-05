@@ -5090,6 +5090,32 @@ impl Scope {
             })
     }
 
+    pub(crate) async fn attachments_archive(
+        &self,
+        id: MessageId,
+    ) -> Result<crate::save_all::AttachmentsArchive> {
+        use crate::save_all::{archive_files, ARCHIVE_FILENAME};
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        // The ZIP's files together are never more than one attachment may be,
+        // so a ZIP holds no more of the server's memory than one download.
+        let limit = crate::pictures::MAX_ARCHIVE_BYTES
+            .min(self.inner().limits.max_attachment_download_size);
+        // The message is dropped with this closure, before the ZIP is built.
+        let files = blocking(move || archive_files(&raw, limit)).await?;
+        let entries = u32::try_from(files.files.len()).unwrap_or(u32::MAX);
+        let left_out = files.left_out;
+        let entries_files = files.files;
+        let data = blocking(move || crate::pictures::store_zip(&entries_files)).await?;
+        Ok(crate::save_all::AttachmentsArchive {
+            filename: ARCHIVE_FILENAME.to_owned(),
+            data,
+            entries,
+            left_out,
+        })
+    }
+
     pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
         self.render_frame_html(id, crate::pictures::FrameOptions::default())
             .await
@@ -6903,6 +6929,21 @@ owner_operations! {
     ///
     /// [`Attachment::index`]: crate::Attachment::index
     FetchAttachment => fn fetch_attachment(id: MessageId, index: u32) -> AttachmentContent;
+
+    /// Save All on the web: a ZIP that stores the listed attachments of
+    /// message `id` ([`crate::save_all`]: no compression, safe unique names),
+    /// at most [`crate::save_all::MAX_ARCHIVE_FILES`] files and
+    /// [`EngineLimits::max_attachment_download_size`] (and
+    /// [`crate::pictures::MAX_ARCHIVE_BYTES`]) together. An attachment whose
+    /// bytes do not fit is left out and named. Takes the message like
+    /// [`OwnerHandle::fetch_attachment`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_attachment`] and for a
+    /// message without listed attachments; [`ErrorCode::TooLarge`] past the
+    /// limits (checked on the listed sizes before anything is decoded).
+    AttachmentsArchive => fn attachments_archive(id: MessageId) -> crate::save_all::AttachmentsArchive;
 
     /// The message's HTML part, sanitised for display (see `html.rs` and
     /// `docs/development.md`, "HTML Mail"): only inert formatting, links to

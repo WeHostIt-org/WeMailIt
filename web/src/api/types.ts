@@ -1020,6 +1020,60 @@ export type SaveAllOutcome =
   { outcome: "saved"; folder: string; saved: number } | { outcome: "cancelled" };
 
 /**
+ * Save All for attachments on the web: one `attachments.zip` from the server. `leftOut`:
+ * the attachments (by index, as `MailAttachmentWire.index`) that could not be read and are
+ * not in it.
+ */
+export interface AttachmentArchive {
+  file: Blob;
+  leftOut: number[];
+}
+
+/** One file of the desktop app's Save All for attachments (wire: `FileView`). */
+export interface SavedAttachmentWire {
+  index: number;
+  /** The name it is saved under in the folder when nothing is there already. */
+  name: string;
+  /** The name it was saved as: a ` (2)` name when the folder had one already. */
+  savedAs?: string;
+  /** Another attachment's name this one shares (it got a ` (2)` name). */
+  sameNameAs?: string;
+  size: number;
+  state: "waiting" | "saving" | "saved" | "failed";
+  /** `name`: written, but its name (and every numbered name) could not be used there. */
+  note?:
+    "already_there" | "same_name" | "too_large" | "unreadable" | "timed_out" | "name" | "folder";
+}
+
+/** Wire: the desktop app's `mail_save_attachments` answer. */
+export interface SaveAttachmentsWire {
+  status: "done" | "cancelled" | "stopped" | "folder_failed";
+  /** The folder's own name (never its full path). */
+  folder?: string;
+  files: SavedAttachmentWire[];
+  /** On Try Again: how many were tried this time. */
+  retried: number;
+  /**
+   * Every saved file is in `folder`; false once Choose Another Folder… was used while some
+   * files were already saved in the earlier folder.
+   */
+  allInFolder: boolean;
+}
+
+/** Wire: `mail_save_attachments_progress`. */
+export interface SaveAttachmentsProgressWire {
+  /** A Save All of the message runs (or its folder dialog is open: no `folder` yet). */
+  running: boolean;
+  folder?: string;
+  files: SavedAttachmentWire[];
+  /** When none runs: how the last Save All of the message ended, if the app remembers it. */
+  result?: SaveAttachmentsWire;
+}
+
+/** Try Again in the desktop app's Save All: into the same folder, or another one. */
+export type SaveAgain = "same_folder" | "other_folder";
+
+/**
  * Wire: `MessageBodyView`. The server never sends HTML here; `hasHtml` says there is
  * some, and `html` how it can be shown (in the sandboxed frame, from `htmlUrl`).
  */
@@ -1921,6 +1975,20 @@ export interface MailClient
   savePicture?(messageId: string, index: number): Promise<SaveOutcome>;
   /** The desktop app: saves every picture into a folder the person chooses. */
   savePictures?(messageId: string): Promise<SaveAllOutcome>;
+  /**
+   * Save All for attachments on the web: one ZIP of the listed attachments. Throws an
+   * `ApiError` whose message can be shown as it is (too large, busy, gone…).
+   */
+  attachmentArchive?(messageId: string): Promise<AttachmentArchive>;
+  /**
+   * The desktop app's Save All for attachments: asks for a folder (unless `again` is
+   * `same_folder`) and writes each attachment into it. Only the message travels.
+   */
+  saveAttachments?(messageId: string, again?: SaveAgain): Promise<SaveAttachmentsWire>;
+  /** How the desktop app's Save All of this message is going. */
+  saveAttachmentsProgress?(messageId: string): Promise<SaveAttachmentsProgressWire>;
+  /** Stop: the file being written is finished, no more are started. */
+  stopSavingAttachments?(messageId: string): Promise<boolean>;
   /** Always Load From This Sender (the address is the message's own). */
   trustSender?(messageId: string): Promise<TrustedSenderWire>;
   /** The senders whose remote images always load. */

@@ -212,6 +212,9 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/trusted-senders"),
     ("DELETE", "/mail/trusted-senders/{senderId}"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
+    // Save All: the listed attachments of a stored message in one stored ZIP
+    // (read-only; safe unique names; never more than one attachment's limit).
+    ("GET", "/mail/messages/{messageId}/attachment-archive"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),
     ("GET", "/mail/sync-status"),

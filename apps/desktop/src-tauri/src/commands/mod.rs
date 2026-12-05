@@ -41,8 +41,9 @@
 //!   dialog and writes the file from Rust, see [`attachments`]; and the
 //!   pictures' `mail_picture_data`, `mail_save_picture` and
 //!   `mail_save_pictures` (a folder chosen with the native dialog), see
-//!   [`pictures`]. Same argument and error rules; they take no path or file
-//!   name.
+//!   [`pictures`]; and Save All for attachments (`mail_save_attachments`,
+//!   with its progress and Stop), see [`save_all`]. Same argument and error
+//!   rules; they take no path or file name.
 //! - The window commands ([`window::WINDOW_COMMANDS`]): `window_close_guard`
 //!   and `window_close`, so closing the main window asks "Discard Your
 //!   Changes?" while a contact has changes not saved; and
@@ -72,6 +73,7 @@ pub mod limits;
 pub mod link;
 pub mod mail;
 pub mod pictures;
+pub mod save_all;
 pub mod send;
 pub mod sent_copies;
 pub mod vacation;
@@ -203,6 +205,9 @@ pub const COMMANDS: &[&str] = &[
     "mail_picture_data",
     "mail_save_picture",
     "mail_save_pictures",
+    "mail_save_attachments",
+    "mail_save_attachments_progress",
+    "mail_save_attachments_stop",
     "window_close_guard",
     "window_close",
     "window_request_attention",
@@ -443,6 +448,9 @@ attachment_commands!(
     mail_picture_data,
     mail_save_picture,
     mail_save_pictures,
+    mail_save_attachments,
+    mail_save_attachments_progress,
+    mail_save_attachments_stop,
 );
 
 /// One Tauri command per link command, each a thin wrapper over

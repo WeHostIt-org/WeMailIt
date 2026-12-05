@@ -41,6 +41,7 @@ import type { Attachment, Conversation, Message, MessageHtml, Person, Tag } from
 import { safeFileName, saveFile } from "./saveFile.ts";
 import { InvitationCard } from "./InvitationCard.tsx";
 import { PictureStrip, PictureViewer, PicturesList } from "./PicturesView.tsx";
+import { useSaveAllAttachments } from "./useSaveAllAttachments.tsx";
 import {
   failedStrip,
   hasThumbnail,
@@ -1238,6 +1239,12 @@ function MessageContent({
   // sandboxed frame, as the server's sanitised document. The attachments' names are the
   // sender's and are text too.
   const { download, downloading, failure } = useAttachmentDownload(messageId);
+  const saveAll = useSaveAllAttachments(messageId, attachments);
+  // On a phone Save All is a full-width button under the attachments (D25).
+  const [attachPhone, setAttachPhone] = useState(false);
+  const placeAttachments = useCallback((el: HTMLDivElement | null) => {
+    if (el) setAttachPhone(el.closest(".reader")?.classList.contains("reader--phone") === true);
+  }, []);
   const blocks = bodyBlocks(text);
   const totalSize = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
   return (
@@ -1280,7 +1287,7 @@ function MessageContent({
       {after}
 
       {attachments.length > 0 && (
-        <div className="attachments">
+        <div className="attachments" ref={placeAttachments}>
           <div className="attachments-head">
             <Icon name="clip" size="sm" />
             <span>
@@ -1288,10 +1295,7 @@ function MessageContent({
               {fileSize(totalSize)}
             </span>
             <span className="spacer" />
-            <InertButton label="Save All" className="btn btn-ghost">
-              <Icon name="download" size="sm" />
-              Save All
-            </InertButton>
+            {!attachPhone && saveAll.button}
           </div>
           <div className="attach-strip">
             {attachments.map((a) => {
@@ -1333,6 +1337,8 @@ function MessageContent({
               );
             })}
           </div>
+          {attachPhone && saveAll.button && <div className="save-all-row">{saveAll.button}</div>}
+          {saveAll.status}
           {failure && (
             <p className="reader-error attach-error" role="alert">
               Cannot download {failure.fileName}: {failure.message}
