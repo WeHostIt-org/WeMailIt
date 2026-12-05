@@ -87,6 +87,11 @@ interface MessageListProps {
   onEditDraft?: ((id: string) => void) | undefined;
   /** Tag chips a row shows before "+N" (tags.html: 2, the phone 1). */
   tagsShown?: number | undefined;
+  /**
+   * A tag's own list (tags.html, view 3): folder names by id, so each row says which
+   * folder it is in before its snippet.
+   */
+  folderNames?: ReadonlyMap<string, string> | undefined;
 }
 
 /** A row's tags: the first `max` as chips, the rest as "+N" (named in its tooltip). */
@@ -96,8 +101,8 @@ function RowTags({ tags, max }: { tags: Tag[]; max: number }) {
   return (
     <>
       {tags.slice(0, max).map((t) => (
-        <span key={t.id} className={`tag tag-${t.color}`}>
-          {t.name}
+        <span key={t.id} className={`tag tag-${t.color}`} title={t.name}>
+          <bdi className="nm">{t.name}</bdi>
         </span>
       ))}
       {rest.length > 0 && (
@@ -205,6 +210,7 @@ export function MessageList({
   listId,
   onEditDraft,
   tagsShown = 2,
+  folderNames,
 }: MessageListProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
@@ -719,6 +725,9 @@ export function MessageList({
                     </span>
                     <span className="msg-line line-snippet">
                       <span className="snippet">
+                        {folderNames?.has(c.folderId) && (
+                          <span className="where">{folderNames.get(c.folderId)} · </span>
+                        )}
                         <Marked text={c.snippet} terms={highlight} />
                       </span>
                       <RowTags

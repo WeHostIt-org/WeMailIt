@@ -1,9 +1,20 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { TagsPage } from "./TagsPage.tsx";
-import { keywordPreview, nameProblem, tagsClient, type TagsClient } from "./tagsModel.ts";
+import {
+  keywordPreview,
+  nameProblem,
+  tagEverywhere,
+  takenOffMail,
+  tagsClient,
+  type TagsClient,
+} from "./tagsModel.ts";
+
+beforeEach(() => {
+  takenOffMail.clear();
+});
 
 async function signedIn() {
   const fake = new FakeServer({ start: "signedOut" });
@@ -14,6 +25,57 @@ async function signedIn() {
   if (!client) throw new Error("the fake server has tags");
   return { fake, client, accountId };
 }
+
+/** Finance on every conversation in the Inbox; `keywordsIn` reads the Inbox's keywords. */
+async function taggedInbox() {
+  const { fake, client, accountId } = await signedIn();
+  const made = await client.createTag("Finance", "blue");
+  const tagId = made.tagId ?? "";
+  const inbox = (await fake.mail.folders(accountId)).find((f) => f.role === "inbox")?.id ?? "";
+  const rows = (await fake.mail.conversations(inbox, { offset: 0, limit: 50 })).items;
+  await client.tagMail(inbox, { conversationIds: rows.map((c) => c.id), tagId, add: true });
+  const keywordsIn = async () =>
+    (await fake.mail.conversations(inbox, { offset: 0, limit: 50 })).items.map((c) =>
+      [...(c.keywords ?? [])].sort().join(" "),
+    );
+  return { fake, client, inbox, tagId, keywordsIn };
+}
+
+describe("taking a tag off everywhere", () => {
+  it("stops before the next batch once the page is left", async () => {
+    const tagMail = vi.fn<TagsClient["tagMail"]>();
+    const controller = new AbortController();
+    controller.abort();
+    const run = await tagEverywhere(
+      { tagMail },
+      "t1",
+      false,
+      [{ folderId: "f1", accountId: "a1", messageIds: ["m1"] }],
+      { signal: controller.signal },
+    );
+    expect(run).toEqual({ done: 0, failed: 0, changed: [], aborted: true });
+    expect(tagMail).not.toHaveBeenCalled();
+  });
+
+  it("remembers only the messages that had the tag and lost it", async () => {
+    const tagMail = vi.fn<TagsClient["tagMail"]>().mockResolvedValue({
+      folderId: "f1",
+      done: 2,
+      failed: 1,
+      unknown: 0,
+      results: [
+        { messageId: "m1", outcome: "done", wasTagged: true },
+        { messageId: "m2", outcome: "done", wasTagged: false },
+        { messageId: "m3", outcome: "failed", wasTagged: true },
+      ],
+    });
+    const run = await tagEverywhere({ tagMail }, "t1", false, [
+      { folderId: "f1", accountId: "a1", messageIds: ["m1", "m2", "m3"] },
+    ]);
+    expect(run.changed).toEqual([{ folderId: "f1", accountId: "a1", messageIds: ["m1"] }]);
+    expect(run.failed).toBe(1);
+  });
+});
 
 describe("the tag form's checks", () => {
   it("say what is wrong with a name", () => {
@@ -65,6 +127,11 @@ describe("Settings → Tags (view 5)", () => {
     await waitFor(() => {
       expect(name2).toHaveAttribute("aria-invalid", "true");
     });
+    expect(
+      screen.getByText(
+        "You already have a tag called Finance (upper and lower case do not count).",
+      ),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button", { name: "Rename Finance" }));
@@ -112,6 +179,68 @@ describe("Settings → Tags (view 5)", () => {
     );
     expect(row?.keywords ?? []).not.toContain("finance");
     expect((await client.tags()).recentlyRemoved.map((t) => t.id)).toEqual([tagId]);
+  });
+
+  it("goes on while the server says there is more, and Undo puts it back on the same mail", async () => {
+    const { fake, client, keywordsIn } = await taggedInbox();
+    const before = await keywordsIn();
+    fake.tagPlacesLimit = 1;
+    render(<TagsPage client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Finance From List" }));
+    const dialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Also Take It Off/ }));
+    // The counts come from where the take-off goes (Junk included).
+    await waitFor(() => {
+      expect(fake.exchanges.some((e) => e.path.endsWith("/places"))).toBe(true);
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove And Take Off" }));
+    expect(
+      await screen.findByText(/^Finance Removed And Taken Off \d+ Messages?\.$/),
+    ).toBeVisible();
+    expect(fake.exchanges.filter((e) => e.path.endsWith("/places")).length).toBeGreaterThan(2);
+    expect((await keywordsIn()).every((k) => !k.includes("finance"))).toBe(true);
+    expect((await client.tags()).tags).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText(/^Finance Is Back In Your Tags And On/)).toBeVisible();
+    expect(await keywordsIn()).toEqual(before);
+    expect((await client.tags()).tags.map((t) => t.name)).toEqual(["Finance"]);
+  });
+
+  it("keeps the tag listed and says how much is left when a part fails", async () => {
+    const { fake, client, keywordsIn } = await taggedInbox();
+    fake.tagPlacesLimit = 1;
+    const real = client.tagMail.bind(client);
+    const tagMail = vi
+      .fn<TagsClient["tagMail"]>(real)
+      .mockImplementationOnce(real)
+      .mockRejectedValueOnce(new Error("The mail server cannot be reached right now."));
+    render(<TagsPage client={{ ...client, tagMail }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Finance From List" }));
+    const dialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Also Take It Off/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove And Take Off" }));
+    expect(await screen.findByText(/^Finance Is Still On \d+ Messages?\.$/)).toBeVisible();
+    expect(screen.getByText(/The tag stays in your list/)).toBeVisible();
+    expect((await client.tags()).tags.map((t) => t.name)).toEqual(["Finance"]);
+    expect((await keywordsIn()).some((k) => k.includes("finance"))).toBe(true);
+  });
+
+  it("Restore offers to put the tag back on the mail it was taken off", async () => {
+    const { client, keywordsIn } = await taggedInbox();
+    const before = await keywordsIn();
+    render(<TagsPage client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Finance From List" }));
+    const dialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Also Take It Off/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove And Take Off" }));
+    expect(await screen.findByText(/^Finance Removed And Taken Off/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Restore Finance" }));
+    expect(await screen.findByText("Finance Is Back In Your Tags.")).toBeVisible();
+    expect((await keywordsIn()).every((k) => !k.includes("finance"))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /^Put It Back On \d+ Messages?$/ }));
+    expect(await screen.findByText(/^Finance Is Back In Your Tags And On/)).toBeVisible();
+    expect(await keywordsIn()).toEqual(before);
   });
 
   it("says when the list cannot be loaded and tries again", async () => {

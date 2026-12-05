@@ -291,6 +291,7 @@
   --picker-w: 304px; /* Move To folder picker */
   --picker-list-h: 272px; /* picker folder list, scrolls beyond */
   --summary-w: 440px; /* reading pane while several are chosen */
+  --tag-chip-max-w: 128px; /* a long tag name is cut with an ellipsis in a list row (tags.html) */
 
   /* Phone and narrow windows (design/mockups/phone-layout.html) */
   --touch-min: 44px; /* smallest target for a finger */

@@ -8173,6 +8173,17 @@ owner_operations! {
     /// [`ErrorCode::Internal`] if the store fails.
     KeywordCounts => fn keyword_counts() -> Vec<crate::tags::KeywordCount>;
 
+    /// How many conversations and messages carry each of `keywords` (the
+    /// listed tags' keywords), counted by name in a query of their own, so a
+    /// tag is counted however many other keywords the mail has. Keywords on
+    /// no message are left out. Same scope as [`OwnerHandle::keyword_counts`].
+    /// Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordCountsOf => fn keyword_counts_of(keywords: Vec<crate::tags::Keyword>) -> Vec<crate::tags::KeywordCount>;
+
     /// A tag's own list (D9): the conversations with a stored message
     /// carrying `keyword`, in every account this handle sees and every folder
     /// except Junk and Trash, newest first, each with the folder of its

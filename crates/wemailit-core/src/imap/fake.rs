@@ -319,6 +319,9 @@ pub(crate) struct FakeState {
     /// `UID STORE` is carried out but answered without the untagged `FETCH`
     /// (a server that does not report the new flags).
     pub silent_store: bool,
+    /// `UID STORE +FLAGS` answers OK but does not keep keywords (only `\...`
+    /// flags change): a server that drops a keyword it says it took.
+    pub ignore_new_keywords: bool,
     /// `(verb, status)`: the next command with that verb **is** carried out, then
     /// answered with `status` (a server that refuses after doing part of it), once.
     pub fail_after: Vec<(String, String)>,
@@ -1871,6 +1874,7 @@ fn uid_store(
     conn: &Conn,
     args: &[u8],
 ) -> (String, String) {
+    let ignore_keywords = st.ignore_new_keywords;
     let mb = match writable(st, conn) {
         Ok(mb) => mb,
         Err(status) => return (String::new(), status),
@@ -1908,7 +1912,9 @@ fn uid_store(
         let before = m.flags.clone();
         for flag in &flags {
             let has = m.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
-            if add && !has {
+            if add && !has && ignore_keywords && !flag.starts_with('\\') {
+                // Said OK, but the keyword is not kept.
+            } else if add && !has {
                 m.flags.push(flag.clone());
             } else if !add && has {
                 m.flags.retain(|f| !f.eq_ignore_ascii_case(flag));

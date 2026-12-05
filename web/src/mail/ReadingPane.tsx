@@ -924,7 +924,7 @@ function Thread({
               <div className="conv-tags" role="list" aria-label="Tags">
                 {convTags.map((t) => (
                   <span key={t.id} className={`tag tag-${t.color}`} role="listitem">
-                    <span className="nm">{t.name}</span>
+                    <bdi className="nm">{t.name}</bdi>
                     {onRemoveTag && (
                       <button
                         type="button"

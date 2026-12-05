@@ -323,7 +323,7 @@ export function TagSheet(
       onClose={() => {
         onClose(false);
       }}
-      closeButton
+      doneButton
       full={typing || typed !== ""}
       initialFocus="title"
       className="tag-sheet"

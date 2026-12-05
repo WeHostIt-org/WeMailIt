@@ -188,6 +188,108 @@ async fn a_read_only_folder_and_a_refusal_change_nothing() {
 }
 
 #[tokio::test]
+async fn a_folder_opened_read_only_is_refused_before_anything_is_sent() {
+    let f = setup(FakeConfig::default()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    f.server.with(|s| s.read_only.push("INBOX".into()));
+    f.clear_commands();
+    let err = f
+        .engine
+        .set_keyword(messages(inbox.id, &[plan.id]), tag("finance", true))
+        .await
+        .unwrap_err();
+    assert_eq!(client(&err).code, ErrorCode::Refused);
+    assert_eq!(changing(&f.commands()), Vec::<String>::new());
+    assert_eq!(
+        f.message("INBOX", "Plan").await.flags.keywords,
+        Vec::<String>::new()
+    );
+}
+
+/// Security review L3: a `STORE` answered without the new flags is judged
+/// from the flags read again, never recorded as done on trust.
+#[tokio::test]
+async fn a_store_answered_without_flags_is_checked_again() {
+    // The server kept it: done, and stored as the server has it.
+    let f = setup(FakeConfig::default()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    f.server.with(|s| s.silent_store = true);
+    let report = f
+        .engine
+        .set_keyword(messages(inbox.id, &[plan.id]), tag("finance", true))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&report), [ActionOutcome::Done]);
+    assert!(has(
+        &f.message("INBOX", "Plan").await.flags.keywords,
+        "finance"
+    ));
+
+    // The server said OK but did not keep it: failed, nothing stored.
+    let lunch = f.message("INBOX", "Lunch").await;
+    f.server.with(|s| s.ignore_new_keywords = true);
+    let report = f
+        .engine
+        .set_keyword(messages(inbox.id, &[lunch.id]), tag("legal", true))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&report), [ActionOutcome::Failed]);
+    assert!(!has(
+        &f.message("INBOX", "Lunch").await.flags.keywords,
+        "legal"
+    ));
+    f.assert_no_drift().await;
+}
+
+/// Security review L4: only keywords that could be tags are remembered from
+/// a server's `PERMANENTFLAGS`.
+#[tokio::test]
+async fn a_hostile_permanent_flags_list_keeps_only_real_keywords() {
+    let f = setup(FakeConfig::default()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    let lunch = f.message("INBOX", "Lunch").await;
+    let long = "k".repeat(60);
+    f.server
+        .set_flags("INBOX", plan.uid, &["finance", &long, "$Forwarded"]);
+    f.server
+        .with(|s| s.permanent_flags = PermanentFlags::KeywordsListed);
+    let report = f
+        .engine
+        .set_keyword(messages(inbox.id, &[lunch.id]), tag("finance", true))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&report), [ActionOutcome::Done]);
+    let rules = f.engine.keyword_rules(inbox.id).await.unwrap().unwrap();
+    assert!(!rules.any_new);
+    assert_eq!(rules.keywords, ["finance"]);
+    assert!(rules.accepts("finance"));
+    assert!(!rules.accepts(&long));
+    assert!(!rules.accepts("$Forwarded"));
+}
+
+#[tokio::test]
+async fn listed_tags_are_counted_by_name() {
+    let f = setup(FakeConfig::default()).await;
+    let plan = f.message("INBOX", "Plan").await;
+    f.server.set_flags("INBOX", plan.uid, &["Finance", "other"]);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let counts = f
+        .engine
+        .keyword_counts_of(vec![
+            Keyword::new("finance").unwrap(),
+            Keyword::new("nowhere").unwrap(),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].keyword, "Finance");
+    assert_eq!((counts[0].conversations, counts[0].messages), (1, 1));
+}
+
+#[tokio::test]
 async fn a_tags_own_list_leaves_out_junk_and_trash() {
     let f = setup(FakeConfig::default()).await;
     let plan = f.message("INBOX", "Plan").await;

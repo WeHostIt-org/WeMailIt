@@ -25,10 +25,15 @@ import {
   conversationsText,
   dayText,
   keywordPreview,
+  messageCountOf,
   messagesText,
+  messagesTitle,
   nameProblem,
   TAG_COLORS,
   tagEverywhere,
+  takenOffMail,
+  takeTagOffEverywhere,
+  type TagPlace,
   type TagsClient,
 } from "./tagsModel.ts";
 
@@ -58,6 +63,8 @@ interface Note {
   busy?: boolean;
   /** Undo, while it is offered. */
   undo?: () => void;
+  /** Another action on the note (Restore: put the tag back on the mail). */
+  act?: { label: string; run: () => void };
 }
 
 interface Removing {
@@ -65,6 +72,11 @@ interface Removing {
   also: boolean;
   busy: boolean;
   error: string | null;
+  /**
+   * Where the tag is on the mail, asked once Also Take It Off is chosen: its counts take in
+   * Junk, like the take-off (only Trash is left out).
+   */
+  places?: TagPlacesWire;
 }
 
 export function TagsPage({ client }: { client: TagsClient }) {
@@ -77,15 +89,21 @@ export function TagsPage({ client }: { client: TagsClient }) {
   const [working, setWorking] = useState(false);
   const alive = useRef(true);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Leaving the page stops a take-off or put-back between batches.
+  const leaving = useRef<AbortController | null>(null);
   const id = useId();
 
   useEffect(() => {
     alive.current = true;
+    const controller = new AbortController();
+    leaving.current = controller;
     return () => {
       alive.current = false;
+      controller.abort();
       if (undoTimer.current) clearTimeout(undoTimer.current);
     };
   }, []);
+  const signalOf = () => leaving.current?.signal;
 
   const fetchList = useCallback(() => {
     client.tags().then(
@@ -255,10 +273,63 @@ export function TagsPage({ client }: { client: TagsClient }) {
     });
   };
 
+  /**
+   * Puts a tag back on the messages it was taken off (and only those). Returns the note:
+   * how many it went back on, and how many it could not.
+   */
+  const putBack = async (t: { id: string; name: string }, places: readonly TagPlace[]) => {
+    const signal = signalOf();
+    const run = await tagEverywhere(client, t.id, true, places, signal ? { signal } : {});
+    const left = messageCountOf(places) - run.done;
+    if (left <= 0) takenOffMail.delete(t.id);
+    return { run, left };
+  };
+  const putBackNote = (name: string, done: number, left: number): Note =>
+    left > 0
+      ? {
+          text: `${name} Is Back In Your Tags.`,
+          detail: `It went back on ${messagesText(done)}; ${messagesText(left)} could not be changed and stay without it.`,
+        }
+      : {
+          text: `${name} Is Back In Your Tags And On ${messagesTitle(done)}.`,
+        };
+
+  /** Puts the tag back on the mail it was taken off (Restore's offer, view 6). */
+  const offerPutBack = (t: { id: string; name: string }) => {
+    const places = takenOffMail.get(t.id);
+    if (!places || places.length === 0) return undefined;
+    const n = messageCountOf(places);
+    return {
+      label: `Put It Back On ${messagesTitle(n)}`,
+      run: () => {
+        let note: Note | null = null;
+        void change(
+          async () => {
+            const { run, left } = await putBack(t, places);
+            note = putBackNote(t.name, run.done, left);
+            return { tagId: t.id, added: 0, list: await client.tags() };
+          },
+          () => note,
+        );
+      },
+    };
+  };
+
   const restore = (t: RemovedTagWire) => {
     void change(
       () => client.restoreTag(t.id),
-      () => ({ text: `${t.name} Is Back In Your Tags.` }),
+      () => {
+        const act = offerPutBack(t);
+        return {
+          text: `${t.name} Is Back In Your Tags.`,
+          ...(act
+            ? {
+                detail: "It is not on the mail it was taken off. Put it back on those messages?",
+                act,
+              }
+            : {}),
+        };
+      },
     );
   };
 
@@ -281,77 +352,108 @@ export function TagsPage({ client }: { client: TagsClient }) {
     );
   };
 
+  /** Asks where the tag is on the mail, for the dialog's counts (Junk included). */
+  const choose = (r: Removing, also: boolean) => {
+    setRemoving({ ...r, also });
+    if (!also || r.places) return;
+    client.tagPlaces(r.tag.id).then(
+      (places) => {
+        if (alive.current)
+          setRemoving((cur) => (cur?.tag.id === r.tag.id ? { ...cur, places } : cur));
+      },
+      () => undefined,
+    );
+  };
+
   const remove = async (r: Removing) => {
     const t = r.tag;
     setRemoving({ ...r, busy: true, error: null });
-    let places: TagPlacesWire["folders"] = [];
-    let taken = 0;
-    if (r.also) {
+    // Other removals, Restore and Undo wait until this one is over.
+    setWorking(true);
+    try {
+      await removeNow();
+    } finally {
+      if (alive.current) setWorking(false);
+    }
+    async function removeNow() {
+      let changed: TagPlace[] = [];
+      takenOffMail.delete(t.id);
+      if (r.also) {
+        let first: TagPlacesWire;
+        try {
+          first = r.places ?? (await client.tagPlaces(t.id));
+        } catch (e) {
+          if (alive.current) setRemoving({ ...r, busy: false, error: messageOf(e) });
+          return;
+        }
+        if (!alive.current) return;
+        const total = first.messageCount;
+        const busyNote = (done: number): Note => ({
+          text: `Taking ${t.name} Off ${messagesTitle(total)}… ${String(done)} Done`,
+          detail: "Folder by folder. No mail is moved or deleted.",
+          busy: true,
+        });
+        setRemoving(null);
+        showNote(busyNote(0));
+        const signal = signalOf();
+        const result = await takeTagOffEverywhere(client, t.id, first, {
+          ...(signal ? { signal } : {}),
+          onProgress: (done) => {
+            if (alive.current) setNote(busyNote(done));
+          },
+        });
+        changed = result.changed;
+        if (changed.length > 0) takenOffMail.set(t.id, changed);
+        // The page was left (its signal is aborted when it goes).
+        if (signal?.aborted) return;
+        if (result.remaining !== 0) {
+          showNote({
+            text:
+              result.remaining === null
+                ? `${t.name} Came Off ${messagesTitle(result.done)}; Some Mail May Still Have It.`
+                : `${t.name} Is Still On ${messagesTitle(result.remaining)}.`,
+            detail: `It came off ${messagesText(result.done)}. The tag stays in your list; try Remove From List again.`,
+          });
+          load();
+          return;
+        }
+      }
       try {
-        const p = await client.tagPlaces(t.id);
-        places = p.folders;
+        const c = await client.removeTag(t.id);
+        if (!alive.current) return;
+        setRemoving(null);
+        setList(c.list);
+        const undo = () => {
+          let note: Note | null = null;
+          void change(
+            async () => {
+              const back = await client.restoreTag(t.id);
+              if (changed.length === 0) return back;
+              const { run, left } = await putBack(t, changed);
+              note = putBackNote(t.name, run.done, left);
+              return { ...back, list: await client.tags() };
+            },
+            () => note ?? { text: `${t.name} Is Back In Your Tags.` },
+          );
+        };
+        showNote(
+          r.also
+            ? {
+                text: `${t.name} Removed And Taken Off ${messagesTitle(messageCountOf(changed))}.`,
+                undo,
+              }
+            : {
+                text: `${t.name} Removed From Your Tags.`,
+                detail:
+                  t.conversationCount > 0
+                    ? `The ${conversationsText(t.conversationCount)} keep it.`
+                    : "",
+                undo,
+              },
+        );
       } catch (e) {
         if (alive.current) setRemoving({ ...r, busy: false, error: messageOf(e) });
-        return;
       }
-      const total = places.reduce((n, p) => n + p.messageIds.length, 0);
-      if (!alive.current) return;
-      setRemoving(null);
-      showNote({
-        text: `Taking ${t.name} Off ${messagesText(total)}… 0 Done`,
-        detail: "Folder by folder. No mail is moved or deleted.",
-        busy: true,
-      });
-      const result = await tagEverywhere(client, t.id, false, places, (done) => {
-        if (alive.current)
-          setNote({
-            text: `Taking ${t.name} Off ${messagesText(total)}… ${String(done)} Done`,
-            detail: "Folder by folder. No mail is moved or deleted.",
-            busy: true,
-          });
-      });
-      taken = result.done;
-      if (result.failed > 0) {
-        showNote({
-          text: `Cannot take ${t.name} off ${messagesText(result.failed)}.`,
-          detail: `It came off ${messagesText(result.done)}. The tag stays in your list; try Remove From List again.`,
-        });
-        load();
-        return;
-      }
-    }
-    try {
-      const c = await client.removeTag(t.id);
-      if (!alive.current) return;
-      setRemoving(null);
-      setList(c.list);
-      const undo = () => {
-        void change(
-          async () => {
-            const back = await client.restoreTag(t.id);
-            if (places.length > 0) await tagEverywhere(client, t.id, true, places);
-            return places.length > 0 ? { ...back, list: await client.tags() } : back;
-          },
-          () => ({ text: `${t.name} Is Back In Your Tags.` }),
-        );
-      };
-      showNote(
-        r.also
-          ? {
-              text: `${t.name} Removed And Taken Off ${messagesText(taken)}.`,
-              undo,
-            }
-          : {
-              text: `${t.name} Removed From Your Tags.`,
-              detail:
-                t.conversationCount > 0
-                  ? `The ${conversationsText(t.conversationCount)} keep it.`
-                  : "",
-              undo,
-            },
-      );
-    } catch (e) {
-      if (alive.current) setRemoving({ ...r, busy: false, error: messageOf(e) });
     }
   };
 
@@ -393,6 +495,17 @@ export function TagsPage({ client }: { client: TagsClient }) {
               >
                 <Icon name="undo" size="sm" />
                 Undo
+              </button>
+            )}
+            {note.act && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={note.act.run}
+                disabled={working}
+              >
+                <Icon name="tag" size="sm" />
+                {note.act.label}
               </button>
             )}
           </div>
@@ -475,7 +588,9 @@ export function TagsPage({ client }: { client: TagsClient }) {
                 ) : (
                   <div className="tag-row" key={t.id}>
                     <div className="tag-row__who">
-                      <span className={`tag tag-${t.color}`}>{t.name}</span>
+                      <span className={`tag tag-${t.color}`}>
+                        <bdi>{t.name}</bdi>
+                      </span>
                       <span className="tag-row__kw">
                         Other mail programs see <code>{t.keyword}</code>
                       </span>
@@ -541,7 +656,9 @@ export function TagsPage({ client }: { client: TagsClient }) {
               {list.found.map((f) => (
                 <div className="tag-row" key={f.keyword}>
                   <div className="tag-row__who">
-                    <span className="tag tag-grey">{f.name}</span>
+                    <span className="tag tag-grey">
+                      <bdi>{f.name}</bdi>
+                    </span>
                     <span className="tag-row__kw">
                       <code>{f.keyword}</code> · Set by another mail program
                     </span>
@@ -583,7 +700,9 @@ export function TagsPage({ client }: { client: TagsClient }) {
               {list.recentlyRemoved.map((r) => (
                 <div className="tag-row" key={r.id}>
                   <div className="tag-row__who">
-                    <span className={`tag tag-${r.color}`}>{r.name}</span>
+                    <span className={`tag tag-${r.color}`}>
+                      <bdi>{r.name}</bdi>
+                    </span>
                     <span className="tag-row__kw">
                       <code>{r.keyword}</code> · Removed {dayText(r.removedAt)} · kept until{" "}
                       {dayText(r.restoreUntil)}
@@ -614,7 +733,7 @@ export function TagsPage({ client }: { client: TagsClient }) {
         <RemoveDialog
           removing={removing}
           onChoose={(also) => {
-            setRemoving({ ...removing, also });
+            choose(removing, also);
           }}
           onCancel={() => {
             if (!removing.busy) setRemoving(null);
@@ -806,6 +925,9 @@ function RemoveDialog({
   const id = useId();
   const t = removing.tag;
   const onMail = t.conversationCount > 0;
+  // Once asked, what the take-off covers: every folder but Trash, Junk included.
+  const conversations = removing.places?.conversationCount ?? t.conversationCount;
+  const messages = removing.places?.messageCount ?? t.messageCount;
   const titleId = `${id}-title`;
   return (
     <Modal titleId={titleId} role="alertdialog" onClose={onCancel}>
@@ -815,8 +937,8 @@ function RemoveDialog({
       <p className="dlg-text">
         {onMail ? (
           <>
-            <b>{conversationsText(t.conversationCount)}</b> ({messagesText(t.messageCount)}) have
-            this tag. Choose what happens to them.
+            <b>{conversationsText(conversations)}</b> ({messagesText(messages)}) have this tag.
+            Choose what happens to them.
           </>
         ) : (
           "No mail has this tag. It leaves your list and the folder pane."
@@ -860,13 +982,13 @@ function RemoveDialog({
             />
             <label htmlFor={`${id}-also`}>
               <span className="c-title">
-                Also Take It Off {t.conversationCount}{" "}
-                {t.conversationCount === 1 ? "Conversation" : "Conversations"} ({t.messageCount}{" "}
-                {t.messageCount === 1 ? "Message" : "Messages"})
+                Also Take It Off {conversations}{" "}
+                {conversations === 1 ? "Conversation" : "Conversations"} ({messages}{" "}
+                {messages === 1 ? "Message" : "Messages"})
               </span>
               <span className="c-desc">
-                In every folder except Trash. No mail is moved or deleted. You can undo this for a
-                short while.
+                In every folder except Trash, Junk included. No mail is moved or deleted. You can
+                undo this for a short while.
               </span>
             </label>
           </div>

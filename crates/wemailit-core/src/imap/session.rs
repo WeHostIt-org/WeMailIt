@@ -2141,26 +2141,27 @@ fn unescape_quoted(text: &str) -> String {
     out
 }
 
-/// The set for a changing command: `uids` must be non-empty, ascending and free of
-/// 0 and duplicates, so the set names exactly those messages and never `*`, and
-/// its set at most [`MAX_UID_SET_LEN`] bytes long (callers split with
-/// [`uid_batches`]).
 /// The keyword rules of a `PERMANENTFLAGS` list (D8): `\*` lets new keywords
-/// be kept; the keywords listed (not `\...` flags) are kept already. At most
-/// 200 keywords of at most [`MAX_KEYWORD_LEN`] bytes are remembered.
+/// be kept; the keywords listed (not `\...` flags) are kept already. Only
+/// keywords that could be tags are remembered (each passes
+/// [`crate::tags::Keyword::new`], so at most 50 bytes), at most 200.
 fn permanent_keyword_rules<S: AsRef<str>>(flags: &[S]) -> crate::tags::KeywordRules {
     crate::tags::KeywordRules {
         any_new: flags.iter().any(|f| f.as_ref() == "\\*"),
         keywords: flags
             .iter()
             .map(AsRef::as_ref)
-            .filter(|f| !f.starts_with('\\') && f.len() <= MAX_KEYWORD_LEN)
+            .filter(|f| f.len() <= MAX_KEYWORD_LEN && crate::tags::Keyword::new(f).is_ok())
             .take(200)
             .map(str::to_owned)
             .collect(),
     }
 }
 
+/// The set for a changing command: `uids` must be non-empty, ascending and free of
+/// 0 and duplicates, so the set names exactly those messages and never `*`, and
+/// its set at most [`MAX_UID_SET_LEN`] bytes long (callers split with
+/// [`uid_batches`]).
 fn checked_set(uids: &[u32]) -> Result<String> {
     if uids.is_empty() || uids[0] == 0 || uids.windows(2).any(|w| w[0] >= w[1]) {
         return Err(Error::Internal(

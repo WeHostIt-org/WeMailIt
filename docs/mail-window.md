@@ -755,17 +755,28 @@ desktop app is planned. You have one list of up to 20 tags for all your mail acc
   right-click menu, or **T** opens the tag list for the chosen conversations, or the
   open one. A tick means a tag is on all of them, a dash on some of them. Click a tag
   (or press **Enter**) to put it on or take it off and close the list; **Space** or
-  **1** to **9** do the same and keep the list open. Typing finds a tag; if none has
+  **1** to **9** do the same and keep the list open, while the field is empty. On a phone
+  the list is a sheet that stays open until **Done**. Typing finds a tag; if none has
   that name, **Create Tag "…"** makes it and puts it on at once. Like Flag, a tag
   changes the conversation's messages in the folder you are looking at.
 - **Folders that keep no new tags.** Some mail servers limit the keywords one folder can
-  hold. A tag the folder does not accept is greyed with **Not Accepted Here**.
+  hold. A tag the folder does not accept is greyed with **Not Accepted Here**. WeMailIt
+  knows this only after it has once changed tags in that folder since the WeMailIt
+  server last started; before that, the mail server's refusal shows in the red strip and
+  nothing changes.
+- **Read-only folders.** A folder the mail server opens read-only is not shown in
+  advance: putting a tag on mail there is refused before anything changes, and the red
+  strip says why.
 - **Seeing tags.** A conversation in the list shows up to two tags, then "+2" for the
-  rest (one on a phone). The reading pane shows all of them under the subject: × takes
-  one off, **Add Tag** opens the list. The folder pane's **Tags** section lists your
-  tags; choose one to see every conversation with it, in every folder except Junk and
-  Trash. **Tag** above the list shows only the conversations with one tag; × on it clears
-  the filter.
+  rest (one on a phone); a long tag name is cut short with "…". The reading pane shows
+  all of them under the subject: × takes one off, **Add Tag** opens the list. The folder
+  pane's **Tags** section lists your tags; choose one to see every conversation with it,
+  in every folder except Junk and Trash, each row saying which folder it is in. **Tag**
+  above the list shows only the conversations with one tag; × on it clears the filter.
+  If the rows the tag list was opened for leave the list (the filter hides them, or a
+  sync moves them), the tag list closes and the focus goes back.
+- **Two quick changes.** Putting a tag on and taking it straight off again reach the
+  mail server in that order.
 - **Undo.** The note says, for example, "Finance Added To 3 Conversations." with
   **Undo**, which puts each message back as it was.
 - **Settings → Tags** (also **Manage Tags…** in the folder pane and the tag list): create
@@ -774,18 +785,29 @@ desktop app is planned. You have one list of up to 20 tags for all your mail acc
   keywords other mail programs put on your messages; **Add To My Tags** makes one a tag,
   without changing the mail. With no tags yet, **Add The Five Common Tags** adds
   Important, Work, Personal, To Do and Later, the ones Thunderbird and SOGo already know.
+  A name that is already one of your tags is refused: "You already have a tag called
+  Finance (upper and lower case do not count)."
 - **Removing a tag** asks first. **Keep It On The Mail** (chosen first) only takes the
   tag off your list: the messages keep it, so other mail programs still show it. **Also
   Take It Off N Conversations** takes it off the messages too, in every folder except
-  Trash, folder by folder; no mail is moved or deleted. Both have **Undo** on the note
-  for a short while. A removed tag stays under **Recently Removed** for 30 days, with
-  **Restore**.
+  Trash (Junk included, and counted in N), folder by folder; no mail is moved or
+  deleted. If some messages cannot be changed, the tag stays in your list and the note
+  says how many still have it. Both have **Undo** on the note for a short while; Undo
+  puts the tag back only on the messages it was taken off. Leaving Settings stops a
+  take-off between batches.
+- **Recently Removed.** A removed tag can be restored for 30 days with **Restore**. After
+  30 days it is deleted from your list for good. Your mail is never changed by this: the
+  messages keep the tag's keyword, and it can show again under **Found In Your Mail**.
+  If you restore a tag you also took off the mail, and this browser tab still has the
+  list of those messages, the note offers **Put It Back On N Messages**.
+- **Limits.** Up to 20 tags in your list, and up to 200 tags made in the last 30 days,
+  counting the removed ones (they stop counting once deleted).
 
 ### The Right-Click Menu
 
 Right-click a row (or press the **Menu** key or **Shift+F10** on the focused row) for
 the same actions: Reply, Reply All, Forward; Mark Read or Mark Unread, Flag or Remove
-Flag, Tag… (web client); Archive, Delete, Junk or Not Junk, and Move To. Right-clicking a row that is not
+Flag; Archive, Delete, Junk or Not Junk, Move To…, and Tag… (web client). Right-clicking a row that is not
 chosen changes only that row and does not open it; an outline shows which row it is.
 Right-clicking a chosen row changes every chosen conversation ("3 Conversations" at the
 top; screen readers hear it in the menu's name, "Conversation Actions, 3
@@ -1009,7 +1031,7 @@ storage (for example in a private window), the choice applies until you close th
 | T                                        | Open the tag list for the chosen conversations, or the open one (not while typing; web client)                                                                                      |
 | 1 to 9 in the tag list                   | Put the first nine tags on or take them off, while the field is empty; the list stays open                                                                                          |
 | Up, Down, Enter in the tag list          | Move through the tags; Enter puts the highlighted one on or takes it off and closes, or creates the typed tag                                                                       |
-| Space in the tag list                    | Put the highlighted tag on or take it off and keep the list open                                                                                                                    |
+| Space in the tag list                    | Put the highlighted tag on or take it off and keep the list open, while the field is empty                                                                                          |
 | Escape in the tag list                   | Close it; the focus goes back to the Tag button or the row                                                                                                                          |
 | Z, Ctrl+Z                                | Undo the last change (also a tag change) while its note (or the red strip's Undo) shows; not in a text field                                                                        |
 | Ctrl+1 to Ctrl+5                         | Switch to Mail, Calendar, Contacts, Tasks or Notes                                                                                                                                  |

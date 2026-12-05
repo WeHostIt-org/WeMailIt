@@ -267,11 +267,17 @@ function viewTitle(view: MailboxView, overview: MailboxOverview): { title: strin
         meta: `${account?.address ?? ""} · ${String(folder?.unreadCount ?? 0)} Unread`,
       };
     }
-    case "tag":
+    case "tag": {
+      const tag = overview.tags.find((t) => t.id === view.tagId);
+      const n = tag?.conversationCount;
       return {
-        title: overview.tags.find((t) => t.id === view.tagId)?.name ?? "Tag",
-        meta: "Tag · All Accounts",
+        title: tag?.name ?? "Tag",
+        meta:
+          n === undefined
+            ? "Tag · All Accounts"
+            : `Tag · All Accounts · ${String(n)} ${n === 1 ? "conversation" : "conversations"}`,
       };
+    }
     case "quarantine": {
       const account = overview.accounts.find((a) => a.id === view.accountId);
       return { title: "Quarantine", meta: account?.address ?? "" };
@@ -943,6 +949,13 @@ export function MailView({
    * folder (tags.html, view 4). The chips change at once; the note says what changed, with
    * Undo; a folder that refused takes its rows back. `created`: the tag was just made.
    */
+  // The last change of each tag still on its way (by tag id), so the next waits for it.
+  const tagChains = useRef(new Map<string, Promise<unknown>>());
+  // A tag's own list says which folder each row is in (view 3).
+  const folderNames = useMemo(
+    () => new Map(overview.folders.map((f) => [f.id, f.name])),
+    [overview.folders],
+  );
   const setTag = useCallback(
     (list: Conversation[], tag: Tag, add: boolean, created = false) => {
       const setTagOf = source.setTag?.bind(source);
@@ -973,11 +986,22 @@ export function MailView({
       });
       setNote({ id, kind: "busy", title: taggingTitle(tag.name, list.length, add), ms: null });
       const groups = byFolder(list);
-      void Promise.allSettled(
-        groups.map((g) =>
+      // Changes of one tag reach the server in the order they were made: on, then off
+      // quickly must never arrive as off, then on.
+      const chains = tagChains.current;
+      const before = chains.get(tag.id) ?? Promise.resolve();
+      const runs = groups.map((g) =>
+        before.then(() =>
           queue.run(() => setTagOf({ folderId: g.folderId, conversationIds: g.ids }, tag.id, add)),
         ),
-      ).then((results) => {
+      );
+      const last = Promise.allSettled(runs);
+      chains.set(tag.id, last);
+      const forget = () => {
+        if (chains.get(tag.id) === last) chains.delete(tag.id);
+      };
+      void last.then(forget);
+      void last.then((results) => {
         recount();
         let outcome: ActionOutcome = NO_OUTCOME;
         let refused = 0;
@@ -1672,6 +1696,30 @@ export function MailView({
     else openTagPicker(targets, below(tagRef.current), "toolbar");
   };
   const tagList = tagPicker ? conversations.filter((c) => tagPicker.ids.includes(c.id)) : [];
+  // The rows the list was opened for are gone (the Tag filter hides them, or a sync
+  // dropped them): the list closes, so the shortcuts it holds off work again. Adjusted
+  // during render; the effect below gives the focus back.
+  if (tagPicker !== null && tagList.length === 0) setTagPicker(null);
+  // Once the list has closed, however it closed, the focus never stays nowhere: it goes
+  // back where the list was opened from, or else to the list's current row.
+  const tagPickerWasOpen = useRef<TagPickerState | null>(null);
+  useLayoutEffect(() => {
+    if (tagPicker !== null) {
+      tagPickerWasOpen.current = tagPicker;
+      return;
+    }
+    const was = tagPickerWasOpen.current;
+    if (!was) return;
+    tagPickerWasOpen.current = null;
+    const lost = () => document.activeElement === null || document.activeElement === document.body;
+    if (!lost()) return;
+    if (was.from === "toolbar") tagRef.current?.focus();
+    else if (was.from === "add") was.opener?.focus();
+    else if (was.rowId) focusRow(was.rowId);
+    if (!lost()) return;
+    const list = listRef.current;
+    (list?.querySelector<HTMLElement>('[role="option"][tabindex="0"]') ?? list)?.focus();
+  }, [tagPicker]);
   const tagFolders = [...new Set(tagList.map((c) => c.folderId))];
   const tagWhere =
     tagFolders.length === 1
@@ -2619,6 +2667,7 @@ export function MailView({
         accounts={overview.accounts}
         tags={shown.tags}
         tagsShown={isPhone ? 1 : 2}
+        folderNames={view.kind === "tag" ? folderNames : undefined}
         now={now}
         choice={choice}
         touch={touch}

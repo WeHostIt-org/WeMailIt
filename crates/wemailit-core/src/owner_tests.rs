@@ -173,6 +173,7 @@ async fn attempt(
         | Operation::CalendarReminders
         | Operation::ForgetRecent
         | Operation::KeywordCounts
+        | Operation::KeywordCountsOf
         | Operation::KeywordConversations
         | Operation::KeywordPlacesOf
         | Operation::TrustedSenders => Vec::new(),

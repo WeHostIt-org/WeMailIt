@@ -21,7 +21,7 @@
 //!   returned in [`crate::model::FlagState::keyword`], so Undo puts every
 //!   message back exactly as it was.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use super::actions::{check, timed_out};
@@ -43,43 +43,54 @@ pub(crate) const NOT_ACCEPTED: &str = "This folder does not accept new tags: the
 /// What each folder's `PERMANENTFLAGS` said about keywords when WeMailIt last
 /// opened it to change tags (D8). Folder ids are never reused, so an entry
 /// can only be stale, never another folder's.
+///
+/// Bounded (security review L4): only keywords that could be tags are kept
+/// (each passes [`Keyword::new`], so at most 50 bytes, and the session keeps
+/// at most 200 a folder), and past [`Self::MAX_FOLDERS`] the folder
+/// remembered longest ago is forgotten, one at a time, so one person's
+/// folders never wipe what is known about everyone else's.
 #[derive(Debug, Default)]
-pub(crate) struct KeywordRulesMemory(Mutex<HashMap<FolderId, KeywordRules>>);
+pub(crate) struct KeywordRulesMemory(Mutex<RulesMap>);
+
+#[derive(Debug, Default)]
+struct RulesMap {
+    rules: HashMap<FolderId, KeywordRules>,
+    /// Folders in the order they were first remembered.
+    order: VecDeque<FolderId>,
+}
 
 impl KeywordRulesMemory {
-    /// The most folders remembered; past it the memory starts again.
-    const MAX_FOLDERS: usize = 50_000;
+    /// The most folders remembered (at most about 10 KB each).
+    const MAX_FOLDERS: usize = 2_000;
 
     fn get(&self, folder: FolderId) -> Option<KeywordRules> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rules
             .get(&folder)
             .cloned()
     }
 
-    fn put(&self, folder: FolderId, rules: KeywordRules) {
+    fn put(&self, folder: FolderId, mut rules: KeywordRules) {
+        rules.keywords.retain(|k| Keyword::new(k).is_ok());
         let mut map = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if map.len() >= Self::MAX_FOLDERS && !map.contains_key(&folder) {
-            map.clear();
+        if !map.rules.contains_key(&folder) {
+            while map.order.len() >= Self::MAX_FOLDERS {
+                match map.order.pop_front() {
+                    Some(oldest) => {
+                        map.rules.remove(&oldest);
+                    }
+                    None => break,
+                }
+            }
+            map.order.push_back(folder);
         }
-        map.insert(folder, rules);
+        map.rules.insert(folder, rules);
     }
-}
-
-/// The flags after putting `keyword` on (`add`) or taking it off.
-fn with_keyword(mut flags: MessageFlags, keyword: &Keyword, add: bool) -> MessageFlags {
-    flags
-        .keywords
-        .retain(|k| !k.eq_ignore_ascii_case(keyword.as_str()));
-    if add {
-        flags.keywords.push(keyword.as_str().to_owned());
-        flags.keywords.sort();
-    }
-    flags
 }
 
 fn has_keyword(flags: &MessageFlags, keyword: &Keyword) -> bool {
@@ -173,16 +184,34 @@ impl Scope {
                     }
                 }
             }
+            // Messages the STORE answered without their flags: read the
+            // flags again and judge from what the server has now (security
+            // review L3), never from what was asked for.
             let silent: Vec<u32> = uids
                 .iter()
                 .copied()
                 .filter(|u| !reported.contains_key(u))
                 .collect();
-            let present = if silent.is_empty() || failure.is_some() {
-                BTreeSet::new()
-            } else {
-                session.present(&silent).await?
-            };
+            let mut present = BTreeSet::new();
+            if failure.is_none() {
+                for batch in uid_batches(&silent, MAX_UID_SET_LEN) {
+                    for f in session
+                        .uid_fetch(&uid_set(batch), "UID FLAGS", None)
+                        .await?
+                    {
+                        present.insert(f.uid);
+                        if let Some(list) = &f.flags {
+                            reported.insert(
+                                f.uid,
+                                (
+                                    MessageFlags::from_imap(list.iter().map(String::as_str)),
+                                    f.modseq,
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
             session.logout().await;
             Ok::<_, Error>((present, failure))
         })
@@ -213,12 +242,9 @@ impl Scope {
                     ActionOutcome::Failed
                 }
             } else if present.contains(&t.uid) {
-                updates.push((
-                    t.uid,
-                    with_keyword(t.flags.clone(), keyword, change.add),
-                    None,
-                ));
-                ActionOutcome::Done
+                // There, but its flags were not given even when asked:
+                // nothing is recorded as changed.
+                ActionOutcome::Failed
             } else {
                 gone.push(t.uid);
                 ActionOutcome::Gone
@@ -284,6 +310,22 @@ impl Scope {
         let owner = self.owner.clone();
         self.db()
             .read(move |s| s.keyword_counts(&owner, &accounts))
+            .await
+    }
+
+    /// The counts of `keywords` only (the listed tags), by name.
+    pub(crate) async fn keyword_counts_of(
+        &self,
+        keywords: Vec<Keyword>,
+    ) -> Result<Vec<KeywordCount>> {
+        let accounts: Vec<_> = self.accounts().await?.into_iter().map(|a| a.id).collect();
+        let owner = self.owner.clone();
+        let names: Vec<String> = keywords
+            .iter()
+            .map(|k| k.as_str().to_ascii_lowercase())
+            .collect();
+        self.db()
+            .read(move |s| s.keyword_counts_of(&owner, &accounts, &names))
             .await
     }
 

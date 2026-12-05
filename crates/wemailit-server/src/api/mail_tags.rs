@@ -13,14 +13,17 @@
 //! or malformed gives the same `404 not_found`; so does a folder, message or
 //! conversation that is not theirs.
 //!
-//! Limits (D7): at most [`MAX_TAGS`] tags on the list, names of 1 to
+//! Limits (D7): at most [`MAX_TAGS`] tags on the list and [`MAX_TAG_ROWS`]
+//! rows kept with the removed ones (security review M1), names of 1 to
 //! [`MAX_TAG_NAME_CHARS`] characters in any language, without line breaks or
-//! control characters, unique ignoring case. Changes count against the mail
+//! control characters or direction marks, unique ignoring case. Changes count against the mail
 //! action rate limit (`mail_action`). Tagging messages has the limits of
 //! every mail action (`maxActionMessages`, the action slots).
 //!
-//! Nothing is deleted: removing a tag from the list keeps it under Recently
-//! Removed for 30 days (D16); taking a tag off mail only removes the keyword.
+//! Removing a tag from the list keeps it under Recently Removed for 30 days
+//! (D16); after that only its list entry is deleted
+//! ([`crate::store::tags::delete_old_removed`], the owner's decision). Mail
+//! is never deleted: taking a tag off mail only removes the keyword.
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
@@ -33,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wemailit_core::tags::{
     check_tag_name, name_for_keyword, Keyword, KeywordChange, KeywordCount, TagColor,
-    TagNameProblem, MAX_TAGS, MAX_TAG_NAME_CHARS, RECENTLY_REMOVED_SECONDS,
+    TagNameProblem, MAX_TAGS, MAX_TAG_NAME_CHARS, MAX_TAG_ROWS, RECENTLY_REMOVED_SECONDS,
 };
 
 use super::error::{ApiError, ApiResult, AppError};
@@ -310,10 +313,24 @@ fn refusal(r: TagRefusal) -> AppError {
                 "You have {MAX_TAGS} tags, the most there can be. Remove one in Settings → Tags first."
             ),
         ),
-        TagRefusal::NameTaken => problem("name", "taken", "You have a tag with this name already."),
+        // The approved wording (design/mockups/tags.html, Name Problems).
+        TagRefusal::NameTaken(existing) => problem(
+            "name",
+            "taken",
+            &format!(
+                "You already have a tag called {existing} (upper and lower case do not count)."
+            ),
+        ),
         TagRefusal::AlreadyListed => {
             problem("keyword", "already_listed", "This is one of your tags already.")
         }
+        TagRefusal::TooManyRows => problem(
+            "name",
+            "too_many_kept",
+            &format!(
+                "You have made {MAX_TAG_ROWS} tags in the last 30 days, counting the ones you removed. Restore one under Recently Removed, or give the new tag the name of a removed one. Removed tags leave your list 30 days after you removed them."
+            ),
+        ),
         TagRefusal::NotFound => not_found(),
     }
 }
@@ -334,6 +351,21 @@ fn tag_view(t: &Tag, counts: &[KeywordCount]) -> TagView {
 
 /// The list as the app shows it, with counts over the mail this session opens.
 async fn list_view(mail: &MailAccess, tags: Vec<Tag>) -> ApiResult<TagListView> {
+    // The listed tags are counted by name in their own query (L5); the most
+    // used keywords are read only for Found.
+    let listed_keywords: Vec<Keyword> = tags
+        .iter()
+        .filter(|t| t.removed_at.is_none())
+        .filter_map(|t| Keyword::new(&t.keyword).ok())
+        .collect();
+    let listed_counts = if listed_keywords.is_empty() {
+        Vec::new()
+    } else {
+        mail.mail()
+            .keyword_counts_of(listed_keywords)
+            .await
+            .map_err(|e| mail_error(&e))?
+    };
     let counts = mail
         .mail()
         .keyword_counts()
@@ -343,7 +375,7 @@ async fn list_view(mail: &MailAccess, tags: Vec<Tag>) -> ApiResult<TagListView> 
     let mut removed = Vec::new();
     for t in &tags {
         match t.removed_at {
-            None => listed.push(tag_view(t, &counts)),
+            None => listed.push(tag_view(t, &listed_counts)),
             Some(at) => removed.push(RemovedTagView {
                 id: t.public_id.clone(),
                 name: t.name.clone(),
@@ -439,7 +471,7 @@ pub async fn list_tags(mail: MailAccess) -> ApiResult<Json<TagListView>> {
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed`: `name` `required`, `too_long`, `invalid`, `taken` or `too_many` (20 tags already)", body = ApiError),
+        (status = 422, description = "`validation_failed`: `name` `required`, `too_long`, `invalid`, `taken`, `too_many` (20 tags already) or `too_many_kept` (200 tags made, removed ones included)", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
@@ -500,28 +532,18 @@ pub async fn change_tag(
         return Err(problem("name", "required", "Give a new name or colour."));
     }
     let public_id = tag.public_id.clone();
-    mail.own_tags(move |t| {
-        if let Some(name) = &name {
-            if let Err(r) = t.rename(&public_id, name)? {
-                return Ok(Err(r));
-            }
-        }
-        if let Some(color) = color {
-            if let Err(r) = t.set_color(&public_id, color)? {
-                return Ok(Err(r));
-            }
-        }
-        Ok(Ok(()))
-    })
-    .await?
-    .map_err(refusal)?;
+    // One statement for both: never a rename without the colour (N2).
+    mail.own_tags(move |t| t.change(&public_id, name.as_deref(), color))
+        .await?
+        .map_err(refusal)?;
     change_view(&mail, Some(tag.public_id), 0).await
 }
 
 /// Removes a tag from the list (D16). The mail keeps the keyword unless the
 /// app also takes it off (`GET /mail/tags/{tagId}/places`, then
 /// `POST /mail/folders/{folderId}/tags` with `add: false`). It stays under
-/// Recently Removed for 30 days; nothing is deleted.
+/// Recently Removed for 30 days, then its list entry is deleted; the mail is
+/// never touched.
 #[utoipa::path(
     post,
     path = "/mail/tags/{tagId}/remove",
@@ -592,7 +614,7 @@ pub async fn restore_tag(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed`: `keyword` `not_found` (not on your mail, or a mark that cannot be a tag) or `already_listed`; `name` `taken` or `too_many`", body = ApiError),
+        (status = 422, description = "`validation_failed`: `keyword` `not_found` (not on your mail, or a mark that cannot be a tag) or `already_listed`; `name` `taken`, `too_many` or `too_many_kept`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
@@ -612,10 +634,11 @@ pub async fn adopt_tag(
         )
     };
     let keyword = Keyword::new(&body.keyword).map_err(|_| not_on_mail())?;
-    // Only a keyword on the person's own mail (that this session opens).
+    // Only a keyword on the person's own mail (that this session opens),
+    // counted by name (L5: not only among the most used keywords).
     let counts = mail
         .mail()
-        .keyword_counts()
+        .keyword_counts_of(vec![keyword.clone()])
         .await
         .map_err(|e| mail_error(&e))?;
     let Some(found) = counts

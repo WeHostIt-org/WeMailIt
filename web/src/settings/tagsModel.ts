@@ -102,6 +102,11 @@ export function messagesText(n: number): string {
   return `${String(n)} ${n === 1 ? "message" : "messages"}`;
 }
 
+/** "3 Messages", for titles and buttons. */
+export function messagesTitle(n: number): string {
+  return `${String(n)} ${n === 1 ? "Message" : "Messages"}`;
+}
+
 /** "2 December", for Recently Removed. */
 export function dayText(unixSeconds: number): string {
   return new Date(unixSeconds * 1000).toLocaleDateString("en-GB", {
@@ -113,32 +118,111 @@ export function dayText(unixSeconds: number): string {
 /** Messages per tagging request (the server takes at most 1000). */
 const BATCH = 500;
 
+/** Messages in one folder, as `tagPlaces` lists them. */
+export type TagPlace = TagPlacesWire["folders"][number];
+
+export interface TagRun {
+  /** Messages changed. */
+  done: number;
+  /** Messages not changed, or that may not have changed. */
+  failed: number;
+  /**
+   * The messages the tag really came off (changed, and the server said they had it
+   * before), by folder: what Undo and Restore put it back on, and nothing else.
+   */
+  changed: TagPlace[];
+  /** Stopped because `signal` was aborted (the page was left). */
+  aborted: boolean;
+}
+
 /**
  * Takes a tag off (or puts it back on) the messages listed by `places`, folder by folder in
- * batches; `onProgress` gets the messages done so far. Returns the messages changed and the
- * ones that were not.
+ * batches; `onProgress` gets the messages done so far. Stops before the next batch once
+ * `signal` is aborted.
  */
 export async function tagEverywhere(
   client: Pick<TagsClient, "tagMail">,
   tagId: string,
   add: boolean,
-  places: TagPlacesWire["folders"],
-  onProgress?: (done: number) => void,
-): Promise<{ done: number; failed: number }> {
-  let done = 0;
-  let failed = 0;
+  places: readonly TagPlace[],
+  options: { signal?: AbortSignal; onProgress?: (done: number) => void } = {},
+): Promise<TagRun> {
+  const run: TagRun = { done: 0, failed: 0, changed: [], aborted: false };
   for (const place of places) {
+    const changed: string[] = [];
     for (let at = 0; at < place.messageIds.length; at += BATCH) {
+      if (options.signal?.aborted) {
+        run.aborted = true;
+        break;
+      }
       const messageIds = place.messageIds.slice(at, at + BATCH);
       try {
         const report = await client.tagMail(place.folderId, { messageIds, tagId, add });
-        done += report.done;
-        failed += report.failed + report.unknown;
+        run.done += report.done;
+        run.failed += report.failed + report.unknown;
+        for (const r of report.results)
+          if (r.outcome === "done" && r.wasTagged === !add) changed.push(r.messageId);
       } catch {
-        failed += messageIds.length;
+        run.failed += messageIds.length;
       }
-      onProgress?.(done);
+      options.onProgress?.(run.done);
+    }
+    if (changed.length > 0) run.changed.push({ ...place, messageIds: changed });
+    if (run.aborted) break;
+  }
+  return run;
+}
+
+/** The most times the take-off asks the server again for mail that still has the tag. */
+const MAX_PASSES = 50;
+
+/**
+ * Takes a tag off all the person's mail (every folder but Trash): `first` is what
+ * `tagPlaces` answered already. While the server says there is `more`, it asks again and
+ * goes on, until nothing is left, a pass changes nothing, something fails or `signal` is
+ * aborted. `remaining` is how many messages still have the tag afterwards (0 when it is
+ * off everything), or null when that could not be asked.
+ */
+export async function takeTagOffEverywhere(
+  client: Pick<TagsClient, "tagMail" | "tagPlaces">,
+  tagId: string,
+  first: TagPlacesWire,
+  options: { signal?: AbortSignal; onProgress?: (done: number) => void } = {},
+): Promise<TagRun & { remaining: number | null }> {
+  const all: TagRun = { done: 0, failed: 0, changed: [], aborted: false };
+  let places = first;
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const before = all.done;
+    const run = await tagEverywhere(client, tagId, false, places.folders, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      onProgress: (done) => options.onProgress?.(before + done),
+    });
+    all.done += run.done;
+    all.failed += run.failed;
+    all.changed.push(...run.changed);
+    all.aborted = run.aborted;
+    if (!places.more) return { ...all, remaining: run.failed };
+    if (run.aborted || run.failed > 0 || run.done === 0) break;
+    try {
+      places = await client.tagPlaces(tagId);
+    } catch {
+      return { ...all, remaining: null };
     }
   }
-  return { done, failed };
+  if (options.signal?.aborted) return { ...all, remaining: null };
+  try {
+    return { ...all, remaining: (await client.tagPlaces(tagId)).messageCount };
+  } catch {
+    return { ...all, remaining: null };
+  }
+}
+
+/**
+ * The messages a removed tag was taken off, while this tab still has their list (view 6:
+ * Restore offers to put the tag back on them). By tag id; forgotten once used.
+ */
+export const takenOffMail = new Map<string, TagPlace[]>();
+
+export function messageCountOf(places: readonly TagPlace[]): number {
+  return places.reduce((n, p) => n + p.messageIds.length, 0);
 }

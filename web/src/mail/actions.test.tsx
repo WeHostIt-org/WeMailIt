@@ -321,6 +321,72 @@ describe("mail actions with server mail", () => {
     expect(within(reader()).queryByRole("alert")).toBeNull();
   });
 
+  it("closes the tag list and gives the focus back when the Tag filter hides its rows", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await fake.mail.syncAccount("a1");
+    const tagId = (await fake.mail.createTag?.("Finance", "blue"))?.tagId ?? "";
+    const inbox = (await fake.mail.folders("a1")).find((f) => f.role === "inbox")?.id ?? "";
+    const ids = (await fake.mail.conversations(inbox, { offset: 0, limit: 50 })).items.map(
+      (c) => c.id,
+    );
+    await fake.mail.tagMail?.(inbox, { conversationIds: ids, tagId, add: true });
+    await renderApp({ source: "server", clients: fake });
+    await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ });
+
+    const chip = screen
+      .getAllByRole("button", { name: "Tag" })
+      .find((b) => b.getAttribute("aria-haspopup") === "listbox");
+    if (!chip) throw new Error("no Tag filter chip");
+    fireEvent.click(chip);
+    fireEvent.click(
+      within(screen.getByRole("listbox", { name: "Show Only One Tag" })).getByRole("option", {
+        name: "Finance",
+      }),
+    );
+    expect(options()).toHaveLength(ids.length);
+    const open = readerTitle().textContent;
+    fireEvent.click(action("Tag"));
+    const field = await screen.findByRole("combobox");
+    // 1 takes Finance off and keeps the list open; the filter hides the row at once.
+    fireEvent.keyDown(field, { key: "1" });
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox")).toBeNull();
+    });
+    expect(options()).toHaveLength(ids.length - 1);
+    expect(readerTitle().textContent).not.toBe(open);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBeNull();
+    // Shortcuts work again: Delete moves the conversation now open to Trash.
+    const row = options()[0];
+    if (!row) throw new Error("no row left");
+    fireEvent.click(row);
+    fireEvent.keyDown(row, { key: "Delete" });
+    await waitFor(() => {
+      expect(fake.exchanges.some((e) => e.path.endsWith("/move"))).toBe(true);
+    });
+  });
+
+  it("sends two quick changes of one tag in the order they were made", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await fake.mail.syncAccount("a1");
+    await fake.mail.createTag?.("Finance", "blue");
+    await renderApp({ source: "server", clients: fake });
+    await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ });
+    fireEvent.click(action("Tag"));
+    const field = await screen.findByRole("combobox");
+    fireEvent.keyDown(field, { key: "1" });
+    fireEvent.keyDown(field, { key: "1" });
+    const tagging = () =>
+      fake.exchanges.filter((e) => e.path.startsWith("/mail/folders/") && e.path.endsWith("/tags"));
+    await waitFor(() => {
+      expect(tagging()).toHaveLength(2);
+    });
+    const sent = tagging().map((e) => (e.request as { add: boolean }).add);
+    expect(sent).toEqual([true, false]);
+  });
+
   it("the actions without a route stay not available", async () => {
     await serverMail();
     for (const name of ["Open in New Window"]) {

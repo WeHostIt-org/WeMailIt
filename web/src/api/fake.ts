@@ -1191,6 +1191,11 @@ export class FakeServer implements ApiClients {
   private tagSeq = 0;
   /** Tests: the next tag list change answers `502` (the server cannot be reached). */
   failNextTagChange = false;
+  /**
+   * Tests: the most messages one `places` answer lists; past it the answer says `more`
+   * (the server's limit, made small).
+   */
+  tagPlacesLimit: number | null = null;
 
   /** The tag list of `email` (made empty on first use). */
   private tagsOf(email: string): FakeTag[] {
@@ -1296,8 +1301,32 @@ export class FakeServer implements ApiClients {
       });
     const list = this.tagsOf(email);
     const listed = () => list.filter((t) => t.removedAt === null);
-    const nameTaken = (name: string, except?: string) =>
-      listed().some((t) => t.id !== except && t.name.toLowerCase() === name.trim().toLowerCase());
+    const holderOf = (name: string, except?: string) =>
+      listed().find((t) => t.id !== except && t.name.toLowerCase() === name.trim().toLowerCase());
+    const nameTaken = (name: string, except?: string) => holderOf(name, except) !== undefined;
+    const takenProblem = (name: string, except?: string) =>
+      problem(
+        "name",
+        "taken",
+        `You already have a tag called ${holderOf(name, except)?.name ?? name.trim()} (upper and lower case do not count).`,
+      );
+    // Every row counts, removed ones included, until it leaves after its 30 days.
+    // A removed tag's row is deleted 30 days after it was removed; the mail keeps the
+    // keyword.
+    const dropOld = () => {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const removedAt = list[i]?.removedAt ?? null;
+        if (removedAt !== null && removedAt <= now - 30 * 86_400) list.splice(i, 1);
+      }
+    };
+    const keptRows = () =>
+      list.filter((t) => t.removedAt === null || t.removedAt > now - 30 * 86_400).length;
+    const tooManyKept = () =>
+      problem(
+        "name",
+        "too_many_kept",
+        "You have made 200 tags in the last 30 days, counting the ones you removed. Restore one under Recently Removed, or give the new tag the name of a removed one. Removed tags leave your list 30 days after you removed them.",
+      );
     const full = () =>
       problem(
         "name",
@@ -1346,10 +1375,10 @@ export class FakeServer implements ApiClients {
       const bad = fakeTagNameProblem(body.name);
       if (bad) return problem("name", bad.code, bad.message);
       if (this.failNextTagChange) return unavailable();
+      dropOld();
       if (listed().length >= 20) return full();
       const name = body.name.trim();
-      if (nameTaken(name))
-        return problem("name", "taken", "You have a tag with this name already.");
+      if (nameTaken(name)) return takenProblem(name);
       const old = list.find(
         (t) => t.removedAt !== null && t.name.toLowerCase() === name.toLowerCase(),
       );
@@ -1358,6 +1387,7 @@ export class FakeServer implements ApiClients {
         old.color = color ?? nextColor();
         return change(old.id, 1);
       }
+      if (keptRows() >= 200) return tooManyKept();
       this.tagSeq += 1;
       const tag: FakeTag = {
         id: `tag-${String(this.tagSeq)}`,
@@ -1389,10 +1419,11 @@ export class FakeServer implements ApiClients {
           "not_found",
           "This keyword is not on your mail, or it cannot be a tag.",
         );
+      dropOld();
       if (listed().length >= 20) return full();
       const name = fakeNameForKeyword(found.keyword);
-      if (nameTaken(name))
-        return problem("name", "taken", "You have a tag with this name already.");
+      if (nameTaken(name)) return takenProblem(name);
+      if (keptRows() >= 200) return tooManyKept();
       this.tagSeq += 1;
       const tag: FakeTag = {
         id: `tag-${String(this.tagSeq)}`,
@@ -1444,8 +1475,7 @@ export class FakeServer implements ApiClients {
       if (name === null && color === null)
         return problem("name", "required", "Give a new name or colour.");
       if (this.failNextTagChange) return unavailable();
-      if (name !== null && nameTaken(name, tag.id))
-        return problem("name", "taken", "You have a tag with this name already.");
+      if (name !== null && nameTaken(name, tag.id)) return takenProblem(name, tag.id);
       if (name !== null) tag.name = name.trim();
       if (color !== null) tag.color = color;
       return change(tag.id, 0);
@@ -1460,8 +1490,7 @@ export class FakeServer implements ApiClients {
       if (tag.removedAt !== null && tag.removedAt <= now - 30 * 86_400) return notFound;
       if (tag.removedAt !== null) {
         if (listed().length >= 20) return full();
-        if (nameTaken(tag.name, tag.id))
-          return problem("name", "taken", "You have a tag with this name already.");
+        if (nameTaken(tag.name, tag.id)) return takenProblem(tag.name, tag.id);
         tag.removedAt = null;
       }
       return change(tag.id, 0);
@@ -1492,14 +1521,20 @@ export class FakeServer implements ApiClients {
     if (method === "GET" && sub === "places" && parts.length === 3) {
       const folders = new Map<string, string[]>();
       let conversations = 0;
+      let messages = 0;
+      let more = false;
+      const room = this.tagPlacesLimit ?? Infinity;
       for (const c of box?.synced ? box.conversations : []) {
         if (roleOf(c.folderId) === "trash") continue;
         const ms = carrying(c);
         if (ms.length === 0) continue;
         conversations += 1;
-        folders.set(c.folderId, [...(folders.get(c.folderId) ?? []), ...ms.map((m) => m.meta.id)]);
+        messages += ms.length;
+        const listedHere = [...folders.values()].flat().length;
+        const ids = ms.map((m) => m.meta.id).slice(0, Math.max(0, room - listedHere));
+        if (ids.length < ms.length) more = true;
+        if (ids.length > 0) folders.set(c.folderId, [...(folders.get(c.folderId) ?? []), ...ids]);
       }
-      const all = [...folders.values()].flat();
       return ok({
         folders: [...folders.entries()].map(([folderId, messageIds]) => ({
           folderId,
@@ -1507,8 +1542,8 @@ export class FakeServer implements ApiClients {
           messageIds,
         })),
         conversationCount: conversations,
-        messageCount: all.length,
-        more: false,
+        messageCount: messages,
+        more,
       });
     }
     return err(404, "not_found", "No such API endpoint");

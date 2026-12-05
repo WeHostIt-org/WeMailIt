@@ -1764,6 +1764,26 @@
   margin-left: var(--space-2);
 }
 
+/* A long tag name is cut with an ellipsis in a list row; its tooltip has it whole. */
+.line-snippet .tag {
+  max-width: var(--tag-chip-max-w);
+  flex: none;
+}
+
+.tag .nm {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A tag's own list: the folder each row is in, before its snippet (tags.html, view 3). */
+.snippet .where {
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-faint);
+  white-space: nowrap;
+}
+
 .conv-tags {
   display: flex;
   align-items: center;
@@ -1808,6 +1828,24 @@
 .add-tag:hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
+}
+
+/* A finger: × and Add Tag are full-size targets (the × keeps its look; its target grows). */
+@media (pointer: coarse) {
+  .tag-x {
+    position: relative;
+  }
+
+  .tag-x::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--icon-md) - var(--touch-min)) / 2);
+  }
+
+  .add-tag {
+    height: auto;
+    min-height: var(--touch-min);
+  }
 }
 
 .folder.manage {

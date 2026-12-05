@@ -201,7 +201,7 @@ async fn a_tag_is_made_put_on_mail_taken_off_removed_and_restored() {
         .iter()
         .any(|f| f == "finance"));
 
-    // Removed from the list: under Recently Removed, never deleted (D16).
+    // Removed from the list: under Recently Removed for 30 days (D16).
     let r = c.post(&format!("{TAGS}/{id}/remove"), &json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let list = &r.json()["list"];
@@ -307,9 +307,222 @@ async fn a_tag_name_never_reaches_imap_as_text() {
         .any(|f| f == "\\Deleted"));
 }
 
+/// Runs `sql` on the server's database (test set-up only).
+fn sql(s: &TestServer, sql: &str) -> usize {
+    s.dir.sql(|c| c.execute(sql, []).unwrap())
+}
+
+fn number(s: &TestServer, sql: &str) -> i64 {
+    s.dir.sql(|c| c.query_row(sql, [], |r| r.get(0)).unwrap())
+}
+
+const DAY: i64 = 86_400;
+
+/// The owner's decision: a removed tag's list entry is deleted more than 30
+/// days after it was removed, never earlier and never a listed one; only the
+/// person's own rows; a keyword freed so can be used again. Mail is not
+/// touched (nothing here talks to the mail server).
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn removed_tags_leave_the_list_after_thirty_days() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let finance = create(&mut c, "Finance").await.json()["tagId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let legal = create(&mut c, "Legal").await.json()["tagId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let work = create(&mut c, "Work").await.json()["tagId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for id in [&finance, &legal] {
+        let r = c.post(&format!("{TAGS}/{id}/remove"), &json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    // Finance was removed 31 days ago, Legal 29 days ago; Work is listed
+    // and was made long ago.
+    sql(
+        &s,
+        &format!(
+            "UPDATE mail_tags SET removed_at = removed_at - {} WHERE public_id = '{finance}'",
+            31 * DAY
+        ),
+    );
+    sql(
+        &s,
+        &format!(
+            "UPDATE mail_tags SET removed_at = removed_at - {} WHERE public_id = '{legal}'",
+            29 * DAY
+        ),
+    );
+    sql(
+        &s,
+        &format!(
+            "UPDATE mail_tags SET created_at = created_at - {} WHERE public_id = '{work}'",
+            400 * DAY
+        ),
+    );
+    let ada = number(
+        &s,
+        &format!("SELECT user_id FROM mail_tags WHERE public_id = '{work}'"),
+    );
+    // Another person: one entry removed 40 days ago, one listed.
+    s.add_user("other@example.com", "other password 1").await;
+    let other = number(&s, "SELECT id FROM users WHERE email = 'other@example.com'");
+    let now = number(
+        &s,
+        &format!(
+            "SELECT removed_at + {} FROM mail_tags WHERE public_id = '{legal}'",
+            29 * DAY
+        ),
+    );
+    sql(
+        &s,
+        &format!(
+            "INSERT INTO mail_tags (public_id, user_id, name, color, keyword, created_at, updated_at, removed_at)
+             VALUES ('other-old', {other}, 'Old', 'grey', 'old', {now}, {now}, {}),
+                    ('other-listed', {other}, 'Kept', 'grey', 'kept', {now}, {now}, NULL)",
+            now - 40 * DAY
+        ),
+    );
+
+    // Not shown any more; Restore answers "not found".
+    let list = c.get(TAGS).await.json();
+    let removed: Vec<&str> = list["recentlyRemoved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(removed, [legal.as_str()], "{list}");
+    let r = c
+        .post(&format!("{TAGS}/{finance}/restore"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+
+    // A create deletes the person's old entry first: "finance" is free again
+    // and a new tag gets it, not "finance_2".
+    let r = create(&mut c, "Finance").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let new_id = r.json()["tagId"].as_str().unwrap().to_owned();
+    assert_ne!(new_id, finance);
+    assert_eq!(tag_of(&r.json()["list"], &new_id)["keyword"], "finance");
+    assert_eq!(
+        number(
+            &s,
+            &format!("SELECT COUNT(*) FROM mail_tags WHERE public_id = '{finance}'")
+        ),
+        0
+    );
+    // Only the person's own rows: the other person's old entry is still there.
+    assert_eq!(
+        number(
+            &s,
+            &format!("SELECT COUNT(*) FROM mail_tags WHERE user_id = {other}")
+        ),
+        2
+    );
+
+    // Removed 29 days ago: kept, and it restores.
+    let r = c.post(&format!("{TAGS}/{legal}/restore"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    tag_of(&r.json()["list"], &legal);
+
+    // The housekeeping sweep: everyone's entries removed over 30 days ago,
+    // never a listed tag however old.
+    s.state.housekeeping_pass().await;
+    assert_eq!(
+        number(
+            &s,
+            "SELECT COUNT(*) FROM mail_tags WHERE public_id = 'other-old'"
+        ),
+        0
+    );
+    assert_eq!(
+        number(
+            &s,
+            "SELECT COUNT(*) FROM mail_tags WHERE public_id = 'other-listed'"
+        ),
+        1
+    );
+    assert_eq!(
+        number(
+            &s,
+            &format!("SELECT COUNT(*) FROM mail_tags WHERE user_id = {ada} AND removed_at IS NULL")
+        ),
+        3
+    );
+}
+
+/// Security review M1: at most 200 rows a person, removed ones included; a
+/// create over it is refused with a clear message, while bringing back a
+/// removed tag (no new row) still works. The duplicate-name wording and a
+/// rename with a colour that cannot half-happen (N2) are checked too.
+#[tokio::test]
+async fn a_person_keeps_at_most_two_hundred_tags_counting_removed_ones() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let seed = create(&mut c, "Seed").await.json()["tagId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = create(&mut c, "Finance").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = c.post(&format!("{TAGS}/{seed}/remove"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // The approved duplicate wording names the tag as listed.
+    let r = create(&mut c, "FINANCE").await;
+    assert_eq!(field_error(&r), ("name".into(), "taken".into()));
+    assert_eq!(
+        r.json()["fields"][0]["message"],
+        "You already have a tag called Finance (upper and lower case do not count).",
+        "{}",
+        r.body
+    );
+    // Renaming to a taken name with a new colour changes neither.
+    let other = create(&mut c, "Legal").await.json()["tagId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = c
+        .put(
+            &format!("{TAGS}/{other}"),
+            &json!({ "name": "finance", "color": "pink" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let list = c.get(TAGS).await.json();
+    assert_eq!(tag_of(&list, &other)["name"], "Legal");
+    assert_ne!(tag_of(&list, &other)["color"], "pink");
+
+    // 197 more removed rows, made recently: 200 in all with Seed, Finance
+    // and Legal.
+    sql(
+        &s,
+        &format!(
+            "INSERT INTO mail_tags (public_id, user_id, name, color, keyword, created_at, updated_at, removed_at)
+             SELECT 'old-' || g, user_id, 'Old ' || g, color, 'old_' || g, created_at, updated_at, removed_at
+               FROM mail_tags, generate_series(1, 197) AS g WHERE public_id = '{seed}'"
+        ),
+    );
+    let r = create(&mut c, "One More").await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(field_error(&r), ("name".into(), "too_many_kept".into()));
+    // Bringing a removed tag back adds no row: allowed.
+    let r = c.post(&format!("{TAGS}/{seed}/restore"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = create(&mut c, "Old 5").await;
+    assert_eq!(r.status, StatusCode::OK, "brought back: {}", r.body);
+}
+
 #[tokio::test]
 async fn the_list_holds_twenty_and_the_five_common_tags_are_offered() {
-    let (_fake, s) = mailfake::start().await;
+    let (fake, s) = mailfake::start().await;
     let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
 
     let r = c.post(&format!("{TAGS}/common"), &json!({})).await;
@@ -342,6 +555,50 @@ async fn the_list_holds_twenty_and_the_five_common_tags_are_offered() {
     let r = create(&mut c, "One Too Many").await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
     assert_eq!(field_error(&r), ("name".into(), "too_many".into()));
+
+    // The 20 hold through adopting, restoring and the common tags too.
+    let uid = fake.uids("INBOX")[0];
+    fake.set_flags("INBOX", uid, &["ProjectX"]);
+    sync(&mut c).await;
+    let r = c
+        .post(&format!("{TAGS}/adopt"), &json!({ "keyword": "ProjectX" }))
+        .await;
+    assert_eq!(
+        field_error(&r),
+        ("name".into(), "too_many".into()),
+        "{}",
+        r.body
+    );
+    let work = tag_id(&c.get(TAGS).await.json(), "Work");
+    let r = c.post(&format!("{TAGS}/{work}/remove"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = create(&mut c, "Tag 21").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = c.post(&format!("{TAGS}/{work}/restore"), &json!({})).await;
+    assert_eq!(
+        field_error(&r),
+        ("name".into(), "too_many".into()),
+        "{}",
+        r.body
+    );
+    let r = c.post(&format!("{TAGS}/common"), &json!({})).await;
+    assert_eq!(r.json()["added"], 0, "{}", r.body);
+    assert_eq!(
+        c.get(TAGS).await.json()["tags"].as_array().unwrap().len(),
+        20
+    );
+}
+
+fn tag_id(list: &Value, name: &str) -> String {
+    list["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 #[tokio::test]
@@ -419,4 +676,46 @@ async fn keywords_from_other_programs_can_be_added_to_the_list() {
         .post(&format!("{TAGS}/adopt"), &json!({ "keyword": "ProjectX" }))
         .await;
     assert_eq!(field_error(&r), ("keyword".into(), "already_listed".into()));
+}
+
+/// Security review gaps: a keyword too long to be a tag (51 to 256 bytes) is neither
+/// found nor adopted, and one that decodes to direction marks is named without them.
+#[tokio::test]
+async fn long_keywords_and_direction_marks_are_not_adopted_as_they_are() {
+    let (fake, s) = mailfake::start().await;
+    let uid = fake.uids("INBOX")[0];
+    let long = "k".repeat(60);
+    let longest = "q".repeat(256);
+    fake.set_flags("INBOX", uid, &[&long, &longest, "a&IC4-b"]);
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+
+    let list = c.get(TAGS).await.json();
+    let found: Vec<(String, String)> = list["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["keyword"].as_str().unwrap().to_owned(),
+                f["name"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(found, [("a&IC4-b".to_owned(), "ab".to_owned())], "{list}");
+    for keyword in [&long, &longest] {
+        let r = c
+            .post(&format!("{TAGS}/adopt"), &json!({ "keyword": keyword }))
+            .await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    }
+    let r = c
+        .post(&format!("{TAGS}/adopt"), &json!({ "keyword": "a&IC4-b" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let id = r.json()["tagId"].as_str().unwrap().to_owned();
+    assert_eq!(tag_of(&r.json()["list"], &id)["name"], "ab");
+
+    // A name with a direction mark is refused when typed.
+    let r = create(&mut c, "Pay\u{202E}fdp").await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
 }

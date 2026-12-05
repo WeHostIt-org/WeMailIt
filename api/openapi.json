@@ -19394,7 +19394,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: `name` `required`, `too_long`, `invalid`, `taken` or `too_many` (20 tags already)",
+            "description": "`validation_failed`: `name` `required`, `too_long`, `invalid`, `taken`, `too_many` (20 tags already) or `too_many_kept` (200 tags made, removed ones included)",
             "content": {
               "application/json": {
                 "schema": {
@@ -19491,7 +19491,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: `keyword` `not_found` (not on your mail, or a mark that cannot be a tag) or `already_listed`; `name` `taken` or `too_many`",
+            "description": "`validation_failed`: `keyword` `not_found` (not on your mail, or a mark that cannot be a tag) or `already_listed`; `name` `taken`, `too_many` or `too_many_kept`",
             "content": {
               "application/json": {
                 "schema": {
@@ -19865,7 +19865,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "Removes a tag from the list (D16). The mail keeps the keyword unless the\napp also takes it off (`GET /mail/tags/{tagId}/places`, then\n`POST /mail/folders/{folderId}/tags` with `add: false`). It stays under\nRecently Removed for 30 days; nothing is deleted.",
+        "summary": "Removes a tag from the list (D16). The mail keeps the keyword unless the\napp also takes it off (`GET /mail/tags/{tagId}/places`, then\n`POST /mail/folders/{folderId}/tags` with `add: false`). It stays under\nRecently Removed for 30 days, then its list entry is deleted; the mail is\nnever touched.",
         "operationId": "remove_tag",
         "parameters": [
           {

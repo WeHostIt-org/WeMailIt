@@ -7,13 +7,21 @@
 //! person (`user`) only, and every change runs inside the caller's
 //! [`super::write_tx`], so the limit of [`MAX_TAGS`] listed tags holds.
 //!
-//! Nothing is deleted: removing a tag from the list sets `removed_at`; it can
-//! be restored for [`RECENTLY_REMOVED_SECONDS`] (D16). After that it is no
-//! longer shown, but its row (and so its keyword) stays; creating a tag of
-//! the same name again brings that row back.
+//! Removing a tag from the list sets `removed_at`; it can be restored for
+//! [`RECENTLY_REMOVED_SECONDS`] (D16). Within that time, creating a tag of the
+//! same name again brings that row back. Once it was removed more than 30
+//! days ago, its row is deleted ([`delete_old_removed`]: by the server's
+//! housekeeping every minute, and for the person before each create or
+//! adopt). That is the owner's one narrow exception to "nothing is deleted":
+//! only the list entry (name, colour, keyword) goes; the mail is never
+//! touched and keeps the keyword.
+
+use std::collections::HashSet;
 
 use anyhow::Result;
-use wemailit_core::tags::{Keyword, TagColor, COMMON_TAGS, MAX_TAGS, RECENTLY_REMOVED_SECONDS};
+use wemailit_core::tags::{
+    Keyword, TagColor, COMMON_TAGS, MAX_TAGS, MAX_TAG_ROWS, RECENTLY_REMOVED_SECONDS,
+};
 use wemailit_sql::{params, Conn, OptionalExt};
 
 /// One tag of the person.
@@ -32,16 +40,19 @@ pub struct Tag {
 }
 
 /// Why a change to the list was not made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TagRefusal {
     /// The list holds [`MAX_TAGS`] tags already.
     Full,
-    /// Another listed tag has this name (ignoring case).
-    NameTaken,
+    /// Another listed tag has this name (ignoring case): its name as listed.
+    NameTaken(String),
     /// No such tag of the person (or, for Restore, removed too long ago).
     NotFound,
     /// The keyword is a tag of the list already.
     AlreadyListed,
+    /// A new row would pass [`MAX_TAG_ROWS`] (removed tags count too), or no
+    /// free keyword could be made for the name.
+    TooManyRows,
 }
 
 /// The tag list of one person, in one transaction: the only way the API
@@ -112,22 +123,18 @@ impl<'a> OwnTags<'a> {
         add_common(self.conn, self.user, self.now)
     }
 
-    /// See [`rename`].
+    /// See [`change`].
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub fn rename(&self, public_id: &str, name: &str) -> Result<TagChange> {
-        rename(self.conn, self.user, public_id, name, self.now)
-    }
-
-    /// See [`set_color`].
-    ///
-    /// # Errors
-    ///
-    /// Database errors.
-    pub fn set_color(&self, public_id: &str, color: TagColor) -> Result<TagChange> {
-        set_color(self.conn, self.user, public_id, color, self.now)
+    pub fn change(
+        &self,
+        public_id: &str,
+        name: Option<&str>,
+        color: Option<TagColor>,
+    ) -> Result<TagChange> {
+        change(self.conn, self.user, public_id, name, color, self.now)
     }
 
     /// See [`remove`].
@@ -196,13 +203,55 @@ fn get(conn: &Conn, user: i64, public_id: &str) -> Result<Option<Tag>> {
         .optional()?)
 }
 
-/// Every keyword of the person's rows, listed or not (taken for a new tag).
-fn keywords(conn: &Conn, user: i64) -> Result<Vec<String>> {
-    Ok(conn.query_map(
-        "SELECT keyword FROM mail_tags WHERE user_id = ?1",
+/// Every keyword of the person's rows, listed or not (taken for a new tag),
+/// in lower case (keywords are compared without case).
+fn keywords(conn: &Conn, user: i64) -> Result<HashSet<String>> {
+    let rows: Vec<String> = conn.query_map(
+        "SELECT lower(keyword) FROM mail_tags WHERE user_id = ?1",
         params![user],
         |r| r.get(0),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The most rows one [`delete_old_removed`] call deletes.
+pub const MAX_DELETED_PER_RUN: i64 = 500;
+
+/// Deletes list entries removed **more than** [`RECENTLY_REMOVED_SECONDS`]
+/// ago (the owner's decision: a removed tag's entry goes 30 days after it was
+/// removed). Only `mail_tags` rows with `removed_at` set and older than that
+/// are touched, never a listed tag; the mail is never touched and keeps its
+/// keyword, which can then show under Found In Your Mail again and be used
+/// by a new tag. `user` limits it to one person (the lazy run before a
+/// create); `None` is the housekeeping sweep over everyone. At most
+/// [`MAX_DELETED_PER_RUN`] rows a call, oldest removal first. Returns how
+/// many were deleted.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn delete_old_removed(conn: &Conn, now: i64, user: Option<i64>) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM mail_tags WHERE id IN (
+           SELECT id FROM mail_tags
+            WHERE removed_at IS NOT NULL AND removed_at < ?1
+              AND (CAST(?2 AS BIGINT) IS NULL OR user_id = CAST(?2 AS BIGINT))
+            ORDER BY removed_at, id
+            LIMIT ?3)",
+        params![now - RECENTLY_REMOVED_SECONDS, user, MAX_DELETED_PER_RUN],
     )?)
+}
+
+/// Every row of the person, listed or removed (any time ago): what
+/// [`MAX_TAG_ROWS`] limits. Rows that are not kept any more (should old
+/// removed rows ever be cleared) simply stop counting.
+fn row_count(conn: &Conn, user: i64) -> Result<usize> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM mail_tags WHERE user_id = ?1",
+        params![user],
+        |r| r.get(0),
+    )?;
+    Ok(usize::try_from(n).unwrap_or(usize::MAX))
 }
 
 fn listed_count(conn: &Conn, user: i64) -> Result<usize> {
@@ -223,15 +272,33 @@ fn listed_colors(conn: &Conn, user: i64) -> Result<Vec<TagColor>> {
     Ok(names.iter().filter_map(|c| TagColor::parse(c)).collect())
 }
 
-/// Whether a listed tag other than `except` has the name (ignoring case).
-fn name_taken(conn: &Conn, user: i64, name: &str, except: Option<&str>) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM mail_tags
-                         WHERE user_id = ?1 AND removed_at IS NULL AND lower(name) = lower(?2)
-                           AND public_id IS DISTINCT FROM ?3)",
-        params![user, name, except],
-        |r| r.get(0),
-    )?)
+/// The name of a listed tag other than `except` that has this name (ignoring
+/// case), as it is spelled on the list.
+fn taken_name(conn: &Conn, user: i64, name: &str, except: Option<&str>) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT name FROM mail_tags
+              WHERE user_id = ?1 AND removed_at IS NULL AND lower(name) = lower(?2)
+                AND public_id IS DISTINCT FROM ?3
+              LIMIT 1",
+            params![user, name, except],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// [`TagRefusal::NameTaken`] when a listed tag other than `except` has the
+/// name.
+fn check_free(
+    conn: &Conn,
+    user: i64,
+    name: &str,
+    except: Option<&str>,
+) -> Result<std::result::Result<(), TagRefusal>> {
+    Ok(match taken_name(conn, user, name, except)? {
+        Some(existing) => Err(TagRefusal::NameTaken(existing)),
+        None => Ok(()),
+    })
 }
 
 fn by_keyword(conn: &Conn, user: i64, keyword: &str) -> Result<Option<Tag>> {
@@ -309,11 +376,14 @@ fn create(
     color: Option<TagColor>,
     now: i64,
 ) -> Result<std::result::Result<Tag, TagRefusal>> {
+    // Entries removed over 30 days ago go first, so their keywords are free
+    // and they do not count towards MAX_TAG_ROWS.
+    delete_old_removed(conn, now, Some(user))?;
     if listed_count(conn, user)? >= MAX_TAGS {
         return Ok(Err(TagRefusal::Full));
     }
-    if name_taken(conn, user, name, None)? {
-        return Ok(Err(TagRefusal::NameTaken));
+    if let Err(r) = check_free(conn, user, name, None)? {
+        return Ok(Err(r));
     }
     let color = match color {
         Some(c) => c,
@@ -323,8 +393,13 @@ fn create(
         bring_back(conn, user, &old.public_id, color, now)?;
         return Ok(get(conn, user, &old.public_id)?.ok_or(TagRefusal::NotFound));
     }
+    if row_count(conn, user)? >= MAX_TAG_ROWS {
+        return Ok(Err(TagRefusal::TooManyRows));
+    }
     let taken = keywords(conn, user)?;
-    let keyword = Keyword::for_name(name, |k| taken.iter().any(|t| t.eq_ignore_ascii_case(k)));
+    let Some(keyword) = Keyword::for_name(name, |k| taken.contains(&k.to_ascii_lowercase())) else {
+        return Ok(Err(TagRefusal::TooManyRows));
+    };
     Ok(Ok(insert(conn, user, name, color, &keyword, now)?))
 }
 
@@ -344,6 +419,7 @@ fn adopt(
     color: Option<TagColor>,
     now: i64,
 ) -> Result<std::result::Result<Tag, TagRefusal>> {
+    delete_old_removed(conn, now, Some(user))?;
     let existing = by_keyword(conn, user, keyword.as_str())?;
     if existing.as_ref().is_some_and(|t| t.removed_at.is_none()) {
         return Ok(Err(TagRefusal::AlreadyListed));
@@ -356,14 +432,17 @@ fn adopt(
         None => TagColor::next(&listed_colors(conn, user)?),
     };
     if let Some(old) = existing {
-        if name_taken(conn, user, &old.name, None)? {
-            return Ok(Err(TagRefusal::NameTaken));
+        if let Err(r) = check_free(conn, user, &old.name, None)? {
+            return Ok(Err(r));
         }
         bring_back(conn, user, &old.public_id, color, now)?;
         return Ok(get(conn, user, &old.public_id)?.ok_or(TagRefusal::NotFound));
     }
-    if name_taken(conn, user, name, None)? {
-        return Ok(Err(TagRefusal::NameTaken));
+    if let Err(r) = check_free(conn, user, name, None)? {
+        return Ok(Err(r));
+    }
+    if row_count(conn, user)? >= MAX_TAG_ROWS {
+        return Ok(Err(TagRefusal::TooManyRows));
     }
     Ok(Ok(insert(conn, user, name, color, keyword, now)?))
 }
@@ -386,12 +465,14 @@ fn add_common(conn: &Conn, user: i64, now: i64) -> Result<usize> {
             continue;
         }
         if let Some(old) = existing {
-            if name_taken(conn, user, &old.name, None)? {
+            if taken_name(conn, user, &old.name, None)?.is_some() {
                 continue;
             }
             bring_back(conn, user, &old.public_id, common.color, now)?;
         } else {
-            if name_taken(conn, user, common.name, None)? {
+            if taken_name(conn, user, common.name, None)?.is_some()
+                || row_count(conn, user)? >= MAX_TAG_ROWS
+            {
                 continue;
             }
             let keyword = Keyword::new(common.keyword)?;
@@ -402,47 +483,35 @@ fn add_common(conn: &Conn, user: i64, now: i64) -> Result<usize> {
     Ok(added)
 }
 
-/// Renames a listed tag (D17; the keyword stays).
+/// Renames a listed tag and/or changes its colour (D17; the keyword stays),
+/// in one statement: every check comes first, so either both change or
+/// neither does (security review N2).
 ///
 /// # Errors
 ///
 /// Database errors.
-fn rename(
+fn change(
     conn: &Conn,
     user: i64,
     public_id: &str,
-    name: &str,
+    name: Option<&str>,
+    color: Option<TagColor>,
     now: i64,
 ) -> Result<std::result::Result<Tag, TagRefusal>> {
-    if get(conn, user, public_id)?.is_none_or(|t| t.removed_at.is_some()) {
+    let Some(tag) = get(conn, user, public_id)?.filter(|t| t.removed_at.is_none()) else {
         return Ok(Err(TagRefusal::NotFound));
+    };
+    if let Some(name) = name {
+        if let Err(r) = check_free(conn, user, name, Some(public_id))? {
+            return Ok(Err(r));
+        }
     }
-    if name_taken(conn, user, name, Some(public_id))? {
-        return Ok(Err(TagRefusal::NameTaken));
-    }
-    conn.execute(
-        "UPDATE mail_tags SET name = ?3, updated_at = ?4 WHERE user_id = ?1 AND public_id = ?2",
-        params![user, public_id, name, now],
-    )?;
-    Ok(get(conn, user, public_id)?.ok_or(TagRefusal::NotFound))
-}
-
-/// Changes a listed tag's colour (D17).
-///
-/// # Errors
-///
-/// Database errors.
-fn set_color(
-    conn: &Conn,
-    user: i64,
-    public_id: &str,
-    color: TagColor,
-    now: i64,
-) -> Result<std::result::Result<Tag, TagRefusal>> {
+    let name = name.unwrap_or(&tag.name);
+    let color = color.unwrap_or(tag.color);
     let n = conn.execute(
-        "UPDATE mail_tags SET color = ?3, updated_at = ?4
+        "UPDATE mail_tags SET name = ?3, color = ?4, updated_at = ?5
           WHERE user_id = ?1 AND public_id = ?2 AND removed_at IS NULL",
-        params![user, public_id, color.as_str(), now],
+        params![user, public_id, name, color.as_str(), now],
     )?;
     if n == 0 {
         return Ok(Err(TagRefusal::NotFound));
@@ -495,8 +564,8 @@ fn restore(
     if listed_count(conn, user)? >= MAX_TAGS {
         return Ok(Err(TagRefusal::Full));
     }
-    if name_taken(conn, user, &tag.name, Some(public_id))? {
-        return Ok(Err(TagRefusal::NameTaken));
+    if let Err(r) = check_free(conn, user, &tag.name, Some(public_id))? {
+        return Ok(Err(r));
     }
     bring_back(conn, user, public_id, tag.color, now)?;
     Ok(get(conn, user, public_id)?.ok_or(TagRefusal::NotFound))

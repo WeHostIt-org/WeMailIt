@@ -25,12 +25,20 @@ pub const MAX_KEYWORD_BYTES: usize = 50;
 /// The most tags in a person's list (D7).
 pub const MAX_TAGS: usize = 20;
 
+/// The most rows a person's tag list may hold, listed and removed together
+/// (security review M1): removed tags are kept for 30 days (D16), so
+/// without this a person could pile up rows by creating and removing within
+/// that time. A create or adopt that would add a row over it is refused;
+/// bringing back a removed row is not (it adds none). Rows deleted after
+/// their 30 days stop counting.
+pub const MAX_TAG_ROWS: usize = 200;
+
 /// The most characters of a tag's name (D7).
 pub const MAX_TAG_NAME_CHARS: usize = 40;
 
 /// How long a tag removed from the list is kept under Recently Removed, in
-/// seconds (30 days; D16). It is never deleted by WeMailIt after that either:
-/// it is only no longer offered.
+/// seconds (30 days; D16). After that the host deletes its list entry (the
+/// owner's decision); the mail keeps the keyword.
 pub const RECENTLY_REMOVED_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// One of the six tag colours (D6): design tokens `--tag-<name>-bg/fg`.
@@ -237,8 +245,11 @@ impl Keyword {
     /// letters as IMAP modified UTF-7; at most [`MAX_KEYWORD_BYTES`] bytes
     /// (a longer name is shortened in the keyword only). When `taken` says a
     /// keyword is in use already (compare without case), `_2`, `_3` and so on
-    /// is added. Never starts with `$` or `\`.
-    pub fn for_name(name: &str, taken: impl Fn(&str) -> bool) -> Self {
+    /// is added. Never starts with `$` or `\`. Every keyword it gives has
+    /// passed [`Keyword::new`] and `taken`; `None` when `_2` to `_9999` are
+    /// all taken (not reachable within [`MAX_TAG_ROWS`]), so the host refuses
+    /// the name instead of guessing.
+    pub fn for_name(name: &str, taken: impl Fn(&str) -> bool) -> Option<Self> {
         let pieces = pieces_of(name.trim());
         let base = joined(&pieces, MAX_KEYWORD_BYTES);
         let base = if base.is_empty() {
@@ -248,24 +259,28 @@ impl Keyword {
         };
         if !taken(&base) {
             if let Ok(k) = Self::new(&base) {
-                return k;
+                return Some(k);
             }
         }
+        let mut stem_for = (0, String::new());
         for n in 2u32..10_000 {
             let suffix = format!("_{n}");
-            let mut stem = joined(&pieces, MAX_KEYWORD_BYTES - suffix.len());
-            if stem.is_empty() {
-                stem.push_str("tag");
+            // The stem changes only when the suffix gets longer.
+            if stem_for.0 != suffix.len() {
+                let mut stem = joined(&pieces, MAX_KEYWORD_BYTES - suffix.len());
+                if stem.is_empty() {
+                    stem.push_str("tag");
+                }
+                stem_for = (suffix.len(), stem);
             }
-            let candidate = format!("{stem}{suffix}");
+            let candidate = format!("{}{suffix}", stem_for.1);
             if !taken(&candidate) {
                 if let Ok(k) = Self::new(&candidate) {
-                    return k;
+                    return Some(k);
                 }
             }
         }
-        // Not reachable with a list of at most a few dozen tags.
-        Self(format!("tag_{}", name.len()))
+        None
     }
 }
 
@@ -357,10 +372,7 @@ pub fn check_tag_name(name: &str) -> Result<String, TagNameProblem> {
     if name.is_empty() {
         return Err(TagNameProblem::Empty);
     }
-    if name
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{85}'))
-    {
+    if name.chars().any(not_in_a_name) {
         return Err(TagNameProblem::Control);
     }
     let n = name.chars().count();
@@ -368,6 +380,24 @@ pub fn check_tag_name(name: &str) -> Result<String, TagNameProblem> {
         return Err(TagNameProblem::TooLong(n));
     }
     Ok(name.to_owned())
+}
+
+/// A character a tag name never holds: a control character, a line or
+/// paragraph separator, or an invisible mark that changes the direction of
+/// the text around it (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069),
+/// which could make a name show as something else.
+pub fn not_in_a_name(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{85}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// Two tag names are the same tag name: equal ignoring case (D7).
@@ -389,7 +419,7 @@ pub fn name_for_keyword(keyword: &Keyword) -> String {
     let decoded = crate::imap::utf7::decode(keyword.as_str()).replace('_', " ");
     let cleaned: String = decoded
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{85}'))
+        .filter(|c| !not_in_a_name(*c))
         .take(MAX_TAG_NAME_CHARS)
         .collect();
     let cleaned = cleaned.trim();
@@ -517,33 +547,55 @@ mod tests {
         }
     }
 
+    fn for_name(name: &str, taken: impl Fn(&str) -> bool) -> Keyword {
+        Keyword::for_name(name, taken).expect("a keyword")
+    }
+
+    #[test]
+    fn every_number_taken_gives_no_keyword() {
+        assert_eq!(Keyword::for_name("Finance", |_| true), None);
+        // The numbers are tried in order and each one is checked.
+        let k = Keyword::for_name("Finance", |k| k != "finance_9999");
+        assert_eq!(k.map(|k| k.0), Some("finance_9999".to_owned()));
+    }
+
+    #[test]
+    fn direction_marks_are_not_in_names() {
+        for c in [
+            '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+            '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            assert_eq!(
+                check_tag_name(&format!("ab{c}cd")),
+                Err(TagNameProblem::Control),
+                "{c:?}"
+            );
+        }
+        // A keyword that decodes to them gets a name without them.
+        let k = Keyword::new("a&IC4-b&IGY-c").unwrap();
+        let name = name_for_keyword(&k);
+        assert_eq!(name, "abc");
+        assert!(check_tag_name(&name).is_ok());
+    }
+
     #[test]
     fn a_name_becomes_a_thunderbird_style_keyword() {
         let none = |_: &str| false;
-        assert_eq!(Keyword::for_name("Finance", none).as_str(), "finance");
+        assert_eq!(for_name("Finance", none).as_str(), "finance");
+        assert_eq!(for_name("Project Harbor", none).as_str(), "project_harbor");
         assert_eq!(
-            Keyword::for_name("Project Harbor", none).as_str(),
-            "project_harbor"
-        );
-        assert_eq!(
-            Keyword::for_name("Waiting For Reply", none).as_str(),
+            for_name("Waiting For Reply", none).as_str(),
             "waiting_for_reply"
         );
-        assert_eq!(
-            Keyword::for_name("$Money (2026)", none).as_str(),
-            "_money__2026_"
-        );
-        assert_eq!(Keyword::for_name("Entwürfe", none).as_str(), "entw&APw-rfe");
-        assert_eq!(Keyword::for_name("台北", none).as_str(), "&U,BTFw-");
-        assert_eq!(
-            Keyword::for_name("Ünïcode", none).as_str(),
-            "&APw-n&AO8-code"
-        );
+        assert_eq!(for_name("$Money (2026)", none).as_str(), "_money__2026_");
+        assert_eq!(for_name("Entwürfe", none).as_str(), "entw&APw-rfe");
+        assert_eq!(for_name("台北", none).as_str(), "&U,BTFw-");
+        assert_eq!(for_name("Ünïcode", none).as_str(), "&APw-n&AO8-code");
         // Never longer than 50 bytes, never a cut UTF-7 run.
-        let long = Keyword::for_name(&"日本語".repeat(14), none);
+        let long = for_name(&"日本語".repeat(14), none);
         assert!(long.as_str().len() <= MAX_KEYWORD_BYTES);
         assert!(long.as_str().starts_with('&') && long.as_str().ends_with('-'));
-        let ascii = Keyword::for_name(&"words ".repeat(10), none);
+        let ascii = for_name(&"words ".repeat(10), none);
         assert_eq!(ascii.as_str().len(), MAX_KEYWORD_BYTES);
         // Whatever the name, the result is a keyword.
         for name in [
@@ -555,7 +607,7 @@ mod tests {
             "(*)",
             "\"quoted\"",
         ] {
-            let k = Keyword::for_name(name, none);
+            let k = for_name(name, none);
             assert!(Keyword::new(k.as_str()).is_ok(), "{name:?} gave {k}");
         }
     }
@@ -563,17 +615,17 @@ mod tests {
     #[test]
     fn a_taken_keyword_gets_a_number() {
         let taken = ["finance", "finance_2"];
-        let k = Keyword::for_name("Finance", |k| {
+        let k = for_name("Finance", |k| {
             taken.iter().any(|t| t.eq_ignore_ascii_case(k))
         });
         assert_eq!(k.as_str(), "finance_3");
         let long = "x".repeat(60);
-        let first = Keyword::for_name(&long, |_| false);
-        let second = Keyword::for_name(&long, |k| k == first.as_str());
+        let first = for_name(&long, |_| false);
+        let second = for_name(&long, |k| k == first.as_str());
         assert_eq!(second.as_str().len(), MAX_KEYWORD_BYTES);
         assert!(second.as_str().ends_with("_2"));
         // "Junk" as a name is not the junk mark.
-        assert_eq!(Keyword::for_name("Junk", |_| false).as_str(), "junk_2");
+        assert_eq!(for_name("Junk", |_| false).as_str(), "junk_2");
     }
 
     #[test]

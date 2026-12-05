@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use wemailit_sql::params;
 
 use super::sql::pick;
-use super::{from_json, u32_col, SqlResult, Store, FOLDER_SCOPE_SQL};
+use super::{from_json, to_json, u32_col, SqlResult, Store, FOLDER_SCOPE_SQL};
 use crate::error::Result;
 use crate::model::{
     AccountId, ConversationId, FolderId, MessageId, Paging, SearchPage, SearchResult,
@@ -143,6 +143,53 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// The counts of `keywords` (lower case; the listed tags, at most a few
+    /// dozen) on `owner`'s messages in `accounts`, in folders other than
+    /// Junk and Trash (D9): counted by name, not limited to the most used
+    /// keywords (security review L5). Keywords on no message are left out.
+    pub(crate) fn keyword_counts_of(
+        &self,
+        owner: &OwnerId,
+        accounts: &[AccountId],
+        keywords: &[String],
+    ) -> Result<Vec<KeywordCount>> {
+        if accounts.is_empty() || keywords.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list: Vec<i64> = accounts.iter().map(|a| a.0).collect();
+        // The names go in as one JSON array of strings (lists of integers
+        // are the only list parameters the SQL layer has).
+        let names = to_json(keywords)?;
+        let sql = format!(
+            "SELECT MIN(k.value), COUNT(DISTINCT m.conversation_id), COUNT(DISTINCT m.id) \
+             FROM messages m JOIN folders f ON f.id = m.folder_id \
+               JOIN accounts a ON a.id = m.account_id {each} \
+             WHERE a.owner = ?1 AND {accounts} AND m.keywords_json <> '[]' \
+               AND {FOLDER_SCOPE_SQL} = 0 AND lower(k.value) IN ({names}) \
+             GROUP BY lower(k.value)",
+            each = pick(
+                &self.conn,
+                ", json_each(m.keywords_json) AS k",
+                "CROSS JOIN LATERAL jsonb_array_elements_text(m.keywords_json::jsonb) AS k(value)",
+            ),
+            accounts = in_accounts(&self.conn),
+            names = pick(
+                &self.conn,
+                "SELECT value FROM json_each(?3)",
+                "SELECT jsonb_array_elements_text(CAST(?3 AS TEXT)::jsonb)",
+            ),
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![owner.as_str(), list, names], |r| {
+            Ok(KeywordCount {
+                keyword: r.get(0)?,
+                conversations: u32_col(r, 1)?,
+                messages: u32_col(r, 2)?,
+            })
+        })?;
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The conversations of `owner` in `accounts` with a message carrying
