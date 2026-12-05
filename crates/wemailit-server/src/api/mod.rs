@@ -70,6 +70,7 @@ pub mod mail_tags;
 pub mod mailbox_login;
 pub mod mailcow;
 pub mod oidc;
+pub mod passkeys;
 pub mod people;
 pub mod send;
 pub mod setup;
@@ -444,6 +445,111 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/auth/two-step/cancel",
             PendingSignIn,
             two_step::cancel,
+        )
+        // Passkeys and security keys (design/mockups/passkeys.html). Never a
+        // device route (D25).
+        .add(
+            Method::POST,
+            "/auth/passkey/begin",
+            Public,
+            passkeys::sign_in_begin,
+        )
+        .add(
+            Method::POST,
+            "/auth/passkey/finish",
+            Public,
+            passkeys::sign_in_finish,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/security-key/begin",
+            PendingSignIn,
+            passkeys::second_step_begin,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/security-key/finish",
+            PendingSignIn,
+            passkeys::second_step_finish,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/setup/security-key/begin",
+            PendingSignIn,
+            passkeys::set_up_begin,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/setup/security-key/finish",
+            PendingSignIn,
+            passkeys::set_up_finish,
+        )
+        .add(Method::GET, "/account/passkeys", SignedIn, passkeys::list)
+        .add(
+            Method::POST,
+            "/account/passkeys/register/begin",
+            SignedIn,
+            passkeys::register_begin,
+        )
+        .add(
+            Method::POST,
+            "/account/passkeys/register/finish",
+            SignedIn,
+            passkeys::register_finish,
+        )
+        .add(
+            Method::POST,
+            "/account/passkeys/password-change-review",
+            SignedIn,
+            passkeys::password_change_review,
+        )
+        .add(
+            Method::PUT,
+            "/account/passkeys/{keyId}",
+            SignedIn,
+            passkeys::rename,
+        )
+        .add(
+            Method::POST,
+            "/account/passkeys/{keyId}/remove",
+            SignedIn,
+            passkeys::remove,
+        )
+        .add(
+            Method::POST,
+            "/account/confirm/passkey/begin",
+            SignedIn,
+            passkeys::confirm_begin,
+        )
+        .add(
+            Method::POST,
+            "/account/confirm/passkey/finish",
+            SignedIn,
+            passkeys::confirm_finish,
+        )
+        .add(
+            Method::GET,
+            "/admin/passkeys",
+            Administrator,
+            passkeys::admin_get,
+        )
+        .add(
+            Method::PUT,
+            "/admin/passkeys",
+            Administrator,
+            passkeys::admin_put,
+        )
+        .add(
+            Method::GET,
+            "/admin/people/{userId}/passkeys",
+            Administrator,
+            passkeys::admin_person_keys,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/passkeys/{keyId}/remove",
+            Administrator,
+            passkeys::admin_remove,
         )
         // Account Security (the signed-in person's own).
         .add(
@@ -1775,6 +1881,24 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         two_step::new_recovery_codes,
         two_step::finish,
         two_step::cancel,
+        passkeys::sign_in_begin,
+        passkeys::sign_in_finish,
+        passkeys::second_step_begin,
+        passkeys::second_step_finish,
+        passkeys::set_up_begin,
+        passkeys::set_up_finish,
+        passkeys::list,
+        passkeys::register_begin,
+        passkeys::register_finish,
+        passkeys::rename,
+        passkeys::remove,
+        passkeys::password_change_review,
+        passkeys::confirm_begin,
+        passkeys::confirm_finish,
+        passkeys::admin_get,
+        passkeys::admin_put,
+        passkeys::admin_person_keys,
+        passkeys::admin_remove,
         account::security,
         account::confirm,
         account::start_setup,

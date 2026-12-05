@@ -882,6 +882,103 @@ changed.**
 
 **What WeMailIt does with it:** only noted for later; nothing changes now.
 
+### Passkeys And Security Keys (M28 To M33)
+
+These need no Mailcow change, but they need a **real browser** and a **real key or
+phone**, which the automatic tests only imitate. WeMailIt must be reached at its https
+address (the one in `WEMAILIT_PUBLIC_URL`). Use the web client, signed in as person A with
+a WeMailIt password. Write down the browser and device for each.
+
+### M28: Add A Passkey And Sign In With It
+
+1. **Settings → Sign-In Methods**, **Add A Passkey**. Confirm It Is You, give it a name,
+   **Continue**, and let the browser save it (this computer, your phone or a password
+   manager).
+2. Sign out. On the sign-in page press **Sign In With A Passkey** without typing an
+   address, and use the passkey.
+3. Sign out again. Click into the email field: does the browser offer the passkey
+   there? If so, pick it.
+
+**Write down:**
+- Step 1: **Added** (and, if it was your first key, recovery codes shown) / the message
+- Step 2: **Mail opened** / the message
+- Step 3: **Offered in the email field and signed in** / **Not offered**
+
+### M29: A Security Key As The Second Step
+
+1. Use person B, who signs in with the mailbox password (Mail Account). On Sign-In
+   Methods, **Add A Security Key** (a USB key or the phone).
+2. Sign out, sign in with the mailbox password. Is **Use Your Security Key** offered
+   first? Use it.
+3. Sign out, sign in again, press **Use Security Key**, and close the browser's window
+   without using the key.
+
+**Write down:**
+- Step 2: **Offered first, mail opened** / what happened
+- Step 3: the message shown (expected: "No key was used.")
+
+### M30: Another Person's Key Is Refused
+
+1. On the same computer, with A's passkey saved (M28), sign in as person C with the
+   password and reach the second step (C needs two-step verification on, with a key of
+   their own or an app).
+2. Press **Use Security Key** and pick **A's** passkey in the browser's window, if the
+   browser offers it.
+3. On the sign-in page, press **Sign In With A Passkey** and pick a passkey saved for
+   another WeMailIt server or an old address, if you have one.
+
+**Write down:**
+- Step 2: **Refused: "This key is not on your account"** / **Browser did not offer it** /
+  what happened
+- Step 3: **Refused with the one message** / **Not offered** / what happened
+
+### M31: A Removed Key Is Refused
+
+1. As A, remove the passkey from M28 on Sign-In Methods (Confirm It Is You). Leave it on
+   the phone or in the password manager.
+2. Sign out, press **Sign In With A Passkey**, and pick the removed passkey.
+3. As an administrator: remove a key for another person on **Administration → People**
+   (their panel, with a reason), then have that person try it.
+
+**Write down:**
+- Step 2: **Refused with the one message** / signed in (a fault)
+- Step 3: **Refused** / signed in (a fault) · the panel shows it removed, by whom and
+  why: **Yes** / **No**
+
+### M32: Windows Hello, An Android Or iPhone Passkey
+
+1. On Windows: add a passkey and choose **Windows Hello** (face, fingerprint or PIN).
+   Sign out and sign in with it.
+2. On a computer, add a passkey and choose **use a phone** (the QR code): save it on an
+   Android phone, then on an iPhone if you have one. Sign in with each from the
+   computer, then directly on the phone's browser.
+3. On the phone, open WeMailIt as the installed web app (Add To Home Screen) and sign
+   in with the passkey there.
+
+**Write down:**
+- Step 1: **Worked** / the message
+- Step 2 Android: **Worked from computer** / **on phone** · iPhone: same
+- Step 3: **Worked in the installed app** / what happened · the dialogs fill the bottom
+  of the phone's screen with large buttons: **Yes** / **No**
+
+### M33: A USB Security Key
+
+1. As person A (WeMailIt password), add a USB key (for example a YubiKey) with **Add A
+   Security Key**. Set its PIN if the browser asks. From a WeMailIt password session every
+   key is saved on the key itself and signs in, so a key that cannot keep a passkey on
+   itself is refused here with a message: write that down.
+2. Sign out, press **Sign In With A Passkey** and use the key.
+3. Remove it, then try it again.
+4. As person B (Mail Account only), add the same kind of key with **Add A Security Key**.
+   It is listed as **Second Step Only**. Sign out, sign in with B's mailbox password and use
+   the key when the second step asks for it.
+
+**Write down:**
+- Step 1: **Added** / the message · the card says **Synced** or **On one device**: ___
+- Step 2: **Signed in** / the message
+- Step 3: **Refused** / worked (a fault)
+- Step 4: **Second Step Only** shown and **worked as the second step** / the message
+
 ---
 
 ## Not In This List
@@ -932,5 +1029,11 @@ test you skipped.
 | M25 Tags per folder | All 20 on: ___ · Greyed: ___ · Message: ___ | |
 | M26 Long and other-language names | All on: ___ · Kept after reload: ___ · SOGo shows: ___ · NIL and 2024 kept: ___ | |
 | M27 METADATA | Offered: ___ | |
+| M28 Add a passkey, sign in | Added: ___ · Button: ___ · Email field: ___ | |
+| M29 Security key as second step | Offered first: ___ · Cancel message: ___ | |
+| M30 Another person's key | Second step: ___ · Sign-in: ___ | |
+| M31 Removed key | Own removal: ___ · Administrator removal: ___ · Panel: ___ | |
+| M32 Windows Hello, Android, iPhone | Windows Hello: ___ · Android: ___ · iPhone: ___ · Installed app: ___ | |
+| M33 USB key | Added: ___ · Signed in: ___ · After removal: ___ · Person B second step: ___ | |
 
 Also write down your Mailcow version (shown in Mailcow's admin page) and whether you used the web client or the desktop app for each part.

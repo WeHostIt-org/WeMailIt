@@ -1384,6 +1384,9 @@ pub struct TwoStepPerson {
     pub reset_by: Option<String>,
     /// This is the signed-in administrator (who cannot reset themselves).
     pub you: bool,
+    /// Passkeys and security keys (not removed); a reset removes them all
+    /// (passkeys.html, D20).
+    pub passkeys: i64,
 }
 
 /// The two-step settings and everyone's state.
@@ -1409,11 +1412,13 @@ fn two_step_view(conn: &Connection, me: i64) -> anyhow::Result<TwoStepAdminRespo
         s.local.two_step_policy
     });
     let settings = store::two_step_settings(conn)?;
+    let keys = store::passkeys::people_with_keys(conn)?;
     let people = store::two_step_people(conn)?
         .into_iter()
         .map(|p| {
             let first = crate::two_step::usual_first_step(p.has_password, p.origin.as_deref());
             TwoStepPerson {
+                passkeys: keys.get(&p.user.id).map_or(0, |k| k.0),
                 id: p.user.public_id.clone(),
                 name: p.user.name.clone(),
                 email: p.user.email.clone(),
@@ -1582,7 +1587,7 @@ pub const RESET_REASON_MAX: usize = 200;
     responses(
         (status = 204, description = "Reset; they are signed out"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict`: you cannot reset your own", body = ApiError),
         (status = 422, description = "`validation_failed`: `reason` too long", body = ApiError),
@@ -1595,6 +1600,10 @@ pub async fn reset_two_step(
     axum::extract::Path(user_id): axum::extract::Path<String>,
     ApiJson(body): ApiJson<ResetTwoStepRequest>,
 ) -> ApiResult<StatusCode> {
+    // Before the id is looked at, like the People routes: a reset removes the
+    // person's keys too (D20), and the recovery sign-in cannot remove another
+    // person's keys (passkeysweb-sec-recheck C).
+    refuse_from_recovery(&current, "another person's two-step verification")?;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let reason = body
@@ -1633,6 +1642,17 @@ pub async fn reset_two_step(
                 )));
             }
             let was_enabled = store::delete_two_step(&tx, target.id)?;
+            // passkeys.html D20: the reset also removes every passkey and
+            // security key (marked and kept) and clears the stored "on" fact.
+            let keys_removed = store::passkeys::mark_all_removed(
+                &tx,
+                target.id,
+                false,
+                &current.session.user.email,
+                "two_step_reset",
+                now,
+            )?
+            .len();
             store::delete_user_sessions(&tx, target.id)?;
             store::set_two_step_reset(&tx, target.id, &current.session.user.email, now)?;
             audit_admin(
@@ -1646,6 +1666,7 @@ pub async fn reset_two_step(
                     "wasEnabled": was_enabled,
                     "reason": reason,
                     "sessionsEnded": true,
+                    "passkeysRemoved": keys_removed,
                 }),
                 now,
             )?;

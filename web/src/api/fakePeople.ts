@@ -41,6 +41,8 @@ export interface HostPerson {
   singleSignOn: boolean;
   twoStepOn: boolean;
   blocked: boolean;
+  /** Has a passkey that signs in (not removed): the People table's Passkey tag. */
+  passkey?: boolean;
 }
 
 /** What People needs from the rest of the fake server. */
@@ -388,6 +390,7 @@ export class FakePeople {
       email: p.email,
       role: p.role,
       signsInWith: how,
+      passkey: p.passkey === true,
       twoStepEnabled: p.twoStepOn,
       mailbox,
       devices: this.devices.filter((d) => d.personId === p.id).length,

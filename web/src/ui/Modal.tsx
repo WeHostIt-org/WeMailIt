@@ -11,6 +11,8 @@ interface ModalProps {
   wide?: boolean;
   /** `alertdialog` for a question that needs an answer. */
   role?: "dialog" | "alertdialog";
+  /** An extra class on the dialog (for example a bottom sheet at phone width). */
+  className?: string;
   /** Id of what describes the dialog (read when it opens). */
   describedBy?: string | undefined;
   children: ReactNode;
@@ -26,6 +28,7 @@ export function Modal({
   onClose,
   wide = false,
   role = "dialog",
+  className,
   describedBy,
   children,
 }: ModalProps) {
@@ -74,7 +77,7 @@ export function Modal({
     <div className="scrim">
       <div
         ref={box}
-        className={wide ? "dialog wide" : "dialog"}
+        className={["dialog", wide ? "wide" : "", className ?? ""].filter(Boolean).join(" ")}
         role={role}
         aria-modal="true"
         aria-labelledby={titleId}

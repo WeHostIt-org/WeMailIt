@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 
 import type { LoginKind, LoginResult, SignInMethods } from "../api/types.ts";
 import { describedBy } from "../setup/aria.ts";
@@ -19,6 +19,14 @@ interface SignInCardProps {
   onSso?: (providerId: string) => void;
   /** A message for the person on arrival (for example that single sign-on did not work). */
   notice?: string | undefined;
+  /**
+   * Sign In With A Passkey (passkeys.html, view 1): the button, under the password form and
+   * above the single sign-on buttons; its result above the form; and whether the email
+   * field offers passkeys in the browser's autofill list.
+   */
+  passkey?: ReactNode;
+  passkeyNotice?: ReactNode;
+  passkeyAutofill?: boolean;
 }
 
 const KIND_LABEL: Record<LoginKind, string> = {
@@ -31,7 +39,17 @@ const KIND_LABEL: Record<LoginKind, string> = {
  * are on) and one "Sign In With <Provider>" button per single sign-on provider. Used by
  * the sign-in page and, as a preview, by First Time Setup.
  */
-export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: SignInCardProps) {
+export function SignInCard({
+  methods,
+  host,
+  mode,
+  onSignIn,
+  onSso,
+  notice,
+  passkey,
+  passkeyNotice,
+  passkeyAutofill = false,
+}: SignInCardProps) {
   const live = mode === "live";
   const id = useId();
   const hasLocal = methods.local !== "off";
@@ -170,6 +188,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
           {notice}
         </p>
       )}
+      {passkeyNotice}
 
       {hasForm && (
         <form
@@ -207,7 +226,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
               id={ids.email}
               type="email"
               placeholder="name@example.com"
-              autoComplete={live ? "username" : "off"}
+              autoComplete={live ? (passkeyAutofill ? "username webauthn" : "username") : "off"}
               spellCheck={false}
               value={email}
               aria-invalid={Boolean(shownEmailError)}
@@ -270,10 +289,11 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
         </form>
       )}
 
-      {methods.sso.length > 0 && (
+      {(methods.sso.length > 0 || passkey) && (
         <>
           {hasForm && <div className="or">Or</div>}
           <div className="sso-list">
+            {passkey}
             {methods.sso.map((p) =>
               p.available && (onSso || !live) ? (
                 <button

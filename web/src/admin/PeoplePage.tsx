@@ -31,7 +31,9 @@ import { Icon, type IconName } from "../ui/Icon.tsx";
 import { useProof } from "../twostep/useProof.tsx";
 import { formatWhen } from "../twostep/text.ts";
 import type { ToastTone } from "../twostep/useToast.tsx";
+import type { PasskeyView } from "../api/passkeyTypes.ts";
 import { DeviceDialog } from "./DeviceDialogs.tsx";
+import { PersonKeys, RemoveForPersonDialog } from "./PersonKeys.tsx";
 import { AddFromMailboxDialog, BlockDialog, UnblockDialog } from "./PeopleDialogs.tsx";
 import {
   activityText,
@@ -175,7 +177,8 @@ type DialogState =
   | { kind: "block"; panel: PersonPanel }
   | { kind: "unblock"; panel: PersonPanel }
   | { kind: "add"; mailbox: OrphanMailbox }
-  | { kind: "lock" | "unlink"; device: DeviceView };
+  | { kind: "lock" | "unlink"; device: DeviceView }
+  | { kind: "removeKey"; person: PersonSummary; key: PasskeyView };
 
 export function PeoplePage({
   toast,
@@ -184,7 +187,10 @@ export function PeoplePage({
   openAddress = null,
   onOpenedAddress,
 }: PeoplePageProps) {
-  const { people: client, account } = useClients();
+  const { people: client, account, passkeys } = useClients();
+  /** Bumped to read the open person's keys again. */
+  const [keysRevision, setKeysRevision] = useState(0);
+  const loadKeys = useCallback((userId: string) => passkeys.personKeys(userId), [passkeys]);
   const [data, setData] = useState<PeopleData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -741,6 +747,16 @@ export function PeoplePage({
                 </div>
               ))}
             </div>
+            <PersonKeys
+              person={person}
+              blocked={person.status === "blocked"}
+              load={loadKeys}
+              revision={keysRevision + revision}
+              onRemove={(key) => {
+                setActionError(null);
+                setDialog({ kind: "removeKey", person, key });
+              }}
+            />
             <div className="panel-sec">
               <h3>Linked Mailbox</h3>
               <dl className="change-kv">
@@ -953,6 +969,28 @@ export function PeoplePage({
           }}
         />
       )}
+      {dialog?.kind === "removeKey" && (
+        <RemoveForPersonDialog
+          person={dialog.person}
+          passkey={dialog.key}
+          hidden={proof.asking}
+          remove={(reason) =>
+            proof.run(`remove ${dialog.key.name} for ${dialog.person.name}`, () =>
+              passkeys.removeForPerson(dialog.person.id, dialog.key.id, reason),
+            )
+          }
+          onCancel={() => {
+            setDialog(null);
+          }}
+          onDone={() => {
+            const { person: p, key } = dialog;
+            setDialog(null);
+            toast(`${key.name} Removed For ${p.name}. Its sessions have ended.`);
+            setKeysRevision((n) => n + 1);
+            reload();
+          }}
+        />
+      )}
       {proof.dialog}
     </>
   );
@@ -1058,6 +1096,7 @@ function PersonRow({
               {METHOD_TEXT[m]}
             </span>
           ))}
+          {person.passkey && <span className="tag tag-blue">Passkey</span>}
         </span>
       </td>
       <td data-label="Mailcow Mailbox">

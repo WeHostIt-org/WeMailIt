@@ -18,6 +18,7 @@ import type {
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { PasskeyAdminCard } from "./PasskeyAdminCard.tsx";
 import { ErrorLine } from "./parts.tsx";
 import { useProof } from "./useProof.tsx";
 import { formatDay, formatWhen, NETWORK_ERROR } from "./text.ts";
@@ -26,6 +27,11 @@ interface TwoStepAdminPageProps {
   toast: (message: string) => void;
   /** "Account Security" on your own row. */
   onOpenSecurity: () => void;
+  /**
+   * Signed in with the recovery sign-in: Reset is not offered (the server answers 403,
+   * because a reset removes the person's keys too).
+   */
+  recovery?: boolean;
 }
 
 const SIGNS_IN_WITH: Record<SignsInWith, string> = {
@@ -88,14 +94,19 @@ function failureMessage(err: unknown): string {
   return err instanceof Error && err.message ? err.message : NETWORK_ERROR;
 }
 
-export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProps) {
-  const { admin, account } = useClients();
+export function TwoStepAdminPage({
+  toast,
+  onOpenSecurity,
+  recovery = false,
+}: TwoStepAdminPageProps) {
+  const { admin, account, passkeys } = useClients();
   const [saved, setSaved] = useState<TwoStepAdmin | null>(null);
   const [draft, setDraft] = useState<TwoStepSettings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [resetting, setResetting] = useState<TwoStepPerson | null>(null);
+  const [keyNames, setKeyNames] = useState<string[]>([]);
   const proof = useProof(account);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const peopleRef = useRef<HTMLHeadingElement>(null);
@@ -142,7 +153,8 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
         Two-Step Verification
       </h1>
       <p className="lede">
-        Who must enter a code from an authenticator app after signing in, and who has set it up.
+        Who must use a second step after signing in, what counts as one, passkeys, and who has set
+        it up.
       </p>
     </>
   );
@@ -214,7 +226,15 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
       const ok = await proof.run(`reset two-step verification for ${person.name}`, () =>
         Promise.resolve(true),
       );
-      if (ok) setResetting(person);
+      if (!ok) return;
+      // The dialog names the keys the reset removes (D20).
+      let names: string[] = [];
+      if (person.passkeys > 0) {
+        const keys = await passkeys.personKeys(person.id).catch(() => null);
+        names = (keys ?? []).filter((k) => k.state !== "removed").map((k) => k.name);
+      }
+      setKeyNames(names);
+      setResetting(person);
     } catch (err: unknown) {
       setActionError(failureMessage(err));
     }
@@ -356,6 +376,13 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
           </div>
         </section>
 
+        <PasskeyAdminCard
+          passkeys={passkeys}
+          run={proof.run}
+          proofOpen={proof.asking}
+          toast={toast}
+        />
+
         <section className="set-card" aria-labelledby="ad-ppl-h">
           <header className="set-head no-icon">
             <div>
@@ -369,6 +396,12 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
                   ` · ${String(pendingCount)} will set it up at their next sign-in`}
                 .
               </p>
+              {recovery && (
+                <p className="set-desc">
+                  Reset is not available on the recovery sign-in. Set up your own second step first,
+                  then sign in normally.
+                </p>
+              )}
             </div>
             <span />
           </header>
@@ -411,7 +444,8 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
                           Account Security
                         </button>
                       ) : (
-                        p.enabled && (
+                        p.enabled &&
+                        !recovery && (
                           <button
                             type="button"
                             className="btn btn-secondary"
@@ -436,6 +470,7 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
       {resetting && (
         <ResetDialog
           person={resetting}
+          keyNames={keyNames}
           requiredAfter={requiredBy(resetting, settingsOf(saved))}
           reset={(reason) =>
             proof.run(`reset two-step verification for ${resetting.name}`, () =>
@@ -458,6 +493,14 @@ export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProp
   );
 }
 
+function keyCount(n: number): string {
+  return n === 1 ? "1 key" : `${String(n)} keys`;
+}
+
+function capitalFirst(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function StatusCell({ person: p, settings }: { person: TwoStepPerson; settings: TwoStepSettings }) {
   const resetLine =
     p.resetAt !== null
@@ -470,7 +513,14 @@ function StatusCell({ person: p, settings }: { person: TwoStepPerson; settings: 
           <Icon name="check" size="sm" />
           On
         </span>
-        {p.enabledAt !== null && <span className="sub">Since {formatDay(p.enabledAt)}</span>}
+        {p.enabledAt !== null ? (
+          <span className="sub">
+            Since {formatDay(p.enabledAt)}
+            {p.passkeys > 0 && ` · ${keyCount(p.passkeys)}`}
+          </span>
+        ) : (
+          p.passkeys > 0 && <span className="sub">{capitalFirst(keyCount(p.passkeys))}</span>
+        )}
       </>
     );
   if (requiredBy(p, settings))
@@ -497,13 +547,22 @@ function StatusCell({ person: p, settings }: { person: TwoStepPerson; settings: 
 
 interface ResetDialogProps {
   person: TwoStepPerson;
+  /** The names of the person's keys, which the reset removes (D20). */
+  keyNames: string[];
   requiredAfter: boolean;
   reset: (reason: string | null) => Promise<ResetTwoStepResult | null>;
   onCancel: () => void;
   onDone: (message: string) => void;
 }
 
-function ResetDialog({ person, requiredAfter, reset, onCancel, onDone }: ResetDialogProps) {
+function ResetDialog({
+  person,
+  keyNames,
+  requiredAfter,
+  reset,
+  onCancel,
+  onDone,
+}: ResetDialogProps) {
   const id = useId();
   const titleId = `${id}-title`;
   const [reason, setReason] = useState("");
@@ -538,8 +597,14 @@ function ResetDialog({ person, requiredAfter, reset, onCancel, onDone }: ResetDi
     }
   };
 
+  const keys = person.passkeys;
   const items = [
     "Their authenticator app and recovery codes stop working now.",
+    ...(keys > 0
+      ? [
+          `Removes their ${keys === 1 ? "passkey or security key" : `${String(keys)} passkeys and security keys`}${keyNames.length > 0 ? `: ${keyNames.join(", ")}` : ""}. A lost device is often where a passkey is kept.`,
+        ]
+      : []),
     "They are signed out everywhere, and their trusted browsers are forgotten.",
     requiredAfter
       ? "At their next sign-in they set up two-step verification again, before they can open mail."
@@ -553,8 +618,8 @@ function ResetDialog({ person, requiredAfter, reset, onCancel, onDone }: ResetDi
         Reset Two-Step Verification For {person.name}?
       </h2>
       <p className="dlg-text">
-        Use this when {first} has lost both their authenticator app and their recovery codes. Check
-        first that the request really comes from {first}, for example by calling them.
+        Use this when {first} has lost their second step and their recovery codes. Check first that
+        the request really comes from {first}, for example by calling them.
       </p>
       <ul className="dlg-list">
         {items.map((t) => (

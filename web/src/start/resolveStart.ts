@@ -36,7 +36,7 @@ export type StartState =
   | { kind: "desktopSetup" }
   | { kind: "signIn"; methods: SignInMethods }
   /** The password was accepted; the second step (or its set-up) is still to do. */
-  | { kind: "twoStep"; pending: PendingSignIn }
+  | { kind: "twoStep"; pending: PendingSignIn; passkey?: boolean }
   /** The administrator recovery sign-in (`/recovery`). */
   | { kind: "recovery" }
   /**

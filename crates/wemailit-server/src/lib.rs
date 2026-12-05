@@ -53,6 +53,7 @@ pub mod store;
 pub mod store_pg_schema;
 pub mod throttle;
 pub mod two_step;
+pub mod webauthn;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -214,6 +215,8 @@ struct Inner {
     sent_copies: Mutex<api::send::SentCopyRegistry>,
     /// Mailbox Login "add the mailbox automatically" waiting for the second step.
     deferred_mailboxes: api::two_step::DeferredMailboxes,
+    /// Passkey and security key challenges waiting for their answer.
+    passkey_challenges: api::passkeys::Challenges,
     /// Single sign-on: sign-ins in progress, cached provider documents, client.
     oidc: oidc::Oidc,
     /// Mailcow control: transport, refused-key guard, link throttle.
@@ -403,6 +406,7 @@ impl AppState {
                 action_permits: Arc::new(tokio::sync::Semaphore::new(mail::ACTIONS_SERVER_WIDE)),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
+                passkey_challenges: api::passkeys::Challenges::default(),
                 mailcow: mailcow::Runtime::new(sso_tls.clone()),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
                 people_mailcow: options.people_mailcow,
@@ -438,6 +442,14 @@ impl AppState {
             tracing::info!("this server has not been set up yet; open it in a browser to start");
             state.announce_setup_code(&code);
         }
+        // Passkeys made for another address are kept, but their sessions end
+        // and the log says so (design/mockups/passkeys.html, D4).
+        let rp_id = api::passkeys::relying_party(&state).map(|rp| rp.id);
+        state.db().call_sync(move |c| {
+            let tx = store::write_tx(c)?;
+            api::passkeys::sweep_old_address(&tx, rp_id.as_deref())?;
+            Ok(tx.commit()?)
+        })?;
         Ok(state)
     }
 
@@ -690,6 +702,11 @@ impl AppState {
     /// Mailbox Login "add the mailbox automatically" waiting for the second step.
     pub fn deferred_mailboxes(&self) -> &api::two_step::DeferredMailboxes {
         &self.inner.deferred_mailboxes
+    }
+
+    /// Passkey and security key challenges waiting for their answer.
+    pub fn passkey_challenges(&self) -> &api::passkeys::Challenges {
+        &self.inner.passkey_challenges
     }
 
     /// Starts the background housekeeping of the running server: every minute,

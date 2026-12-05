@@ -613,6 +613,110 @@ unit test in `api/mail.rs` (a search cannot be held open from outside).
 `tests/mail_logs.rs` checks that a distinctive search word reaches neither the log
 (TRACE level) nor `audit_log`.
 
+### Passkeys And Security Keys (Server Only)
+
+The server part of `design/mockups/passkeys.html` (D1 to D33, B1, B2) is built;
+the web screens are not, so people cannot use passkeys yet.
+
+**Verifier** (`src/webauthn.rs`). A small WebAuthn verifier on `ring`, with no
+WebAuthn crate, no OpenSSL and no new crypto crate (D21). It has a strict CBOR
+reader of its own. It takes definite lengths only and refuses tags, floats,
+duplicate map keys, lengths longer than the bytes left, and trailing bytes.
+It has a nesting limit (8) and an item limit (512). It does not insist on
+the shortest encoding of a number. It reads COSE keys for ES256 (P-256), EdDSA (Ed25519) and
+RS256 (2048 to 4096 bits). Attestation is always `none`: a statement is not
+checked. For registration and for signing in it checks, in order:
+
+- the `clientDataJSON` type, challenge (constant time) and exact origin, with
+  no `crossOrigin` and no `topOrigin`;
+- the relying party id hash;
+- user present and user verified (D5);
+- the backup flags;
+- the credential data (present for registration, absent for signing in);
+- the signature over `authenticatorData || SHA-256(clientDataJSON)`.
+
+The relying party is the exact host of `WEMAILIT_PUBLIC_URL` when it is `https`
+(`http://localhost` is allowed for development). Otherwise the passkey routes
+answer `409 passkeys_unavailable` (D3). The counter rule (D16) is
+`check_counter`: 0 and 0 is a key without a counter, and otherwise the new
+value must be higher. At a sign-in the backup-eligible flag must equal the one
+stored with the key. At registration a key that could never verify is refused
+(`check_usable`: a P-256 point off the curve, an RSA modulus under 2048 bits or
+even, an exponent below 3 or even). The unit tests build every message by hand
+and refuse each check on its own. One RFC 8032 known-answer vector checks the
+Ed25519 path against published data. ES256 and RS256 are checked against fixed
+bytes captured once from the test authenticator and pinned
+(`pinned_es256_and_rs256_assertions_verify`). Those are not the W3C test
+vectors, which were not reproduced here; a real browser and key should still
+be tried before release.
+
+**Storage** (Postgres migration 6, `PASSKEYS` in `src/store_pg_schema.rs`,
+after the tags migration 5; code in `src/store/passkeys.rs`):
+
+- `passkeys` holds one row per key. The `CHECK` constraints tie the key's
+  root to its use: a key that signs in has `key_use = sign_in` and
+  `root_method = local_accounts`, and a second-step-only key has no root. It
+  also stores the relying party id the key was made for (D4).
+- Removing a key never deletes the row (D15). It sets `removed_at`,
+  `removed_by` and `removed_reason` and keeps the row, so the same
+  authenticator cannot be added again. A key whose counter went back is
+  `paused` (D16).
+- `passkey_people` holds the 32 random bytes of the person's user handle. It
+  is never the id or the address.
+- `users.two_step_on` is the stored "two-step on" fact (D9). It is backfilled
+  from people with an app, and `User::two_step_enabled` reads it OR an app.
+- Sessions and pending sign-ins keep the root `method` and gain `first_step`
+  (`password`, `passkey`, `mailbox_password`, `single_sign_on`) and
+  `passkey_id`. There is no `method = passkey` (D7, D22). The second steps
+  `passkey` and `security_key` are added.
+- `sessions.password_review_until` marks the one session Change Password
+  opened. The password-change review (D28) checks it and clears it in its
+  transaction, so only that session may review, once, within 15 minutes. A
+  stronger hash written at a password sign-in (`store::rehash_password`) is
+  not a change and keeps `changed_at`.
+- `two_step_settings` gains the two administrator switches, both on by default
+  (D19).
+
+**Challenges** (D23) are kept only in server memory (`api::passkeys::Challenges`),
+never in the database. Each one records its purpose, its owner (none, the
+pending sign-in, or the session) and the hash of the browser's
+`__Host-wemailit_webauthn` cookie. A challenge is taken out before anything is
+checked, so it works once. It lives 5 minutes. Sign-in challenges (anyone may
+ask) and owned ones (second step, set-up, confirm, adding a key) are counted
+apart: for each kind at most 50 wait per address and 10,000 in all, and a
+request only ever drops a challenge of its own kind. The cookie is sent again
+with a fresh `Max-Age` at every begin. A restart forgets them all; the browser
+then asks for a new one (`409 challenge_expired`, which never counts as a
+failed sign-in, D17).
+
+**Around the keys.** Removing, replacing or pausing a key, an administrator
+removing one, and turning Security Keys As A Second Step off all forget the
+person's trusted browsers (every key holder's for the switch), as replacing an
+authenticator app does. Starting a registration uses up the proof with a
+guarded write, so one proof starts one registration even when requests race.
+Finishing re-reads the session, the person and the switches in its
+transaction. A key that could be used for nothing is refused while Security
+Keys As A Second Step is off: a second-step key, or a first key that would
+turn two-step verification on (`addBlocked: unavailable`). A sign-in key may be
+added while Sign In With A Passkey is off; `signInAllowed: false` tells the
+screens not to call it a way to sign in until it is on again. While two-step
+verification is on and no recovery codes exist (a page closed before they were
+shown), every key sign-in stops at stage `codes` (`codesReason: none_left`)
+until new codes are saved.
+
+**Routes** are in `src/api/passkeys.rs` and pinned in `tests/routes.rs`. None
+is reachable with a desktop app's device token (D25). A refused passkey
+sign-in is always `401 invalid_credentials`, and a refused key elsewhere is
+`422 key_refused`. The reasons go only to the audit log, under
+`auth.passkey_refused` and `passkey.refused` (D18). No credential id, public
+key or user handle is written to the log or the audit log. Credential ids
+reach the browser only in the WebAuthn options, after the person is known.
+`Permissions-Policy` allows `publickey-credentials-get` and
+`publickey-credentials-create` for our own origin only (D3).
+
+`tests/passkeys.rs` drives everything with a software authenticator (ES256
+with `ring` and CBOR written by hand).
+
 ### Mailcow Control
 
 Administration · Mail Server · Mailcow (`api/mailcow.rs`, `mailcow/`, the web client

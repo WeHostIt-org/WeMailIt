@@ -80,7 +80,7 @@ use crate::two_step::{self as ts, CodeCheck, FirstStep, Plan};
 use crate::AppState;
 
 /// CSRF purpose of pending sign-ins.
-const CSRF_PURPOSE: &[u8] = b"pending";
+pub(super) const CSRF_PURPOSE: &[u8] = b"pending";
 
 /// The pending sign-in cookie's attributes. `Strict`: it is only ever needed by
 /// the web client's own requests.
@@ -230,6 +230,7 @@ pub struct PendingUser {
 /// A pending sign-in: the password was accepted, a second step is needed.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // a JSON view: independent facts
 pub struct PendingSignInResponse {
     /// `code`: enter a code or a recovery code; `set_up`: two-step verification
     /// must be set up first; `codes`: save the recovery codes, then finish.
@@ -247,6 +248,20 @@ pub struct PendingSignInResponse {
     pub required_for: Option<RequiredFor>,
     /// Why recovery codes are shown (stage `codes`), else `null`.
     pub codes_reason: Option<CodesReason>,
+    /// Stage `code`: "Use A Security Key" is offered (the person has a usable
+    /// key and the administrator allows keys as the second step); offered
+    /// first. Stage `set_up`: adding one security key is offered beside the
+    /// authenticator app (passkeys.html, D8, D30).
+    pub security_key_offered: bool,
+    /// Stage `code`: a code or a recovery code is accepted (two-step
+    /// verification is on). `false` while it is off and must be turned on
+    /// with the person's key (D9).
+    pub code_offered: bool,
+    /// Stage `code`: the person has an authenticator app, so a code from it can
+    /// pass. With `codeOffered` and without it, only a recovery code passes
+    /// (no app, and no key usable now: passkeys.html, D9); the page offers
+    /// the code field only when this is `true`.
+    pub app_offered: bool,
     /// When the pending sign-in ends (Unix seconds); sign in again after that.
     pub expires_at: i64,
     /// Send this in `X-CSRF-Token` on the `/auth/two-step` POST requests. Keep it
@@ -312,9 +327,21 @@ pub struct FirstStepDone {
     replaces: Option<[u8; 32]>,
     trusted: Option<[u8; 32]>,
     relink: Option<store::PendingRelink>,
+    /// The key of a passkey sign-in (the method stays `local_accounts`, D7).
+    passkey_id: Option<i64>,
+    /// The relying party id of this server, when passkeys can work here.
+    rp_id: Option<String>,
 }
 
 impl FirstStepDone {
+    /// A passkey sign-in with the key `passkey_id` (passkeys.html, D7): the
+    /// session is recorded under the root method with `first_step = passkey`
+    /// and second step `passkey`.
+    #[must_use]
+    pub fn with_passkey(mut self, passkey_id: i64) -> Self {
+        self.passkey_id = Some(passkey_id);
+        self
+    }
     /// A single sign-on that re-links its identity to the person: the link is
     /// made in the transaction that opens the session, at once or after the
     /// second step ([`store::complete_relink`]).
@@ -347,6 +374,8 @@ impl FirstStepDone {
             replaces: cookie(headers, session_cookie(state).name).map(|t| hash_token(&t)),
             trusted: cookie(headers, trusted_cookie(state).name).map(|t| hash_token(&t)),
             relink: None,
+            passkey_id: None,
+            rp_id: super::passkeys::relying_party(state).map(|rp| rp.id),
         }
     }
 }
@@ -417,7 +446,7 @@ fn end_relink_sign_in(
 /// Whether a pending sign-in carries a re-link that can no longer be made. If
 /// so, it is ended (see [`end_relink_sign_in`]); checked before any code or
 /// set-up is used.
-fn relink_gone(
+pub(super) fn relink_gone(
     conn: &Connection,
     p: &PendingSignIn,
     hash: &[u8; 32],
@@ -455,7 +484,7 @@ pub enum Opened {
     },
 }
 
-fn policy_of(conn: &Connection) -> anyhow::Result<crate::settings::TwoStepPolicy> {
+pub(super) fn policy_of(conn: &Connection) -> anyhow::Result<crate::settings::TwoStepPolicy> {
     Ok(
         store::sign_in(conn)?.map_or_else(crate::settings::TwoStepPolicy::default, |s| {
             s.local.two_step_policy
@@ -463,13 +492,40 @@ fn policy_of(conn: &Connection) -> anyhow::Result<crate::settings::TwoStepPolicy
     )
 }
 
+/// Whether a security key is offered at the pending sign-in's stage (see
+/// [`PendingSignInResponse::security_key_offered`]).
+pub(crate) fn key_offered(
+    conn: &Connection,
+    p: &PendingSignIn,
+    rp_id: Option<&str>,
+) -> anyhow::Result<bool> {
+    if rp_id.is_none() || !store::passkeys::settings(conn)?.second_step {
+        return Ok(false);
+    }
+    Ok(match p.stage {
+        PendingStage::Code => store::passkeys::has_usable_key(conn, p.user.id, rp_id)?,
+        PendingStage::SetUp => true,
+        PendingStage::Codes => false,
+    })
+}
+
+/// Whether the person has an authenticator app, at stage `code` (see
+/// [`PendingSignInResponse::app_offered`]).
+pub(crate) fn app_offered(conn: &Connection, p: &PendingSignIn) -> anyhow::Result<bool> {
+    Ok(p.stage == PendingStage::Code && store::two_step_credential(conn, p.user.id)?.is_some())
+}
+
 fn pending_body(
     keys: &Keyring,
     token: &str,
     p: &PendingSignIn,
     settings: TwoStepSettings,
+    (security_key_offered, app): (bool, bool),
 ) -> PendingSignInResponse {
     PendingSignInResponse {
+        security_key_offered,
+        code_offered: p.stage == PendingStage::Code && p.user.two_step_enabled,
+        app_offered: app,
         stage: p.stage,
         user: PendingUser {
             name: p.user.name.clone(),
@@ -502,6 +558,7 @@ fn signed_in_action(kind: SessionKind) -> &'static str {
 /// # Errors
 ///
 /// Database, crypto or random number generator failures.
+#[allow(clippy::too_many_lines)] // one decision: session, pending, or codes first (D9)
 pub fn open_after_first_step(
     conn: &Connection,
     keys: &Keyring,
@@ -518,7 +575,8 @@ pub fn open_after_first_step(
     let step = FirstStep::of_method(&first.method);
     let trusted = match first.trusted {
         Some(hash)
-            if user.two_step_enabled
+            if first.passkey_id.is_none()
+                && user.two_step_enabled
                 && settings.allow_trusted_browsers
                 && first.kind == SessionKind::Standard
                 && step != FirstStep::Recovery =>
@@ -527,7 +585,41 @@ pub fn open_after_first_step(
         }
         _ => false,
     };
-    let (stage, required_for) = match ts::plan(policy, &settings, &user, step, trusted) {
+    let decided = if first.passkey_id.is_some() {
+        ts::plan_after_passkey(policy, &settings, &user)
+    } else {
+        // A key counts as usable for the second step only while the
+        // administrator allows keys as the second step (D19, D31).
+        let usable_key = first.rp_id.is_some()
+            && store::passkeys::settings(conn)?.second_step
+            && store::passkeys::has_usable_key(conn, user.id, first.rp_id.as_deref())?;
+        ts::plan_with_keys(policy, &settings, &user, step, trusted, usable_key)
+    };
+    let (stage, required_for) = match decided {
+        // L5: two-step verification is on but no recovery codes exist (the
+        // page that was to show them was closed): a passkey sign-in asks for
+        // new codes again, every time, until they are saved.
+        Plan::Session(_)
+            if first.passkey_id.is_some()
+                && store::two_step_on(conn, user.id)?
+                && store::recovery_codes_left(conn, user.id)? == 0 =>
+        {
+            return store_pending(
+                conn,
+                keys,
+                user.clone(),
+                first,
+                PendingAt {
+                    stage: PendingStage::Codes,
+                    required_for: None,
+                    codes_reason: Some(CodesReason::NoneLeft),
+                    second_step: SecondStep::Passkey,
+                },
+                settings,
+                details,
+                now,
+            );
+        }
         Plan::Session(second_step) => {
             // A single sign-on re-link is made with the session it opens. The
             // caller checked it in this transaction a moment ago.
@@ -559,6 +651,10 @@ pub fn open_after_first_step(
                     label: &first.label,
                     verified_endpoint: first.verified_endpoint.as_deref(),
                     replaces: None,
+                    first_step: first
+                        .passkey_id
+                        .map(|_| store::passkeys::first_step::PASSKEY),
+                    passkey_id: first.passkey_id,
                 },
                 now,
             )?;
@@ -580,38 +676,103 @@ pub fn open_after_first_step(
         }
         Plan::Code => (PendingStage::Code, None),
         Plan::SetUp(why) => (PendingStage::SetUp, Some(why)),
+        Plan::SaveCodes => {
+            // D9: a passkey sign-in (both steps) of a person whose two-step
+            // verification is off and must be on: it is turned on now, and
+            // the session opens once new recovery codes are made and saved
+            // (`POST /auth/two-step/recovery-codes`, then finish).
+            store::passkeys::set_two_step_on(conn, user.id, now)?;
+            let opened = store_pending(
+                conn,
+                keys,
+                user.clone(),
+                first,
+                PendingAt {
+                    stage: PendingStage::Codes,
+                    required_for: None,
+                    codes_reason: Some(CodesReason::SetUp),
+                    second_step: SecondStep::Passkey,
+                },
+                settings,
+                details,
+                now,
+            )?;
+            if let Opened::Pending { hash, .. } = &opened {
+                // Every session and other pending sign-in of the person ends,
+                // as when two-step verification is turned on at sign-in.
+                store::delete_user_sessions_except_pending(conn, user.id, hash)?;
+                store::delete_user_trusted_browsers(conn, user.id)?;
+                store::audit(
+                    conn,
+                    &NewAudit {
+                        actor_user_id: Some(user.id),
+                        actor: &user.email,
+                        action: "two_step.turned_on",
+                        client_ip: Some(&first.ip_text),
+                        details: serde_json::json!({ "atSignIn": true, "with": "passkey" }),
+                    },
+                    now,
+                )?;
+            }
+            return Ok(opened);
+        }
     };
     store_pending(
         conn,
         keys,
         user,
         first,
-        (stage, required_for),
+        PendingAt {
+            stage,
+            required_for,
+            codes_reason: None,
+            second_step: SecondStep::None,
+        },
         settings,
         details,
         now,
     )
 }
 
+/// Where a new pending sign-in starts.
+struct PendingAt {
+    stage: PendingStage,
+    required_for: Option<RequiredFor>,
+    codes_reason: Option<CodesReason>,
+    second_step: SecondStep,
+}
+
 /// Stores a pending sign-in at `stage` and records it.
-#[allow(clippy::too_many_arguments)]
+// `settings` is handed on to `pending_body`, which takes it by value.
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 fn store_pending(
     conn: &Connection,
     keys: &Keyring,
     user: User,
     first: &FirstStepDone,
-    (stage, required_for): (PendingStage, Option<RequiredFor>),
+    at: PendingAt,
     settings: TwoStepSettings,
     mut details: serde_json::Value,
     now: i64,
 ) -> anyhow::Result<Opened> {
+    let PendingAt {
+        stage,
+        required_for,
+        codes_reason,
+        second_step,
+    } = at;
     let token = Token::generate()?;
     let expires_at = now
-        + if stage == PendingStage::SetUp {
-            ts::PENDING_SET_UP_SECONDS
-        } else {
+        + if stage == PendingStage::Code {
             ts::PENDING_CODE_SECONDS
+        } else {
+            ts::PENDING_SET_UP_SECONDS
         };
+    let first_step = if first.passkey_id.is_some() {
+        store::passkeys::first_step::PASSKEY
+    } else {
+        store::passkeys::first_step::of_method(&first.method)
+    };
     store::insert_pending_sign_in(
         conn,
         &NewPendingSignIn {
@@ -628,9 +789,23 @@ fn store_pending(
             // A re-link waits for the second step: nothing is linked and the
             // permission is not used until then (`complete_in`).
             relink: first.relink.as_ref(),
+            first_step,
+            second_step,
+            passkey_id: first.passkey_id,
         },
         now,
     )?;
+    if codes_reason.is_some() {
+        store::advance_pending_sign_in(
+            conn,
+            &token.hash,
+            stage,
+            stage,
+            second_step,
+            codes_reason,
+            expires_at,
+        )?;
+    }
     if let Some(obj) = details.as_object_mut() {
         obj.insert("stage".into(), stage.as_str().into());
         obj.insert(
@@ -655,15 +830,21 @@ fn store_pending(
         method: first.method.clone(),
         verified_endpoint: first.verified_endpoint.clone(),
         stage,
-        second_step: SecondStep::None,
+        second_step,
         required_for,
-        codes_reason: None,
+        codes_reason,
         client_ip: Some(first.ip_text.clone()),
         label: first.label.clone(),
         expires_at,
         relink: first.relink.clone(),
+        first_step: first_step.to_owned(),
+        passkey_id: first.passkey_id,
     };
-    let body = pending_body(keys, &token.value, &pending, settings);
+    let offered = (
+        key_offered(conn, &pending, first.rp_id.as_deref())?,
+        app_offered(conn, &pending)?,
+    );
+    let body = pending_body(keys, &token.value, &pending, settings, offered);
     Ok(Opened::Pending {
         token: token.value,
         hash: token.hash,
@@ -989,7 +1170,7 @@ pub(super) fn confirm_set_up_in(
     let CodeCheck::Accepted(step) = ts::check_code(&secret, code, now, i64::MIN) else {
         return Ok(SetUpOutcome::Wrong);
     };
-    let was_enabled = store::two_step_credential(conn, user.id)?.is_some();
+    let was_enabled = store::two_step_on(conn, user.id)?;
     let sealed = keys.seal(&ts::secret_slot(&user.public_id), &secret)?;
     store::put_two_step_credential(conn, user.id, &sealed, step, now)?;
     store::delete_pending_two_step_secret(conn, user.id)?;
@@ -1012,9 +1193,9 @@ fn shown(codes: &[Zeroizing<String>]) -> RecoveryCodesResponse {
 // ---------------------------------------------------------------------------
 
 /// A session opened from a pending sign-in.
-struct Completed {
+pub(super) struct Completed {
     token: Zeroizing<String>,
-    body: SessionResponse,
+    pub(super) body: SessionResponse,
     trusted: Option<Zeroizing<String>>,
 }
 
@@ -1023,7 +1204,7 @@ struct Completed {
 /// Mailbox Login sign-in fails (`401`) if the server that checks Mailbox Login
 /// passwords changed meanwhile.
 #[allow(clippy::too_many_arguments)]
-fn complete_in(
+pub(super) fn complete_in(
     conn: &Connection,
     keys: &Keyring,
     p: &PendingSignIn,
@@ -1082,13 +1263,15 @@ fn complete_in(
             label: &p.label,
             verified_endpoint: p.verified_endpoint.as_deref(),
             replaces: None,
+            first_step: Some(&p.first_step),
+            passkey_id: p.passkey_id,
         },
         now,
     )?;
     let settings = store::two_step_settings(conn)?;
     let trusted = if trust_browser
         && p.kind == SessionKind::Standard
-        && second_step == SecondStep::Code
+        && matches!(second_step, SecondStep::Code | SecondStep::SecurityKey)
         && settings.allow_trusted_browsers
     {
         let t = Token::generate()?;
@@ -1135,13 +1318,13 @@ fn complete_in(
 
 /// The session this browser had before a sign-in (its session cookie), which the
 /// new session replaces once the sign-in is complete.
-fn replaced_session(state: &AppState, headers: &HeaderMap) -> Option<[u8; 32]> {
+pub(super) fn replaced_session(state: &AppState, headers: &HeaderMap) -> Option<[u8; 32]> {
     cookie(headers, session_cookie(state).name).map(|t| hash_token(&t))
 }
 
 /// The response for a session opened from a pending sign-in: session cookie,
 /// pending cookie cleared, trusted-browser cookie when one was made.
-fn completed_cookies(state: &AppState, c: &Completed) -> Vec<HeaderValue> {
+pub(super) fn completed_cookies(state: &AppState, c: &Completed) -> Vec<HeaderValue> {
     let now = state.clock().now();
     let mut cookies = vec![
         set_cookie(
@@ -1192,7 +1375,7 @@ pub async fn sweep_deferred_mailboxes(state: &AppState) -> anyhow::Result<()> {
 /// Mailbox Login passwords changed meanwhile, or (single sign-on re-link) the
 /// re-link can no longer be made, for example the permission was used by another
 /// sign-in, cancelled or withdrawn (in both cases the pending sign-in is deleted).
-fn completion_refused(
+pub(super) fn completion_refused(
     conn: &Connection,
     p: &PendingSignIn,
     hash: &[u8; 32],
@@ -1229,7 +1412,7 @@ fn completion_refused(
 /// first single sign-on) whose invitation claim is gone (cancelled, or withdrawn
 /// by a provider change). If so, the sign-in ends and the provisional person is
 /// deleted (checked before any code or set-up is used).
-fn provisional_gone(
+pub(super) fn provisional_gone(
     conn: &Connection,
     p: &PendingSignIn,
     hash: &[u8; 32],
@@ -1303,7 +1486,12 @@ enum CodeFailure {
 
 /// After a Mailbox Login sign-in finished its second step: adds the mailbox that
 /// was waiting for it.
-async fn add_deferred_mailbox(state: &AppState, p: &PendingSignIn, hash: &[u8; 32], now: i64) {
+pub(super) async fn add_deferred_mailbox(
+    state: &AppState,
+    p: &PendingSignIn,
+    hash: &[u8; 32],
+    now: i64,
+) {
     let Some(d) = state.deferred_mailboxes().take(hash, now) else {
         return;
     };
@@ -1313,7 +1501,7 @@ async fn add_deferred_mailbox(state: &AppState, p: &PendingSignIn, hash: &[u8; 3
     super::mailbox_login::add_mailbox(state, &p.user, &d.server, &d.email, &d.password).await;
 }
 
-fn refuse_stage(p: &PendingSignIn, stage: PendingStage) -> ApiResult<()> {
+pub(super) fn refuse_stage(p: &PendingSignIn, stage: PendingStage) -> ApiResult<()> {
     if p.stage == stage {
         Ok(())
     } else {
@@ -1341,8 +1529,18 @@ pub async fn get_pending(
     State(state): State<AppState>,
     current: CurrentPending,
 ) -> ApiResult<Json<PendingSignInResponse>> {
-    let settings = state.db().call(|c| store::two_step_settings(c)).await?;
-    let mut body = pending_body(state.keys(), "", &current.pending, settings);
+    let rp_id = super::passkeys::relying_party(&state).map(|rp| rp.id);
+    let p = current.pending.clone();
+    let (settings, offered) = state
+        .db()
+        .call(move |c| {
+            Ok((
+                store::two_step_settings(c)?,
+                (key_offered(c, &p, rp_id.as_deref())?, app_offered(c, &p)?),
+            ))
+        })
+        .await?;
+    let mut body = pending_body(state.keys(), "", &current.pending, settings, offered);
     body.csrf_token = current.csrf_token;
     Ok(Json(body))
 }
@@ -1666,7 +1864,7 @@ pub async fn start_setup(
             // or session): a pending sign-in never replaces an authenticator.
             let fresh = store::live_pending_sign_in(&tx, &hash, now)?;
             if fresh.is_none_or(|f| f.stage != PendingStage::SetUp)
-                || store::two_step_credential(&tx, p.user.id)?.is_some()
+                || store::two_step_on(&tx, p.user.id)?
             {
                 return Ok(None);
             }
@@ -1743,7 +1941,7 @@ pub async fn confirm_setup(
             }
             // Turned on meanwhile (in another sign-in or session): this pending
             // sign-in must not replace that authenticator or its codes.
-            if store::two_step_credential(&tx, pending.user.id)?.is_some() {
+            if store::two_step_on(&tx, pending.user.id)? {
                 return Ok(Err(SetUpRefused::WrongStep));
             }
             let out = confirm_set_up_in(
@@ -1867,7 +2065,7 @@ pub async fn new_recovery_codes(
                 tx.commit()?;
                 return Ok(Err(AppError::unauthenticated()));
             }
-            if store::two_step_credential(&tx, p.user.id)?.is_none() {
+            if !store::two_step_on(&tx, p.user.id)? {
                 return Ok(Err(AppError::wrong_step()));
             }
             let codes = ts::replace_recovery_codes(&tx, st.keys(), &p.user, now)?;
@@ -1940,10 +2138,10 @@ pub async fn finish(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            // After the last recovery code, new codes must be made first.
-            if pending.codes_reason == Some(CodesReason::NoneLeft)
-                && store::recovery_codes_left(&tx, pending.user.id)? == 0
-            {
+            // After the last recovery code, new codes must be made first; so
+            // after a key turned two-step verification on (passkeys.html,
+            // D9, D30), where none were made yet.
+            if store::recovery_codes_left(&tx, pending.user.id)? == 0 {
                 return Ok(Err((AppError::wrong_step(), false)));
             }
             // An added person whose invitation claim has ended (cancelled,

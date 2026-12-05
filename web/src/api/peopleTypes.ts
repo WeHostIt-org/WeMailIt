@@ -35,6 +35,8 @@ export interface PersonSummary {
   email: string;
   role: "administrator" | "user";
   signsInWith: SignInMethod[];
+  /** They have a passkey that signs in (the Passkey tag; second-step keys do not count). */
+  passkey: boolean;
   twoStepEnabled: boolean;
   mailbox: MailboxState;
   devices: number;

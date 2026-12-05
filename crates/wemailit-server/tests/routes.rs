@@ -31,6 +31,11 @@ const PUBLIC: &[(&str, &str)] = &[
     // browser, and the poll needs the secret poll token.
     ("POST", "/device-links"),
     ("POST", "/device-links/{requestId}/poll"),
+    // Sign in with a passkey (passkeys D2): the challenge has its own limit
+    // per address and a total cap; a refused answer counts as a failed
+    // sign-in for the address. Nothing here tells whether an address has keys.
+    ("POST", "/auth/passkey/begin"),
+    ("POST", "/auth/passkey/finish"),
 ];
 
 /// The reviewed Mailcow control routes: all for administrators. There is no
@@ -385,7 +390,91 @@ const PENDING_SIGN_IN: &[(&str, &str)] = &[
     ("POST", "/auth/two-step/recovery-codes"),
     ("POST", "/auth/two-step/finish"),
     ("POST", "/auth/two-step/cancel"),
+    // A security key as the second step, and the one key added at the
+    // set-up stage (passkeys D8, D30).
+    ("POST", "/auth/two-step/security-key/begin"),
+    ("POST", "/auth/two-step/security-key/finish"),
+    ("POST", "/auth/two-step/setup/security-key/begin"),
+    ("POST", "/auth/two-step/setup/security-key/finish"),
 ];
+
+/// The reviewed passkey routes and their classes (passkeys D25: none is
+/// reachable with a linked desktop app's token).
+const PASSKEYS: &[(&str, &str, Access)] = &[
+    ("POST", "/auth/passkey/begin", Access::Public),
+    ("POST", "/auth/passkey/finish", Access::Public),
+    (
+        "POST",
+        "/auth/two-step/security-key/begin",
+        Access::PendingSignIn,
+    ),
+    (
+        "POST",
+        "/auth/two-step/security-key/finish",
+        Access::PendingSignIn,
+    ),
+    (
+        "POST",
+        "/auth/two-step/setup/security-key/begin",
+        Access::PendingSignIn,
+    ),
+    (
+        "POST",
+        "/auth/two-step/setup/security-key/finish",
+        Access::PendingSignIn,
+    ),
+    ("GET", "/account/passkeys", Access::SignedIn),
+    ("POST", "/account/passkeys/register/begin", Access::SignedIn),
+    (
+        "POST",
+        "/account/passkeys/register/finish",
+        Access::SignedIn,
+    ),
+    (
+        "POST",
+        "/account/passkeys/password-change-review",
+        Access::SignedIn,
+    ),
+    ("PUT", "/account/passkeys/{keyId}", Access::SignedIn),
+    ("POST", "/account/passkeys/{keyId}/remove", Access::SignedIn),
+    ("POST", "/account/confirm/passkey/begin", Access::SignedIn),
+    ("POST", "/account/confirm/passkey/finish", Access::SignedIn),
+    ("GET", "/admin/passkeys", Access::Administrator),
+    ("PUT", "/admin/passkeys", Access::Administrator),
+    (
+        "GET",
+        "/admin/people/{userId}/passkeys",
+        Access::Administrator,
+    ),
+    (
+        "POST",
+        "/admin/people/{userId}/passkeys/{keyId}/remove",
+        Access::Administrator,
+    ),
+];
+
+#[tokio::test]
+async fn passkey_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let found: BTreeSet<(String, String, String)> = table
+        .iter()
+        .filter(|r| r.path.contains("passkey") || r.path.contains("security-key"))
+        .map(|r| {
+            (
+                r.method.to_string(),
+                r.path.to_owned(),
+                format!("{:?}", r.access),
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String, String)> = PASSKEYS
+        .iter()
+        .map(|(m, p, a)| ((*m).to_owned(), (*p).to_owned(), format!("{a:?}")))
+        .collect();
+    assert_eq!(found, expected);
+    assert!(PASSKEYS.iter().all(|(_, _, a)| *a != Access::Device));
+}
 
 /// The reviewed Single Sign-On page routes: administrators only. Allowing a
 /// re-link needs a fresh "Confirm It Is You" (`tests/sso.rs`).
@@ -579,6 +668,72 @@ async fn recovery_sessions_get_403_on_every_mail_route() {
             "{} {} answered {}",
             r.method,
             r.path,
+            res.body
+        );
+    }
+}
+
+/// The passkey routes that change keys or switches, or show a person's keys,
+/// refuse the recovery sign-in (passkeysweb-sec L1) before any id is looked at.
+const PASSKEY_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str, &str)] = &[
+    ("PUT", "/account/passkeys/{keyId}", r#"{"name":"x"}"#),
+    ("POST", "/account/passkeys/{keyId}/remove", "{}"),
+    ("PUT", "/admin/passkeys", r#"{"signIn":true}"#),
+    ("GET", "/admin/people/{userId}/passkeys", ""),
+    (
+        "POST",
+        "/admin/people/{userId}/passkeys/{keyId}/remove",
+        r#"{"reason":"x"}"#,
+    ),
+    (
+        "POST",
+        "/account/passkeys/register/begin",
+        r#"{"name":"x"}"#,
+    ),
+    (
+        "POST",
+        "/account/passkeys/password-change-review",
+        r#"{"removeAll":true}"#,
+    ),
+    (
+        "POST",
+        "/account/two-step/disable",
+        r#"{"alsoRemovePasskeys":true}"#,
+    ),
+    ("POST", "/admin/two-step/people/{userId}/reset", "{}"),
+];
+
+#[tokio::test]
+async fn recovery_sessions_get_403_on_passkey_changes() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let mut a = s.client();
+    let r = a
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": common::ADMIN_EMAIL, "password": common::ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let (_, table) = routes(&s.state);
+    for (m, p, body) in PASSKEY_ROUTES_REFUSED_TO_RECOVERY {
+        assert!(
+            table
+                .iter()
+                .any(|r| r.method.as_str() == *m && r.path == *p),
+            "{m} {p} is a route"
+        );
+        let method = Method::from_bytes(m.as_bytes()).unwrap();
+        let body: Option<serde_json::Value> =
+            (!body.is_empty()).then(|| serde_json::from_str(body).unwrap());
+        let res = a
+            .send(method, &common::concrete(p, "1"), body.as_ref(), &[])
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{m} {p} answered {}",
             res.body
         );
     }

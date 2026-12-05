@@ -334,6 +334,12 @@ pub struct SessionStart<'a> {
     pub verified_endpoint: Option<&'a str>,
     /// A session to delete (the one the request came with: no fixation).
     pub replaces: Option<[u8; 32]>,
+    /// The first step when it is not what the method stands for: `passkey`
+    /// for a passkey sign-in (see [`store::passkeys::first_step`]). `None`:
+    /// from the method.
+    pub first_step: Option<&'a str>,
+    /// The key that was the first or the second step.
+    pub passkey_id: Option<i64>,
 }
 
 /// Creates a session for `user` (synchronously, inside a database transaction) and
@@ -362,6 +368,9 @@ pub fn start_session(
     } else {
         start.method
     };
+    let first_step = start
+        .first_step
+        .unwrap_or_else(|| store::passkeys::first_step::of_method(method));
     let token = Token::generate()?;
     let public_id = super::admin::new_public_id()?;
     store::insert_session(
@@ -378,6 +387,8 @@ pub fn start_session(
             second_step: start.second_step,
             label: start.label,
             verified_endpoint: start.verified_endpoint,
+            first_step,
+            passkey_id: start.passkey_id,
         },
         now,
     )?;
@@ -394,6 +405,8 @@ pub fn start_session(
         second_step: start.second_step,
         public_id,
         confirmed_until: 0,
+        first_step: first_step.to_owned(),
+        passkey_id: start.passkey_id,
     };
     let body = session_response(keys, &session, &token.value);
     Ok((token.value, body))
@@ -986,8 +999,10 @@ async fn open_session(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // A stronger hash of the same password: not a password change
+            // (D28 must not see one).
             if let Some(h) = &rehash {
-                store::set_password(&tx, user.id, h, now)?;
+                store::rehash_password(&tx, user.id, h)?;
             }
             let opened = super::two_step::open_after_first_step(
                 &tx,
@@ -1284,6 +1299,10 @@ pub async fn change_password(
     let st = state.clone();
     let kind = current.session.kind;
     let second_step = current.session.second_step;
+    // B1 (design/mockups/passkeys.html): the passkey marker goes with the
+    // new session, so it still ends when its key is removed (D15, D28).
+    let first_step = current.session.first_step.clone();
+    let passkey_id = current.session.passkey_id;
     let ip_text = ip.to_string();
     let current_hash = current.token_hash;
     let label = label_of(&headers);
@@ -1316,9 +1335,24 @@ pub async fn change_password(
                     label: &label,
                     verified_endpoint: verified,
                     replaces: None,
+                    first_step: Some(&first_step),
+                    passkey_id,
                 },
                 now,
             )?;
+            // D28: the keys are listed next (`POST
+            // /account/passkeys/password-change-review`); the review records
+            // how many were kept and removed. Only this new session may run
+            // it, once, within the review time. Never in a recovery session:
+            // it cannot remove keys (passkeysweb-sec-recheck A).
+            if kind != SessionKind::Recovery {
+                store::set_password_review(
+                    &tx,
+                    &crate::crypto::hash_token(&out.0),
+                    now + super::passkeys::PASSWORD_REVIEW_SECONDS,
+                )?;
+            }
+            let keys = store::passkeys::count(&tx, user.id)?;
             store::audit(
                 &tx,
                 &NewAudit {
@@ -1329,6 +1363,7 @@ pub async fn change_password(
                     details: serde_json::json!({
                         "sessionsRevoked": true,
                         "trustedBrowsersForgotten": forgotten,
+                        "passkeysToReview": keys,
                     }),
                 },
                 now,

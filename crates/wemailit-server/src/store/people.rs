@@ -108,6 +108,10 @@ pub struct PersonRow {
     pub mailcow_failure: Option<String>,
     /// When it was last changed.
     pub mailcow_changed_at: Option<i64>,
+    /// They have a passkey that signs in (not removed; design/mockups/passkeys.html
+    /// view 6: the People table's "Passkey" tag). Second-step-only keys do not
+    /// count (D27).
+    pub passkey_sign_in: bool,
 }
 
 fn person_select(filter: &str) -> String {
@@ -123,7 +127,9 @@ fn person_select(filter: &str) -> String {
                 COALESCE(s.last_active_at,
                          (SELECT MAX(x.last_seen_at) FROM sessions x WHERE x.user_id = u.id)),
                 s.blocked_at, s.blocked_by,
-                COALESCE(s.mailcow_sign_in, 'unchanged'), s.mailcow_failure, s.mailcow_changed_at
+                COALESCE(s.mailcow_sign_in, 'unchanged'), s.mailcow_failure, s.mailcow_changed_at,
+                EXISTS (SELECT 1 FROM passkeys k WHERE k.user_id = u.id
+                          AND k.key_use = 'sign_in' AND k.removed_at IS NULL)
            FROM users u LEFT JOIN person_states s ON s.user_id = u.id
           WHERE NOT u.provisional {filter}
           ORDER BY u.role = 'administrator' DESC, {NAME_ORDER}, u.email COLLATE \"C\", u.id"
@@ -151,6 +157,7 @@ fn person_from_row(r: &Row<'_>) -> wemailit_sql::Result<(super::UserRow, PersonT
             mailcow: r.get(n + 8)?,
             mailcow_failure: r.get(n + 9)?,
             mailcow_changed_at: r.get(n + 10)?,
+            passkey: r.get(n + 11)?,
         },
     ))
 }
@@ -167,6 +174,7 @@ struct PersonTail {
     mailcow: String,
     mailcow_failure: Option<String>,
     mailcow_changed_at: Option<i64>,
+    passkey: bool,
 }
 
 fn build_person((u, t): (super::UserRow, PersonTail)) -> Result<PersonRow> {
@@ -183,6 +191,7 @@ fn build_person((u, t): (super::UserRow, PersonTail)) -> Result<PersonRow> {
         mailcow_sign_in: MailcowSignIn::parse(&t.mailcow)?,
         mailcow_failure: t.mailcow_failure,
         mailcow_changed_at: t.mailcow_changed_at,
+        passkey_sign_in: t.passkey,
     })
 }
 
