@@ -52,6 +52,8 @@
 //!   ([`OwnerHandle::render_html`]).
 //! - [`remote_images`]: Load Images, the fetcher of a message's remote
 //!   pictures ([`OwnerHandle::load_remote_images`]).
+//! - [`save_all`]: Save All for a message's attachments: which are listed,
+//!   their names and the ZIP's files ([`OwnerHandle::attachments_archive`]).
 //! - [`dav`]: the shared base of calendars and contacts: the HTTPS `WebDAV`
 //!   client, discovery on the account's own mail host, sync and the stored
 //!   copy ([`OwnerHandle::discover_dav`], [`OwnerHandle::sync_dav_collection`]).
@@ -93,12 +95,14 @@ pub mod owner;
 pub mod pictures;
 pub mod protocols;
 pub mod remote_images;
+pub mod save_all;
 mod search;
 pub mod secret;
 pub mod sieve;
 mod smtp;
 mod store;
 mod sync;
+pub mod tags;
 pub mod thread;
 mod tls;
 pub mod vacation;

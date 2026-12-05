@@ -13,6 +13,8 @@ interface ModalProps {
   role?: "dialog" | "alertdialog";
   /** An extra class on the dialog (for example a bottom sheet at phone width). */
   className?: string;
+  /** Id of what describes the dialog (read when it opens). */
+  describedBy?: string | undefined;
   children: ReactNode;
 }
 
@@ -27,6 +29,7 @@ export function Modal({
   wide = false,
   role = "dialog",
   className,
+  describedBy,
   children,
 }: ModalProps) {
   const box = useRef<HTMLDivElement>(null);
@@ -78,6 +81,7 @@ export function Modal({
         role={role}
         aria-modal="true"
         aria-labelledby={titleId}
+        {...(describedBy ? { "aria-describedby": describedBy } : {})}
         onKeyDown={onKeyDown}
       >
         {children}

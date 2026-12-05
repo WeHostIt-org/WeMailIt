@@ -59,6 +59,8 @@ use crate::mime::{
 mod actions;
 use actions::{check, timed_out};
 mod calendar;
+pub(crate) use calendar::viewer_zone as calendar_viewer_zone;
+mod calendar_export;
 mod calendar_freebusy;
 mod calendar_import;
 pub(crate) mod calendar_meeting;
@@ -77,6 +79,7 @@ mod mail_settings;
 pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
 mod server_search;
+mod tags;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
     DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind,
@@ -1446,6 +1449,11 @@ const MAX_READERS: usize = 4;
 
 // Searches never hold every reader connection (code review H-2).
 const _: () = assert!(crate::calendar::search::SEARCHES_ENGINE_WIDE < MAX_READERS);
+// Nor do exports, with the searches together (calendar export review M2).
+const _: () = assert!(
+    crate::calendar::search::SEARCHES_ENGINE_WIDE + crate::calendar::export::EXPORTS_ENGINE_WIDE
+        < MAX_READERS
+);
 
 /// A PostgreSQL connection unused for this long is checked with `SELECT 1`
 /// before the next call uses it, so the first call after a database restart
@@ -2124,6 +2132,10 @@ struct Inner {
     /// ([`crate::calendar::search::SEARCHES_ENGINE_WIDE`], fewer than the
     /// reader connections, so searches never take every reader).
     search_slots: Arc<Semaphore>,
+    /// Calendar exports being made in all
+    /// ([`crate::calendar::export::EXPORTS_ENGINE_WIDE`]: with the searches,
+    /// fewer than the reader connections).
+    export_slots: Arc<Semaphore>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -2189,6 +2201,8 @@ struct Inner {
     /// [`crate::remote_images`]).
     pictures: Arc<crate::remote_images::Fetcher>,
     kept_loads: crate::remote_images::KeptLoads,
+    /// What each folder said about keeping keywords (tags, D8).
+    keyword_rules: tags::KeywordRulesMemory,
     load_claims: crate::remote_images::LoadClaims,
     load_slots: Arc<Semaphore>,
     picture_budget: crate::remote_images::OwnerBudget,
@@ -2877,6 +2891,9 @@ impl Engine {
                 search_slots: Arc::new(Semaphore::new(
                     crate::calendar::search::SEARCHES_ENGINE_WIDE,
                 )),
+                export_slots: Arc::new(Semaphore::new(
+                    crate::calendar::export::EXPORTS_ENGINE_WIDE,
+                )),
                 connector,
                 smtp,
                 sieve,
@@ -2909,6 +2926,7 @@ impl Engine {
                 changes: Mutex::new(HashMap::new()),
                 pictures: Arc::new(pictures),
                 kept_loads: crate::remote_images::KeptLoads::default(),
+                keyword_rules: tags::KeywordRulesMemory::default(),
                 load_claims: crate::remote_images::LoadClaims::default(),
                 load_slots: Arc::new(Semaphore::new(crate::remote_images::LOADS_AT_ONCE)),
                 picture_budget: crate::remote_images::OwnerBudget::default(),
@@ -5090,6 +5108,32 @@ impl Scope {
             })
     }
 
+    pub(crate) async fn attachments_archive(
+        &self,
+        id: MessageId,
+    ) -> Result<crate::save_all::AttachmentsArchive> {
+        use crate::save_all::{archive_files, ARCHIVE_FILENAME};
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        // The ZIP's files together are never more than one attachment may be,
+        // so a ZIP holds no more of the server's memory than one download.
+        let limit = crate::pictures::MAX_ARCHIVE_BYTES
+            .min(self.inner().limits.max_attachment_download_size);
+        // The message is dropped with this closure, before the ZIP is built.
+        let files = blocking(move || archive_files(&raw, limit)).await?;
+        let entries = u32::try_from(files.files.len()).unwrap_or(u32::MAX);
+        let left_out = files.left_out;
+        let entries_files = files.files;
+        let data = blocking(move || crate::pictures::store_zip(&entries_files)).await?;
+        Ok(crate::save_all::AttachmentsArchive {
+            filename: ARCHIVE_FILENAME.to_owned(),
+            data,
+            entries,
+            left_out,
+        })
+    }
+
     pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
         self.render_frame_html(id, crate::pictures::FrameOptions::default())
             .await
@@ -6904,6 +6948,21 @@ owner_operations! {
     /// [`Attachment::index`]: crate::Attachment::index
     FetchAttachment => fn fetch_attachment(id: MessageId, index: u32) -> AttachmentContent;
 
+    /// Save All on the web: a ZIP that stores the listed attachments of
+    /// message `id` ([`crate::save_all`]: no compression, safe unique names),
+    /// at most [`crate::save_all::MAX_ARCHIVE_FILES`] files and
+    /// [`EngineLimits::max_attachment_download_size`] (and
+    /// [`crate::pictures::MAX_ARCHIVE_BYTES`]) together. An attachment whose
+    /// bytes do not fit is left out and named. Takes the message like
+    /// [`OwnerHandle::fetch_attachment`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_attachment`] and for a
+    /// message without listed attachments; [`ErrorCode::TooLarge`] past the
+    /// limits (checked on the listed sizes before anything is decoded).
+    AttachmentsArchive => fn attachments_archive(id: MessageId) -> crate::save_all::AttachmentsArchive;
+
     /// The message's HTML part, sanitised for display (see `html.rs` and
     /// `docs/development.md`, "HTML Mail"): only inert formatting, links to
     /// `http`, `https` and `mailto` only, inline (`cid:`) and `data:` images
@@ -7799,6 +7858,21 @@ owner_operations! {
     /// (never read, forgotten already, expired, or another person's).
     ForgetCalendarImport => fn forget_calendar_import(token: String) -> ();
 
+    /// Exports `calendar` (one of the owner's own or shared with the owner,
+    /// read only too) as one calendar file made from the stored copy
+    /// ([`crate::calendar::export`]): every event, or with `dates` only those
+    /// with a day between them (a repeating event whole). Nothing is asked of
+    /// the mail server; nothing changes. No events: `count` 0 and no file.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar;
+    /// [`ErrorCode::Refused`] for a subscribed one; [`ErrorCode::TooLarge`]
+    /// past [`crate::calendar::export::MAX_EXPORT_BYTES`];
+    /// [`ErrorCode::InvalidInput`] for dates that are not days, in the wrong
+    /// order or too far apart, or a zone that is not IANA.
+    ExportCalendar => fn export_calendar(calendar: DavCollectionId, dates: Option<crate::calendar::export::ExportDates>) -> crate::calendar::export::CalendarExport;
+
     /// The person's choice for an open move (`id`, from
     /// [`OwnerHandle::open_calendar_transfers`]).
     ///
@@ -8133,6 +8207,71 @@ owner_operations! {
     ///
     /// As [`OwnerHandle::set_flags`].
     MarkReadOnOpen => fn mark_read_on_open(folder: FolderId, conversation: ConversationId) -> ActionReport;
+
+    /// Puts a tag's keyword on the selected messages **in their folder**, or
+    /// takes it off ([`crate::tags`], design/mockups/tags.html). The keyword
+    /// is a checked [`crate::tags::Keyword`] the host took from the person's
+    /// own tag list, never client text. Putting it on is refused before
+    /// anything is sent when the folder's `PERMANENTFLAGS` keeps no new
+    /// keywords and does not list this one (D8). Each result's `before`
+    /// says whether the message had the keyword just before (`keyword`), for
+    /// Undo (D15).
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::set_flags`]; [`ErrorCode::Refused`] also for a folder
+    /// that keeps no new keywords.
+    SetKeyword => fn set_keyword(selection: ActionSelection, change: crate::tags::KeywordChange) -> ActionReport;
+
+    /// What `folder`'s mail server said about keeping keywords the last time
+    /// WeMailIt opened it to change tags (D8); `None` when not known yet.
+    /// Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a folder that is not the owner's (or not
+    /// visible to this handle).
+    KeywordRulesOf => fn keyword_rules(folder: FolderId) -> Option<crate::tags::KeywordRules>;
+
+    /// Every keyword on the owner's stored messages (the accounts this handle
+    /// sees, folders other than Junk and Trash), with how many conversations
+    /// and messages carry it; system flags and marks left out. For the tag
+    /// counts and Found In Your Mail. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordCounts => fn keyword_counts() -> Vec<crate::tags::KeywordCount>;
+
+    /// How many conversations and messages carry each of `keywords` (the
+    /// listed tags' keywords), counted by name in a query of their own, so a
+    /// tag is counted however many other keywords the mail has. Keywords on
+    /// no message are left out. Same scope as [`OwnerHandle::keyword_counts`].
+    /// Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordCountsOf => fn keyword_counts_of(keywords: Vec<crate::tags::Keyword>) -> Vec<crate::tags::KeywordCount>;
+
+    /// A tag's own list (D9): the conversations with a stored message
+    /// carrying `keyword`, in every account this handle sees and every folder
+    /// except Junk and Trash, newest first, each with the folder of its
+    /// newest such message. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordConversations => fn keyword_conversations(keyword: crate::tags::Keyword, paging: Paging) -> SearchPage;
+
+    /// Where `keyword` is on the owner's stored messages, folder by folder,
+    /// in every folder except Trash (for taking a tag off all mail when it
+    /// is removed from the list, D16). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordPlacesOf => fn keyword_places(keyword: crate::tags::Keyword) -> crate::tags::KeywordPlaces;
 
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT

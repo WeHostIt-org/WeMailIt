@@ -1680,6 +1680,30 @@ button.tg-dh:hover {
   margin-top: var(--space-6);
 }
 
+/* Export As Calendar File (calendar-export-save-all.html, view 2). */
+.export-form .radios {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.export-file {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.export-file b {
+  color: var(--color-text);
+}
+
+.export-form .help .icon {
+  vertical-align: middle;
+}
+
 .feed-sum {
   display: flex;
   flex-wrap: wrap;

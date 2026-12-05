@@ -2062,6 +2062,79 @@ only raster pictures to the window, shapes, the order of checks and the rate lim
 state, the viewer's keyboard and focus, Save All, the phone, the Settings card, the
 parsers and the desktop commands).
 
+### Save All For Attachments
+
+Design: `design/mockups/calendar-export-save-all.html`, views 3 to 5, decisions D12 to
+D25. **Listed** attachments are the chips: every part except a picture shown in the text
+(inline, `image/…`, with a Content-ID); the server, the desktop app and the page use the
+same rule (`wemailit_core::save_all::listed`, `serverSource.ts` `listed`).
+
+**Core** (`save_all.rs`, `Scope::attachments_archive`): parses the stored message, keeps
+the listed parts, refuses more than `MAX_ARCHIVE_FILES` (100) or a decoded total above
+`min(MAX_ARCHIVE_BYTES, max_attachment_download_size)` (`AttachmentTooLarge`), drops the
+raw message, leaves out a part that would go over the limit once decoded (its index is
+returned in `left_out`), names the files with `zip_names` (`pictures::unique_names_with`
+with the fallback `attachment`: the shared safe-name rule, unique ignoring case,
+` (2)` before the extension) and stores them with `store_zip` (no compression, no folders,
+no times). Owner-scoped (`owner_tests.rs`).
+
+**Server** (`api/download.rs` `attachment_archive`, mail access class):
+`GET /mail/messages/{messageId}/attachment-archive` answers `attachments.zip`
+(`application/zip`) through `send_file` like one attachment (`attachment` disposition,
+`nosniff`, `no-store`, sandbox CSP, `same-origin` CORP, `HEAD` `405`), after the owner
+lookup and `begin_download` (one download: two at once, 60 a minute). `413` above the
+limits, `404` for a message with no listed attachments or another person's.
+`x-attachments-left-out` carries the left-out indexes, comma-separated. Tests in `mail`,
+`mail_security` and `attachments`.
+
+**Desktop** (`commands/save_all.rs`): `mail_save_attachments` takes only the message id
+(and, for Try Again, `again`); counted as one save, holds one download slot, asks once
+for a folder (`FolderDialog::choose_for_attachments`, starting in Downloads), and writes
+each listed attachment (at most 100, each at most the download limit) with
+`write_new_file`, one at a time. One file's failure (`too_large`, `unreadable`,
+`timed_out`, `name`: written but no name of it could be used, `WriteError::Name`) does
+not stop the rest; a folder failure (the temporary file cannot be made or written,
+`WriteError::Io`/`BadTarget`) stops at once. `write_new_file` shortens a long stem before
+adding ` (n)`, as `unique_names_with` does. The run is recorded before the folder dialog
+opens, so a second call for the message is `429 mail_busy` at once and opens no second
+dialog. Each message's last result is kept in the app (`SaveAllState::finished`, the
+newest `MAX_REMEMBERED` = 20 messages, folder path included) for Try Again and for
+`mail_save_attachments_progress`, which returns it as `result` once no run is going (so a
+message shown again shows its run or its result); the window never sends names, indexes
+or paths. `allInFolder` in the answer is false once Choose Another Folder… was used while
+files were already saved elsewhere. Locking the app (`MailHost::set_locked`, also what a
+linked app's sign-out or block does) forgets every result and stops every run before its
+next file (`run_files` also asks before each file); removing an account forgets the
+results. `mail_save_attachments_progress` and `mail_save_attachments_stop` take only the
+message id; Stop lets the file being written finish. The window sees only the folder's own
+name, never its path.
+
+**Web** (`mail/useSaveAllAttachments.tsx`, `mail/SaveAllAttachments.tsx`,
+`mail/saveAllText.ts`): shown with two or more listed attachments; greyed from the listed
+sizes above 40 MB together or 100 files, offline (web only), and after a server `413`
+(an administrator's lower limit the page cannot know); greyed means `aria-disabled`, never
+`disabled`, so it keeps focus and is read with its reason. The states of views 3 and 4;
+the saving line ("Saving 2 of 5…", the saved count) is announced through a hidden status
+at most every 3 seconds; progress is asked one question after the last answer (400 ms
+apart); on mount the desktop card asks for progress once and shows a run or a remembered
+result; focus moves to the result's first button (or Save All) when a run ends. On a
+phone a full-width button under the attachments.
+
+**Tests.** Engine: `save_all_tests.rs` (the listed rule, unsafe and repeated names, the
+limits, left-out parts). Server: `tests/attachments.rs`, `tests/mail.rs`,
+`tests/mail_security.rs` (another person's message, unsafe names made safe inside the
+ZIP, the size limit, 100 files and the 101st refused, the session kinds, the
+outside-origin refusal) and `tests/routes.rs`. No server test produces
+`x-attachments-left-out`: with mail-parser 1.0.1 the listed sizes equal the decoded bytes
+even for malformed bodies (core test `listed_sizes_match_the_decoded_bytes_for_malformed_bodies`),
+so the header is a defence only; `take_within` is tested directly. Desktop:
+`commands/save_all_tests.rs` (arguments, going on past one failure, the folder stop, Stop,
+a lock, the bounded per-message results, the wire shapes), `commands/pictures_tests.rs`
+(a long taken name, a name that cannot be used versus a folder that fails) and
+`tests/mail_commands.rs` (never replacing, repeated names, Cancel, a folder failure then
+Choose Another Folder…, hostile names written to disk, a second call and Stop on a real
+run, Try Again per message, a lock forgetting it). Web: `mail/saveAllAttachments.test.tsx`.
+
 ### Pictures In The Text (Writing)
 
 The writing half of `design/mockups/pictures-in-mail.html` (decisions 7–18). No table or
@@ -2605,6 +2678,7 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_import_preview` | `{token, request: {calendarId}}` | `ImportPreviewView` | `POST /mail/calendars/imports/{token}/preview` |
 | `mail_calendar_import_events` | `{token, request: {calendarId, uids}}` | `ImportAddedView` | `POST /mail/calendars/imports/{token}/events` |
 | `mail_calendar_import_forget` | `{token}` | `null` | `DELETE /mail/calendars/imports/{token}` (204) |
+| `mail_calendar_export` | `{calendarId, request: CalendarExportRequest}` | `{saved, fileName, count, skipped}` (the app's Save dialog writes the file; no dialog when `count` is 0; works offline) | `POST /mail/calendars/{id}/export` |
 | `mail_calendar_event_answer` | `{eventId, request: EventAnswerRequest}` | `EventAnswerView` | `POST /mail/calendars/events/{id}/answer` |
 | `mail_message_invitation` | `{messageId}` | `MessageInvitationView` | `GET /mail/messages/{id}/invitation` |
 | `mail_message_invitation_answer` | `{messageId, request: InvitationAnswerRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/answer` |
@@ -2618,6 +2692,9 @@ for one route of the server and returns that route's result shape:
 | `mail_picture_data` | `{messageId, index}` | `{contentType, data}` (base64; raster pictures only) | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_picture` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_pictures` | `{messageId}` | `{status, folder?, saved}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/picture-archive` |
+| `mail_save_attachments` | `{messageId, again?: "same_folder" \| "other_folder"}` | `{status: "done" \| "cancelled" \| "stopped" \| "folder_failed", folder?, files: FileView[], retried}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/attachment-archive` |
+| `mail_save_attachments_progress` | `{messageId}` | `{running, folder?, files}` | — |
+| `mail_save_attachments_stop` | `{messageId}` | `{stopping}` | — |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
 (see **In the desktop app** under [HTML Mail](#html-mail)); the document with the
@@ -8157,7 +8234,8 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
 
 "Subscribe And Import" (`design/mockups/calendar-next.html`, view 5, decisions 12 to 15):
 a calendar read from an `https` address and kept by WeMailIt only, and an `.ics` file
-imported into one of the person's calendars. Export (`.ics`) is not built.
+imported into one of the person's calendars. Export As Calendar File
+(`calendar-export-save-all.html`) is described with the server's routes below.
 
 - **Fetching** (`crates/wemailit-core/src/calendar_feed.rs`, `FeedFetcher` in
   `Inner.feeds`): the server fetches for the web client, the desktop app for itself; the
@@ -8373,6 +8451,47 @@ imported into one of the person's calendars. Export (`.ics`) is not built.
   real subscription) and `tests/mail_security.rs`. The engine's
   `dav/calendar_subscribe_tests.rs` and `owner_tests.rs` try another owner against a
   real subscription too.
+
+  Export As Calendar File (`api/calendar_export.rs`, calendar-export-save-all.html):
+
+  | Route | Body → answer |
+  |---|---|
+  | `POST /mail/calendars/{id}/export` | `{}` (every event) or `{from, to, timeZone}` (days `YYYY-MM-DD` in that zone, at most 10 years with the last day included; all three or none) → `CalendarExportView` `{fileName, ics, count, skipped}` (`count` 0: an empty `ics`) |
+
+  Counted towards `mail_calendar_write`, then the calendar is looked up (another
+  person's, a hidden or a missing one: `404`), then the body is read (at most 8 KiB) and
+  the dates checked (`calendar::export::export_dates_problem`), then it counts as a
+  download (`mail_download` and a download slot, held until the answer is sent,
+  `Connection: close`, `Cache-Control: no-store`). A subscribed calendar is
+  `422 mail_action_refused`; over 16 MB (`calendar::export::MAX_EXPORT_BYTES`), or over
+  32 MB once escaped in the JSON answer (`MAX_EXPORT_JSON_BYTES`),
+  `413 payload_too_large`; bad dates `422 validation_failed` on `from`, `to` or
+  `timeZone`; no export turn within 2 seconds `429 mail_busy`. The engine
+  (`calendar/export.rs`, `engine/calendar_export.rs`, `store/calendar_export.rs`) reads
+  only the stored copy, never the mail server and never `calendar_deleted`:
+  - One export at a time in the engine (`EXPORTS_ENGINE_WIDE`; a compile-time assert
+    keeps it and the searches' turns below the 4 reader connections).
+  - The stored items are read 8 at a time by id (`EXPORT_PAGE_ITEMS`, each item at most
+    2 MB) and the index rows 64 at a time, so memory stays bounded on PostgreSQL too,
+    whose cursor would otherwise fetch 256 rows at once.
+  - One `VCALENDAR`: each `VEVENT` as stored, `X-WEMAILIT-` lines left out, lone CR and
+    LF written as CRLF. Only `VALARM` may be inside a `VEVENT` and only
+    `STANDARD`/`DAYLIGHT` inside a `VTIMEZONE`; an item with anything else there, or a
+    `VCALENDAR` inside its calendar, is skipped and counted.
+  - Each `VTIMEZONE` once. A different definition under a name already written is
+    renamed `Name (2)` within its own item (its `TZID` line and every `TZID=` parameter
+    of that item), so times never shift; the count renamed is logged.
+  - With dates it keeps the items with an occurrence in the window (expanded from the
+    index), and also those whose index row cannot be read, series past what the index
+    keeps (`rule_unsupported`) that start before the last day, and items with no index
+    row.
+
+  Audit: `mail.calendar_exported` with the calendar, the counts and whether dates were
+  chosen, never a name. Tests: the engine's `calendar/export_tests.rs` and
+  `dav/calendar_export_tests.rs` (pages, busy turns, the zone renaming, nested
+  components), `tests/calendar_export.rs` (also over 16 MB, a hidden calendar), and the
+  route is in `tests/routes.rs`, `tests/mail.rs` and `tests/mail_security.rs` (another
+  person's 404, a subscription refused, the body and rate limits). No migration.
 - **Desktop commands** (`commands/calendar_subscribe.rs`, table above): the server's
   shapes and order; the file is sent as text in the arguments; `contract_tests.rs`
   checks them against `api/openapi.json` (a `text` argument is the `text/calendar` body).

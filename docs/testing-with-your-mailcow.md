@@ -728,6 +728,160 @@ only before setup is finished, so run it only on a fresh test WeMailIt server.
 **Write down:**
 - Each of IMAP, SMTP, Sieve, CalDAV And CardDAV: **Found** / the reason shown
 
+### M23: Export A Calendar And Import The File Into SOGo
+
+**Checks:** that a file made by **Export As Calendar File…** opens in SOGo (or another
+calendar program) with the right times, time zones and repeating events. WeMailIt asks
+nothing of Mailcow to make the file; only SOGo's import writes, into a new calendar
+you make for the test.
+
+**Needs:** A in WeMailIt and in SOGo. In A's first calendar: one event in a time zone
+other than yours (in WeMailIt's editor, choose another zone, for example New York), one
+weekly event that repeats at least 4 times with one day moved, and one all-day event.
+Use events without other people, so an import can never invite anyone.
+
+1. In WeMailIt: the first calendar's **…** → **Export As Calendar File…**, **All
+   Events**, **Export**. Note the file name and the number of events the message gives.
+2. Export again with **Only These Dates**, dates that hold only one day of the weekly
+   event. Note the number of events.
+3. In SOGo as A: make a new calendar "M23 Test". Import the file from step 1 into it
+   (the calendar's menu, **Import**; the wording may differ by SOGo version). If your
+   SOGo has no import, use another calendar program (Thunderbird, Outlook, Apple
+   Calendar) and write which one.
+4. In "M23 Test": compare each event with the same event in the first calendar. Is the
+   other-zone event at the same time? Does the weekly event have all its days, with the
+   moved day where you moved it? Is the all-day event on the same day, all day?
+5. Optional, for the second file: open it in another calendar program, or import it
+   into a second new calendar. Does the weekly event come whole (all its days)?
+
+**Write down:**
+- Step 1 file name and events: the name / the number
+- Step 2 events: the number (1 is right: the weekly event, whole)
+- Step 3 imported: **Yes** / **No** / an error (write it) / the program used instead
+- Step 4 other-zone time right: **Yes** / **No** (what it showed)
+- Step 4 weekly event all days, moved day right: **Yes** / **No**
+- Step 4 all-day event right: **Yes** / **No**
+- Step 5 weekly event whole: **Yes** / **No** / **Did Not Run**
+
+**What WeMailIt does with it:** a wrong time in step 4 means a time zone in the file is
+written wrongly (the file keeps each event as SOGo stored it, and each time zone once;
+when two definitions of one name differ, the later is renamed, such as "Name (2)", in
+its own event); fixed from your notes. You can delete "M23 Test"
+in SOGo afterwards if you want; WeMailIt does not need it.
+
+### M24: Tags In SOGo And SOGo's Own Labels
+
+**Checks:** that a tag put on mail in WeMailIt shows in SOGo, and that SOGo's own labels
+show in WeMailIt (decisions D2 to D4 of `design/mockups/tags.html`). WeMailIt keeps tags
+as IMAP keywords; how SOGo shows keywords it does not know, and which keywords its
+default labels use, was not checked against a real SOGo.
+
+**Needs:** A in the web client and in SOGo, two test mails in the Inbox. **Nothing is
+sent** in this test.
+
+1. In WeMailIt as A: **Settings → Tags**. If there are no tags yet, press **Add The Five
+   Common Tags**. Then **New Tag** "Board Minutes".
+2. In the mail window, put **Important** and **Board Minutes** on the first test mail
+   (**T**, then the tags).
+3. In **SOGo as A**, reload the Inbox and open that mail. Look at its labels.
+4. In SOGo, put a label on the second test mail (one of SOGo's own, for example the
+   second one in its list).
+5. In WeMailIt, press **Sync**, then look at the second mail and at **Settings → Tags**,
+   **Found In Your Mail**.
+
+**Write down:**
+- Step 3, Important in SOGo: **shown as Important** / **shown under another name** (which)
+  / **not shown**
+- Step 3, Board Minutes in SOGo: **shown** / **not shown**
+- Step 5, SOGo's label in WeMailIt: **shown as a tag** / **under Found In Your Mail** (with
+  the keyword WeMailIt shows) / **not shown**
+
+**What WeMailIt does with it:** Important shown as Important: the five common tags match
+SOGo. Another name, or a SOGo label WeMailIt does not see: the common tags' keywords are
+changed to SOGo's, reported back first. Board Minutes not shown: SOGo shows only its own
+labels; nothing changes in WeMailIt, but the help says so.
+
+### M25: How Many Tags One Folder Can Hold
+
+**Checks:** what Mailcow's Dovecot does when one folder holds many different keywords, and
+whether WeMailIt then greys tags with **Not Accepted Here** (decision D8). Dovecot's
+default mailbox format keeps a limited number of keywords per folder; Mailcow's limit
+was not checked.
+
+**Needs:** A in the web client, one test folder of your own (make it in SOGo, for example
+"Tag Test") with one test mail in it. **Nothing is sent.** This test adds up to 20 tags;
+remove them afterwards (step 5).
+
+1. In WeMailIt as A, **Settings → Tags**: make tags until you have 20 (any names, for
+   example "Test 1" to "Test 20").
+2. Open the "Tag Test" folder, choose the test mail, press **T** and put every tag on it,
+   one after the other.
+3. Press **T** again and look at the list.
+4. Look at the note after each tag, and the red strip if one shows.
+5. Afterwards: put the tags off again, then in **Settings → Tags** remove the test tags
+   with **Also Take It Off** for each.
+
+**Write down:**
+- Step 2, all 20 went on: **Yes** / **No** (after how many it stopped, and the words shown)
+- Step 3, tags greyed with **Not Accepted Here**: **None** / **Some** (how many)
+- Step 4, a message saying the folder keeps no new tags: **Yes** (the words) / **No**
+
+**What WeMailIt does with it:** all 20 on: the limit is above 20 and nothing changes. A
+stop with a clear message and greyed tags: works as built. A stop with an unclear message
+or no greyed tags: the reading of the folder's answer is fixed from your notes.
+
+### M26: Long Tag Names And Names In Other Languages
+
+**Checks:** that Mailcow keeps the longest keyword WeMailIt makes, and keywords made from
+names with letters outside English (decision D7). WeMailIt keeps names to 40 characters;
+a keyword made from a name in another script is longer, in an encoded form. It also
+checks two plain names that make unusual keywords: "NIL" (keyword `nil`) and a name of
+only digits (keyword `2024`).
+
+**Needs:** A in the web client and in SOGo, one test mail in the Inbox. **Nothing is
+sent.**
+
+1. In WeMailIt as A, **Settings → Tags**: **New Tag** with a name of exactly 40
+   characters, "Quarterly Board Minutes And Annual Plans", a second one "Größe
+   Prüfung", and a third in another script if you can type one (for example "会議").
+2. Write down the keyword WeMailIt shows under each ("Other mail programs see …").
+3. Put all three on the test mail. Press **Sync**.
+4. In SOGo as A, open the mail; in WeMailIt, open it again after a reload of the page.
+5. Make two more tags, "NIL" and "2024", put both on the same test mail, press **Sync**
+   and reload the page. Afterwards remove all five test tags with **Also Take It Off**.
+
+**Write down:**
+- Step 3, all three went on: **Yes** / **No** (which not, and the words shown)
+- Step 4, all three still on in WeMailIt after the reload: **Yes** / **No**
+- Step 4, what SOGo shows for the second and third: **the name** / **the keyword** /
+  **nothing**
+- Step 5, NIL and 2024 still on after the reload: **Yes** / **No** (which not, and any
+  red strip)
+
+**What WeMailIt does with it:** all on and kept: works as built. A refused or lost
+keyword: the longest keyword WeMailIt makes is shortened, reported back first.
+
+### M27: Is IMAP METADATA Offered?
+
+**Checks:** whether Mailcow's Dovecot offers IMAP `METADATA`, a standard place where a
+mail program can keep settings on the mail server. WeMailIt keeps your tag list (names
+and colours) on the WeMailIt server today; with METADATA it could later keep the list on
+the mail server too, so other WeMailIt servers or desktop apps find it. Nothing is
+decided on this yet.
+
+**Needs:** shell access to the Mailcow host, or its administrator. **Nothing is sent or
+changed.**
+
+1. On the Mailcow host, in the Mailcow folder, run
+   `docker compose exec dovecot-mailcow doveconf imap_metadata` (it only reads the
+   setting). Or ask your Mailcow administrator whether Dovecot's `imap_metadata` setting
+   is on.
+
+**Write down:**
+- METADATA offered: **Yes** / **No** / **Not known**
+
+**What WeMailIt does with it:** only noted for later; nothing changes now.
+
 ### Passkeys And Security Keys (M28 To M33)
 
 These need no Mailcow change, but they need a **real browser** and a **real key or
@@ -870,6 +1024,11 @@ test you skipped.
 | M20 New mail at once | First: ___ · After an hour: ___ | |
 | M21 Mailcow Control read-only | Key recognised: ___ · Mailboxes match: ___ · Wrong-key message: ___ | |
 | M22 Detect Settings (new server) | IMAP ___ · SMTP ___ · Sieve ___ · CalDAV/CardDAV ___ | |
+| M23 Export and import into SOGo | File / events: ___ / ___ · Dates export: ___ · Imported: ___ · Other-zone time: ___ · Weekly whole, moved day: ___ · All-day: ___ · Second file whole: ___ | |
+| M24 Tags in SOGo | Important in SOGo: ___ · Board Minutes in SOGo: ___ · SOGo label in WeMailIt: ___ | |
+| M25 Tags per folder | All 20 on: ___ · Greyed: ___ · Message: ___ | |
+| M26 Long and other-language names | All on: ___ · Kept after reload: ___ · SOGo shows: ___ · NIL and 2024 kept: ___ | |
+| M27 METADATA | Offered: ___ | |
 | M28 Add a passkey, sign in | Added: ___ · Button: ___ · Email field: ___ | |
 | M29 Security key as second step | Offered first: ___ · Cancel message: ___ | |
 | M30 Another person's key | Second step: ___ · Sign-in: ___ | |

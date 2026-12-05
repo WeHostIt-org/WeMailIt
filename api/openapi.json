@@ -14127,6 +14127,142 @@
         ]
       }
     },
+    "/mail/calendars/{calendarId}/export": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Exports a calendar as one calendar file (`.ics`): every event, or only\nthe events with a day between two dates (a repeating event comes whole).\nFor your own calendars and calendars shared with you, read-only ones\ntoo; never a subscribed calendar. Made from WeMailIt's stored copy:\nnothing is asked of the mail server and nothing is changed. Counted as a\ndownload.",
+        "operationId": "export_calendar",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The file (`count` 0 and an empty `ics` when no event is in it)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarExportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours (or it is hidden)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: the events are over 16 MB together (or 32 MB once escaped in this JSON answer), or the body is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`from`, `to`, `timeZone`: only some of them, not days, `to` before `from` or more than 10 years later, an unknown zone) or `mail_action_refused` (a subscribed calendar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes and exports, or 60 downloads, a minute) or `mail_busy` (too many downloads, or another calendar file being made on the server)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/{calendarId}/free-busy": {
       "post": {
         "tags": [
@@ -17346,6 +17482,211 @@
         ]
       }
     },
+    "/mail/folders/{folderId}/tag-rules": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "What WeMailIt knows of whether a folder keeps new tags (D8), for greying\ntags \"Not Accepted Here\" in the tag list.",
+        "operationId": "folder_tag_rules",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "description": "Folder id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is known",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderTagRulesView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such folder of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/folders/{folderId}/tags": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Puts a tag on messages or takes it off, on the mail server first and in\nthe stored copy after the server confirmed it. The answer gives each\nmessage's earlier state (`wasTagged`) for Undo (D15). A folder that keeps\nno new keywords is refused before anything changes (D8,\n`mail_action_refused`).",
+        "operationId": "tag_mail",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "description": "The folder the messages are in",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagMailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Outcome per message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such folder of yours, a message or conversation not in it, or no such tag of yours (to put on: on your list)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (no messages, too many), `mail_action_refused` (the folder takes no new tags, read-only folder, no permission) or `mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/limits": {
       "get": {
         "tags": [
@@ -17781,6 +18122,159 @@
         "security": [
           {
             "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/attachment-archive": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Save All on the web: the message's listed attachments in one ZIP.",
+        "description": "The same rules as one attachment (owner only, a download: 2 at once, 60 a\nminute, the sending deadline). The ZIP only **stores** the files (nothing is\ncompressed or unpacked on the server), has no folders and no times, and its\nentry names are cleaned by the shared file-name rule (no path separators,\n`..`, control or direction characters, Windows device names; at most 120\ncharacters) and made unique ignoring case (`photo (2).jpg`). Every\nattachment the reading pane lists is in it, except a picture shown in the\ntext. At most 100 files and the one-attachment limit (40 MiB by default)\ntogether. An attachment whose bytes do not fit is left out and named by\n`X-Attachments-Left-Out`. The message is not marked as read. `HEAD` answers\n`405`.",
+        "operationId": "attachment_archive",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ZIP",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              },
+              "Connection": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`close`"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment; filename=\"attachments.zip\"`"
+              },
+              "X-Attachments-Left-Out": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Only when some were left out: the `index` of each attachment that could not be read, comma-separated"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`nosniff`"
+              }
+            },
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours, or it lists no attachment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`HEAD` is not supported; empty body, `Allow: GET`"
+          },
+          "413": {
+            "description": "`message_too_large`: more than 100 attachments, or larger together than one attachment may be",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: more than 60 downloads of yours in a minute, or the mail connections are busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
             "session": []
           }
         ]
@@ -20469,6 +20963,751 @@
         ]
       }
     },
+    "/mail/tags": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The person's tags with counts, Recently Removed and the keywords found in\ntheir mail.",
+        "operationId": "list_tags",
+        "responses": {
+          "200": {
+            "description": "The tag list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagListView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Creates a tag. Its keyword is made from the name and never changes (D2).\nA removed tag of the same name comes back instead, with its old keyword.",
+        "operationId": "create_tag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagListChangeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name` `required`, `too_long`, `invalid`, `taken`, `too_many` (20 tags already) or `too_many_kept` (200 tags made, removed ones included)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/tags/adopt": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Adds a keyword found in the person's mail to the list (D4), with the\nname `found` showed for it.",
+        "operationId": "adopt_tag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptTagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagListChangeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `keyword` `not_found` (not on your mail, or a mark that cannot be a tag) or `already_listed`; `name` `taken`, `too_many` or `too_many_kept`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/tags/common": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Adds the five common tags (D3): Important, Work, Personal, To Do and\nLater, the `$label1` to `$label5` keywords Thunderbird and SOGo know.\nOnes already listed (by keyword or name) are skipped.",
+        "operationId": "add_common_tags",
+        "responses": {
+          "200": {
+            "description": "Added (`added` says how many)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagListChangeView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/tags/{tagId}": {
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Renames a tag or changes its colour (D17): only the list changes, at once;\nthe mail keeps the same keyword.",
+        "operationId": "change_tag",
+        "parameters": [
+          {
+            "name": "tagId",
+            "in": "path",
+            "description": "Tag id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeTagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagListChangeView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such tag on your list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: nothing to change, or a name problem (`required`, `too_long`, `invalid`, `taken`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/tags/{tagId}/conversations": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "A tag's own list (D9): conversations with a message that has the tag, in\nevery folder of the mail this session opens except Junk and Trash, newest\nfirst. Each result's `keywords` are those of its messages in its folder.",
+        "operationId": "tag_conversations",
+        "parameters": [
+          {
+            "name": "tagId",
+            "in": "path",
+            "description": "Tag id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Conversations to skip. Default 0.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1–500. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conversations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPageView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such tag of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: bad `offset` or `limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/tags/{tagId}/places": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Where a tag is on the person's mail (every folder except Trash), for\n\"Also Take It Off N Conversations (M Messages)\" when it is removed from\nthe list (D16).",
+        "operationId": "tag_places",
+        "parameters": [
+          {
+            "name": "tagId",
+            "in": "path",
+            "description": "Tag id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Where it is",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagPlacesView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such tag of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/tags/{tagId}/remove": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Removes a tag from the list (D16). The mail keeps the keyword unless the\napp also takes it off (`GET /mail/tags/{tagId}/places`, then\n`POST /mail/folders/{folderId}/tags` with `add: false`). It stays under\nRecently Removed for 30 days, then its list entry is deleted; the mail is\nnever touched.",
+        "operationId": "remove_tag",
+        "parameters": [
+          {
+            "name": "tagId",
+            "in": "path",
+            "description": "Tag id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed from the list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagListChangeView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such tag on your list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/tags/{tagId}/restore": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Puts a tag removed in the last 30 days back on the list (D16).",
+        "operationId": "restore_tag",
+        "parameters": [
+          {
+            "name": "tagId",
+            "in": "path",
+            "description": "Tag id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "On the list again (also when it was on it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagListChangeView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such tag of yours, or removed more than 30 days ago",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name` `taken` (another tag has its name now) or `too_many`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/trusted-senders": {
       "get": {
         "tags": [
@@ -21526,6 +22765,13 @@
               "null"
             ],
             "description": "After a flag change: whether the message was read just before it, as the\nmail server reported it in the same session (for Undo). Left out for moves\nand when the server did not say; then the earlier state is unknown and\nUndo leaves the message alone."
+          },
+          "wasTagged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "After a tag change: whether the message had the tag just before it, as\nthe mail server reported it in the same session (for Undo). Left out\nfor other actions and when the server did not say."
           }
         }
       },
@@ -21952,6 +23198,31 @@
           "twoStepAtFirstSignIn": {
             "type": "boolean",
             "description": "Ask to set up two-step verification at first sign-in. Default `true`:\ncompleting setup then answers `202` with a pending sign-in at stage\n`set_up` instead of a session."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdoptTagRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/tags/adopt`.",
+        "required": [
+          "keyword"
+        ],
+        "properties": {
+          "color": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TagColorView",
+                "description": "The colour; absent gives the colour fewest tags use."
+              }
+            ]
+          },
+          "keyword": {
+            "type": "string",
+            "description": "A keyword listed under `found` (it must be on the person's own mail)."
           }
         },
         "additionalProperties": false
@@ -22841,6 +24112,66 @@
           }
         }
       },
+      "CalendarExportRequest": {
+        "type": "object",
+        "description": "What to export: every event (no fields), or only the events with a day\nbetween two dates (all three fields).",
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first day, `YYYY-MM-DD`."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The IANA time zone the days are in, such as `Europe/Berlin`."
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last day, `YYYY-MM-DD`, at most 10 years after `from`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CalendarExportView": {
+        "type": "object",
+        "description": "A calendar file.",
+        "required": [
+          "fileName",
+          "ics",
+          "count",
+          "skipped"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Events (a repeating event with its changed days counts once).",
+            "minimum": 0
+          },
+          "fileName": {
+            "type": "string",
+            "description": "The file name WITH `.ics`: the calendar's name (and the dates, if\nchosen), already cleaned with the app's rule for names offered for\nsaving, or `calendar.ics`."
+          },
+          "ics": {
+            "type": "string",
+            "description": "The file: one `VCALENDAR` with each event as stored (WeMailIt's own\n`X-WEMAILIT-` lines left out) and each time zone once. Empty when\n`count` is 0."
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Stored events left out because they could not be read.",
+            "minimum": 0
+          }
+        }
+      },
       "CalendarOutcomeName": {
         "type": "string",
         "description": "How a calendar sync ended.",
@@ -23428,6 +24759,31 @@
           "done",
           "already"
         ]
+      },
+      "ChangeTagRequest": {
+        "type": "object",
+        "description": "The body of `PUT /mail/tags/{tagId}`: give a name, a colour or both\n(what is left out stays).",
+        "properties": {
+          "color": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TagColorView",
+                "description": "A new colour."
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name (the keyword stays, D17)."
+          }
+        },
+        "additionalProperties": false
       },
       "ChangesInput": {
         "type": "object",
@@ -24740,7 +26096,8 @@
           "flagged",
           "answered",
           "forwarded",
-          "hasAttachments"
+          "hasAttachments",
+          "keywords"
         ],
         "properties": {
           "answered": {
@@ -24773,6 +26130,13 @@
           "id": {
             "type": "string",
             "description": "Conversation id."
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IMAP keywords of its messages **in this folder** (tags, and other\nmail programs' marks), without system flags; the web app shows those\nthat are keywords of your tags (compare without case). Empty in the\nDrafts folder."
           },
           "latestDate": {
             "type": [
@@ -27891,6 +29255,32 @@
         },
         "additionalProperties": false
       },
+      "FolderTagRulesView": {
+        "type": "object",
+        "description": "What WeMailIt knows of a folder's tags (D8).",
+        "required": [
+          "known",
+          "anyNew",
+          "notAcceptedTagIds"
+        ],
+        "properties": {
+          "anyNew": {
+            "type": "boolean",
+            "description": "The folder keeps new keywords."
+          },
+          "known": {
+            "type": "boolean",
+            "description": "Whether WeMailIt has opened the folder to change tags since it\nstarted; until then the rest says nothing."
+          },
+          "notAcceptedTagIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tags on the list that this folder does not keep (shown greyed, \"Not\nAccepted Here\")."
+          }
+        }
+      },
       "ForeignVacationView": {
         "type": "object",
         "description": "What WeMailIt could read of a vacation reply in a script made elsewhere:\na best guess, shown read-only.",
@@ -28015,6 +29405,38 @@
             "format": "int32",
             "description": "The server's limit for one message (`MAXREDIRECTS`).",
             "minimum": 0
+          }
+        }
+      },
+      "FoundKeywordView": {
+        "type": "object",
+        "description": "A keyword another mail program put on the person's mail that is not on\nthe list (D4): it can be added with `POST /mail/tags/adopt`.",
+        "required": [
+          "keyword",
+          "name",
+          "conversationCount",
+          "messageCount"
+        ],
+        "properties": {
+          "conversationCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Conversations with a message that has it (outside Junk and Trash).",
+            "minimum": 0
+          },
+          "keyword": {
+            "type": "string",
+            "description": "The keyword as one of the messages has it."
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages that have it.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The name it would get."
           }
         }
       },
@@ -29991,7 +31413,8 @@
           "answered",
           "flagged",
           "draft",
-          "forwarded"
+          "forwarded",
+          "keywords"
         ],
         "properties": {
           "answered": {
@@ -30009,6 +31432,13 @@
           "forwarded": {
             "type": "boolean",
             "description": "Forwarded (the `$Forwarded` keyword)."
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its IMAP keywords (tags, and other mail programs' marks), without\nsystem flags and marks such as `$Forwarded` or `$Junk`."
           },
           "seen": {
             "type": "boolean",
@@ -31557,6 +32987,31 @@
           "create_automatically",
           "administrator_added_only"
         ]
+      },
+      "NewTagRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/tags`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "color": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TagColorView",
+                "description": "The colour; absent gives the colour fewest tags use."
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The name (trimmed)."
+          }
+        },
+        "additionalProperties": false
       },
       "OccurrenceView": {
         "type": "object",
@@ -34204,6 +35659,46 @@
           }
         }
       },
+      "RemovedTagView": {
+        "type": "object",
+        "description": "A tag removed from the list less than 30 days ago (D16).",
+        "required": [
+          "id",
+          "name",
+          "color",
+          "keyword",
+          "removedAt",
+          "restoreUntil"
+        ],
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/TagColorView",
+            "description": "Its colour."
+          },
+          "id": {
+            "type": "string",
+            "description": "The tag's id (for Restore)."
+          },
+          "keyword": {
+            "type": "string",
+            "description": "Its IMAP keyword."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "removedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was removed (Unix seconds)."
+          },
+          "restoreUntil": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Until when it can be restored (Unix seconds)."
+          }
+        }
+      },
       "RenameRequest": {
         "type": "object",
         "description": "A new name.",
@@ -34861,7 +36356,8 @@
           "flagged",
           "answered",
           "forwarded",
-          "hasAttachments"
+          "hasAttachments",
+          "keywords"
         ],
         "properties": {
           "accountId": {
@@ -34891,6 +36387,13 @@
           "id": {
             "type": "string",
             "description": "Conversation id."
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IMAP keywords of its messages in `folderId` (tags, and other mail\nprograms' marks), without system flags; the web app shows those that\nare keywords of your tags (compare without case)."
           },
           "latestDate": {
             "type": [
@@ -36932,6 +38435,225 @@
           "running": {
             "type": "boolean",
             "description": "A background sync of one of their accounts runs now."
+          }
+        }
+      },
+      "TagColorView": {
+        "type": "string",
+        "description": "One of the six tag colours (D6).",
+        "enum": [
+          "cyan",
+          "green",
+          "blue",
+          "amber",
+          "pink",
+          "grey"
+        ]
+      },
+      "TagFolderView": {
+        "type": "object",
+        "description": "The messages of one folder that carry a tag.",
+        "required": [
+          "folderId",
+          "accountId",
+          "messageIds"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Its account."
+          },
+          "folderId": {
+            "type": "string",
+            "description": "The folder."
+          },
+          "messageIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The messages (send them in batches of at most `maxActionMessages` to\n`POST /mail/folders/{folderId}/tags`)."
+          }
+        }
+      },
+      "TagListChangeView": {
+        "type": "object",
+        "description": "The answer to a change of the list: the tag it was about and the list now.",
+        "required": [
+          "added",
+          "list"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For `POST /mail/tags/common`: how many tags were added.",
+            "minimum": 0
+          },
+          "list": {
+            "$ref": "#/components/schemas/TagListView",
+            "description": "The list after the change."
+          },
+          "tagId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The tag created, changed, removed or restored (absent for\n`POST /mail/tags/common`)."
+          }
+        }
+      },
+      "TagListView": {
+        "type": "object",
+        "description": "The person's tags.",
+        "required": [
+          "tags",
+          "recentlyRemoved",
+          "found",
+          "maxTags",
+          "maxNameLength"
+        ],
+        "properties": {
+          "found": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FoundKeywordView"
+            },
+            "description": "Keywords found in the mail that are not tags yet, the most used first\n(at most 50; marks such as `$Junk` or `$Forwarded` are never listed)."
+          },
+          "maxNameLength": {
+            "type": "integer",
+            "description": "The longest name, in characters (40).",
+            "minimum": 0
+          },
+          "maxTags": {
+            "type": "integer",
+            "description": "The most tags the list can hold (20).",
+            "minimum": 0
+          },
+          "recentlyRemoved": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RemovedTagView"
+            },
+            "description": "Removed in the last 30 days, the latest first."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagView"
+            },
+            "description": "The tags on the list, by name (D21)."
+          }
+        }
+      },
+      "TagMailRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/folders/{folderId}/tags`.",
+        "required": [
+          "tagId",
+          "add"
+        ],
+        "properties": {
+          "add": {
+            "type": "boolean",
+            "description": "`true` puts the tag on, `false` takes it off."
+          },
+          "conversationIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Conversations with messages in the folder: their messages **in this\nfolder** change (D9)."
+          },
+          "messageIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Messages in the folder."
+          },
+          "tagId": {
+            "type": "string",
+            "description": "The tag, by id. Putting a tag on needs one on the list; taking one off\nalso works for a removed one."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TagPlacesView": {
+        "type": "object",
+        "description": "Where a tag is on the person's mail, in every folder except Trash (for\n\"Also Take It Off\", D16).",
+        "required": [
+          "folders",
+          "conversationCount",
+          "messageCount",
+          "more"
+        ],
+        "properties": {
+          "conversationCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Conversations in all.",
+            "minimum": 0
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagFolderView"
+            },
+            "description": "Folder by folder."
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages in all.",
+            "minimum": 0
+          },
+          "more": {
+            "type": "boolean",
+            "description": "More messages carry it than are listed (at most 10,000 are)."
+          }
+        }
+      },
+      "TagView": {
+        "type": "object",
+        "description": "One tag on the person's list.",
+        "required": [
+          "id",
+          "name",
+          "color",
+          "keyword",
+          "conversationCount",
+          "messageCount"
+        ],
+        "properties": {
+          "color": {
+            "$ref": "#/components/schemas/TagColorView",
+            "description": "Its colour."
+          },
+          "conversationCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Conversations with a message that has it, in the mail this session\nopens, outside Junk and Trash.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The tag's id (what the app sends)."
+          },
+          "keyword": {
+            "type": "string",
+            "description": "Its IMAP keyword: messages whose `keywords` hold it (compare without\ncase) carry this tag. Fixed when the tag was made."
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages that have it, counted the same way.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
           }
         }
       },

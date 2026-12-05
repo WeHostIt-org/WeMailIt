@@ -248,6 +248,16 @@ describe("contract with api/openapi.json", () => {
       "/mail/messages/{messageId}/draft",
       "/mail/folders/{folderId}/flags",
       "/mail/folders/{folderId}/move",
+      "/mail/folders/{folderId}/tags",
+      "/mail/folders/{folderId}/tag-rules",
+      "/mail/tags",
+      "/mail/tags/adopt",
+      "/mail/tags/common",
+      "/mail/tags/{tagId}",
+      "/mail/tags/{tagId}/remove",
+      "/mail/tags/{tagId}/restore",
+      "/mail/tags/{tagId}/conversations",
+      "/mail/tags/{tagId}/places",
       "/mail/sync-settings",
       "/mail/sync-status",
       "/mail/accounts/{accountId}/filters",
@@ -420,7 +430,11 @@ describe("contract with api/openapi.json", () => {
     // subscribing, refreshing, changing and removing one (kept 30 days, to put back) change
     // only WeMailIt's own copy. Importing a file reads it first (nothing written), then adds
     // the events chosen as the person's own, without people, so nobody is sent anything;
-    // forgetting a file read only drops WeMailIt's copy of it.
+    // forgetting a file read only drops WeMailIt's copy of it. Exporting a calendar is a POST
+    // like the contacts' export: it reads the stored copy and changes nothing.
+    // Tags: the tag list is WeMailIt's own (removing one marks it, to put back for 30 days;
+    // then only its list entry is deleted); tagging sets or clears one IMAP keyword on the
+    // messages chosen, never anything else on them.
     expect(mail.sort()).toEqual([
       "DELETE /mail/calendars/imports/{token}",
       "DELETE /mail/calendars/{calendarId}/subscription",
@@ -446,6 +460,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/search",
       "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
+      "POST /mail/calendars/{calendarId}/export",
       "POST /mail/calendars/{calendarId}/free-busy",
       "POST /mail/calendars/{calendarId}/import",
       "POST /mail/calendars/{calendarId}/shown",
@@ -468,6 +483,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
+      "POST /mail/folders/{folderId}/tags",
       "POST /mail/list-changes/{changeId}/undo",
       "POST /mail/lists/{listId}/copy",
       "POST /mail/messages/{messageId}/draft/choose",
@@ -479,6 +495,11 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/messages/{messageId}/invitation/update",
       "POST /mail/messages/{messageId}/trusted-sender",
       "POST /mail/search",
+      "POST /mail/tags",
+      "POST /mail/tags/adopt",
+      "POST /mail/tags/common",
+      "POST /mail/tags/{tagId}/remove",
+      "POST /mail/tags/{tagId}/restore",
       "PUT /mail/accounts/{accountId}/filters",
       "PUT /mail/accounts/{accountId}/vacation",
       "PUT /mail/calendar-settings",
@@ -487,7 +508,104 @@ describe("contract with api/openapi.json", () => {
       "PUT /mail/contacts/{contactId}",
       "PUT /mail/lists/{listId}",
       "PUT /mail/sync-settings",
+      "PUT /mail/tags/{tagId}",
     ]);
+  });
+
+  it("tags: the list, tagging, the tag's own list and every refusal match the contract", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (
+      !mail.tags ||
+      !mail.createTag ||
+      !mail.changeTag ||
+      !mail.removeTag ||
+      !mail.restoreTag ||
+      !mail.adoptTag ||
+      !mail.addCommonTags ||
+      !mail.tagMail ||
+      !mail.folderTagRules ||
+      !mail.tagConversations ||
+      !mail.tagPlaces
+    )
+      throw new Error("the HTTP client has the tag routes");
+    expect((await mail.tags()).tags).toEqual([]);
+    const common = await mail.addCommonTags();
+    expect(common.added).toBe(5);
+    expect(common.list.tags.map((t) => t.name).sort()).toEqual([
+      "Important",
+      "Later",
+      "Personal",
+      "To Do",
+      "Work",
+    ]);
+    const made = await mail.createTag("Finance", "blue");
+    const tagId = made.tagId ?? "";
+    const finance = made.list.tags.find((t) => t.id === tagId);
+    expect(finance?.color).toBe("blue");
+    // The keyword is made from the name; a name already used is a FieldsError.
+    expect(finance?.keyword).toBe("finance");
+    await expect(mail.createTag("finance")).rejects.toBeInstanceOf(FieldsError);
+    await expect(mail.createTag("  ")).rejects.toBeInstanceOf(FieldsError);
+    // Renaming keeps the keyword.
+    const renamed = await mail.changeTag(tagId, { name: "Money" });
+    expect(renamed.list.tags.find((t) => t.id === tagId)?.keyword).toBe("finance");
+    await mail.changeTag(tagId, { color: "green" });
+
+    const inbox = (await mail.folders(accountId)).find((f) => f.role === "inbox")?.id ?? "";
+    expect(await mail.folderTagRules(inbox)).toEqual({
+      known: false,
+      anyNew: true,
+      notAcceptedTagIds: [],
+    });
+    const first = (await mail.conversations(inbox, { offset: 0, limit: 50 })).items[0];
+    const conversationId = first?.id ?? "";
+    const tagged = await mail.tagMail(inbox, {
+      conversationIds: [conversationId],
+      tagId,
+      add: true,
+    });
+    expect(tagged.done).toBeGreaterThan(0);
+    expect(tagged.results.every((r) => r.wasTagged === false)).toBe(true);
+    const row = (await mail.conversations(inbox, { offset: 0, limit: 50 })).items.find(
+      (c) => c.id === conversationId,
+    );
+    expect(row?.keywords).toContain("finance");
+    const own = await mail.tagConversations(tagId, { offset: 0, limit: 50 });
+    expect(own.items.map((c) => c.id)).toEqual([conversationId]);
+    const places = await mail.tagPlaces(tagId);
+    expect(places.folders.map((f) => f.folderId)).toEqual([inbox]);
+    expect((await mail.tags()).tags.find((t) => t.id === tagId)?.conversationCount).toBe(1);
+    // Taken off again; Undo would put it back from wasTagged.
+    const off = await mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add: false });
+    expect(off.results.every((r) => r.wasTagged === true)).toBe(true);
+
+    // A folder that keeps no new keywords refuses, and says so.
+    fake.fullKeywordFolders.add(inbox);
+    await expect(
+      mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add: true }),
+    ).rejects.toThrow(/does not accept new tags/);
+    expect((await mail.folderTagRules(inbox)).known).toBe(true);
+
+    // Removed (kept 30 days) and put back.
+    const removed = await mail.removeTag(tagId);
+    expect(removed.list.recentlyRemoved.map((t) => t.id)).toEqual([tagId]);
+    const back = await mail.restoreTag(tagId);
+    expect(back.list.tags.some((t) => t.id === tagId)).toBe(true);
+    // Unknown tags are not found.
+    await expect(mail.removeTag("tag-unknown")).rejects.toMatchObject({ status: 404 });
+
+    // A keyword from another program is found and can be added.
+    const messageId = places.folders[0]?.messageIds[0] ?? "";
+    fake.setKeywords(FAKE_MAILBOX.email, messageId, ["$label3", "Project_Board"]);
+    const found = (await mail.tags()).found;
+    expect(found.map((f) => f.name)).toContain("Project Board");
+    const adopted = await mail.adoptTag("Project_Board");
+    expect(adopted.list.tags.find((t) => t.id === adopted.tagId)?.keyword).toBe("Project_Board");
+    expectContract(fake);
   });
 
   it("pictures in mail: the list and the trusted senders match the contract", async () => {
@@ -3671,6 +3789,22 @@ describe("contract with api/openapi.json", () => {
     });
     // Forgetting again is quiet (the window may close twice).
     await mail.forgetImport?.(preview.token);
+    // Export As Calendar File: every event, or those between two dates; never a subscription.
+    expect(await mail.exportCalendar?.("k1", {})).toMatchObject({
+      kind: "file",
+      fileName: "Personal Calendar.ics",
+    });
+    const march = await mail.exportCalendar?.("k1", {
+      from: "2027-03-01",
+      to: "2027-03-31",
+      timeZone: "UTC",
+    });
+    expect(march?.count).toBe(2);
+    expect(march?.kind === "file" && march.ics.includes("SUMMARY:Offsite")).toBe(true);
+    await expect(mail.exportCalendar?.(cal.id, {})).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.exportCalendar?.("k1", { from: "2027-03-31", to: "2027-03-01", timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
     expectContract(fake);
 
     // Another person: the same ids are not found.
@@ -3684,6 +3818,7 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.removeSubscription?.(cal.id)).rejects.toMatchObject(notFound);
     await expect(mail.restoreSubscription?.(cal.id)).rejects.toMatchObject(notFound);
     await expect(mail.readCalendarFile?.("k1", "a.ics", file)).rejects.toMatchObject(notFound);
+    await expect(mail.exportCalendar?.("k1", {})).rejects.toMatchObject(notFound);
     await expect(
       mail.subscribeCalendar?.("a1", { address: "https://x.example.org/a.ics" }),
     ).rejects.toMatchObject(notFound);

@@ -1,6 +1,10 @@
 //! Mail action tests (flags, move, archive, trash, junk) against the fake IMAP
 //! server, with and without `MOVE`, `UIDPLUS`, `CONDSTORE` and `QRESYNC`.
 
+/// Tags (keywords) on mail, with this file's fixture.
+#[path = "tag_tests.rs"]
+mod tag_tests;
+
 use std::time::Duration;
 
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
@@ -335,6 +339,7 @@ async fn flags_change_on_the_server_then_locally_for_every_server_kind() {
             Some(crate::FlagState {
                 seen: plan.flags.seen,
                 flagged: plan.flags.flagged,
+                keyword: None,
             }),
             "{name}"
         );
@@ -405,6 +410,7 @@ async fn the_earlier_state_is_the_servers_not_a_stale_local_copy() {
         Some(crate::FlagState {
             seen: true,
             flagged: true,
+            keyword: None,
         })
     );
     // Read in the same session, right before the change.

@@ -133,8 +133,11 @@ export const FAKE_LIMITS: MailLimits = {
 /** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
 export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 
-/** See `FakeServer.nextDownloads`. */
-export type FakeDownloadTrouble = "busy" | "unavailable";
+/**
+ * See `FakeServer.nextDownloads`. `too_large`: the administrator's limit is lower than the
+ * page knows (Save All's ZIP answers 413 whatever the sizes).
+ */
+export type FakeDownloadTrouble = "busy" | "unavailable" | "too_large";
 
 /**
  * See `FakeServer.nextFilterSaves`: what the next filter saves meet. The outcomes are the
@@ -1134,6 +1137,11 @@ export class FakeServer implements ApiClients {
    */
   readonly nextDownloads: FakeDownloadTrouble[] = [];
   /**
+   * Attachments (`messageId/index`) Save All's ZIP cannot read: left out and named in
+   * `x-attachments-left-out`, as the server does.
+   */
+  readonly unreadableAttachments = new Set<string>();
+  /**
    * What the next flag changes and moves meet, one entry per request: `refused` is
    * `422 mail_action_refused` (a read-only folder), `busy` `429 mail_busy`, `unavailable`
    * `502`, `partial` changes every message but the first (its outcome is `failed`), `cut`
@@ -1214,6 +1222,375 @@ export class FakeServer implements ApiClients {
   failingLists = false;
   /** Tests: conversation ids whose message lists come back empty. */
   readonly emptyConversations = new Set<string>();
+  /**
+   * Tests: folders whose mail server keeps no new keywords (a Dovecot folder whose list of
+   * keywords is full, D8): putting on a tag not used there yet is refused.
+   */
+  readonly fullKeywordFolders = new Set<string>();
+  /** Folders opened to change tags, whose keyword rules are known (`tag-rules`). */
+  private readonly tagRulesKnown = new Set<string>();
+  /** Each person's tag list, by email (`mail_tags`). */
+  private readonly tagLists = new Map<string, FakeTag[]>();
+  private tagSeq = 0;
+  /** Tests: the next tag list change answers `502` (the server cannot be reached). */
+  failNextTagChange = false;
+  /**
+   * Tests: the most messages one `places` answer lists; past it the answer says `more`
+   * (the server's limit, made small).
+   */
+  tagPlacesLimit: number | null = null;
+
+  /** The tag list of `email` (made empty on first use). */
+  private tagsOf(email: string): FakeTag[] {
+    let list = this.tagLists.get(email);
+    if (!list) {
+      list = [];
+      this.tagLists.set(email, list);
+    }
+    return list;
+  }
+
+  /** Tests: puts IMAP keywords on a stored message, as another mail program would. */
+  setKeywords(email: string, messageId: string, keywords: string[]): void {
+    const box = this.mailboxes.get(email);
+    const m = box?.conversations.flatMap((c) => c.messages).find((x) => x.meta.id === messageId);
+    if (!m) throw new Error(`no message ${messageId}`);
+    (m.meta.flags as { keywords?: string[] }).keywords = [...keywords];
+  }
+
+  /** `TagListView`: the list with counts over the person's mail outside Junk and Trash. */
+  private tagListView(email: string): Record<string, unknown> {
+    const box = this.mailboxes.get(email);
+    const counted = new Map<string, { keyword: string; conversations: number; messages: number }>();
+    if (box?.synced)
+      for (const c of box.conversations) {
+        const role = box.folders.find((f) => f.id === c.folderId)?.role;
+        if (role === "junk" || role === "trash") continue;
+        const inConv = new Set<string>();
+        for (const m of c.messages)
+          for (const k of fakeKeywords(m.meta)) {
+            if (fakeSystemKeyword(k)) continue;
+            const key = k.toLowerCase();
+            const entry = counted.get(key) ?? { keyword: k, conversations: 0, messages: 0 };
+            entry.messages += 1;
+            if (!inConv.has(key)) {
+              entry.conversations += 1;
+              inConv.add(key);
+            }
+            counted.set(key, entry);
+          }
+      }
+    const now = this.now;
+    const list = this.tagsOf(email).filter(
+      (t) => t.removedAt === null || t.removedAt > now - 30 * 86_400,
+    );
+    const count = (k: string) => counted.get(k.toLowerCase());
+    return {
+      tags: list
+        .filter((t) => t.removedAt === null)
+        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          color: t.color,
+          keyword: t.keyword,
+          conversationCount: count(t.keyword)?.conversations ?? 0,
+          messageCount: count(t.keyword)?.messages ?? 0,
+        })),
+      recentlyRemoved: list
+        .filter((t) => t.removedAt !== null)
+        .sort((a, b) => (b.removedAt ?? 0) - (a.removedAt ?? 0))
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          color: t.color,
+          keyword: t.keyword,
+          removedAt: t.removedAt ?? 0,
+          restoreUntil: (t.removedAt ?? 0) + 30 * 86_400,
+        })),
+      found: [...counted.values()]
+        .filter((c) => fakeTagKeyword(c.keyword))
+        .filter((c) => !list.some((t) => sameKeyword(t.keyword, c.keyword)))
+        .sort((a, b) => b.conversations - a.conversations)
+        .slice(0, 50)
+        .map((c) => ({
+          keyword: c.keyword,
+          name: fakeNameForKeyword(c.keyword),
+          conversationCount: c.conversations,
+          messageCount: c.messages,
+        })),
+      maxTags: 20,
+      maxNameLength: 40,
+    };
+  }
+
+  /** The `/mail/tags` routes, like the server's (`api/mail_tags.rs`). */
+  private tagsRoute(
+    email: string,
+    method: string,
+    parts: string[],
+    body: unknown,
+    query: string,
+  ): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const invalid = err(
+      400,
+      "invalid_body",
+      "The request body is not valid JSON or is missing fields.",
+    );
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    const list = this.tagsOf(email);
+    const listed = () => list.filter((t) => t.removedAt === null);
+    const holderOf = (name: string, except?: string) =>
+      listed().find((t) => t.id !== except && t.name.toLowerCase() === name.trim().toLowerCase());
+    const nameTaken = (name: string, except?: string) => holderOf(name, except) !== undefined;
+    const takenProblem = (name: string, except?: string) =>
+      problem(
+        "name",
+        "taken",
+        `You already have a tag called ${holderOf(name, except)?.name ?? name.trim()} (upper and lower case do not count).`,
+      );
+    // Every row counts, removed ones included, until it leaves after its 30 days.
+    // A removed tag's row is deleted 30 days after it was removed; the mail keeps the
+    // keyword.
+    const dropOld = () => {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const removedAt = list[i]?.removedAt ?? null;
+        if (removedAt !== null && removedAt <= now - 30 * 86_400) list.splice(i, 1);
+      }
+    };
+    const keptRows = () =>
+      list.filter((t) => t.removedAt === null || t.removedAt > now - 30 * 86_400).length;
+    const tooManyKept = () =>
+      problem(
+        "name",
+        "too_many_kept",
+        "You have made 200 tags in the last 30 days, counting the ones you removed. Restore one under Recently Removed, or give the new tag the name of a removed one. Removed tags leave your list 30 days after you removed them.",
+      );
+    const full = () =>
+      problem(
+        "name",
+        "too_many",
+        "You have 20 tags, the most there can be. Remove one in Settings → Tags first.",
+      );
+    const colors = ["cyan", "green", "blue", "amber", "pink", "grey"];
+    const colorOf = (v: unknown): FakeTag["color"] | null | undefined =>
+      v === undefined || v === null
+        ? null
+        : typeof v === "string" && colors.includes(v)
+          ? (v as FakeTag["color"])
+          : undefined;
+    const nextColor = (): FakeTag["color"] => {
+      const used = listed().map((t) => t.color);
+      let best = colors[0] as FakeTag["color"];
+      let fewest = Infinity;
+      for (const c of colors) {
+        const n = used.filter((u) => u === c).length;
+        if (n < fewest) {
+          fewest = n;
+          best = c as FakeTag["color"];
+        }
+      }
+      return best;
+    };
+    const change = (tagId: string | null, added: number) =>
+      ok({ ...(tagId === null ? {} : { tagId }), added, list: this.tagListView(email) });
+    const unavailable = () => {
+      this.failNextTagChange = false;
+      return err(
+        502,
+        "mail_server_unavailable",
+        "The WeMailIt server cannot be reached right now.",
+      );
+    };
+    const now = this.now;
+    const id = parts[1] ? decodeURIComponent(parts[1]) : "";
+
+    if (method === "GET" && parts.length === 1) return ok(this.tagListView(email));
+    if (method === "POST" && parts.length === 1) {
+      if (!isObject(body) || typeof body.name !== "string") return invalid;
+      if (Object.keys(body).some((k) => k !== "name" && k !== "color")) return invalid;
+      const color = colorOf(body.color);
+      if (color === undefined) return invalid;
+      const bad = fakeTagNameProblem(body.name);
+      if (bad) return problem("name", bad.code, bad.message);
+      if (this.failNextTagChange) return unavailable();
+      dropOld();
+      if (listed().length >= 20) return full();
+      const name = body.name.trim();
+      if (nameTaken(name)) return takenProblem(name);
+      const old = list.find(
+        (t) => t.removedAt !== null && t.name.toLowerCase() === name.toLowerCase(),
+      );
+      if (old) {
+        old.removedAt = null;
+        old.color = color ?? nextColor();
+        return change(old.id, 1);
+      }
+      if (keptRows() >= 200) return tooManyKept();
+      this.tagSeq += 1;
+      const tag: FakeTag = {
+        id: `tag-${String(this.tagSeq)}`,
+        name,
+        color: color ?? nextColor(),
+        keyword: fakeKeywordFor(
+          name,
+          list.map((t) => t.keyword),
+        ),
+        removedAt: null,
+      };
+      list.push(tag);
+      return change(tag.id, 1);
+    }
+    if (method === "POST" && parts[0] === "tags" && parts[1] === "adopt" && parts.length === 2) {
+      if (!isObject(body) || typeof body.keyword !== "string") return invalid;
+      if (Object.keys(body).some((k) => k !== "keyword" && k !== "color")) return invalid;
+      const color = colorOf(body.color);
+      if (color === undefined) return invalid;
+      const found = (this.tagListView(email).found as { keyword: string }[]).find((f) =>
+        sameKeyword(f.keyword, String(body.keyword)),
+      );
+      const keyword = body.keyword;
+      if (list.some((t) => t.removedAt === null && sameKeyword(t.keyword, keyword)))
+        return problem("keyword", "already_listed", "This is one of your tags already.");
+      if (!found)
+        return problem(
+          "keyword",
+          "not_found",
+          "This keyword is not on your mail, or it cannot be a tag.",
+        );
+      dropOld();
+      if (listed().length >= 20) return full();
+      const name = fakeNameForKeyword(found.keyword);
+      if (nameTaken(name)) return takenProblem(name);
+      if (keptRows() >= 200) return tooManyKept();
+      this.tagSeq += 1;
+      const tag: FakeTag = {
+        id: `tag-${String(this.tagSeq)}`,
+        name,
+        color: color ?? nextColor(),
+        keyword: found.keyword,
+        removedAt: null,
+      };
+      list.push(tag);
+      return change(tag.id, 1);
+    }
+    if (method === "POST" && parts[1] === "common" && parts.length === 2) {
+      if (this.failNextTagChange) return unavailable();
+      let added = 0;
+      for (const c of FAKE_COMMON_TAGS) {
+        if (listed().length >= 20) break;
+        const existing = list.find((t) => sameKeyword(t.keyword, c.keyword));
+        if (existing?.removedAt === null) continue;
+        if (nameTaken(existing?.name ?? c.name)) continue;
+        if (existing) {
+          existing.removedAt = null;
+          existing.color = c.color;
+        } else {
+          this.tagSeq += 1;
+          list.push({ id: `tag-${String(this.tagSeq)}`, ...c, removedAt: null });
+        }
+        added += 1;
+      }
+      return change(null, added);
+    }
+    const tag = list.find((t) => t.id === id);
+    const sub = parts[2] ?? "";
+    if (!tag) return notFound;
+    if (method === "PUT" && parts.length === 2) {
+      if (tag.removedAt !== null) return notFound;
+      if (!isObject(body) || Object.keys(body).some((k) => k !== "name" && k !== "color"))
+        return invalid;
+      const color = colorOf(body.color);
+      if (
+        color === undefined ||
+        (body.name !== undefined && body.name !== null && typeof body.name !== "string")
+      )
+        return invalid;
+      const name = typeof body.name === "string" ? body.name : null;
+      if (name !== null) {
+        const bad = fakeTagNameProblem(name);
+        if (bad) return problem("name", bad.code, bad.message);
+      }
+      if (name === null && color === null)
+        return problem("name", "required", "Give a new name or colour.");
+      if (this.failNextTagChange) return unavailable();
+      if (name !== null && nameTaken(name, tag.id)) return takenProblem(name, tag.id);
+      if (name !== null) tag.name = name.trim();
+      if (color !== null) tag.color = color;
+      return change(tag.id, 0);
+    }
+    if (method === "POST" && sub === "remove" && parts.length === 3) {
+      if (tag.removedAt !== null) return notFound;
+      if (this.failNextTagChange) return unavailable();
+      tag.removedAt = now;
+      return change(tag.id, 0);
+    }
+    if (method === "POST" && sub === "restore" && parts.length === 3) {
+      if (tag.removedAt !== null && tag.removedAt <= now - 30 * 86_400) return notFound;
+      if (tag.removedAt !== null) {
+        if (listed().length >= 20) return full();
+        if (nameTaken(tag.name, tag.id)) return takenProblem(tag.name, tag.id);
+        tag.removedAt = null;
+      }
+      return change(tag.id, 0);
+    }
+    const box = this.mailboxes.get(email);
+    const carrying = (c: FakeMailbox["conversations"][number]) =>
+      c.messages.filter((m) => fakeKeywords(m.meta).some((k) => sameKeyword(k, tag.keyword)));
+    const roleOf = (folderId: string) => box?.folders.find((f) => f.id === folderId)?.role;
+    if (method === "GET" && sub === "conversations" && parts.length === 3) {
+      const params = new URLSearchParams(query);
+      const offset = Number(params.get("offset") ?? "0");
+      const limit = Number(params.get("limit") ?? "50");
+      const found = (box?.synced ? box.conversations : [])
+        .filter((c) => roleOf(c.folderId) !== "junk" && roleOf(c.folderId) !== "trash")
+        .filter((c) => carrying(c).length > 0)
+        .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
+      return ok({
+        items: found.slice(offset, offset + limit).map((c) => ({
+          ...wireSummary(c),
+          accountId: box?.account.id ?? "",
+          folderId: c.folderId,
+        })),
+        total: found.length,
+        offset,
+        limit,
+      });
+    }
+    if (method === "GET" && sub === "places" && parts.length === 3) {
+      const folders = new Map<string, string[]>();
+      let conversations = 0;
+      let messages = 0;
+      let more = false;
+      const room = this.tagPlacesLimit ?? Infinity;
+      for (const c of box?.synced ? box.conversations : []) {
+        if (roleOf(c.folderId) === "trash") continue;
+        const ms = carrying(c);
+        if (ms.length === 0) continue;
+        conversations += 1;
+        messages += ms.length;
+        const listedHere = [...folders.values()].flat().length;
+        const ids = ms.map((m) => m.meta.id).slice(0, Math.max(0, room - listedHere));
+        if (ids.length < ms.length) more = true;
+        if (ids.length > 0) folders.set(c.folderId, [...(folders.get(c.folderId) ?? []), ...ids]);
+      }
+      return ok({
+        folders: [...folders.entries()].map(([folderId, messageIds]) => ({
+          folderId,
+          accountId: box?.account.id ?? "",
+          messageIds,
+        })),
+        conversationCount: conversations,
+        messageCount: messages,
+        more,
+      });
+    }
+    return err(404, "not_found", "No such API endpoint");
+  }
   /**
    * Drafts (round one): the mailbox is made without a Drafts folder (set before signing
    * in), so a save answers `409 drafts_folder_missing` until one is created or chosen.
@@ -5931,7 +6308,7 @@ export class FakeServer implements ApiClients {
       });
     if (trouble === "unavailable")
       return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
-    if (meta.size > FAKE_MAX_DOWNLOAD_BYTES)
+    if (trouble === "too_large" || meta.size > FAKE_MAX_DOWNLOAD_BYTES)
       return err(413, "message_too_large", "This attachment is larger than this server downloads.");
     const file = box.files.get(`${messageId}/${index}`) ?? new Uint8Array(meta.size);
     return {
@@ -5944,6 +6321,75 @@ export class FakeServer implements ApiClients {
         "Cache-Control": "no-store",
         "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
         "Cross-Origin-Resource-Policy": "same-origin",
+      },
+    };
+  }
+
+  /**
+   * GET /mail/messages/{id}/attachment-archive like the server's Save All: the listed
+   * attachments (not the pictures shown in the text) as one `attachments.zip`; 404 with none
+   * (or another person's message), 413 above 40 MB together or 100 files. Attachments named
+   * in `unreadableAttachments` (`messageId/index`) are left out and named in
+   * `x-attachments-left-out`. `nextDownloads` applies as for one attachment.
+   */
+  private attachmentArchive(box: FakeMailbox, messageId: string): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    const body = message?.body as
+      | {
+          attachments?: {
+            index: number;
+            size: number;
+            inline?: boolean;
+            contentType?: string;
+            contentId?: string | null;
+          }[];
+        }
+      | undefined;
+    const listed = (body?.attachments ?? []).filter(
+      (a) =>
+        !(
+          a.inline === true &&
+          (a.contentType ?? "").toLowerCase().startsWith("image/") &&
+          typeof a.contentId === "string" &&
+          a.contentId !== ""
+        ),
+    );
+    if (listed.length === 0) return notFound;
+    const trouble = this.nextDownloads.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    const total = listed.reduce((sum, a) => sum + a.size, 0);
+    if (trouble === "too_large" || listed.length > 100 || total > FAKE_MAX_DOWNLOAD_BYTES)
+      return err(
+        413,
+        "message_too_large",
+        "These attachments are larger together than this server hands out at once.",
+      );
+    const leftOut = listed
+      .filter((a) => this.unreadableAttachments.has(`${messageId}/${String(a.index)}`))
+      .map((a) => a.index);
+    // Not a real ZIP: the page only hands the bytes to the browser.
+    const file = new TextEncoder().encode(
+      `PK\u0003\u0004${String(listed.length - leftOut.length)}`,
+    );
+    return {
+      status: 200,
+      file,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="attachments.zip"`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        ...(leftOut.length > 0 ? { "x-attachments-left-out": leftOut.join(",") } : {}),
       },
     };
   }
@@ -6050,8 +6496,9 @@ export class FakeServer implements ApiClients {
   private mailAction(
     box: FakeMailbox,
     folder: FakeMailbox["folders"][number] | undefined,
-    kind: "flags" | "move",
+    kind: "flags" | "move" | "tags",
     body: unknown,
+    email = "",
   ): Answer {
     const notFound = err(404, "not_found", "Not found.");
     if (!folder) return notFound;
@@ -6064,8 +6511,17 @@ export class FakeServer implements ApiClients {
     const known =
       kind === "flags"
         ? ["messageIds", "conversationIds", "seen", "flagged"]
-        : ["messageIds", "conversationIds", "target", "targetFolderId"];
+        : kind === "tags"
+          ? ["messageIds", "conversationIds", "tagId", "add"]
+          : ["messageIds", "conversationIds", "target", "targetFolderId"];
     if (Object.keys(body).some((k) => !known.includes(k))) return invalid;
+    // Tags: the tag by id from the person's own list (never a keyword), before the ids.
+    let tag: FakeTag | undefined;
+    if (kind === "tags") {
+      if (typeof body.tagId !== "string" || typeof body.add !== "boolean") return invalid;
+      tag = this.tagsOf(email).find((t) => t.id === body.tagId);
+      if (!tag || (body.add && tag.removedAt !== null)) return notFound;
+    }
     const ids = (v: unknown): string[] | undefined =>
       v === undefined || v === null
         ? []
@@ -6110,6 +6566,19 @@ export class FakeServer implements ApiClients {
         return problem("seen", "required", "Say what to change: seen or flagged.");
       seen = s;
       flagged = f;
+    } else if (kind === "tags") {
+      // The folder is opened to change tags: what it keeps is known from now on (D8).
+      this.tagRulesKnown.add(folder.id);
+      const keyword = tag?.keyword ?? "";
+      const used = inFolder.some((c) =>
+        c.messages.some((m) => fakeKeywords(m.meta).some((k) => sameKeyword(k, keyword))),
+      );
+      if (body.add === true && this.fullKeywordFolders.has(folder.id) && !used)
+        return err(
+          422,
+          "mail_action_refused",
+          "This folder does not accept new tags: the mail server keeps a limited number of different tags in each folder, and this one is full. Tags already used here still work.",
+        );
     } else {
       const role = body.target;
       const targetId = body.targetFolderId;
@@ -6181,6 +6650,7 @@ export class FakeServer implements ApiClients {
       movedToMessageId?: string;
       wasSeen?: boolean;
       wasFlagged?: boolean;
+      wasTagged?: boolean;
     }[] = [];
     for (const conv of inFolder) {
       const moving: typeof conv.messages = [];
@@ -6209,6 +6679,19 @@ export class FakeServer implements ApiClients {
           });
           if (seen !== null) f.seen = seen;
           if (flagged !== null) f.flagged = flagged;
+        } else if (kind === "tags" && tag) {
+          const f = m.meta.flags as { keywords?: string[] };
+          const before = fakeKeywords(m.meta);
+          const had = before.some((k) => sameKeyword(k, tag.keyword));
+          const rest = before.filter((k) => !sameKeyword(k, tag.keyword));
+          f.keywords = body.add === true ? [...rest, tag.keyword] : rest;
+          results.push({
+            messageId: m.meta.id,
+            outcome: "done",
+            wasSeen: (m.meta.flags as { seen: boolean }).seen,
+            wasFlagged: (m.meta.flags as { flagged: boolean }).flagged,
+            wasTagged: had,
+          });
         } else moving.push(m);
       }
       if ((moving.length === 0 && copying.length === 0) || !target) continue;
@@ -6254,6 +6737,26 @@ export class FakeServer implements ApiClients {
       unknown,
       results,
     });
+  }
+
+  /**
+   * Tests: replaces the attachments of a synced message (by its id) and the bytes each
+   * download answers (`files`, by index; zeros of the listed size otherwise).
+   */
+  setAttachments(
+    email: string,
+    messageId: string,
+    attachments: FakeAttachment[],
+    files: Record<number, Uint8Array<ArrayBuffer>> = {},
+  ): void {
+    const box = this.mailboxes.get(email);
+    const message = box?.conversations
+      .flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!box || !message) throw new Error(`no message ${messageId} for ${email}`);
+    (message.body as { attachments: FakeAttachment[] }).attachments = attachments;
+    for (const [index, bytes] of Object.entries(files))
+      box.files.set(`${messageId}/${index}`, bytes);
   }
 
   /**
@@ -6953,6 +7456,7 @@ export class FakeServer implements ApiClients {
     );
     if (calendar) return calendar;
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
+    if (parts[0] === "tags") return this.tagsRoute(session.email, method, parts, body, query);
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
     if (route === "GET sync-settings/") return ok(this.syncSettingsOf(session.email));
@@ -7087,6 +7591,8 @@ export class FakeServer implements ApiClients {
       parts[2] === "attachments"
     )
       return this.download(box, id, parts[3] ?? "");
+    if (method === "GET" && parts.length === 3 && route === "GET messages/{id}/attachment-archive")
+      return this.attachmentArchive(box, id);
     if (
       parts[0] === "trusted-senders" ||
       (parts[0] === "messages" && parts[2]?.startsWith("pictur"))
@@ -7147,13 +7653,43 @@ export class FakeServer implements ApiClients {
         return ok({
           id: conv.summary.id,
           accountId: box.account.id,
-          messages: this.emptyConversations.has(id) ? [] : conv.messages.map((m) => m.meta),
+          messages: this.emptyConversations.has(id)
+            ? []
+            : conv.messages.map((m) => ({
+                ...m.meta,
+                flags: {
+                  ...(m.meta.flags as object),
+                  keywords: fakeKeywords(m.meta).filter((k) => !fakeSystemKeyword(k)),
+                },
+              })),
         });
       }
       case "POST folders/{id}/flags":
         return this.mailAction(box, folder, "flags", body);
       case "POST folders/{id}/move":
         return this.mailAction(box, folder, "move", body);
+      case "POST folders/{id}/tags":
+        return this.mailAction(box, folder, "tags", body, session.email);
+      case "GET folders/{id}/tag-rules": {
+        if (!folder) return notFound;
+        const known = this.tagRulesKnown.has(folder.id);
+        const full = known && this.fullKeywordFolders.has(folder.id);
+        const used = new Set(
+          box.conversations
+            .filter((c) => c.folderId === folder.id)
+            .flatMap((c) => c.messages.flatMap((m) => fakeKeywords(m.meta)))
+            .map((k) => k.toLowerCase()),
+        );
+        return ok({
+          known,
+          anyNew: !full,
+          notAcceptedTagIds: full
+            ? this.tagsOf(session.email)
+                .filter((t) => t.removedAt === null && !used.has(t.keyword.toLowerCase()))
+                .map((t) => t.id)
+            : [],
+        });
+      }
       case "POST messages/{id}/images":
         return this.loadImages(box, id);
       case "GET messages/{id}/body": {
@@ -7568,11 +8104,122 @@ function wireSummary(conv: FakeMailbox["conversations"][number]): Record<string,
   const flags = conv.messages.map(
     (m) => m.meta.flags as { answered?: boolean; forwarded?: boolean } | undefined,
   );
+  // As the server: the keywords of its messages in this folder, once each (no case),
+  // without system flags and marks, sorted.
+  const keywords = new Map<string, string>();
+  for (const m of conv.messages)
+    for (const k of fakeKeywords(m.meta))
+      if (!fakeSystemKeyword(k) && !keywords.has(k.toLowerCase())) keywords.set(k.toLowerCase(), k);
   return {
     ...conv.summary,
     answered: flags.some((f) => f?.answered === true),
     forwarded: flags.some((f) => f?.forwarded === true),
+    keywords: [...keywords.values()].sort(),
   };
+}
+
+/** A tag on the fake's list of one person (`mail_tags`). */
+interface FakeTag {
+  id: string;
+  name: string;
+  color: "cyan" | "green" | "blue" | "amber" | "pink" | "grey";
+  keyword: string;
+  removedAt: number | null;
+}
+
+/** A stored message's IMAP keywords (kept in its flags; none when not set). */
+function fakeKeywords(meta: Record<string, unknown>): string[] {
+  const k = (meta.flags as { keywords?: unknown } | undefined)?.keywords;
+  return Array.isArray(k) ? k.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** Keywords compare without case, as IMAP servers keep them. */
+function sameKeyword(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/** The engine's system keywords and marks that are never tags (`is_system_keyword`). */
+function fakeSystemKeyword(k: string): boolean {
+  return (
+    k.startsWith("\\") ||
+    [
+      "$forwarded",
+      "$junk",
+      "$notjunk",
+      "junk",
+      "nonjunk",
+      "notjunk",
+      "$mdnsent",
+      "$phishing",
+      "$submitpending",
+      "$submitted",
+      "$mailflagbit0",
+      "$mailflagbit1",
+      "$mailflagbit2",
+    ].includes(k.toLowerCase())
+  );
+}
+
+/** Whether a keyword could be a tag (`Keyword::new`). */
+function fakeTagKeyword(k: string): boolean {
+  return (
+    k.length > 0 &&
+    k.length <= 50 &&
+    /^[!#$&'+,\-./0-9:;<=>?@A-Z^_`a-z|~]+$/.test(k) &&
+    !fakeSystemKeyword(k) &&
+    (!k.startsWith("$") || /^\$label[1-5]$/i.test(k))
+  );
+}
+
+/** The five common tags (D3). */
+const FAKE_COMMON_TAGS: { keyword: string; name: string; color: FakeTag["color"] }[] = [
+  { keyword: "$label1", name: "Important", color: "pink" },
+  { keyword: "$label2", name: "Work", color: "amber" },
+  { keyword: "$label3", name: "Personal", color: "green" },
+  { keyword: "$label4", name: "To Do", color: "blue" },
+  { keyword: "$label5", name: "Later", color: "grey" },
+];
+
+/** The name a found keyword gets (`name_for_keyword`, without modified UTF-7). */
+function fakeNameForKeyword(k: string): string {
+  const common = FAKE_COMMON_TAGS.find((c) => sameKeyword(c.keyword, k));
+  if (common) return common.name;
+  return k.replace(/_/g, " ").trim().slice(0, 40) || k.slice(0, 40);
+}
+
+/** The keyword of a new tag (`Keyword::for_name`; other letters as `_` in the fake). */
+function fakeKeywordFor(name: string, taken: string[]): string {
+  const base =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "_")
+      .slice(0, 50) || "tag";
+  const free = (k: string) => fakeTagKeyword(k) && !taken.some((t) => sameKeyword(t, k));
+  if (free(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = `_${String(n)}`;
+    const candidate = base.slice(0, 50 - suffix.length) + suffix;
+    if (free(candidate)) return candidate;
+  }
+}
+
+/** A tag name's problem (D7), as the server words it; null when it can be used. */
+function fakeTagNameProblem(name: string): { code: string; message: string } | null {
+  const trimmed = name.trim();
+  if (trimmed === "") return { code: "required", message: "Type a name for the tag." };
+  if (/[\p{Cc}\u{2028}\u{2029}\u0085]/u.test(trimmed))
+    return {
+      code: "invalid",
+      message: "A tag name cannot have line breaks or control characters.",
+    };
+  const n = Array.from(trimmed).length;
+  if (n > 40)
+    return {
+      code: "too_long",
+      message: `Use at most 40 characters. This name has ${String(n)}.`,
+    };
+  return null;
 }
 
 /** A Drafts folder row's `draft`: its newest message, with its first five recipients. */

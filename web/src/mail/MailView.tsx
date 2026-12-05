@@ -33,9 +33,13 @@ import {
   joinNotices,
   moveNotice,
   refusedNotice,
+  tagRefusedNotice,
   tooManyNotice,
   type ActionNotice,
 } from "./actionNotice.ts";
+import { TagFilter } from "./TagFilter.tsx";
+import { TagPicker, TagSheet } from "./TagPicker.tsx";
+import { tagStates } from "./tagStates.ts";
 import { ContactPage } from "./ContactPage.tsx";
 import { ContactSidebar } from "./ContactSidebar.tsx";
 import { ConversationMenu, type MenuAction } from "./ConversationMenu.tsx";
@@ -52,11 +56,13 @@ import {
   type ActionOutcome,
   type Conversation,
   type Folder,
+  type FolderTagRules,
   type ListFilter,
   type ListSort,
   type MailboxOverview,
   type MailboxView,
   type MoveRole,
+  type Tag,
 } from "./model.ts";
 import { MoveToPicker, type PickerFolder } from "./MoveToPicker.tsx";
 import { MoveToSheet } from "./MoveToSheet.tsx";
@@ -80,6 +86,9 @@ import {
   partlyUndoLabel,
   planFlagUndo,
   planMoveUndo,
+  planTagUndo,
+  taggingTitle,
+  tagTitle,
   undoingTitle,
   undoneTitle,
   undoPartlyText,
@@ -131,6 +140,8 @@ interface MailViewProps {
    * above the list.
    */
   vacationBar?: ((accountId: string | undefined) => ReactNode) | undefined;
+  /** Manage Tags… (folder pane, tag list): Settings → Tags; without it the link is not shown. */
+  onManageTags?: (() => void) | undefined;
 }
 
 /** What the list shows: a folder's conversations or search results. */
@@ -168,7 +179,7 @@ const DEFAULT_ACTION_LIMIT = 1000;
 /** Why Move To cannot be used for conversations of two accounts. */
 export const MOVE_TWO_ACCOUNTS = "Choose conversations from one account to move them to a folder.";
 
-type Patch = Partial<Pick<Conversation, "unread" | "flagged">>;
+type Patch = Partial<Pick<Conversation, "unread" | "flagged" | "tagIds">>;
 
 /**
  * One action's change, shown before the source confirms it: conversations removed from
@@ -256,11 +267,17 @@ function viewTitle(view: MailboxView, overview: MailboxOverview): { title: strin
         meta: `${account?.address ?? ""} · ${String(folder?.unreadCount ?? 0)} Unread`,
       };
     }
-    case "tag":
+    case "tag": {
+      const tag = overview.tags.find((t) => t.id === view.tagId);
+      const n = tag?.conversationCount;
       return {
-        title: overview.tags.find((t) => t.id === view.tagId)?.name ?? "Tag",
-        meta: "Tag · All Accounts",
+        title: tag?.name ?? "Tag",
+        meta:
+          n === undefined
+            ? "Tag · All Accounts"
+            : `Tag · All Accounts · ${String(n)} ${n === 1 ? "conversation" : "conversations"}`,
       };
+    }
     case "quarantine": {
       const account = overview.accounts.find((a) => a.id === view.accountId);
       return { title: "Quarantine", meta: account?.address ?? "" };
@@ -285,6 +302,7 @@ function EmptyList({
   sample,
   searching,
   onSync,
+  tagName,
 }: {
   overview: MailboxOverview;
   filtered: boolean;
@@ -292,9 +310,22 @@ function EmptyList({
   searching: boolean;
   /** The phone's search: "Sync Now" under No Results (decision 34). */
   onSync?: { run: () => void; busy: boolean } | undefined;
+  /** A tag's own list (tags.html, view 3): the tag's name. */
+  tagName?: string | undefined;
 }) {
   let title = "No Conversations";
   let text = "This folder is empty.";
+  if (tagName !== undefined && !searching && !filtered) {
+    return (
+      <div className="pane-empty">
+        <Icon name="tag" size="lg" />
+        <h3 className="pane-empty__title">No Mail With This Tag</h3>
+        <p className="pane-empty__text">
+          Tag a conversation with {tagName} and it shows here. Junk and Trash are not included.
+        </p>
+      </div>
+    );
+  }
   if (searching) {
     title = "Nothing Found";
     text = filtered
@@ -390,6 +421,20 @@ interface PickerState {
   rowId?: string;
 }
 
+/** The tag list, open for these conversations. */
+interface TagPickerState {
+  ids: string[];
+  at: Point;
+  /**
+   * Where the focus goes back to: the toolbar's Tag, Add Tag under the subject, the row of
+   * the menu, or (on a phone, where it is a sheet) the More it was opened from.
+   */
+  from: "toolbar" | "add" | "menu" | "reader-sheet" | "choice-sheet";
+  rowId?: string;
+  /** Add Tag's button (the focus goes back to it). */
+  opener?: HTMLElement;
+}
+
 /** The phone's sheets of actions: the reading screen's More, the choice bar's More. */
 type ActionSheet = "reader-more" | "choice-more" | null;
 
@@ -404,6 +449,7 @@ export function MailView({
   onFolderChosen,
   phone,
   vacationBar,
+  onManageTags,
 }: MailViewProps) {
   const source = useMailSource();
   const compose = useCompose();
@@ -443,6 +489,16 @@ export function MailView({
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [picker, setPicker] = useState<PickerState | null>(null);
+  // The tag list (tags.html, view 1), open for these conversations, and what is known of
+  // whether their folder keeps new tags (D8).
+  const [tagPicker, setTagPicker] = useState<TagPickerState | null>(null);
+  const [tagRules, setTagRules] = useState<{ folderId: string; rules: FolderTagRules } | null>(
+    null,
+  );
+  // Show Only One Tag (view 3): the list shows only conversations with this tag.
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [tagFilterOpen, setTagFilterOpen] = useState(false);
+  const tagRef = useRef<HTMLButtonElement>(null);
   const [limit, setLimit] = useState(DEFAULT_ACTION_LIMIT);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => initialSidebarOpen ?? window.innerWidth >= SIDEBAR_MIN_WINDOW,
@@ -469,14 +525,24 @@ export function MailView({
   // a choice the new list hides must not come back when it shows those rows again, nor
   // be changed by the next action. Adjusted during render, once per change.
   const listKey = [filter, sort, searching ? search : "", searchFolderId ?? ""].join("\u0000");
-  const [choiceKey, setChoiceKey] = useState(listKey);
-  if (choiceKey !== listKey) {
-    setChoiceKey(listKey);
+  // The tag filter ends the choice too, but filters the rows already loaded.
+  const choiceListKey = `${listKey}\u0000${tagFilter ?? ""}`;
+  const [choiceKey, setChoiceKey] = useState(choiceListKey);
+  if (choiceKey !== choiceListKey) {
+    setChoiceKey(choiceListKey);
     setChosenIds([]);
     setChoosing(false);
     setAnchorId(null);
     setMenu(null);
     setPicker(null);
+    setTagPicker(null);
+  }
+  // Another folder or view drops the tag filter (a tag's own list has none).
+  const [tagFilterView, setTagFilterView] = useState(view);
+  if (tagFilterView !== view) {
+    setTagFilterView(view);
+    setTagFilter(null);
+    setTagFilterOpen(false);
   }
   // Bumped to load the list again after an action that only partly worked.
   const [reloads, setReloads] = useState(0);
@@ -580,8 +646,9 @@ export function MailView({
           if (patch) shown = { ...shown, ...patch };
         }
         return shown;
-      });
-  }, [listing, changes]);
+      })
+      .filter((c) => tagFilter === null || c.tagIds.includes(tagFilter));
+  }, [listing, changes, tagFilter]);
   // The current listing, for dropping changes no listing needs any more.
   const listingRef = useRef(listing);
   useLayoutEffect(() => {
@@ -878,6 +945,114 @@ export function MailView({
   );
 
   /**
+   * One tag on or off for conversations (their messages in their folder), one change per
+   * folder (tags.html, view 4). The chips change at once; the note says what changed, with
+   * Undo; a folder that refused takes its rows back. `created`: the tag was just made.
+   */
+  // The last change of each tag still on its way (by tag id), so the next waits for it.
+  const tagChains = useRef(new Map<string, Promise<unknown>>());
+  // A tag's own list says which folder each row is in (view 3).
+  const folderNames = useMemo(
+    () => new Map(overview.folders.map((f) => [f.id, f.name])),
+    [overview.folders],
+  );
+  const setTag = useCallback(
+    (list: Conversation[], tag: Tag, add: boolean, created = false) => {
+      const setTagOf = source.setTag?.bind(source);
+      if (!setTagOf || list.length === 0) return;
+      const messages = messagesIn(list);
+      if (messages > limit) {
+        setNotice(tooManyNotice(limit, messages));
+        return;
+      }
+      setNotice(null);
+      const id = newChange();
+      const had = new Map(list.map((c) => [c.id, c.tagIds.includes(tag.id)]));
+      const several = list.length > 1;
+      const settle = startChange({
+        removed: new Set(),
+        patches: new Map(
+          list.map((c) => [
+            c.id,
+            {
+              tagIds: add
+                ? c.tagIds.includes(tag.id)
+                  ? c.tagIds
+                  : [...c.tagIds, tag.id]
+                : c.tagIds.filter((t) => t !== tag.id),
+            },
+          ]),
+        ),
+      });
+      setNote({ id, kind: "busy", title: taggingTitle(tag.name, list.length, add), ms: null });
+      const groups = byFolder(list);
+      // Changes of one tag reach the server in the order they were made: on, then off
+      // quickly must never arrive as off, then on.
+      const chains = tagChains.current;
+      const before = chains.get(tag.id) ?? Promise.resolve();
+      const runs = groups.map((g) =>
+        before.then(() =>
+          queue.run(() => setTagOf({ folderId: g.folderId, conversationIds: g.ids }, tag.id, add)),
+        ),
+      );
+      const last = Promise.allSettled(runs);
+      chains.set(tag.id, last);
+      const forget = () => {
+        if (chains.get(tag.id) === last) chains.delete(tag.id);
+      };
+      void last.then(forget);
+      void last.then((results) => {
+        recount();
+        let outcome: ActionOutcome = NO_OUTCOME;
+        let refused = 0;
+        let reason = "";
+        const restore: string[] = [];
+        const changed: ChangedGroup[] = [];
+        results.forEach((r, i) => {
+          const g = groups[i];
+          if (!g) return;
+          if (r.status === "fulfilled") {
+            outcome = addOutcomes(outcome, r.value);
+            changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: r.value });
+            return;
+          }
+          refused += g.ids.length;
+          reason ||= reasonOf(r.reason);
+          restore.push(...g.ids);
+          changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: null });
+        });
+        settle(restore, incomplete(outcome) || refused > 0);
+        const latestChange = id === changeSeq.current;
+        const plan = latestChange ? planTagUndo(changed, tag.id, add, had) : null;
+        if (plan) setUndoable({ id, plan, several });
+        const shownNotice = joinNotices(
+          refused > 0 ? tagRefusedNotice(tag.name, add, refused, reason) : null,
+          flagNotice(outcome, add ? `given the tag ${tag.name}` : `cleared of the tag ${tag.name}`),
+        );
+        if (shownNotice) {
+          setNotice(plan ? { ...shownNotice, undo: partlyUndoLabel(plan) } : shownNotice);
+          if (latestChange) setNote(null);
+          return;
+        }
+        if (!latestChange) return;
+        setNote({
+          id,
+          kind: "done",
+          title: tagTitle(tag.name, list.length, add, created),
+          ...(created
+            ? {
+                text: `${tag.name} is now in your tags. Undo takes it off ${list.length === 1 ? "this conversation" : "these conversations"}; the tag stays in your list.`,
+              }
+            : {}),
+          ...(plan ? { undo: plan.label } : {}),
+          ms: NOTE_MS,
+        });
+      });
+    },
+    [source, queue, startChange, recount, limit, setNotice, newChange],
+  );
+
+  /**
    * Moves conversations: Archive, Delete (to Trash), Junk, Not Junk (to the Inbox) or Move
    * To a folder, one change per folder they are listed from. The rows leave the list at
    * once; if the open conversation (or the choice of several) moved, the choice ends and
@@ -1142,6 +1317,7 @@ export function MailView({
     const last = undoable;
     const moveOf = source.moveConversations?.bind(source);
     const setFlagsOf = source.setFlags?.bind(source);
+    const setTagOf = source.setTag?.bind(source);
     if (!last || !undoShown) return;
     const { plan, several } = last;
     const id = newChange();
@@ -1159,29 +1335,57 @@ export function MailView({
         cid,
         plan.field === "flagged" ? { flagged: row.flagged } : { unread: row.unread },
       );
+    // A tag goes back on (or off) the rows at once.
+    if (plan.tag) {
+      const tagId = plan.tag.id;
+      for (const [cid, had] of plan.tag.had) {
+        const row = conversations.find((c) => c.id === cid);
+        if (!row) continue;
+        const without = row.tagIds.filter((t) => t !== tagId);
+        patches.set(cid, { tagIds: had ? [...without, tagId] : without });
+      }
+    }
     const settle = startChange({ removed: new Set(), patches });
     const send = (r: UndoRequest) =>
-      r.kind === "move"
-        ? moveOf
+      r.kind === "tags"
+        ? setTagOf
           ? queue.run(() =>
-              moveOf(
-                { folderId: r.from, conversationIds: r.conversationIds, messageIds: r.messageIds },
-                { folderId: r.to },
-              ),
-            )
-          : Promise.reject(new Error("Mail cannot be moved here."))
-        : setFlagsOf
-          ? queue.run(() =>
-              setFlagsOf(
+              setTagOf(
                 {
                   folderId: r.folderId,
                   conversationIds: r.conversationIds,
                   messageIds: r.messageIds,
                 },
-                r.change,
+                r.tagId,
+                r.add,
               ),
             )
-          : Promise.reject(new Error("Mail cannot be changed here."));
+          : Promise.reject(new Error("Tags cannot be changed here."))
+        : r.kind === "move"
+          ? moveOf
+            ? queue.run(() =>
+                moveOf(
+                  {
+                    folderId: r.from,
+                    conversationIds: r.conversationIds,
+                    messageIds: r.messageIds,
+                  },
+                  { folderId: r.to },
+                ),
+              )
+            : Promise.reject(new Error("Mail cannot be moved here."))
+          : setFlagsOf
+            ? queue.run(() =>
+                setFlagsOf(
+                  {
+                    folderId: r.folderId,
+                    conversationIds: r.conversationIds,
+                    messageIds: r.messageIds,
+                  },
+                  r.change,
+                ),
+              )
+            : Promise.reject(new Error("Mail cannot be changed here."));
     void Promise.allSettled(plan.requests.map(send)).then((results) => {
       recount();
       let outcome: ActionOutcome = NO_OUTCOME;
@@ -1231,6 +1435,7 @@ export function MailView({
     source,
     listId,
     selectedId,
+    conversations,
     multi,
     newChange,
     startChange,
@@ -1450,6 +1655,124 @@ export function MailView({
     if (was.from === "toolbar") moveToRef.current?.focus();
     else if (was.rowId) focusRow(was.rowId);
   };
+  // ---- The tag list (tags.html, views 1, 2 and 7) ----
+
+  const openTagPicker = (
+    list: Conversation[],
+    at: Point,
+    from: TagPickerState["from"],
+    extra?: { rowId?: string; opener?: HTMLElement },
+  ) => {
+    if (list.length === 0 || !source.setTag) return;
+    setMenu(null);
+    setPicker(null);
+    setTagPicker({ ids: list.map((c) => c.id), at, from, ...extra });
+    // What the folder keeps (D8), when the conversations are in one folder.
+    const folders = [...new Set(list.map((c) => c.folderId))];
+    const only = folders.length === 1 ? folders[0] : undefined;
+    if (only === undefined || !source.tagRules) {
+      setTagRules(null);
+      return;
+    }
+    source.tagRules(only).then(
+      (rules) => {
+        setTagRules({ folderId: only, rules });
+      },
+      () => {
+        setTagRules(null);
+      },
+    );
+  };
+  const closeTagPicker = (restoreFocus: boolean) => {
+    const was = tagPicker;
+    setTagPicker(null);
+    if (!restoreFocus || !was) return;
+    if (was.from === "toolbar") tagRef.current?.focus();
+    else if (was.from === "add") was.opener?.focus();
+    else if (was.rowId) focusRow(was.rowId);
+  };
+  const toggleTagPicker = () => {
+    if (tagPicker?.from === "toolbar") closeTagPicker(true);
+    else openTagPicker(targets, below(tagRef.current), "toolbar");
+  };
+  const tagList = tagPicker ? conversations.filter((c) => tagPicker.ids.includes(c.id)) : [];
+  // The rows the list was opened for are gone (the Tag filter hides them, or a sync
+  // dropped them): the list closes, so the shortcuts it holds off work again. Adjusted
+  // during render; the effect below gives the focus back.
+  if (tagPicker !== null && tagList.length === 0) setTagPicker(null);
+  // Once the list has closed, however it closed, the focus never stays nowhere: it goes
+  // back where the list was opened from, or else to the list's current row.
+  const tagPickerWasOpen = useRef<TagPickerState | null>(null);
+  useLayoutEffect(() => {
+    if (tagPicker !== null) {
+      tagPickerWasOpen.current = tagPicker;
+      return;
+    }
+    const was = tagPickerWasOpen.current;
+    if (!was) return;
+    tagPickerWasOpen.current = null;
+    const lost = () => document.activeElement === null || document.activeElement === document.body;
+    if (!lost()) return;
+    if (was.from === "toolbar") tagRef.current?.focus();
+    else if (was.from === "add") was.opener?.focus();
+    else if (was.rowId) focusRow(was.rowId);
+    if (!lost()) return;
+    const list = listRef.current;
+    (list?.querySelector<HTMLElement>('[role="option"][tabindex="0"]') ?? list)?.focus();
+  }, [tagPicker]);
+  const tagFolders = [...new Set(tagList.map((c) => c.folderId))];
+  const tagWhere =
+    tagFolders.length === 1
+      ? `Messages in ${shown.folders.find((f) => f.id === tagFolders[0])?.name ?? "this folder"}`
+      : `Messages in ${String(tagFolders.length)} Folders`;
+  const rulesNow =
+    tagRules && tagFolders.length === 1 && tagRules.folderId === tagFolders[0]
+      ? tagRules.rules
+      : null;
+  const notAccepted = new Set(rulesNow?.known && !rulesNow.anyNew ? rulesNow.notAccepted : []);
+  const tagNote =
+    notAccepted.size > 0
+      ? `${shown.folders.find((f) => f.id === tagFolders[0])?.name ?? "This folder"} does not accept new tags: the mail server keeps a limited number of different tags in each folder, and this one is full. Tags already used here still work.`
+      : null;
+  const chooseTag = (tag: Tag, add: boolean, keepOpen: boolean) => {
+    const list = tagList;
+    if (!keepOpen) closeTagPicker(true);
+    setTag(list, tag, add);
+  };
+  const createAndTag = (name: string) => {
+    const create = source.createTag?.bind(source);
+    const list = tagList;
+    closeTagPicker(true);
+    if (!create) return;
+    create(name).then(
+      (tag) => {
+        setTag(list, tag, true, true);
+      },
+      (e: unknown) => {
+        setNotice({ text: `Cannot create the tag ${name}: ${reasonOf(e)}` });
+      },
+    );
+  };
+  const tagPickerProps = {
+    tags: shown.tags,
+    states: tagStates(shown.tags, tagList),
+    count: tagList.length,
+    where: tagWhere,
+    notAccepted,
+    note: tagNote,
+    maxTags: 20,
+    maxNameLength: 40,
+    onToggle: chooseTag,
+    onCreate: source.createTag ? createAndTag : undefined,
+    onManage: onManageTags
+      ? () => {
+          setTagPicker(null);
+          onManageTags();
+        }
+      : undefined,
+    onClose: closeTagPicker,
+  };
+
   const pickerList = picker ? conversations.filter((c) => picker.ids.includes(c.id)) : [];
   const pickerAccount = pickerList[0]?.accountId;
   const pickerFrom = new Set(pickerList.map((c) => c.folderId));
@@ -1613,6 +1936,9 @@ export function MailView({
           shortcut: "V",
           enabled: moves && !twoAccounts,
         },
+        ...(source.setTag
+          ? [{ key: "tag", label: "Tag…", icon: "tag" as const, shortcut: "T", enabled: true }]
+          : []),
       ],
       ...(ruleFilters ? [[createRuleItem(list.length)]] : []),
     ];
@@ -1656,6 +1982,9 @@ export function MailView({
         return;
       case "move":
         openPicker(list, at, isPhone ? "choice-sheet" : "menu", rowId);
+        return;
+      case "tag":
+        openTagPicker(list, at, isPhone ? "choice-sheet" : "menu", rowId ? { rowId } : undefined);
         return;
       case "createRule":
         openCreateRule(list);
@@ -1741,6 +2070,23 @@ export function MailView({
     moveToOpen: picker?.from === "toolbar",
     moveToBlocked: twoAccounts ? MOVE_TWO_ACCOUNTS : null,
     moveToRef,
+    onTag: source.setTag && can ? toggleTagPicker : undefined,
+    tagOpen: tagPicker?.from === "toolbar",
+    tagRef,
+    // The chips under the subject change the open conversation only (not a choice).
+    onRemoveTag:
+      source.setTag && actionsOn && !multi
+        ? (tagId) => {
+            const tag = shown.tags.find((t) => t.id === tagId);
+            if (tag) setTag([actionsOn], tag, false);
+          }
+        : undefined,
+    onAddTag:
+      source.setTag && actionsOn && !multi
+        ? (from) => {
+            openTagPicker([actionsOn], below(from), "add", { opener: from });
+          }
+        : undefined,
     notice,
     onDismissNotice: () => {
       setNotice(null);
@@ -1780,7 +2126,7 @@ export function MailView({
   // layout, also where the key types another letter (Cyrillic, Greek).
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.metaKey) return;
-    if (isTyping(e.target) || menu !== null || picker !== null) return;
+    if (isTyping(e.target) || menu !== null || picker !== null || tagPicker !== null) return;
     const code = e.code;
     // AltGr arrives as Ctrl+Alt on Windows: AltGr+J types a character, it is not Junk.
     const altGraph = e.getModifierState("AltGraph");
@@ -1815,6 +2161,17 @@ export function MailView({
     else if (!e.shiftKey && code === "KeyV" && moves)
       run = (list) => {
         openPicker(list, below(moveToRef.current), "toolbar");
+      };
+    // T: the tag list for the same conversations (tags.html, view 2).
+    else if (!e.shiftKey && code === "KeyT" && source.setTag)
+      run = (list) => {
+        if (tagRef.current && !isPhone) openTagPicker(list, below(tagRef.current), "toolbar");
+        else {
+          const row = listRef.current?.querySelector<HTMLElement>(
+            `[data-conversation-id="${CSS.escape(list[0]?.id ?? "")}"]`,
+          );
+          openTagPicker(list, below(row ?? null), "menu", list[0] ? { rowId: list[0].id } : {});
+        }
       };
     if (!run) return;
     const list = shortcutTargets(e.target);
@@ -2066,6 +2423,25 @@ export function MailView({
             junk(list);
           }}
         />
+        {source.setTag ? (
+          <SheetItem
+            icon="tag"
+            label="Tag"
+            disabled={list.length === 0}
+            onClick={() => {
+              setActionSheet(null);
+              openTagPicker(
+                list,
+                { x: 0, y: 0 },
+                which === "reader-more" ? "reader-sheet" : "choice-sheet",
+              );
+            }}
+          />
+        ) : (
+          which === "reader-more" && (
+            <SheetItem icon="tag" label="Tag" hint={NOT_AVAILABLE} data-inert="Tag" />
+          )
+        )}
         {which === "reader-more" ? (
           <>
             <div className="sheet-sep" role="separator" />
@@ -2078,7 +2454,6 @@ export function MailView({
                 if (actionsOn) setContactFor(actionsOn.id);
               }}
             />
-            <SheetItem icon="tag" label="Tag" hint={NOT_AVAILABLE} data-inert="Tag" />
             {ruleFilters && (
               <SheetItem
                 icon="filter"
@@ -2127,7 +2502,9 @@ export function MailView({
   const readerMoreAll: MenuAction[][] = [
     overflowed,
     [
-      { key: "tag", label: "Tag", icon: "tag", enabled: false, hint: NOT_AVAILABLE },
+      source.setTag
+        ? { key: "tag", label: "Tag…", icon: "tag", shortcut: "T", enabled: can }
+        : { key: "tag", label: "Tag", icon: "tag", enabled: false, hint: NOT_AVAILABLE },
       {
         key: "window",
         label: "Open In New Window",
@@ -2152,7 +2529,12 @@ export function MailView({
     ? [[createRuleItem(multi ? targets.length : actionsOn ? 1 : 0)]]
     : readerMoreAll.filter((g) => g.length > 0);
   const onReaderMenuAction = (key: string) => {
+    const at = readerMenu ?? { x: 0, y: 0 };
     setReaderMenu(null);
+    if (key === "tag" && can) {
+      openTagPicker(targets, at, "menu");
+      return;
+    }
     if (key === "createRule") {
       openCreateRule(multi ? targets : actionsOn ? [actionsOn] : []);
       return;
@@ -2162,7 +2544,15 @@ export function MailView({
     else if (key === "contact" && actionsOn) setContactFor(actionsOn.id);
   };
 
-  const folderPane = <FolderPane overview={shown} view={view} onSelect={showView} />;
+  const folderPane = (
+    <FolderPane
+      overview={shown}
+      view={view}
+      onSelect={showView}
+      // Settings → Tags exists only where tags can be changed (the web client).
+      onManageTags={source.setTag ? onManageTags : undefined}
+    />
+  );
   const folderTitle = viewTitle(view, shown);
   const syncBusy = phone?.sync?.state.kind === "syncing";
   const phoneSync =
@@ -2239,10 +2629,15 @@ export function MailView({
     ) : conversations.length === 0 ? (
       <EmptyList
         overview={overview}
-        filtered={filter !== "all"}
+        filtered={filter !== "all" || tagFilter !== null}
         sample={source.kind === "sample"}
         searching={searching}
         onSync={isPhone && phoneSync ? { run: phoneSync, busy: syncBusy } : undefined}
+        tagName={
+          view.kind === "tag"
+            ? (shown.tags.find((t) => t.id === view.tagId)?.name ?? "this tag")
+            : undefined
+        }
       />
     ) : (
       <MessageList
@@ -2270,7 +2665,9 @@ export function MailView({
           compose.hideNew();
         }}
         accounts={overview.accounts}
-        tags={overview.tags}
+        tags={shown.tags}
+        tagsShown={isPhone ? 1 : 2}
+        folderNames={view.kind === "tag" ? folderNames : undefined}
         now={now}
         choice={choice}
         touch={touch}
@@ -2303,6 +2700,23 @@ export function MailView({
           {f.label}
         </button>
       ))}
+      {view.kind !== "tag" && shown.tags.length > 0 && (
+        <TagFilter
+          tags={shown.tags}
+          chosen={tagFilter}
+          open={tagFilterOpen}
+          onOpen={() => {
+            setTagFilterOpen(true);
+          }}
+          onClose={() => {
+            setTagFilterOpen(false);
+          }}
+          onChoose={(id) => {
+            setTagFilter(id);
+            setTagFilterOpen(false);
+          }}
+        />
+      )}
       <span className="spacer" />
       <button
         type="button"
@@ -2502,6 +2916,28 @@ export function MailView({
       )
     ) : null;
 
+  const tagPickerView =
+    tagPicker && tagList.length > 0 ? (
+      isPhone ? (
+        <TagSheet
+          {...tagPickerProps}
+          returnFocusTo={
+            tagPicker.from === "reader-sheet"
+              ? readerMoreRef
+              : tagPicker.from === "choice-sheet"
+                ? choiceMoreRef
+                : undefined
+          }
+        />
+      ) : (
+        <TagPicker
+          {...tagPickerProps}
+          at={tagPicker.at}
+          keep={tagPicker.from === "toolbar" ? tagRef : undefined}
+        />
+      )
+    ) : null;
+
   // ---- The phone: one screen at a time (views 1 to 7) ----
   if (isPhone && phone) {
     const sub = folderTitle.meta.split(" · ")[0] ?? "";
@@ -2624,7 +3060,7 @@ export function MailView({
             <ReadingPane
               conversation={selected}
               owner={overview.owner}
-              tags={overview.tags}
+              tags={shown.tags}
               movedAway={gone !== null && selected.id === gone.id}
               listedByItself={listing?.byItself === true}
               actions={readerActions}
@@ -2706,6 +3142,7 @@ export function MailView({
           </Sheet>
         )}
         {movePicker}
+        {tagPickerView}
         {createRuleDialog}
       </main>
     );
@@ -2806,7 +3243,7 @@ export function MailView({
         <ReadingPane
           conversation={actionsOn}
           owner={overview.owner}
-          tags={overview.tags}
+          tags={shown.tags}
           movedAway={gone !== null && actionsOn?.id === gone.id}
           listedByItself={listing?.byItself === true}
           actions={readerActions}
@@ -2851,6 +3288,7 @@ export function MailView({
       )}
 
       {movePicker}
+      {tagPickerView}
       {createRuleDialog}
 
       {layout.mode === "desktop" && (

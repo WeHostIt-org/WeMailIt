@@ -217,8 +217,25 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/trusted-senders"),
     ("DELETE", "/mail/trusted-senders/{senderId}"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
+    // Save All: the listed attachments of a stored message in one stored ZIP
+    // (read-only; safe unique names; never more than one attachment's limit).
+    ("GET", "/mail/messages/{messageId}/attachment-archive"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),
+    // Tags on mail: each person's own list (removing keeps it 30 days under
+    // Recently Removed, nothing is deleted); tagging names a tag id, never a
+    // keyword, and only removes or adds that keyword on the server.
+    ("GET", "/mail/tags"),
+    ("POST", "/mail/tags"),
+    ("POST", "/mail/tags/adopt"),
+    ("POST", "/mail/tags/common"),
+    ("PUT", "/mail/tags/{tagId}"),
+    ("GET", "/mail/tags/{tagId}/conversations"),
+    ("GET", "/mail/tags/{tagId}/places"),
+    ("POST", "/mail/tags/{tagId}/remove"),
+    ("POST", "/mail/tags/{tagId}/restore"),
+    ("GET", "/mail/folders/{folderId}/tag-rules"),
+    ("POST", "/mail/folders/{folderId}/tags"),
     ("GET", "/mail/sync-status"),
     ("GET", "/mail/accounts/{accountId}/filters"),
     ("PUT", "/mail/accounts/{accountId}/filters"),
@@ -314,6 +331,9 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/calendars/imports/{token}/preview"),
     ("POST", "/mail/calendars/imports/{token}/events"),
     ("DELETE", "/mail/calendars/imports/{token}"),
+    // Export As Calendar File: a download made from the stored copy, never of
+    // a subscribed calendar.
+    ("POST", "/mail/calendars/{calendarId}/export"),
     // Calendars, round three: meetings. Reading an invitation in a mail never
     // changes, adds or sends anything; every answer, update and removal is
     // the person's own request, only to the organizer, through the normal

@@ -856,6 +856,12 @@ export interface ConversationSummaryWire {
   hasAttachments: boolean;
   latestDate?: number | null;
   snippet?: string | null;
+  /**
+   * Tags: the IMAP keywords of its messages in this folder (tags, and other programs'
+   * marks), without system flags. The app shows those that are keywords of the person's
+   * tags (compared without case). Absent from older servers.
+   */
+  keywords?: string[];
   /** In a Drafts folder: the conversation's newest draft. Left out elsewhere. */
   draft?: DraftEntryWire | null;
 }
@@ -904,8 +910,18 @@ export interface MailMessageWire {
   from: MailAddressWire[];
   to: MailAddressWire[];
   cc: MailAddressWire[];
-  /** `answered`: replied to (`\Answered`); `forwarded`: the `$Forwarded` keyword. */
-  flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean; forwarded: boolean };
+  /**
+   * `answered`: replied to (`\Answered`); `forwarded`: the `$Forwarded` keyword; `keywords`:
+   * its IMAP keywords (tags), absent from older servers.
+   */
+  flags: {
+    seen: boolean;
+    answered: boolean;
+    flagged: boolean;
+    draft: boolean;
+    forwarded: boolean;
+    keywords?: string[];
+  };
   hasAttachments: boolean;
   /**
    * Round three: the message holds a calendar invitation (a `text/calendar` part, from the
@@ -1042,6 +1058,60 @@ export type SaveAllOutcome =
   { outcome: "saved"; folder: string; saved: number } | { outcome: "cancelled" };
 
 /**
+ * Save All for attachments on the web: one `attachments.zip` from the server. `leftOut`:
+ * the attachments (by index, as `MailAttachmentWire.index`) that could not be read and are
+ * not in it.
+ */
+export interface AttachmentArchive {
+  file: Blob;
+  leftOut: number[];
+}
+
+/** One file of the desktop app's Save All for attachments (wire: `FileView`). */
+export interface SavedAttachmentWire {
+  index: number;
+  /** The name it is saved under in the folder when nothing is there already. */
+  name: string;
+  /** The name it was saved as: a ` (2)` name when the folder had one already. */
+  savedAs?: string;
+  /** Another attachment's name this one shares (it got a ` (2)` name). */
+  sameNameAs?: string;
+  size: number;
+  state: "waiting" | "saving" | "saved" | "failed";
+  /** `name`: written, but its name (and every numbered name) could not be used there. */
+  note?:
+    "already_there" | "same_name" | "too_large" | "unreadable" | "timed_out" | "name" | "folder";
+}
+
+/** Wire: the desktop app's `mail_save_attachments` answer. */
+export interface SaveAttachmentsWire {
+  status: "done" | "cancelled" | "stopped" | "folder_failed";
+  /** The folder's own name (never its full path). */
+  folder?: string;
+  files: SavedAttachmentWire[];
+  /** On Try Again: how many were tried this time. */
+  retried: number;
+  /**
+   * Every saved file is in `folder`; false once Choose Another Folder… was used while some
+   * files were already saved in the earlier folder.
+   */
+  allInFolder: boolean;
+}
+
+/** Wire: `mail_save_attachments_progress`. */
+export interface SaveAttachmentsProgressWire {
+  /** A Save All of the message runs (or its folder dialog is open: no `folder` yet). */
+  running: boolean;
+  folder?: string;
+  files: SavedAttachmentWire[];
+  /** When none runs: how the last Save All of the message ended, if the app remembers it. */
+  result?: SaveAttachmentsWire;
+}
+
+/** Try Again in the desktop app's Save All: into the same folder, or another one. */
+export type SaveAgain = "same_folder" | "other_folder";
+
+/**
  * Wire: `MessageBodyView`. The server never sends HTML here; `hasHtml` says there is
  * some, and `html` how it can be shown (in the sandboxed frame, from `htmlUrl`).
  */
@@ -1143,6 +1213,80 @@ export interface ActionResultWire {
   wasSeen?: boolean | null;
   /** After a flag change: flagged before it (for Undo). Absent from older servers and moves. */
   wasFlagged?: boolean | null;
+  /** After a tag change: whether it had the tag before it (for Undo). */
+  wasTagged?: boolean | null;
+}
+
+/** Wire: `TagColorView`, one of the six tag colours (D6). */
+export type TagColorWire = "cyan" | "green" | "blue" | "amber" | "pink" | "grey";
+
+/** Wire: `TagView`, one tag on the person's list. */
+export interface TagWire {
+  id: string;
+  name: string;
+  color: TagColorWire;
+  /** Its fixed IMAP keyword: messages whose `keywords` hold it (no case) carry the tag. */
+  keyword: string;
+  conversationCount: number;
+  messageCount: number;
+}
+
+/** Wire: `RemovedTagView`, removed in the last 30 days (D16). */
+export interface RemovedTagWire {
+  id: string;
+  name: string;
+  color: TagColorWire;
+  keyword: string;
+  removedAt: number;
+  restoreUntil: number;
+}
+
+/** Wire: `FoundKeywordView`, a keyword another program put on the mail (D4). */
+export interface FoundKeywordWire {
+  keyword: string;
+  name: string;
+  conversationCount: number;
+  messageCount: number;
+}
+
+/** Wire: `TagListView`. */
+export interface TagListWire {
+  tags: TagWire[];
+  recentlyRemoved: RemovedTagWire[];
+  found: FoundKeywordWire[];
+  maxTags: number;
+  maxNameLength: number;
+}
+
+/** Wire: `TagListChangeView`: the tag a change was about and the list after it. */
+export interface TagListChangeWire {
+  tagId?: string;
+  added: number;
+  list: TagListWire;
+}
+
+/** Wire: `TagMailRequest`, the body of `POST /mail/folders/{folderId}/tags`. */
+export interface TagMailRequestWire {
+  messageIds?: string[];
+  conversationIds?: string[];
+  /** The tag by id, never a keyword (D22). */
+  tagId: string;
+  add: boolean;
+}
+
+/** Wire: `FolderTagRulesView` (D8). */
+export interface FolderTagRulesWire {
+  known: boolean;
+  anyNew: boolean;
+  notAcceptedTagIds: string[];
+}
+
+/** Wire: `TagPlacesView`, where a tag is (every folder except Trash). */
+export interface TagPlacesWire {
+  folders: { folderId: string; accountId: string; messageIds: string[] }[];
+  conversationCount: number;
+  messageCount: number;
+  more: boolean;
 }
 
 /** Wire: `ActionReportView`. */
@@ -1943,6 +2087,20 @@ export interface MailClient
   savePicture?(messageId: string, index: number): Promise<SaveOutcome>;
   /** The desktop app: saves every picture into a folder the person chooses. */
   savePictures?(messageId: string): Promise<SaveAllOutcome>;
+  /**
+   * Save All for attachments on the web: one ZIP of the listed attachments. Throws an
+   * `ApiError` whose message can be shown as it is (too large, busy, gone…).
+   */
+  attachmentArchive?(messageId: string): Promise<AttachmentArchive>;
+  /**
+   * The desktop app's Save All for attachments: asks for a folder (unless `again` is
+   * `same_folder`) and writes each attachment into it. Only the message travels.
+   */
+  saveAttachments?(messageId: string, again?: SaveAgain): Promise<SaveAttachmentsWire>;
+  /** How the desktop app's Save All of this message is going. */
+  saveAttachmentsProgress?(messageId: string): Promise<SaveAttachmentsProgressWire>;
+  /** Stop: the file being written is finished, no more are started. */
+  stopSavingAttachments?(messageId: string): Promise<boolean>;
   /** Always Load From This Sender (the address is the message's own). */
   trustSender?(messageId: string): Promise<TrustedSenderWire>;
   /** The senders whose remote images always load. */
@@ -1980,6 +2138,38 @@ export interface MailClient
    * Archive folder, a read-only folder, a server that cannot move safely) too.
    */
   moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire>;
+  /**
+   * Tags (design/mockups/tags.html). The person's tag list with counts, Recently Removed
+   * and keywords found in the mail. Throws an `ApiError` whose message can be shown as it
+   * is. Clients without these have no tags (the desktop app for now).
+   */
+  tags?(): Promise<TagListWire>;
+  /** Creates a tag (its keyword is made from the name). Throws a `FieldsError` for `422`. */
+  createTag?(name: string, color?: TagColorWire): Promise<TagListChangeWire>;
+  /** Renames a tag or changes its colour (the keyword stays). */
+  changeTag?(
+    tagId: string,
+    change: { name?: string; color?: TagColorWire },
+  ): Promise<TagListChangeWire>;
+  /** Removes a tag from the list (kept 30 days under Recently Removed). */
+  removeTag?(tagId: string): Promise<TagListChangeWire>;
+  /** Puts a recently removed tag back. */
+  restoreTag?(tagId: string): Promise<TagListChangeWire>;
+  /** Adds a keyword found in the mail to the list. */
+  adoptTag?(keyword: string, color?: TagColorWire): Promise<TagListChangeWire>;
+  /** Adds the five common tags (D3). */
+  addCommonTags?(): Promise<TagListChangeWire>;
+  /** Puts a tag on messages of one folder or takes it off. Throws like `setFlags`. */
+  tagMail?(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire>;
+  /** What is known of whether a folder keeps new tags (D8). */
+  folderTagRules?(folderId: string): Promise<FolderTagRulesWire>;
+  /** A tag's own list: conversations in every folder but Junk and Trash, newest first. */
+  tagConversations?(
+    tagId: string,
+    page: { offset: number; limit: number },
+  ): Promise<SearchPageWire>;
+  /** Where a tag is on the mail (every folder except Trash), message by message. */
+  tagPlaces?(tagId: string): Promise<TagPlacesWire>;
   /**
    * How often mail syncs by itself, and what can be chosen. Throws an `ApiError` whose
    * message can be shown as it is. Clients without it have no Settings → Mail page.
@@ -2522,6 +2712,30 @@ export type ContactsExportWire =
 
 /** Export some contacts, or a whole address book. */
 export type ContactsExportTarget = { ids: string[] } | { bookId: string };
+
+/**
+ * What Export As Calendar File ended with: a file for the browser to download, or saved by
+ * the desktop app (`saved` false: the Save dialog was cancelled, or there was nothing to
+ * export). `fileName` ends in `.ics`. `count` 0: no events, nothing to save.
+ */
+export type CalendarExportWire =
+  | { kind: "file"; fileName: string; ics: string; count: number; skipped: number }
+  | {
+      kind: "saved";
+      saved: boolean;
+      fileName: string;
+      count: number;
+      skipped: number;
+      /** The name of the folder it was saved in (such as "Downloads"), when saved. */
+      folder: string | null;
+    };
+
+/**
+ * Wire: `CalendarExportRequest`. Every event (no fields), or only the events with a day
+ * between `from` and `to` (`YYYY-MM-DD`, in `timeZone`); a repeating event comes whole.
+ */
+export type CalendarExportRequestWire =
+  Record<string, never> | { from: string; to: string; timeZone: string };
 
 /** Wire: `CompletionContactView`. */
 export interface CompletionContactWire {
@@ -3124,6 +3338,14 @@ export interface CalendarMethods {
   importEvents?(token: string, calendarId: string, uids: string[]): Promise<ImportAddedWire>;
   /** Forgets a file read (the window closed). */
   forgetImport?(token: string): Promise<void>;
+  /**
+   * Export As Calendar File (calendar-export-save-all.html): one `.ics` made from the stored
+   * copy, of your own calendar or one shared with you, never of a subscribed calendar.
+   */
+  exportCalendar?(
+    calendarId: string,
+    request: CalendarExportRequestWire,
+  ): Promise<CalendarExportWire>;
   /**
    * The Scheduling Assistant: the busy times of you and the people of a meeting, asked of
    * the mail server of `calendarId`'s account (busy, tentative and away only, never what).

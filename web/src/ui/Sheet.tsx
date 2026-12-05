@@ -29,6 +29,8 @@ interface SheetProps {
   role?: "dialog" | "alertdialog";
   /** Shows a Close (X) button in the head. */
   closeButton?: boolean;
+  /** Shows a Done button in the head instead (a sheet whose taps take effect at once). */
+  doneButton?: boolean;
   /** Grows to the full height (above the keyboard), as Move To does while typing. */
   full?: boolean;
   /** Where the focus goes when it opens; defaults to the first control. */
@@ -57,6 +59,7 @@ export function Sheet({
   onClose,
   role = "dialog",
   closeButton = false,
+  doneButton = false,
   full = false,
   initialFocus = "first",
   returnFocus = true,
@@ -180,17 +183,29 @@ export function Sheet({
             </h2>
             {subtitle && <span className="sheet-sub">{subtitle}</span>}
           </div>
-          {closeButton && (
+          {doneButton ? (
             <button
               type="button"
-              className="icon-btn sheet-close"
-              aria-label="Close"
+              className="btn btn-ghost sheet-done"
               onClick={() => {
                 closeRef.current();
               }}
             >
-              <Icon name="x" size="lg" />
+              Done
             </button>
+          ) : (
+            closeButton && (
+              <button
+                type="button"
+                className="icon-btn sheet-close"
+                aria-label="Close"
+                onClick={() => {
+                  closeRef.current();
+                }}
+              >
+                <Icon name="x" size="lg" />
+              </button>
+            )
           )}
         </div>
         <div className="sheet-body">{children}</div>

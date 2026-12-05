@@ -17,14 +17,17 @@ import type { FiltersClient } from "./filtersModel.ts";
 import { useLeaveGuard } from "./leaveGuard.tsx";
 import { MailSettingsPage } from "./MailSettingsPage.tsx";
 import type { SyncSettingsClient } from "./syncSettings.ts";
+import { TagsPage } from "./TagsPage.tsx";
+import type { TagsClient } from "./tagsModel.ts";
 import type { VacationClient } from "./vacationModel.ts";
 import { VacationPage } from "./VacationPage.tsx";
 
-type Page = "mail" | "filters" | "calendar" | "vacation";
+type Page = "mail" | "filters" | "tags" | "calendar" | "vacation";
 
 const NAV: { page: Page; icon: IconName; label: string }[] = [
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
+  { page: "tags", icon: "tag", label: "Tags" },
   { page: "calendar", icon: "calendar", label: "Calendar" },
   { page: "vacation", icon: "away", label: "Vacation Reply" },
 ];
@@ -33,6 +36,8 @@ export interface WebSettingsProps {
   client: SyncSettingsClient;
   /** The rules kept on the mail server (Settings → Filters); without it there is no Filters page. */
   filters?: FiltersClient | null | undefined;
+  /** The person's tag list (Settings → Tags); without it there is no Tags page. */
+  tags?: TagsClient | null | undefined;
   /** How the person signed in: Filters explains what a single sign-on session cannot do. */
   session?: SessionMethod | undefined;
   /** Back To Mail. */
@@ -51,14 +56,18 @@ export interface WebSettingsProps {
   vacationTag?: "On" | "Ended" | null | undefined;
   /** After the vacation reply was saved: the reply now (the bar in the mail window shows it). */
   onVacationSaved?: ((view: VacationWire) => void) | undefined;
-  /** Opened with this page (Edit in the mail window's vacation bar), for this account. */
-  startPage?: "vacation" | null | undefined;
+  /**
+   * Opened with this page: Edit in the mail window's vacation bar (for this account), or
+   * Manage Tags… in the folder pane or the tag popover.
+   */
+  startPage?: "vacation" | "tags" | null | undefined;
   startAccountId?: string | null | undefined;
 }
 
 export function WebSettings({
   client,
   filters,
+  tags,
   session,
   onBack,
   account,
@@ -75,11 +84,13 @@ export function WebSettings({
   const shown =
     page === "filters" && filters
       ? "filters"
-      : page === "calendar" && calendar
-        ? "calendar"
-        : page === "vacation" && vacation
-          ? "vacation"
-          : "mail";
+      : page === "tags" && tags
+        ? "tags"
+        : page === "calendar" && calendar
+          ? "calendar"
+          : page === "vacation" && vacation
+            ? "vacation"
+            : "mail";
   // Unsaved changes in the rule editor: every way out of the page asks first.
   const leave = useLeaveGuard();
   const menu: AccountProps | undefined = account && {
@@ -120,6 +131,7 @@ export function WebSettings({
               {NAV.filter(
                 (n) =>
                   (n.page !== "filters" || filters) &&
+                  (n.page !== "tags" || tags) &&
                   (n.page !== "calendar" || calendar) &&
                   (n.page !== "vacation" || vacation),
               ).map((n) => (
@@ -153,6 +165,8 @@ export function WebSettings({
                 onDirtyChange={leave.onDirtyChange}
                 guardUnload
               />
+            ) : shown === "tags" && tags ? (
+              <TagsPage client={tags} />
             ) : shown === "calendar" && calendar ? (
               <CalendarSettingsPage client={calendar} app="web" onSaved={onCalendarSaved} />
             ) : shown === "vacation" && vacation ? (

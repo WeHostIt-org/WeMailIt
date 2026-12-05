@@ -1547,6 +1547,8 @@ export class FakeCalendar {
    * one and the batch stops there (the rest are `not_tried`); null: it does not fail.
    */
   importFailsAfter: number | null = null;
+  /** Export As Calendar File: the next export is over 16 MB (`413`), once. */
+  exportTooLargeNext = false;
   /** Calendar files read for an import, by token. */
   private readonly imports = new Map<string, FakeImport>();
   private nextSub = 1;
@@ -1616,6 +1618,103 @@ export class FakeCalendar {
       endMin: Math.min(endMin, 24 * 60),
       rev: 1,
     };
+  }
+
+  /**
+   * Export As Calendar File, as the server: every event of `cal`, or those with a day
+   * between `from` and `to` (a series whole); a subscription is refused; one `VCALENDAR`.
+   */
+  private exportFile(
+    of: CalendarOf,
+    cal: CalendarWire,
+    record: Record<string, unknown> | null,
+  ): Answer {
+    if (!record || Array.isArray(record))
+      return err(400, "invalid_body", "The request body could not be read.");
+    const known = ["from", "to", "timeZone"];
+    if (Object.keys(record).some((k) => !known.includes(k)))
+      return err(400, "invalid_body", "The request body could not be read.");
+    const { from, to, timeZone } = record;
+    const given = [from, to, timeZone].filter((v) => v !== undefined).length;
+    let window: { start: number; end: number } | null = null;
+    if (given !== 0) {
+      const day = /^\d{4}-\d{2}-\d{2}$/;
+      if (typeof from !== "string" || !day.test(from))
+        return fields("from", "invalid", "Give the first day as YYYY-MM-DD.");
+      const toProblem =
+        "Give the last day as YYYY-MM-DD, on or after the first and at most 10 years later.";
+      if (typeof to !== "string" || !day.test(to) || to < from)
+        return fields("to", "invalid", toProblem);
+      if (Number(to.slice(0, 4)) - Number(from.slice(0, 4)) > 10)
+        return fields("to", "invalid", toProblem);
+      if (typeof timeZone !== "string" || timeZone.trim() === "")
+        return fields("timeZone", "invalid", "Give an IANA time zone, such as Europe/Berlin.");
+      const local = (d: string) => {
+        const [y, m, dd] = d.split("-").map(Number);
+        return new Date(y ?? 1970, (m ?? 1) - 1, dd ?? 1).getTime() / 1000;
+      };
+      window = { start: local(from), end: local(to) + 86_400 };
+    }
+    if (cal.subscription)
+      return err(
+        422,
+        "mail_action_refused",
+        "A subscribed calendar is not exported: the site it comes from publishes its own calendar file.",
+      );
+    if (this.exportTooLargeNext) {
+      this.exportTooLargeNext = false;
+      return err(
+        413,
+        "payload_too_large",
+        "These events are more than WeMailIt exports at once (16 MB). Choose fewer dates and export again.",
+      );
+    }
+    const at = (e: FakeEvent, minutes: number) => of.monday + e.day * 86_400 + minutes * 60;
+    const stamp = (unix: number) =>
+      new Date(unix * 1000)
+        .toISOString()
+        .replace(/[-:]/g, "")
+        .replace(/\.\d{3}/, "");
+    const text = (s: string) =>
+      s
+        .replace(/\\/g, "\\\\")
+        .replace(/[;,]/g, (c) => `\\${c}`)
+        .replace(/\r?\n/g, "\\n");
+    const chosen = of.events.filter((e) => {
+      if (e.calendarId !== cal.id || e.seriesOf) return false;
+      if (!window) return true;
+      const start = at(e, e.startMin);
+      // A series: whole when it has begun by the last day (the fake keeps it simple).
+      if (e.weekdays || e.rule) return start < window.end;
+      const end = e.allDayDays ? start + e.allDayDays * 86_400 : at(e, e.endMin);
+      return start < window.end && end > window.start;
+    });
+    const name =
+      (cal.name.replace(/[\\/:*?"<>|]/g, "_").trim() || "calendar") +
+      (window && typeof from === "string" && typeof to === "string" ? ` ${from} to ${to}` : "");
+    if (chosen.length === 0) return ok({ fileName: `${name}.ics`, ics: "", count: 0, skipped: 0 });
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//WeMailIt//WeMailIt Calendar//EN"];
+    lines.push("CALSCALE:GREGORIAN", `X-WR-CALNAME:${text(cal.name)}`);
+    for (const e of chosen) {
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:${e.uid ?? `fake-${e.id}`}`,
+        `DTSTAMP:${stamp(of.monday)}`,
+        `DTSTART:${stamp(at(e, e.startMin))}`,
+        `DTEND:${stamp(at(e, e.endMin))}`,
+        `SUMMARY:${text(e.summary)}`,
+      );
+      if (e.location) lines.push(`LOCATION:${text(e.location)}`);
+      for (const p of e.attendees ?? []) lines.push(`ATTENDEE:mailto:${p.address ?? ""}`);
+      lines.push("END:VEVENT");
+    }
+    lines.push("END:VCALENDAR");
+    return ok({
+      fileName: `${name}.ics`,
+      ics: `${lines.join("\r\n")}\r\n`,
+      count: chosen.length,
+      skipped: 0,
+    });
   }
 
   private importView(of: CalendarOf, imp: FakeImport, calendarId: string) {
@@ -1797,6 +1896,16 @@ export class FakeCalendar {
         return { status: 204 };
       }
       return null;
+    }
+    if (
+      method === "POST" &&
+      parts[0] === "calendars" &&
+      parts[2] === "export" &&
+      parts.length === 3
+    ) {
+      const cal = of.calendars.find((c) => c.id === parts[1] && c.shown);
+      if (!cal) return notFound;
+      return this.exportFile(of, cal, record);
     }
     if (
       method === "POST" &&

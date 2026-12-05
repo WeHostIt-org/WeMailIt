@@ -17,6 +17,7 @@
 
 mod actions;
 mod calendar;
+mod calendar_export;
 mod calendar_subscriptions;
 mod calendar_transfer;
 mod calendar_write;
@@ -33,6 +34,7 @@ mod pg;
 mod pg_schema;
 mod pictures;
 mod sql;
+mod tags;
 
 #[cfg(feature = "postgres")]
 pub use pg::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TIMEOUT};
@@ -1778,11 +1780,14 @@ impl Store {
             ))
         })?;
         let rows: Vec<_> = rows.collect::<SqlResult<_>>()?;
+        let ids: Vec<ConversationId> = rows.iter().map(|r| r.0).collect();
+        let mut keywords = self.folder_keywords(folder, &ids)?;
         let mut items = Vec::with_capacity(rows.len());
         for (id, message_count, unread_count, flagged, has_attachments, latest_date, marks) in rows
         {
             let (subject, snippet, participants) = self.summary_parts(id, scope)?;
             let (answered, forwarded) = marks;
+            let keywords = keywords.remove(&id).unwrap_or_default();
             items.push(ConversationSummary {
                 id,
                 subject,
@@ -1795,6 +1800,7 @@ impl Store {
                 has_attachments,
                 latest_date,
                 snippet,
+                keywords,
                 draft: None,
             });
         }
@@ -1952,10 +1958,15 @@ impl Store {
         let mut items = Vec::with_capacity(rows.len());
         for (id, account_id, folder_id) in rows {
             stop()?;
+            let mut conversation = self.conversation_summary(id, scope)?;
+            conversation.keywords = self
+                .folder_keywords(folder_id, &[id])?
+                .remove(&id)
+                .unwrap_or_default();
             items.push(SearchResult {
                 account_id,
                 folder_id,
-                conversation: self.conversation_summary(id, scope)?,
+                conversation,
             });
         }
         Ok(SearchPage {
@@ -1965,7 +1976,8 @@ impl Store {
         })
     }
 
-    /// A conversation as a folder listing shows it, over folders of `scope`.
+    /// A conversation as a folder listing shows it, over folders of `scope`
+    /// (without its keywords: they belong to one folder).
     fn conversation_summary(&self, id: ConversationId, scope: i64) -> Result<ConversationSummary> {
         let (message_count, unread_count, flagged, has_attachments, latest_date, marks) = self
             .conn
@@ -2002,6 +2014,7 @@ impl Store {
             has_attachments,
             latest_date,
             snippet,
+            keywords: Vec::new(),
             draft: None,
         })
     }

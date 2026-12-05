@@ -3244,3 +3244,6 @@ mod calendar_search;
 
 #[path = "calendar_freebusy_tests.rs"]
 mod calendar_freebusy;
+
+#[path = "calendar_export_tests.rs"]
+mod calendar_export;

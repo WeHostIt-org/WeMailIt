@@ -716,7 +716,9 @@ impl AppState {
     /// provisional people whose first sign-in is gone
     /// ([`store::delete_orphan_provisional_people`]) and desktop app link
     /// requests that expired more than a day ago
-    /// ([`store::people::delete_expired_link_requests`]): one
+    /// ([`store::people::delete_expired_link_requests`]), and the list entries
+    /// of tags removed more than 30 days ago
+    /// ([`store::tags::delete_old_removed`], never mail): one
     /// [`Self::housekeeping_pass`] a minute. Call once, inside the Tokio runtime.
     pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
         let state = self.clone();
@@ -770,6 +772,19 @@ impl AppState {
             .await
         {
             tracing::warn!(error = %err, "cannot sweep expired desktop app link requests");
+        }
+        // Tags removed from a person's list more than 30 days ago: only the
+        // list entry goes, never mail (the owner's decision).
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::tags::delete_old_removed(&tx, now, None)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep tags removed more than 30 days ago");
         }
     }
 

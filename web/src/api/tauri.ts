@@ -51,6 +51,7 @@ import {
   type ContactFieldsWire,
   type ContactQueryWire,
   type ContactsExportTarget,
+  type CalendarExportRequestWire,
   type ListChangeWire,
   type ListMemberRequestWire,
   type MergeRequestWire,
@@ -287,6 +288,30 @@ export class TauriMailExchange implements MailExchange {
   /** Save All: the app asks for a folder and writes every picture into it. */
   savePictures(messageId: string): Promise<Reply> {
     return this.call("mail_save_pictures", () => ({ messageId: id(messageId) }));
+  }
+
+  /** Save All for attachments in the desktop app is a folder of files, never a ZIP. */
+  attachmentArchive(): Promise<Reply & { file: Blob | null }> {
+    return this.pictureArchive();
+  }
+
+  /**
+   * Save All for attachments: the app asks for a folder and writes each attachment into it.
+   * Only the message (and, for Try Again, which folder) travels: never names or paths.
+   */
+  saveAttachments(messageId: string, again?: "same_folder" | "other_folder"): Promise<Reply> {
+    return this.call("mail_save_attachments", () => ({
+      messageId: id(messageId),
+      ...(again ? { again } : {}),
+    }));
+  }
+
+  saveAttachmentsProgress(messageId: string): Promise<Reply> {
+    return this.call("mail_save_attachments_progress", () => ({ messageId: id(messageId) }));
+  }
+
+  stopSavingAttachments(messageId: string): Promise<Reply> {
+    return this.call("mail_save_attachments_stop", () => ({ messageId: id(messageId) }));
   }
 
   trustSender(messageId: string): Promise<Reply> {
@@ -974,6 +999,14 @@ export class TauriMailExchange implements MailExchange {
 
   forgetImport(token: string): Promise<Reply> {
     return this.call("mail_calendar_import_forget", () => ({ token }));
+  }
+
+  /**
+   * Made from this computer's copy (works offline); the app asks where to save with its own
+   * Save dialog and writes the file.
+   */
+  exportCalendar(calendarId: string, request: CalendarExportRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_export", () => ({ calendarId: id(calendarId), request }));
   }
 }
 

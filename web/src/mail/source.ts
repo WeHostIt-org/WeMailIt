@@ -5,7 +5,9 @@ import type {
   Conversation,
   ConversationQuery,
   ConversationSelection,
+  FolderTagRules,
   MailboxOverview,
+  Tag,
   Message,
   ImagesFetchedBy,
   MessageBody,
@@ -18,10 +20,21 @@ import type {
   FrameOptions,
   PictureListWire,
   ReadOptions,
+  SaveAgain,
   SaveAllOutcome,
+  SaveAttachmentsProgressWire,
+  SaveAttachmentsWire,
   SaveOutcome,
   TrustedSenderWire,
 } from "../api/types.ts";
+
+/**
+ * Save All for attachments: the web's ZIP was handed to the browser (`leftOut`: the
+ * attachments, by id, that could not be read and are not in it), or the desktop app saved
+ * each file into a folder (`result`: which saved and which did not).
+ */
+export type SaveAllAttachmentsOutcome =
+  { kind: "downloaded"; leftOut: string[] } | { kind: "saved"; result: SaveAttachmentsWire };
 
 /**
  * Where the mail view gets its data.
@@ -130,6 +143,26 @@ export interface MailSource {
   /** Save All: a ZIP on the web (`downloaded`), a folder the person chooses on the desktop. */
   saveAllPictures?(messageId: string): Promise<SaveAllOutcome | { outcome: "downloaded" }>;
 
+  /**
+   * How Save All for attachments works here: one ZIP the browser saves (`zip`, the web), or
+   * a folder the person chooses with each file saved into it (`folder`, the desktop app).
+   * Absent: the source cannot (sample data), and Save All stays "Not Available Yet".
+   */
+  readonly saveAllAttachmentsBy?: "zip" | "folder";
+
+  /**
+   * Save All for attachments (design/mockups/calendar-export-save-all.html, views 3 and 4).
+   * `again` (desktop only): Try Again for the files not saved last time, into the same
+   * folder or another one. Throws an error whose message can be shown as it is.
+   */
+  saveAllAttachments?(messageId: string, again?: SaveAgain): Promise<SaveAllAttachmentsOutcome>;
+
+  /** The desktop app's Save All while it runs (for the bar and the list). */
+  saveAllAttachmentsProgress?(messageId: string): Promise<SaveAttachmentsProgressWire>;
+
+  /** Stop: the file being written is finished; the rest are not started. */
+  stopSavingAttachments?(messageId: string): Promise<boolean>;
+
   /** Always Load From This Sender (the address is taken from the message itself). */
   trustSender?(messageId: string): Promise<TrustedSenderWire>;
 
@@ -163,6 +196,23 @@ export interface MailSource {
     selection: ConversationSelection,
     destination: MoveDestination,
   ): Promise<ActionOutcome>;
+
+  /**
+   * Tags (design/mockups/tags.html): puts one of the person's tags on the selected
+   * conversations' messages in their folder, or takes it off. Only that tag's keyword
+   * changes. Throws an error whose message can be shown as it is (a folder that keeps no new
+   * tags, a read-only folder…). Sources without it show tags without changing them.
+   */
+  setTag?(selection: ConversationSelection, tagId: string, add: boolean): Promise<ActionOutcome>;
+
+  /** What is known of whether a folder keeps new tags (D8). */
+  tagRules?(folderId: string): Promise<FolderTagRules>;
+
+  /**
+   * Creates a tag from the tag list (Create Tag “…”): the new tag, after which the overview
+   * lists it. Throws an error whose message can be shown as it is.
+   */
+  createTag?(name: string): Promise<Tag>;
 
   /**
    * The most messages one flag change or move may cover (the engine's limit). Sources

@@ -99,3 +99,58 @@ export async function readCalendarFile(file: File): Promise<CalendarFile | { pro
     return { problem: `“${name}” could not be read.` };
   }
 }
+
+// Export As Calendar File (calendar-export-save-all.html, view 2).
+
+/** `YYYY-MM-DD` of a local date. */
+function dayOf(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${String(d.getFullYear())}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** "today at 09:12", "on 29 Nov at 09:12", or null when never synced. */
+export function syncedWords(
+  at: number | null | undefined,
+  clock: (d: Date) => string,
+  now: Date,
+): string | null {
+  if (at == null || at <= 0) return null;
+  const d = new Date(at * 1000);
+  return dayOf(d) === dayOf(now)
+    ? `today at ${clock(d)}`
+    : `on ${shortDate(at, now)} at ${clock(d)}`;
+}
+
+/** "2 events could not be read and were left out." */
+export function leftOutText(skipped: number): string {
+  return `${count(skipped, "event", "events")} could not be read and ${skipped === 1 ? "was" : "were"} left out.`;
+}
+
+/**
+ * The toast once a file was downloaded or saved: "Work.ics downloaded: 412 events.", or
+ * "Work.ics saved in Downloads: 412 events." when the folder is known.
+ */
+export function exportedText(
+  fileName: string,
+  verb: "downloaded" | "saved",
+  n: number,
+  skipped: number,
+  folder: string | null = null,
+): string {
+  const left = skipped > 0 ? ` ${leftOutText(skipped)}` : "";
+  const where = folder ? ` in ${clean(folder)}` : "";
+  return `${fileName} ${verb}${where}: ${count(n, "event", "events")}.${left}`;
+}
+
+/** The file name shown before exporting (as the server names it: the name, then the dates). */
+export function plannedExportName(
+  name: string,
+  dates: { from: string; to: string } | null,
+): string {
+  const stem =
+    name
+      .replace(/[\\/:*?"<>|\p{Cc}]/gu, "_")
+      .replace(/\s+/g, " ")
+      .trim() || "calendar";
+  return `${stem}${dates ? ` ${dates.from} to ${dates.to}` : ""}.ics`;
+}

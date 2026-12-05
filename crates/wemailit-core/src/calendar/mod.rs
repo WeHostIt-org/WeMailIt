@@ -43,6 +43,7 @@
 
 pub mod edit;
 pub(crate) mod event;
+pub mod export;
 pub mod file;
 pub mod freebusy;
 pub(crate) mod ical;

@@ -29,11 +29,9 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         return;
     };
     let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
-    // On this branch: 5 entries. Passkeys are migration 6; when the tags
-    // branch (migration 5, `MAIL_TAGS`) is merged this becomes 6.
     assert_eq!(
-        migrations, 5,
-        "the baseline, People And Devices, Mailcow control, Link Mailbox, and passkeys"
+        migrations, 6,
+        "the baseline, People And Devices, Mailcow control, Link Mailbox, Tags, and passkeys"
     );
     assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(
@@ -45,9 +43,9 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
     assert_eq!(
-        tables, 35,
+        tables, 36,
         "24 baseline tables, 3 of People And Devices, 4 of Mailcow control, 1 of Link Mailbox, \
-         2 of passkeys (passkeys, passkey_people), and schema_version"
+         1 of Tags, 2 of passkeys (passkeys, passkey_people), and schema_version"
     );
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);
@@ -1063,5 +1061,20 @@ fn every_value_the_code_stores_is_allowed_by_its_check_list() {
     for v in LinkState::ALL {
         c.execute("UPDATE device_link_requests SET state = ?1", [v.as_str()])
             .unwrap_or_else(|e| panic!("state {}: {e}", v.as_str()));
+    }
+    // Tags on mail: every colour, and the longest name and keyword.
+    c.execute(
+        "INSERT INTO mail_tags (public_id, user_id, name, color, keyword, created_at, updated_at)
+         VALUES ('t1', ?1, ?2, 'cyan', ?3, 1, 1)",
+        wemailit_sql::params![
+            user,
+            "é".repeat(wemailit_core::tags::MAX_TAG_NAME_CHARS),
+            "k".repeat(wemailit_core::tags::MAX_KEYWORD_BYTES)
+        ],
+    )
+    .unwrap();
+    for v in wemailit_core::tags::TagColor::ALL {
+        c.execute("UPDATE mail_tags SET color = ?1", [v.as_str()])
+            .unwrap_or_else(|e| panic!("tag color {}: {e}", v.as_str()));
     }
 }

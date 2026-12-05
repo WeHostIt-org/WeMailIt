@@ -283,6 +283,11 @@ svg.icon.lg {
   color: var(--tag-pink-fg);
 }
 
+.tag-grey {
+  background: var(--tag-grey-bg);
+  color: var(--tag-grey-fg);
+}
+
 /* ---------- Key-value list ---------- */
 .kv {
   display: grid;

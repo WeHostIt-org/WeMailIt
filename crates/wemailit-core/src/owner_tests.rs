@@ -172,6 +172,10 @@ async fn attempt(
         | Operation::SetCalendarSettings
         | Operation::CalendarReminders
         | Operation::ForgetRecent
+        | Operation::KeywordCounts
+        | Operation::KeywordCountsOf
+        | Operation::KeywordConversations
+        | Operation::KeywordPlacesOf
         | Operation::TrustedSenders => Vec::new(),
         // No owner's sender has this id; a foreign sender is covered in
         // `pictures_tests` (engine).
@@ -316,6 +320,10 @@ async fn attempt(
             // From the cached body (store only) and from one that would be downloaded.
             handle.fetch_attachment(ids.cached, 0).await.map(drop),
             handle.fetch_attachment(ids.message, 0).await.map(drop),
+        ],
+        Operation::AttachmentsArchive => vec![
+            handle.attachments_archive(ids.cached).await.map(drop),
+            handle.attachments_archive(ids.message).await.map(drop),
         ],
         Operation::HtmlStatus => vec![
             handle.html_status(ids.cached).await.map(drop),
@@ -817,6 +825,28 @@ async fn attempt(
             )
             .await
             .map(drop)],
+        Operation::ExportCalendar => vec![
+            handle
+                .export_calendar(ids.dav_collection, None)
+                .await
+                .map(drop),
+            // Another person's subscription is not found, never "refused".
+            handle
+                .export_calendar(ids.subscription, None)
+                .await
+                .map(drop),
+            handle
+                .export_calendar(
+                    ids.dav_collection,
+                    Some(crate::calendar::export::ExportDates {
+                        from: "2026-01-01".into(),
+                        to: "2026-12-31".into(),
+                        time_zone: "UTC".into(),
+                    }),
+                )
+                .await
+                .map(drop),
+        ],
         Operation::PreviewCalendarImport => vec![handle
             .preview_calendar_import("token".to_owned(), ids.dav_collection)
             .await
@@ -1037,6 +1067,25 @@ async fn attempt(
             }
             out
         }
+        Operation::SetKeyword => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                for add in [true, false] {
+                    let change = crate::tags::KeywordChange {
+                        keyword: crate::tags::Keyword::new("finance").unwrap(),
+                        add,
+                    };
+                    out.push(
+                        handle
+                            .set_keyword(selection.clone(), change)
+                            .await
+                            .map(drop),
+                    );
+                }
+            }
+            out
+        }
+        Operation::KeywordRulesOf => vec![handle.keyword_rules(ids.folder).await.map(drop)],
         Operation::MarkReadOnOpen => vec![
             handle
                 .mark_read_on_open(ids.folder, ids.conversation)

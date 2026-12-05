@@ -299,11 +299,11 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
         .await
         .json();
     assert_eq!(conv["messages"][0]["subject"], "Quarterly Numbers");
-    // The marks of a reply or forward: not set on a fresh message.
+    // The marks of a reply or forward: not set on a fresh message; no tags.
     assert_eq!(
         conv["messages"][0]["flags"],
         json!({ "seen": false, "answered": false, "flagged": false, "draft": false,
-            "forwarded": false }),
+            "forwarded": false, "keywords": [] }),
         "{conv}"
     );
     let page = c
@@ -445,6 +445,12 @@ END:VCARD
     // B trusts no sender: an id that would be one (see tests/pictures.rs for
     // a sender another person really trusts).
     b_ids.insert("senderId", "1".to_owned());
+    // A tag on B's list (tests/tags.rs covers the list in full).
+    let r = b
+        .post("/api/v1/mail/tags", &json!({ "name": "Finance" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
     // B's event as the editor opens it: the revision and fields B's own
     // change is made over.
     let editor = b
@@ -544,6 +550,9 @@ END:VCARD
                 json!({ "people": ["lee@example.org"], "from": 1_736_121_600,
                 "to": 1_736_208_000 }),
             )
+        } else if path == "/mail/calendars/{calendarId}/export" {
+            // Every event of B's calendar.
+            Some(json!({}))
         } else if path == "/mail/calendars/transfers/{transferId}" {
             // B's open split is left as it is (forgotten).
             Some(json!({ "choice": "keep_both" }))
@@ -609,6 +618,13 @@ END:VCARD
             )
         } else if path.ends_with("/shown") {
             Some(json!({ "shown": true }))
+        } else if path == "/mail/tags/{tagId}" {
+            Some(json!({ "color": "blue" }))
+        } else if path == "/mail/folders/{folderId}/tags" {
+            // B's own tag on B's message (before it is moved to Trash).
+            Some(
+                json!({ "messageIds": [b_ids["messageId"]], "tagId": b_ids["tagId"], "add": true }),
+            )
         } else if path.ends_with("/flags") {
             Some(json!({ "messageIds": [b_ids["messageId"]], "seen": true }))
         } else if path.ends_with("/move") {
@@ -787,6 +803,21 @@ END:VCARD
             checked += 1;
             continue;
         }
+        // B's own calendar exported: a file, nothing changed
+        // (tests/calendar_export.rs covers it in full).
+        if r.path == "/mail/calendars/{calendarId}/export" {
+            assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+            assert!(
+                own.json()["fileName"]
+                    .as_str()
+                    .and_then(|n| n.rsplit_once('.'))
+                    .is_some_and(|(_, ext)| ext == "ics"),
+                "{}",
+                own.body
+            );
+            checked += 1;
+            continue;
+        }
         if meeting_action {
             assert_eq!(
                 own.status,
@@ -837,8 +868,11 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 31,
-        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET \
+        without_ids, 35,
+        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and POST \
+         /mail/tags, adopting a found keyword and the five common tags (each \
+         person's own list; ids in the body: see \
+         other_peoples_tags_are_not_found in tests/mail_security.rs), GET \
          /mail/trusted-senders (each person's own; see tests/pictures.rs), GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
          tests/background_sync.rs), GET /mail/address-books and the contacts \
@@ -1237,6 +1271,12 @@ async fn administrators_cannot_read_other_peoples_mail() {
     b_ids.insert("mergeId", "1".to_owned());
     // A calendar file read for an import: a token no one has.
     b_ids.insert("token", "0123456789abcdef0123456789abcdef".to_owned());
+    // A tag of B's.
+    let r = b
+        .post("/api/v1/mail/tags", &json!({ "name": "Finance" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
 
     let mut admin = s.client();
     assert_eq!(
@@ -1884,4 +1924,104 @@ async fn flag_changes_report_the_servers_earlier_state() {
     let result = &r.json()["results"][0];
     assert!(result.get("wasSeen").is_none(), "{result}");
     assert!(result.get("wasFlagged").is_none(), "{result}");
+}
+
+/// Save All (`GET /mail/messages/{messageId}/attachment-archive`): the owner
+/// gets one stored ZIP of the listed attachments, without the message being
+/// marked read; a picture shown in the text is not in it (it has its own Save
+/// All); a message that lists no attachment has no ZIP (`404`). Another
+/// person's message is covered by the route sweep above and `mail_security`.
+#[tokio::test]
+async fn save_all_answers_one_zip_of_the_listed_attachments() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message(
+        "INBOX",
+        b"From: Sam <sam@example.org>\r\n\
+To: ada@example.com\r\n\
+Subject: Pack\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <pack@example.org>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/html\r\n\
+\r\n\
+<p>Hi</p><img src=\"cid:logo\">\r\n\
+--b\r\n\
+Content-Type: image/png\r\n\
+Content-ID: <logo>\r\n\
+Content-Disposition: inline; filename=\"logo.png\"\r\n\
+\r\n\
+png\r\n\
+--b\r\n\
+Content-Type: application/pdf\r\n\
+Content-Disposition: attachment; filename=\"plan.pdf\"\r\n\
+\r\n\
+plan\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+\r\n\
+notes\r\n\
+--b--\r\n",
+    );
+    fake.add_raw_message(
+        "INBOX",
+        b"From: Sam <sam@example.org>\r\n\
+To: ada@example.com\r\n\
+Subject: Only Text\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <text@example.org>\r\n\
+\r\n\
+No files.\r\n",
+    );
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let inbox = ids_of(&mut ada).await["folderId"].clone();
+    let page = ada
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let mut by_subject = HashMap::new();
+    for item in page["items"].as_array().unwrap() {
+        let conv = ada
+            .get(&format!(
+                "/api/v1/mail/conversations/{}",
+                item["id"].as_str().unwrap()
+            ))
+            .await
+            .json();
+        for m in conv["messages"].as_array().unwrap() {
+            by_subject.insert(
+                m["subject"].as_str().unwrap().to_owned(),
+                m["id"].as_str().unwrap().to_owned(),
+            );
+        }
+    }
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&by_subject["Pack"])).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.headers.get("content-type").unwrap(), "application/zip");
+    let entries: Vec<(String, Vec<u8>)> = common::zip_entries(&r.bytes)
+        .into_iter()
+        .map(|(n, d, _)| (n, d))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("plan.pdf".to_owned(), b"plan".to_vec()),
+            ("notes.txt".to_owned(), b"notes".to_vec())
+        ]
+    );
+    // Downloading changed nothing on the mail server (BODY.PEEK only).
+    assert!(!fake.received("STORE"));
+
+    let r = ada.get(&path(&by_subject["Only Text"])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::NOT_FOUND, "not_found"),
+        "{}",
+        r.body
+    );
 }

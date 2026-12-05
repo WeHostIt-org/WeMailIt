@@ -32,6 +32,7 @@ import { ContactsClientContext, contactsClient } from "./contacts/contactsClient
 import { FiltersClientContext } from "./settings/filtersClientContext.ts";
 import { filtersClient } from "./settings/filtersModel.ts";
 import { syncSettingsClient } from "./settings/syncSettings.ts";
+import { tagsClient } from "./settings/tagsModel.ts";
 import { vacationClient } from "./settings/vacationModel.ts";
 import { VacationClientContext } from "./settings/vacationClientContext.ts";
 import { WebSettings } from "./settings/WebSettings.tsx";
@@ -374,6 +375,8 @@ export function App({
   }, [statusClient, signedInUser, runtime]);
   const syncSettings = useMemo(() => syncSettingsClient(mailClient), [mailClient]);
   const filterSettings = useMemo(() => filtersClient(mailClient), [mailClient]);
+  // Settings → Tags (the web client; the desktop app has no tags yet).
+  const tagSettings = useMemo(() => tagsClient(mailClient), [mailClient]);
   // Create Rule From This Message: the filters of the mail the window shows (the same
   // ones as Settings → Filters), none for sample data.
   const mailFilters =
@@ -614,7 +617,7 @@ export function App({
                                 vacation={localMail ? vacationSettings : null}
                                 vacationTag={vac.vacationTag}
                                 onVacationSaved={vac.onVacationSaved}
-                                startPage={vac.startPage}
+                                startPage={vac.startPage === "vacation" ? "vacation" : null}
                                 startAccountId={vac.startAccountId}
                                 link={desktop.link}
                                 calendar={localMail ? (calendarOfClient?.write ?? null) : null}
@@ -638,6 +641,7 @@ export function App({
                                 <WebSettings
                                   client={syncSettings}
                                   filters={filterSettings}
+                                  tags={tagSettings}
                                   vacation={vacationSettings}
                                   vacationTag={vac.vacationTag}
                                   onVacationSaved={vac.onVacationSaved}

@@ -149,7 +149,7 @@ your mailbox was added but has never been synced: press Sync.
   attachment can be at most **40 MB** (the administrator can change this with
   `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, one tried while several downloads
   are still running, or more than 60 downloads in a minute, shows the reason under the
-  attachments instead. **Save All** and previewing attachments are not available yet.
+  attachments instead. Previewing attachments is not available yet.
   Downloads (and all other mail) are handed out only to WeMailIt's own page: a link in
   a message, or on another site, that points at an attachment's address is refused, so
   a message cannot make your browser download one of your attachments for you.
@@ -164,6 +164,35 @@ your mailbox was added but has never been synced: press Sync.
   `COM¹`, `LPT³`, `CONIN$`, `CONOUT$`…) gets a leading `_`; a name longer than 120 characters is shortened, keeping an
   extension of up to 16 characters, and trimmed again. A name with nothing usable left
   is `attachment`.
+- **Save All** appears next to the attachments when a message has two or more (with one,
+  its chip already downloads it; pictures shown in the text have their own Save All under
+  Pictures In This Message). It downloads one file, **attachments.zip**, with every listed
+  attachment in it:
+  - The server only puts the files into the ZIP as they are; nothing is compressed and
+    nothing is ever unpacked on the server. There are no folders inside it.
+  - Names inside the ZIP are cleaned as described under **Attachment names**, and made
+    unique ignoring upper and lower case: if two attachments are both called `photo.jpg`,
+    the second is `photo (2).jpg` in the ZIP, and the line under the attachments says so.
+    No name in it can unpack outside the folder you unpack it into.
+  - **Limits**: at most **40 MB** together and at most **100** files. Above that, Save All
+    is greyed and says why ("These attachments are 52.4 MB together, more than one ZIP
+    holds"), and you can still download the attachments one at a time. The server also
+    keeps to the one-attachment limit above: if the administrator set it lower than
+    40 MB, the page cannot know that beforehand, so the button is offered, and when the
+    server answers that the ZIP is too large the button turns greyed with that reason
+    (there is no Try Again, since it could not work).
+  - Greyed, the button can still be reached with the keyboard and a screen reader reads
+    it with its reason; pressing it does nothing.
+  - It counts as one download (two at once, 60 a minute, as above), and does not mark the
+    message as read. While the server prepares it the button says "Preparing ZIP…".
+  - An attachment that cannot be read from the message is left out; the ZIP still
+    downloads, and the line under the attachments names what is missing so you can try
+    its chip on its own.
+  - If the ZIP cannot be prepared (for example the mail server does not answer in time),
+    nothing is downloaded and **Try Again** is offered.
+  - Without a connection Save All is greyed ("Needs A Connection").
+  - On a phone, the attachments are listed one per row and **Save All** is a full-width
+    button under them, with its line under it.
 - **Slow downloads end.** The server gives each download 60 seconds plus one second per
   64 KiB of the file (about 11 minutes for 40 MB) to be taken; a browser that reads more
   slowly is cut off and the download fails (try again on a better connection). The
@@ -353,7 +382,48 @@ web client, with your computer doing the server's part. The differences:
   a USB stick formatted FAT32 or exFAT) the file is saved without it.
 - **Limits**: as on the server, an attachment can be at most **40 MB**, at most two are
   saved at once and at most 60 a minute, and saving an attachment does not mark its
-  message as read. **Save All** and previews are not available yet.
+  message as read. Previews are not available yet.
+- **Save All…** appears next to the attachments when a message has two or more. It asks
+  once for a folder (Windows' own folder dialog, "Choose A Folder For 5 Attachments",
+  starting in **Downloads**), then saves each attachment into that folder as its own
+  file:
+  - **Nothing is ever replaced.** If a file of that name is already in the folder, the
+    attachment is saved as `name (2)`, `name (3)`… and the list says so ("Saved as
+    Q4 Planning (2).pdf: Q4 Planning.pdf was already there."). Two attachments with the
+    same name get the same treatment ("two attachments are named photo.jpg").
+  - Each file is saved the same way as one attachment: written to a `.wemailit-…part`
+    file first and renamed only when complete, marked as coming from the internet, and
+    never opened or run. The names and the folder are decided by the app, never by the
+    page.
+  - While it saves, a bar and the list show how far it is: "Saving 2 of 5 to
+    Downloads…" when two are saved and the third is being written (the bar says "2 of 5
+    saved"). A screen reader hears that line at most every few seconds, and the result
+    at the end. **Stop** finishes the file being written and saves no more; what is
+    saved stays, no half-written file is left, and **Save The Other 3** saves the rest
+    into the same folder. After the result, focus goes to its first button (or back to
+    Save All when there is none).
+  - **One file failing does not stop the others** (for example one that cannot be read
+    from the message, that takes too long, or whose name the folder does not take, such
+    as when every `name (2)` … `name (100)` is taken). The result lists each file
+    ("Saved", "Not saved: …"). **Try Again For The Other 2** saves only those, into the
+    same folder, without asking again; **Choose Another Folder…** asks for a new folder
+    for them, and the result then says that the files saved before are still in the
+    earlier folder.
+  - A name too long to take ` (2)` is shortened first, so the numbered name keeps its
+    number and extension.
+  - Each message keeps its own Try Again (for the 20 messages saved most recently), so
+    saving another message's attachments does not take it away. Leaving the message
+    while it saves and coming back shows the run, or how it ended, with its Try Again.
+    Locking the app (which is also what signing out of or blocking a linked app does)
+    forgets what waits for Try Again and stops a running Save All before its next file.
+  - **A folder that cannot be written to stops at once** (full, read only, or no longer
+    there): "Nothing was saved" (or how many were), with **Choose Another Folder…**.
+  - Pressing Cancel in the folder dialog saves nothing and is not an error.
+  - **Limits**: one Save All counts as one save towards the 60 a minute and holds one of
+    the two at once; each file can be at most **40 MB** and a message at most **100**
+    attachments (above that Save All is greyed and says so). There is no total limit,
+    since files are written one at a time. There is no warning for program files (as for
+    one attachment) and no Show In Folder button yet.
 
 ## Writing and Sending
 
@@ -574,6 +644,7 @@ when you have chosen several (see
 | **Move To** (V)                                     | Opens a list of the account's folders under the button (see [Move To](#move-to)).                                                                                                                                                                     |
 | **Mark Unread** (Shift+U) / **Mark Read** (Shift+I) | One button beside Flag; its icon and name say what it will do (an unread conversation shows Mark Read). A conversation you mark unread stays unread while it is open.                                                                                 |
 | **Flag**                                            | Flags the conversation, or removes the flag (**Remove Flag**). The button shows whether it is flagged.                                                                                                                                                |
+| **Tag** (T)                                         | Opens your tag list under the button, to put tags on the conversation or take them off (see [Tags](#tags)). Web client with a WeMailIt server; desktop app planned.                                                                                    |
 
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
@@ -624,14 +695,14 @@ when you have chosen several (see
   [Filters](filters.md#create-rule-from-this-message)). It is also the last item of a
   conversation's right-click menu, greyed (**Works On One Message**) with several
   conversations chosen. With sample data More is not available yet.
-- **Not available yet:** Tag, **Open in New Window**, and Reply, Reply All and Forward
-  on several conversations at once. See [Mail Sync](mail-sync.md#changing-mail) for how
+- **Not available yet:** **Open in New Window**, Tag in the desktop app, and Reply,
+  Reply All and Forward on several conversations at once. See [Mail Sync](mail-sync.md#changing-mail) for how
   changes are made on the mail server.
 
 ### Undo
 
 Every change you make by hand can be taken back: Archive, Delete, Junk, Not Junk, Move
-To, Mark Read, Mark Unread, Flag and Remove Flag, for one conversation or several
+To, Mark Read, Mark Unread, Flag, Remove Flag and tag changes, for one conversation or several
 (design/mockups/mail-actions-more.html).
 
 - **The note.** While a move is under way a note at the bottom of the reading pane says
@@ -739,11 +810,74 @@ Messages can only be moved to a folder of their own account, so Move To is greye
 the chosen conversations come from two accounts; pointing at it (or focusing it) says
 "Choose conversations from one account to move them to a folder."
 
+### Tags
+
+Tags mark mail across folders, for example everything about one project
+(design/mockups/tags.html). They work in the web client with a WeMailIt server; the
+desktop app is planned. You have one list of up to 20 tags for all your mail accounts.
+
+- **Where tags are kept.** A tag is stored on the messages themselves, as a keyword on
+  the mail server, so Thunderbird, SOGo and other mail programs can see it. Each tag's
+  keyword is made from its name when you create it ("Board Minutes" becomes
+  `board_minutes`) and never changes, so renaming a tag or changing its colour only
+  changes your list, not the mail. The keyword is shown in Settings → Tags.
+- **Putting tags on mail.** **Tag** in the reading pane's toolbar, **Tag…** in the
+  right-click menu, or **T** opens the tag list for the chosen conversations, or the
+  open one. A tick means a tag is on all of them, a dash on some of them. Click a tag
+  (or press **Enter**) to put it on or take it off and close the list; **Space** or
+  **1** to **9** do the same and keep the list open, while the field is empty. On a phone
+  the list is a sheet that stays open until **Done**. Typing finds a tag; if none has
+  that name, **Create Tag "…"** makes it and puts it on at once. Like Flag, a tag
+  changes the conversation's messages in the folder you are looking at.
+- **Folders that keep no new tags.** Some mail servers limit the keywords one folder can
+  hold. A tag the folder does not accept is greyed with **Not Accepted Here**. WeMailIt
+  knows this only after it has once changed tags in that folder since the WeMailIt
+  server last started; before that, the mail server's refusal shows in the red strip and
+  nothing changes.
+- **Read-only folders.** A folder the mail server opens read-only is not shown in
+  advance: putting a tag on mail there is refused before anything changes, and the red
+  strip says why.
+- **Seeing tags.** A conversation in the list shows up to two tags, then "+2" for the
+  rest (one on a phone); a long tag name is cut short with "…". The reading pane shows
+  all of them under the subject: × takes one off, **Add Tag** opens the list. The folder
+  pane's **Tags** section lists your tags; choose one to see every conversation with it,
+  in every folder except Junk and Trash, each row saying which folder it is in. **Tag**
+  above the list shows only the conversations with one tag; × on it clears the filter.
+  If the rows the tag list was opened for leave the list (the filter hides them, or a
+  sync moves them), the tag list closes and the focus goes back.
+- **Two quick changes.** Putting a tag on and taking it straight off again reach the
+  mail server in that order.
+- **Undo.** The note says, for example, "Finance Added To 3 Conversations." with
+  **Undo**, which puts each message back as it was.
+- **Settings → Tags** (also **Manage Tags…** in the folder pane and the tag list): create
+  a tag (a name of up to 40 characters in any language, and one of six colours), rename
+  it, change its colour, or remove it from your list. **Found In Your Mail** lists
+  keywords other mail programs put on your messages; **Add To My Tags** makes one a tag,
+  without changing the mail. With no tags yet, **Add The Five Common Tags** adds
+  Important, Work, Personal, To Do and Later, the ones Thunderbird and SOGo already know.
+  A name that is already one of your tags is refused: "You already have a tag called
+  Finance (upper and lower case do not count)."
+- **Removing a tag** asks first. **Keep It On The Mail** (chosen first) only takes the
+  tag off your list: the messages keep it, so other mail programs still show it. **Also
+  Take It Off N Conversations** takes it off the messages too, in every folder except
+  Trash (Junk included, and counted in N), folder by folder; no mail is moved or
+  deleted. If some messages cannot be changed, the tag stays in your list and the note
+  says how many still have it. Both have **Undo** on the note for a short while; Undo
+  puts the tag back only on the messages it was taken off. Leaving Settings stops a
+  take-off between batches.
+- **Recently Removed.** A removed tag can be restored for 30 days with **Restore**. After
+  30 days it is deleted from your list for good. Your mail is never changed by this: the
+  messages keep the tag's keyword, and it can show again under **Found In Your Mail**.
+  If you restore a tag you also took off the mail, and this browser tab still has the
+  list of those messages, the note offers **Put It Back On N Messages**.
+- **Limits.** Up to 20 tags in your list, and up to 200 tags made in the last 30 days,
+  counting the removed ones (they stop counting once deleted).
+
 ### The Right-Click Menu
 
 Right-click a row (or press the **Menu** key or **Shift+F10** on the focused row) for
 the same actions: Reply, Reply All, Forward; Mark Read or Mark Unread, Flag or Remove
-Flag; Archive, Delete, Junk or Not Junk, and Move To. Right-clicking a row that is not
+Flag; Archive, Delete, Junk or Not Junk, Move To…, and Tag… (web client). Right-clicking a row that is not
 chosen changes only that row and does not open it; an outline shows which row it is.
 Right-clicking a chosen row changes every chosen conversation ("3 Conversations" at the
 top; screen readers hear it in the menu's name, "Conversation Actions, 3
@@ -865,15 +999,15 @@ Filters**, for example by date or by sender only).
 
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
-client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
-junk, move, mark read or unread and flag conversations (one or several at once, from the
-toolbar, the right-click menu or the keyboard), load a message's remote images (and always
+client), download attachments one at a time or with Save All (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
+junk, move, mark read or unread, flag and tag conversations (one or several at once, from the
+toolbar, the right-click menu or the keyboard; tags in the web client), load a message's remote images (and always
 load them from a sender your mail server confirmed), see, open and save the pictures sent
 inside a message, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Tag, More Actions (with sample data), Open in New Window, Save All and previewing attachments, contact actions, and
+Tag in the desktop app, More Actions (with sample data), Open in New Window, previewing attachments (and Save All with sample data), contact actions, and
 reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
@@ -964,7 +1098,12 @@ storage (for example in a private window), the choice applies until you close th
 | Ctrl+Click, Shift+Click                  | Add or remove one row; choose a range of rows                                                                                                                                       |
 | Menu, Shift+F10                          | Open the right-click menu for the focused conversation; Up and Down move, Enter chooses, Escape closes                                                                              |
 | Up, Down, Enter, Escape in Move To       | Choose a folder (Recent Folders, then All Folders; greyed ones are skipped), move there, close the list                                                                             |
-| Z, Ctrl+Z                                | Undo the last change while its note (or the red strip's Undo) shows; not in a text field                                                                                            |
+| T                                        | Open the tag list for the chosen conversations, or the open one (not while typing; web client)                                                                                      |
+| 1 to 9 in the tag list                   | Put the first nine tags on or take them off, while the field is empty; the list stays open                                                                                          |
+| Up, Down, Enter in the tag list          | Move through the tags; Enter puts the highlighted one on or takes it off and closes, or creates the typed tag                                                                       |
+| Space in the tag list                    | Put the highlighted tag on or take it off and keep the list open, while the field is empty                                                                                          |
+| Escape in the tag list                   | Close it; the focus goes back to the Tag button or the row                                                                                                                          |
+| Z, Ctrl+Z                                | Undo the last change (also a tag change) while its note (or the red strip's Undo) shows; not in a text field                                                                        |
 | Ctrl+1 to Ctrl+5                         | Switch to Mail, Calendar, Contacts, Tasks or Notes                                                                                                                                  |
 | Ctrl+K                                   | Go to the search box; in the composer's message text, Insert Link                                                                                                                   |
 | Enter in the search box                  | Search now, without waiting                                                                                                                                                         |

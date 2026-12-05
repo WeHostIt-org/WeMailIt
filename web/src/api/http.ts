@@ -137,6 +137,8 @@ import {
   type ContactWire,
   type ContactsExportTarget,
   type ContactsExportWire,
+  type CalendarExportRequestWire,
+  type CalendarExportWire,
   type ContactsSyncWire,
   type DeletedContactWire,
   type DuplicateGroupWire,
@@ -190,6 +192,12 @@ import {
   type SyncChoice,
   type SyncSettingsWire,
   type SyncStatusWire,
+  type FolderTagRulesWire,
+  type TagColorWire,
+  type TagListChangeWire,
+  type TagListWire,
+  type TagMailRequestWire,
+  type TagPlacesWire,
   type MessageBodyWire,
   type MessageHtmlWire,
   type PictureFailureWire,
@@ -199,6 +207,11 @@ import {
   type PictureStateWire,
   type PictureWire,
   type SaveAllOutcome,
+  type AttachmentArchive,
+  type SaveAgain,
+  type SaveAttachmentsProgressWire,
+  type SaveAttachmentsWire,
+  type SavedAttachmentWire,
   type TrustedSenderWire,
   type RemoteImagesWire,
   type ReplyState,
@@ -431,6 +444,153 @@ export function parseTrustedSender(value: unknown): TrustedSenderWire | null {
   const address = str(value.address);
   if (!id || !accountId || !address) return null;
   return { id, accountId, address, addedAt: count(value.addedAt) };
+}
+
+const TAG_COLORS: readonly string[] = ["cyan", "green", "blue", "amber", "pink", "grey"];
+
+function tagColorOf(value: unknown): TagColorWire {
+  return typeof value === "string" && TAG_COLORS.includes(value) ? (value as TagColorWire) : "grey";
+}
+
+/** `TagListView`, with entries that are not tags left out; `null` when it is no list. */
+export function tagListOf(value: unknown): TagListWire | null {
+  if (!isObject(value)) return null;
+  const tags = objects(value.tags);
+  const removed = objects(value.recentlyRemoved);
+  const found = objects(value.found);
+  if (!tags || !removed || !found) return null;
+  const list: TagListWire = {
+    tags: [],
+    recentlyRemoved: [],
+    found: [],
+    maxTags: count(value.maxTags) || 20,
+    maxNameLength: count(value.maxNameLength) || 40,
+  };
+  for (const t of tags) {
+    const id = str(t.id);
+    const name = str(t.name);
+    const keyword = str(t.keyword);
+    if (!id || name === undefined || !keyword) continue;
+    list.tags.push({
+      id,
+      name,
+      color: tagColorOf(t.color),
+      keyword,
+      conversationCount: count(t.conversationCount),
+      messageCount: count(t.messageCount),
+    });
+  }
+  for (const t of removed) {
+    const id = str(t.id);
+    const name = str(t.name);
+    const keyword = str(t.keyword);
+    if (!id || name === undefined || !keyword) continue;
+    list.recentlyRemoved.push({
+      id,
+      name,
+      color: tagColorOf(t.color),
+      keyword,
+      removedAt: count(t.removedAt),
+      restoreUntil: count(t.restoreUntil),
+    });
+  }
+  for (const f of found) {
+    const keyword = str(f.keyword);
+    if (!keyword) continue;
+    list.found.push({
+      keyword,
+      name: str(f.name) ?? keyword,
+      conversationCount: count(f.conversationCount),
+      messageCount: count(f.messageCount),
+    });
+  }
+  return list;
+}
+
+/** The response header naming the attachments left out of Save All's ZIP. */
+export const LEFT_OUT_HEADER = "x-attachments-left-out";
+
+/** `x-attachments-left-out`: comma-separated attachment indexes; anything else is dropped. */
+export function leftOutHeader(headers: Headers): number[] {
+  const value = headers.get(LEFT_OUT_HEADER);
+  if (!value) return [];
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => /^\d{1,6}$/.test(part))
+    .map(Number);
+}
+
+const SAVED_STATES: readonly SavedAttachmentWire["state"][] = [
+  "waiting",
+  "saving",
+  "saved",
+  "failed",
+];
+const SAVED_NOTES: readonly NonNullable<SavedAttachmentWire["note"]>[] = [
+  "already_there",
+  "same_name",
+  "too_large",
+  "unreadable",
+  "timed_out",
+  "name",
+  "folder",
+];
+
+/** The desktop app's `SaveAllAttachmentsView`, or null when it is not one. */
+export function saveAttachmentsResult(value: unknown): SaveAttachmentsWire | null {
+  if (!isObject(value)) return null;
+  const status = value.status;
+  const files = savedFiles(value.files);
+  if (
+    !files ||
+    (status !== "done" &&
+      status !== "cancelled" &&
+      status !== "stopped" &&
+      status !== "folder_failed")
+  )
+    return null;
+  const folder = str(value.folder);
+  return {
+    status,
+    files,
+    retried: count(value.retried),
+    // Absent (an older app): the files are in the one folder it names.
+    allInFolder: value.allInFolder !== false,
+    ...(folder ? { folder } : {}),
+  };
+}
+
+/** The desktop app's `FileView` list, or null when it is not one (bad rows are dropped). */
+export function savedFiles(value: unknown): SavedAttachmentWire[] | null {
+  if (!Array.isArray(value)) return null;
+  const files: SavedAttachmentWire[] = [];
+  for (const item of value as unknown[]) {
+    if (!isObject(item)) continue;
+    const state = SAVED_STATES.find((s) => s === item.state);
+    const name = str(item.name);
+    if (
+      state === undefined ||
+      !name ||
+      typeof item.index !== "number" ||
+      !Number.isSafeInteger(item.index) ||
+      item.index < 0
+    )
+      continue;
+    const note = SAVED_NOTES.find((n) => n === item.note);
+    const savedAs = str(item.savedAs);
+    const sameNameAs = str(item.sameNameAs);
+    files.push({
+      index: item.index,
+      name,
+      size: count(item.size),
+      state,
+      ...(savedAs ? { savedAs } : {}),
+      ...(sameNameAs ? { sameNameAs } : {}),
+      ...(note ? { note } : {}),
+    });
+  }
+  return files;
 }
 
 /** `?large=true&inside=true` for the frame document (nothing for the defaults). */
@@ -2478,11 +2638,28 @@ export interface MailExchange {
   pictureArchive?(messageId: string): Promise<Reply & { file: Blob | null }>;
   savePicture?(messageId: string, index: number): Promise<Reply>;
   savePictures?(messageId: string): Promise<Reply>;
+  /** Save All for attachments: the server's ZIP (web), or the desktop app's folder. */
+  attachmentArchive?(messageId: string): Promise<Reply & { file: Blob | null }>;
+  saveAttachments?(messageId: string, again?: "same_folder" | "other_folder"): Promise<Reply>;
+  saveAttachmentsProgress?(messageId: string): Promise<Reply>;
+  stopSavingAttachments?(messageId: string): Promise<Reply>;
   trustSender?(messageId: string): Promise<Reply>;
   trustedSenders?(): Promise<Reply>;
   removeTrustedSender?(senderId: string): Promise<Reply>;
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
   moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply>;
+  /** Tags; exchanges without them answer `501` (the desktop app for now). */
+  tags?(): Promise<Reply>;
+  createTag?(request: { name: string; color?: TagColorWire }): Promise<Reply>;
+  changeTag?(tagId: string, request: { name?: string; color?: TagColorWire }): Promise<Reply>;
+  removeTag?(tagId: string): Promise<Reply>;
+  restoreTag?(tagId: string): Promise<Reply>;
+  adoptTag?(request: { keyword: string; color?: TagColorWire }): Promise<Reply>;
+  addCommonTags?(): Promise<Reply>;
+  tagMail?(folderId: string, request: TagMailRequestWire): Promise<Reply>;
+  folderTagRules?(folderId: string): Promise<Reply>;
+  tagConversations?(tagId: string, page: { offset: number; limit: number }): Promise<Reply>;
+  tagPlaces?(tagId: string): Promise<Reply>;
   limits(): Promise<Reply>;
   /** Throws when the request may or may not have reached the engine. */
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
@@ -2576,6 +2753,7 @@ export interface MailExchange {
   previewImport(token: string, request: { calendarId: string }): Promise<Reply>;
   importEvents(token: string, request: { calendarId: string; uids: string[] }): Promise<Reply>;
   forgetImport(token: string): Promise<Reply>;
+  exportCalendar(calendarId: string, request: CalendarExportRequestWire): Promise<Reply>;
   answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply>;
   freeBusy(calendarId: string, request: FreeBusyRequestWire, options?: ReadOptions): Promise<Reply>;
   messageInvitation(messageId: string, timeZone?: string): Promise<Reply>;
@@ -2675,6 +2853,10 @@ class HttpMailExchange implements MailExchange {
     return this.http.download(`/mail/messages/${encodeURIComponent(messageId)}/picture-archive`);
   }
 
+  attachmentArchive(messageId: string): Promise<Reply & { file: Blob | null }> {
+    return this.http.download(`/mail/messages/${encodeURIComponent(messageId)}/attachment-archive`);
+  }
+
   trustSender(messageId: string): Promise<Reply> {
     return this.http.request(
       "POST",
@@ -2711,6 +2893,64 @@ class HttpMailExchange implements MailExchange {
       "session",
       request,
     );
+  }
+
+  tags(): Promise<Reply> {
+    return this.http.request("GET", "/mail/tags", "session");
+  }
+
+  createTag(request: { name: string; color?: TagColorWire }): Promise<Reply> {
+    return this.http.request("POST", "/mail/tags", "session", request);
+  }
+
+  changeTag(tagId: string, request: { name?: string; color?: TagColorWire }): Promise<Reply> {
+    return this.http.request("PUT", `/mail/tags/${encodeURIComponent(tagId)}`, "session", request);
+  }
+
+  removeTag(tagId: string): Promise<Reply> {
+    return this.http.request("POST", `/mail/tags/${encodeURIComponent(tagId)}/remove`, "session");
+  }
+
+  restoreTag(tagId: string): Promise<Reply> {
+    return this.http.request("POST", `/mail/tags/${encodeURIComponent(tagId)}/restore`, "session");
+  }
+
+  adoptTag(request: { keyword: string; color?: TagColorWire }): Promise<Reply> {
+    return this.http.request("POST", "/mail/tags/adopt", "session", request);
+  }
+
+  addCommonTags(): Promise<Reply> {
+    return this.http.request("POST", "/mail/tags/common", "session");
+  }
+
+  tagMail(folderId: string, request: TagMailRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/folders/${encodeURIComponent(folderId)}/tags`,
+      "session",
+      request,
+    );
+  }
+
+  folderTagRules(folderId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/folders/${encodeURIComponent(folderId)}/tag-rules`,
+      "session",
+    );
+  }
+
+  tagConversations(tagId: string, page: { offset: number; limit: number }): Promise<Reply> {
+    const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
+    return this.http.request(
+      "GET",
+      `/mail/tags/${encodeURIComponent(tagId)}/conversations?${query}`,
+      "session",
+    );
+  }
+
+  tagPlaces(tagId: string): Promise<Reply> {
+    return this.http.request("GET", `/mail/tags/${encodeURIComponent(tagId)}/places`, "session");
   }
 
   limits(): Promise<Reply> {
@@ -3271,6 +3511,15 @@ class HttpMailExchange implements MailExchange {
     );
   }
 
+  exportCalendar(calendarId: string, request: CalendarExportRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/export`,
+      "session",
+      request,
+    );
+  }
+
   previewImport(token: string, request: { calendarId: string }): Promise<Reply> {
     return this.http.request(
       "POST",
@@ -3605,6 +3854,89 @@ export class ReplyMailClient implements MailClient {
     throw this.saveFailure(reply, "Saving the pictures");
   }
 
+  /**
+   * GET /mail/messages/{id}/attachment-archive → 200 `attachments.zip` of the listed
+   * attachments (Save All). `x-attachments-left-out` names, by index, the ones that could
+   * not be read and are not in it. 413 above the limits; 404 none, gone or not yours.
+   */
+  async attachmentArchive(messageId: string): Promise<AttachmentArchive> {
+    const reply = await (this.exchange.attachmentArchive?.(messageId) ?? notAvailableFile());
+    if (reply.file) return { file: reply.file, leftOut: leftOutHeader(reply.headers) };
+    const code = errorCode(reply.body);
+    if (reply.status === 413)
+      throw new ApiError(
+        "These attachments are larger together than one ZIP file holds. Download them one at a time.",
+        413,
+        code,
+      );
+    if (reply.status === 429 && code === "mail_busy")
+      throw new ApiError(
+        "Other downloads are still running. Wait for them to finish and try again.",
+        429,
+        "mail_busy",
+      );
+    throw mailFailure(reply, "Preparing the ZIP file", this.texts);
+  }
+
+  /**
+   * The desktop app's Save All for attachments (see `TauriMailClient`): `again` tries the
+   * files not saved last time, into the same folder or another one.
+   */
+  async saveAttachments(messageId: string, again?: SaveAgain): Promise<SaveAttachmentsWire> {
+    const reply = await (this.exchange.saveAttachments?.(messageId, again) ?? notAvailable());
+    if (reply.status === 200) {
+      const result = saveAttachmentsResult(reply.body);
+      if (result) return result;
+    }
+    const code = errorCode(reply.body);
+    if (reply.status === 413)
+      throw new ApiError(
+        errorMessage(reply.body) || "This message has too many attachments to save at once.",
+        413,
+        code,
+      );
+    // Try Again with nothing waiting (another window saved, or the app locked meanwhile).
+    if (reply.status === 409)
+      throw new ApiError(
+        errorMessage(reply.body) || "Nothing is waiting to be saved again. Press Save All.",
+        409,
+        code,
+      );
+    if (reply.status === 429 && code === "mail_busy")
+      throw new ApiError(
+        errorMessage(reply.body) ||
+          "Other files are still being saved. Wait for them to finish and try again.",
+        429,
+        code,
+      );
+    throw this.saveFailure(reply, "Saving the attachments");
+  }
+
+  /** How the desktop app's Save All is going (polled while it runs). */
+  async saveAttachmentsProgress(messageId: string): Promise<SaveAttachmentsProgressWire> {
+    const reply = await (this.exchange.saveAttachmentsProgress?.(messageId) ?? notAvailable());
+    const body = reply.body;
+    const files = isObject(body) ? savedFiles(body.files) : null;
+    if (reply.status === 200 && isObject(body) && files) {
+      const folder = str(body.folder);
+      const result = body.running === true ? null : saveAttachmentsResult(body.result);
+      return {
+        running: body.running === true,
+        files,
+        ...(folder ? { folder } : {}),
+        ...(result ? { result } : {}),
+      };
+    }
+    throw mailFailure(reply, "Checking the saving", this.texts);
+  }
+
+  /** Stop: true when a Save All was running and will stop after the file being written. */
+  async stopSavingAttachments(messageId: string): Promise<boolean> {
+    const reply = await (this.exchange.stopSavingAttachments?.(messageId) ?? notAvailable());
+    if (reply.status === 200 && isObject(reply.body)) return reply.body.stopping === true;
+    throw mailFailure(reply, "Stopping the saving", this.texts);
+  }
+
   private saveFailure(reply: Reply, what: string): ApiError {
     const code = errorCode(reply.body);
     if (reply.status === 413)
@@ -3672,6 +4004,145 @@ export class ReplyMailClient implements MailClient {
    */
   async moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire> {
     return this.action(this.exchange.moveMessages(folderId, request), "Moving the messages");
+  }
+
+  /** GET /mail/tags → 200 `TagListView`. */
+  async tags(): Promise<TagListWire> {
+    const body = await this.get(this.exchange.tags?.() ?? notAvailable(), "Loading your tags");
+    const list = tagListOf(body);
+    if (!list) throw new ApiError("Unexpected tags from the server", 200);
+    return list;
+  }
+
+  /** POST /mail/tags `NewTagRequest` → 200 `TagListChangeView`; 422 is a `FieldsError`. */
+  async createTag(name: string, color?: TagColorWire): Promise<TagListChangeWire> {
+    const request: { name: string; color?: TagColorWire } = { name };
+    if (color !== undefined) request.color = color;
+    return this.tagChange(this.exchange.createTag?.(request), "Creating the tag");
+  }
+
+  /** PUT /mail/tags/{id} `ChangeTagRequest` → 200; 404 not (or no longer) yours. */
+  async changeTag(
+    tagId: string,
+    change: { name?: string; color?: TagColorWire },
+  ): Promise<TagListChangeWire> {
+    const request: { name?: string; color?: TagColorWire } = {};
+    if (change.name !== undefined) request.name = change.name;
+    if (change.color !== undefined) request.color = change.color;
+    return this.tagChange(this.exchange.changeTag?.(tagId, request), "Changing the tag");
+  }
+
+  /** POST /mail/tags/{id}/remove → 200 (kept 30 days under Recently Removed). */
+  async removeTag(tagId: string): Promise<TagListChangeWire> {
+    return this.tagChange(this.exchange.removeTag?.(tagId), "Removing the tag");
+  }
+
+  /** POST /mail/tags/{id}/restore → 200. */
+  async restoreTag(tagId: string): Promise<TagListChangeWire> {
+    return this.tagChange(this.exchange.restoreTag?.(tagId), "Restoring the tag");
+  }
+
+  /** POST /mail/tags/adopt `AdoptTagRequest` → 200. */
+  async adoptTag(keyword: string, color?: TagColorWire): Promise<TagListChangeWire> {
+    const request: { keyword: string; color?: TagColorWire } = { keyword };
+    if (color !== undefined) request.color = color;
+    return this.tagChange(this.exchange.adoptTag?.(request), "Adding the tag");
+  }
+
+  /** POST /mail/tags/common → 200 (`added` says how many of the five were new). */
+  async addCommonTags(): Promise<TagListChangeWire> {
+    return this.tagChange(this.exchange.addCommonTags?.(), "Adding the common tags");
+  }
+
+  /**
+   * POST /mail/folders/{id}/tags `TagMailRequest` → 200 `ActionReportView`, read like a
+   * flag change. A folder that keeps no new tags is `422 mail_action_refused`.
+   */
+  async tagMail(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire> {
+    return this.action(
+      this.exchange.tagMail?.(folderId, request) ?? notAvailable(),
+      "Changing the tags",
+    );
+  }
+
+  /** GET /mail/folders/{id}/tag-rules → 200 `FolderTagRulesView`. */
+  async folderTagRules(folderId: string): Promise<FolderTagRulesWire> {
+    const body = await this.get(
+      this.exchange.folderTagRules?.(folderId) ?? notAvailable(),
+      "Loading the folder",
+    );
+    if (
+      !isObject(body) ||
+      typeof body.known !== "boolean" ||
+      typeof body.anyNew !== "boolean" ||
+      !Array.isArray(body.notAcceptedTagIds)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      known: body.known,
+      anyNew: body.anyNew,
+      notAcceptedTagIds: body.notAcceptedTagIds.filter((s): s is string => typeof s === "string"),
+    };
+  }
+
+  /** GET /mail/tags/{id}/conversations?offset&limit → 200 `SearchPageView`. */
+  async tagConversations(
+    tagId: string,
+    page: { offset: number; limit: number },
+  ): Promise<SearchPageWire> {
+    const body = await this.get(
+      this.exchange.tagConversations?.(tagId, page) ?? notAvailable(),
+      "Loading the tag",
+    );
+    if (!isObject(body) || objects(body.items) === null)
+      throw new ApiError("Unexpected conversations from the server", 200);
+    return body as unknown as SearchPageWire;
+  }
+
+  /** GET /mail/tags/{id}/places → 200 `TagPlacesView`. */
+  async tagPlaces(tagId: string): Promise<TagPlacesWire> {
+    const body = await this.get(
+      this.exchange.tagPlaces?.(tagId) ?? notAvailable(),
+      "Finding the tag",
+    );
+    if (!isObject(body) || objects(body.folders) === null || typeof body.more !== "boolean")
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body as unknown as TagPlacesWire;
+  }
+
+  /** A change to the tag list: 422 a `FieldsError` with the server's own text. */
+  private async tagChange(
+    request: Promise<Reply> | undefined,
+    what: string,
+  ): Promise<TagListChangeWire> {
+    const reply = await (request ?? notAvailable());
+    if (reply.status === 200) {
+      const body = reply.body;
+      const list = isObject(body) ? tagListOf(body.list) : null;
+      if (!isObject(body) || !list || typeof body.added !== "number")
+        throw new ApiError("Unexpected answer from the server", 200);
+      const change: TagListChangeWire = { added: body.added, list };
+      if (typeof body.tagId === "string") change.tagId = body.tagId;
+      return change;
+    }
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed") {
+      const fields = errorFields(reply.body);
+      throw new FieldsError(
+        fields[0]?.message ?? `${what} failed: the server refused the request.`,
+        422,
+        "validation_failed",
+        fields,
+      );
+    }
+    if (reply.status === 404)
+      throw new ApiError(
+        "This tag is no longer on your list. Reload the page to see the list as it is now.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status === 429)
+      throw new ApiError("Too many changes in a short time. Wait a moment and try again.", 429);
+    throw mailFailure(reply, what, this.texts);
   }
 
   /**
@@ -5118,6 +5589,36 @@ export class ReplyMailClient implements MailClient {
     return importPreviewOf(reply.body);
   }
 
+  /**
+   * POST /mail/calendars/{id}/export → 200 `{ fileName, ics, count, skipped }` (the desktop
+   * app saves the file itself and answers `{ saved, fileName, count, skipped }`).
+   */
+  async exportCalendar(
+    calendarId: string,
+    request: CalendarExportRequestWire,
+  ): Promise<CalendarExportWire> {
+    const reply = await this.exchange.exportCalendar(calendarId, request);
+    if (reply.status === 413)
+      throw new ApiError(
+        "These events are more than WeMailIt exports at once (16 MB). Choose fewer dates and export again; you can export the rest as a second file.",
+        413,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Exporting the calendar", this.texts, "calendar");
+    const body = reply.body;
+    if (!isObject(body) || typeof body.count !== "number" || typeof body.fileName !== "string")
+      throw new ApiError("Unexpected answer from the server", 200);
+    const skipped = typeof body.skipped === "number" ? body.skipped : 0;
+    const fileName = icsName(body.fileName);
+    if (typeof body.saved === "boolean") {
+      const folder = typeof body.folder === "string" && body.folder ? body.folder : null;
+      return { kind: "saved", saved: body.saved, fileName, count: body.count, skipped, folder };
+    }
+    if (typeof body.ics !== "string") throw new ApiError("Unexpected answer from the server", 200);
+    return { kind: "file", fileName, ics: body.ics, count: body.count, skipped };
+  }
+
   /** POST /mail/calendars/imports/{token}/preview → 200 `ImportPreviewView`. */
   async previewImport(token: string, calendarId: string): Promise<ImportPreviewWire> {
     const reply = await this.exchange.previewImport(token, { calendarId });
@@ -6291,6 +6792,15 @@ function vcfName(name: string): string {
     .replace(/^[ .]+|[ .]+$/g, "")
     .slice(0, 80);
   return `${plain || "contacts"}.vcf`;
+}
+
+/**
+ * A calendar file's name as the server made it (already safe by the shared rule; the
+ * browser's download makes it safe again), always ending in `.ics`.
+ */
+function icsName(name: string): string {
+  const stem = name.replace(/\.ics$/i, "").slice(0, 200);
+  return `${stem || "calendar"}.ics`;
 }
 
 /**

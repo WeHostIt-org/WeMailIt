@@ -44,6 +44,7 @@ import {
   RemoveSubscriptionDialog,
   SubscribeDialog,
 } from "./CalendarFeeds.tsx";
+import { ExportDialog } from "./CalendarExport.tsx";
 import { failingText, lowerFirst, readCalendarFile, type CalendarFile } from "./feedWords.ts";
 import { MoreMenu, type MoreItem } from "../contacts/MoreMenu.tsx";
 import { MoveDialogs } from "./EventMove.tsx";
@@ -1247,8 +1248,32 @@ export function CalendarView({
       window.clearTimeout(t);
     };
   }, [accounts, visible]);
+  // Export As Calendar File (calendar-export-save-all.html, D1, D2): your calendars and the
+  // ones shared with you, never a subscription; the web needs a connection, the desktop app
+  // exports from the copy on the computer.
+  const exporter = client.exportCalendar ?? null;
+  const desktop = isTauri();
+  const [exportCal, setExportCal] = useState<CalendarWire | null>(null);
+  const exportItem = (c: CalendarWire): MoreItem[] =>
+    exporter && !c.subscription
+      ? [
+          {
+            icon: "download",
+            label: "Export As Calendar File…",
+            disabled:
+              !online && !desktop
+                ? "Needs A Connection"
+                : !c.shown
+                  ? "Show The Calendar To Export It"
+                  : null,
+            onSelect: () => {
+              setExportCal(c);
+            },
+          },
+        ]
+      : [];
   const calendarMenu = (c: CalendarWire): MoreItem[] => {
-    if (!feeds) return [];
+    if (!feeds) return exportItem(c);
     if (c.subscription)
       return [
         {
@@ -1288,9 +1313,29 @@ export function CalendarView({
             chooseFile(c.id);
           },
         },
+        ...exportItem(c),
       ];
-    return [];
+    return exportItem(c);
   };
+  const exportDialog =
+    exporter && exportCal ? (
+      <ExportDialog
+        cal={exportCal}
+        exportCalendar={exporter}
+        desktop={desktop}
+        online={online}
+        phone={phone}
+        zone={zone}
+        hour12={hour12}
+        onClose={() => {
+          setExportCal(null);
+        }}
+        onDone={(text) => {
+          setExportCal(null);
+          say(text);
+        }}
+      />
+    ) : null;
   const addMenu: MoreItem[] = feeds
     ? [
         {
@@ -2210,7 +2255,7 @@ export function CalendarView({
         busy={shownBusy}
         onShown={setShown}
         idBase={idBase}
-        menuFor={feeds ? calendarMenu : undefined}
+        menuFor={feeds || exporter ? calendarMenu : undefined}
         phone={phone}
       />
       {anyCalendars && (
@@ -3016,6 +3061,7 @@ export function CalendarView({
         {drawerPane}
         {writeDialogs}
         {feedDialogs}
+        {exportDialog}
         {liveRegion}
       </main>
     );
@@ -3101,6 +3147,7 @@ export function CalendarView({
       {detailsPane}
       {writeDialogs}
       {feedDialogs}
+      {exportDialog}
       {liveRegion}
     </main>
   );
