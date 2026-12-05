@@ -27,6 +27,7 @@ import type {
   PersonSummary,
 } from "../api/peopleTypes.ts";
 import { Avatar } from "../ui/Avatar.tsx";
+import { useLayoutPendingFocus } from "../ui/focusRequest.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { useProof } from "../twostep/useProof.tsx";
 import { formatWhen } from "../twostep/text.ts";
@@ -210,7 +211,14 @@ export function PeoplePage({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const panelTitleRef = useRef<HTMLHeadingElement>(null);
   const focusPanel = useRef(false);
-  const pendingFocus = useRef<PendingFocus | null>(null);
+  // Waits while the panel's title is about to take the focus and for a fresh page, then
+  // until the button is shown, enabled and focused.
+  const askFocus = useLayoutPendingFocus((want: PendingFocus) => {
+    if ((focusPanel.current && panel) || want.unless === panel || want.unless === data) return null;
+    return Array.from(document.querySelectorAll<HTMLElement>(`[${want.attr}]`)).find(
+      (x) => x.getAttribute(want.attr) === want.value,
+    );
+  });
   /** The selected person, for answers that arrive later. */
   const selectedRef = useRef<string | null>(null);
   const searchId = useId();
@@ -251,27 +259,16 @@ export function PeoplePage({
     if (focusPanel.current && panel) {
       focusPanel.current = false;
       panelTitleRef.current?.focus();
-      return;
-    }
-    const want = pendingFocus.current;
-    if (want && want.unless !== panel && want.unless !== data) {
-      const el = Array.from(document.querySelectorAll<HTMLElement>(`[${want.attr}]`)).find(
-        (x) => x.getAttribute(want.attr) === want.value,
-      );
-      if (el) {
-        pendingFocus.current = null;
-        el.focus();
-      }
     }
   });
 
   /** The row's name button: where focus goes when the panel closes. */
   const focusRow = (id: string) => {
-    pendingFocus.current = {
+    askFocus({
       attr: "data-person-open",
       value: id,
       unless: undefined,
-    };
+    });
   };
 
   /** A fresh panel: refreshes the person's row, and the panel if they are still selected. */
@@ -519,11 +516,11 @@ export function PeoplePage({
       }
       toast(`${device.name} Is Unlocked.`);
       // Its Lock Device button replaces Unlock Device once the panel is read again.
-      pendingFocus.current = {
+      askFocus({
         attr: "data-device-act",
         value: device.id,
         unless: panel,
-      };
+      });
       await open(device.person.id, false);
     } catch (err: unknown) {
       setActionError(failureMessage(err));
@@ -960,11 +957,11 @@ export function PeoplePage({
             );
             // Lock Device is replaced by Unlock Device once the panel is read again;
             // after Unlink, the device's row stays with Unlink gone, so its first button.
-            pendingFocus.current = {
+            askFocus({
               attr: "data-device-act",
               value: d.id,
               unless: panel,
-            };
+            });
             if (selectedRef.current === d.person.id) void open(d.person.id, false);
           }}
         />

@@ -26,6 +26,7 @@ import {
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { normaliseHost, SECURITY_OPTIONS } from "../setup/web/model.ts";
+import { useFocusRequest } from "../ui/focusRequest.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { CONNECT_CODES, portLabel, serverProblem, type ServerProblemText } from "./text.ts";
@@ -191,7 +192,9 @@ export function ServerSettingsDialog({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [problems, setProblems] = useState<Problems>({});
-  const focusNext = useRef<string | null>(null);
+  // Kept until the field is shown, enabled and focused (the fields are disabled while
+  // checking, and the edit step comes back after the confirm step).
+  const askFocus = useFocusRequest();
   const alive = useRef(true);
 
   useEffect(() => {
@@ -200,13 +203,6 @@ export function ServerSettingsDialog({
       alive.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    document.getElementById(target)?.focus();
-  });
 
   const endpoints = (): { imap: Endpoint; smtp: Endpoint } | null => {
     const imap = parseOption(imapOption);
@@ -225,7 +221,7 @@ export function ServerSettingsDialog({
     setProblems({});
     setFailed(false);
     setBusy(true);
-    focusNext.current = "ss-title";
+    askFocus("ss-title");
     const wanted = filters ? filterServerOf(filterHost, filterPort, used.imap.host) : saved;
     const setFilter = client.setFilterServer?.bind(client);
     const filterChange =
@@ -256,7 +252,7 @@ export function ServerSettingsDialog({
           setBusy(false);
           setFailed(true);
           setProblems(shown);
-          focusNext.current =
+          askFocus(
             shown.imapHost || shown.server?.where === "imap"
               ? "ss-imap"
               : shown.smtpHost || shown.server?.where === "smtp"
@@ -265,7 +261,8 @@ export function ServerSettingsDialog({
                   ? "ss-sieve"
                   : shown.filterPort
                     ? "ss-sieve-port"
-                    : null;
+                    : null,
+          );
         },
       );
   };
@@ -280,7 +277,7 @@ export function ServerSettingsDialog({
       found.filterPort = "Enter a port from 1 to 65535.";
     if (found.imapHost || found.smtpHost || found.filterPort) {
       setProblems(found);
-      focusNext.current = found.imapHost ? "ss-imap" : found.smtpHost ? "ss-smtp" : "ss-sieve-port";
+      askFocus(found.imapHost ? "ss-imap" : found.smtpHost ? "ss-smtp" : "ss-sieve-port");
       return;
     }
     if (!sameHost(imapHost, account.imap.host)) {

@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { useSetupClient } from "../../api/clientsContext.ts";
 import type { PendingSignIn, SessionUser } from "../../api/types.ts";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
 import { formatWait } from "../../signin/signInText.ts";
+import { useLayoutPendingFocus } from "../../ui/focusRequest.ts";
 import { SetupFrame, WizardFooter } from "../SetupFrame.tsx";
 import { AdminStep } from "./AdminStep.tsx";
 import { CompleteStep } from "./CompleteStep.tsx";
@@ -93,23 +94,23 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
   /**
    * Where focus goes after the next render: "heading" or a field id. Moved in a layout
    * effect, in the same commit that shows the step or the error, so focus and the new
-   * content arrive together (a passive effect could run after the error is visible).
+   * content arrive together (a passive effect could run after the error is visible). Kept
+   * until the heading or field is shown, enabled and focused.
    */
-  const focusNext = useRef<string | null>(null);
-
-  useLayoutEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    if (target === "heading") {
-      const box = contentRef.current;
-      // The step's own scroller, or the sign-in frame (it scrolls as one) on Welcome.
-      if (box) (box.closest<HTMLElement>(".signin-frame") ?? box).scrollTop = 0;
-      box?.querySelector<HTMLElement>("h1")?.focus();
-    } else {
-      document.getElementById(target)?.focus();
-    }
-  });
+  const askFocus = useLayoutPendingFocus(
+    (target: string) =>
+      target === "heading"
+        ? contentRef.current?.querySelector<HTMLElement>("h1")
+        : document.getElementById(target),
+    {
+      after: (target) => {
+        const box = contentRef.current;
+        // The step's own scroller, or the sign-in frame (it scrolls as one) on Welcome.
+        if (target === "heading" && box)
+          (box.closest<HTMLElement>(".signin-frame") ?? box).scrollTop = 0;
+      },
+    },
+  );
 
   const update: Update = (change) => {
     setState(change);
@@ -130,13 +131,13 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
     const next = Math.max(0, Math.min(WEB_STEPS.length - 1, index));
     setCurrent(next);
     setReached((r) => Math.max(r, next));
-    focusNext.current = "heading";
+    askFocus("heading");
   };
 
   const fail = (step: WebStepId, found: FieldErrors) => {
     setAttempted((a) => new Set(a).add(step));
     setState((s) => expandFor(Object.keys(found), s));
-    focusNext.current = Object.keys(found)[0] ?? null;
+    askFocus(Object.keys(found)[0] ?? null);
   };
 
   const checkCode = async () => {
@@ -174,7 +175,7 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
     } finally {
       setBusy(false);
     }
-    focusNext.current = FIELD.setupCode;
+    askFocus(FIELD.setupCode);
     setAttempted((a) => new Set(a).add("welcome"));
   };
 
@@ -189,12 +190,12 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
         case "ok":
           setState(withoutSecrets);
           setSignedIn({ kind: "user", user: result.user });
-          focusNext.current = "heading";
+          askFocus("heading");
           return;
         case "twoStep":
           setState(withoutSecrets);
           setSignedIn({ kind: "twoStep", pending: result.pending });
-          focusNext.current = "heading";
+          askFocus("heading");
           return;
         case "sessionExpired":
           setState((s) => ({ ...s, codeVerified: false }));
@@ -220,7 +221,7 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
           if (first?.field) {
             setState((s) => expandFor([first.field ?? ""], s));
             goTo(stepIndex(first.step));
-            focusNext.current = first.field;
+            askFocus(first.field);
             return;
           }
           break;
@@ -231,7 +232,7 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
     } finally {
       setBusy(false);
     }
-    focusNext.current = "heading";
+    askFocus("heading");
   };
 
   const next = () => {

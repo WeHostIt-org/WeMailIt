@@ -16,6 +16,7 @@ import {
 } from "../api/tauriAccounts.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError, SecretInput } from "../setup/controls.tsx";
+import { useFocusRequest } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { PASSWORD_MESSAGE } from "./accountForm.ts";
@@ -73,7 +74,8 @@ export function ChangePasswordDialog({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [problems, setProblems] = useState<Problems>({});
-  const focusNext = useRef<string | null>(null);
+  // Kept until the field is enabled and focused (the fields are disabled while checking).
+  const askFocus = useFocusRequest();
   const alive = useRef(true);
   const host = account.imap.host;
 
@@ -84,13 +86,6 @@ export function ChangePasswordDialog({
     };
   }, []);
 
-  useEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    document.getElementById(target)?.focus();
-  });
-
   const submit = (e: SubmitEvent) => {
     e.preventDefault();
     if (busy) return;
@@ -99,7 +94,7 @@ export function ChangePasswordDialog({
     if (different && !smtpPassword) found.smtpPassword = PASSWORD_MESSAGE;
     if (found.password || found.smtpPassword) {
       setProblems(found);
-      focusNext.current = found.password ? "cp-npw" : "cp-opw";
+      askFocus(found.password ? "cp-npw" : "cp-opw");
       return;
     }
     setProblems({});
@@ -121,7 +116,7 @@ export function ChangePasswordDialog({
         setFailed(true);
         setProblems(shown);
         if (shown.smtpPassword) setDifferent(true);
-        focusNext.current = shown.smtpPassword && !shown.password ? "cp-opw" : "cp-npw";
+        askFocus(shown.smtpPassword && !shown.password ? "cp-opw" : "cp-npw");
       },
     );
   };

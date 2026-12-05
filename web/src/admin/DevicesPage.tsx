@@ -4,10 +4,11 @@
  * check-in; nothing is deleted. The honest limit (decision 16) is said on the page.
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import type { DevicesPage as DevicesData, DeviceView } from "../api/peopleTypes.ts";
+import { useLayoutPendingFocus } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { formatDay, formatWhen } from "../twostep/text.ts";
 import { DeviceDialog } from "./DeviceDialogs.tsx";
@@ -34,7 +35,15 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
   const [pending, setPending] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   /** After Lock or Unlock: the device's new action button gets focus once the page is fresh. */
-  const focusDevice = useRef<{ id: string; unless: DevicesData | null } | null>(null);
+  // It waits for the fresh page, then until the button is shown, enabled and focused (it
+  // is disabled while its action runs).
+  const focusDevice = useLayoutPendingFocus((want: { id: string; unless: DevicesData | null }) =>
+    want.unless === data
+      ? null
+      : Array.from(document.querySelectorAll<HTMLElement>("[data-device-act]")).find(
+          (x) => x.getAttribute("data-device-act") === want.id,
+        ),
+  );
   const nowMs = now();
 
   const reload = useCallback(() => {
@@ -62,15 +71,6 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
     titleRef.current?.focus();
   }, []);
 
-  useLayoutEffect(() => {
-    const want = focusDevice.current;
-    if (!want || want.unless === data) return;
-    focusDevice.current = null;
-    Array.from(document.querySelectorAll<HTMLElement>("[data-device-act]"))
-      .find((el) => el.getAttribute("data-device-act") === want.id)
-      ?.focus();
-  });
-
   const unlock = async (d: DeviceView) => {
     if (pending) return;
     setActionError(null);
@@ -78,7 +78,7 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
     try {
       const result = await client.deviceAction(d.id, "unlock");
       if (result.kind === "ok") {
-        focusDevice.current = { id: d.id, unless: data };
+        focusDevice({ id: d.id, unless: data });
         setData(result.page);
         toast(`${d.name} Is Unlocked.`);
       } else if (result.kind === "refused") setActionError(result.message);
@@ -206,7 +206,7 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
           onDone={(page) => {
             const d = dialog.device;
             setDialog(null);
-            focusDevice.current = { id: d.id, unless: data };
+            focusDevice({ id: d.id, unless: data });
             setData(page);
             toast(
               dialog.kind === "lock"
