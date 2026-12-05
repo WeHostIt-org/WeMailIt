@@ -68,7 +68,7 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
 }
 
 /// The listing entry of attachment `index` (as numbered by `attachments()`).
-fn attachment_of(index: usize, part: &MessagePart<'_>) -> Attachment {
+pub(crate) fn attachment_of(index: usize, part: &MessagePart<'_>) -> Attachment {
     Attachment {
         index: u32::try_from(index).unwrap_or(u32::MAX),
         filename: part.attachment_name().map(str::to_owned),

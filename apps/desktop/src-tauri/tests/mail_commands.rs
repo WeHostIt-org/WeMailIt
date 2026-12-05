@@ -1087,6 +1087,204 @@ async fn attachment_saves_are_rate_limited_and_need_a_dialog() {
     assert_eq!(code(&e), "not_found");
 }
 
+/// A message with four listed attachments (two named `photo.jpg`) and one
+/// picture shown in the text, which Save All leaves to Pictures.
+const PACK_MAIL: &str = "From: Sam <sam@example.net>\r\n\
+To: Ada <ada@example.com>\r\n\
+Subject: Planning pack\r\n\
+Message-ID: <pack-1@example.net>\r\n\
+Date: Thu, 3 Dec 2026 16:40:00 +0000\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"p1\"\r\n\
+\r\n\
+--p1\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Everything for Monday.\r\n\
+--p1\r\n\
+Content-Type: application/pdf\r\n\
+Content-Disposition: attachment; filename=\"plan.pdf\"\r\n\
+\r\n\
+%PDF-plan\r\n\
+--p1\r\n\
+Content-Type: text/plain\r\n\
+Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+\r\n\
+notes\r\n\
+--p1\r\n\
+Content-Type: image/jpeg\r\n\
+Content-Disposition: attachment; filename=\"photo.jpg\"\r\n\
+\r\n\
+first\r\n\
+--p1\r\n\
+Content-Type: image/jpeg\r\n\
+Content-Disposition: attachment; filename=\"PHOTO.jpg\"\r\n\
+\r\n\
+second\r\n\
+--p1\r\n\
+Content-Type: image/png\r\n\
+Content-Disposition: inline; filename=\"logo.png\"\r\n\
+Content-ID: <logo@example.net>\r\n\
+\r\n\
+logo\r\n\
+--p1--\r\n";
+
+/// The folder choice of the tests: answers with a fixed folder (or cancels)
+/// and remembers how many attachments it was asked for.
+#[derive(Debug, Default)]
+struct TestFolders {
+    answer: std::sync::Mutex<Option<PathBuf>>,
+    asked: std::sync::Mutex<Vec<usize>>,
+}
+
+impl TestFolders {
+    fn answer(&self, folder: Option<PathBuf>) {
+        *self.answer.lock().unwrap() = folder;
+    }
+
+    fn asked(&self) -> Vec<usize> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl wemailit_desktop_lib::commands::pictures::FolderDialog for TestFolders {
+    fn choose(&self) -> Option<PathBuf> {
+        panic!("Save All for attachments asks with its own title");
+    }
+
+    fn choose_for_attachments(&self, count: usize) -> Option<PathBuf> {
+        self.asked.lock().unwrap().push(count);
+        self.answer.lock().unwrap().clone()
+    }
+}
+
+fn saved_rows(view: &Value) -> Vec<(String, String, String)> {
+    view["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["savedAs"].as_str().unwrap_or("-").to_owned(),
+                f["state"].as_str().unwrap().to_owned(),
+                f["note"].as_str().unwrap_or("-").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn save_all_writes_each_attachment_into_the_folder_and_never_replaces() {
+    let f = fixture().await;
+    let folders = Arc::new(TestFolders::default());
+    f.mail.set_folder_dialog(folders.clone());
+    f.imap.add_raw_message("INBOX", PACK_MAIL.as_bytes());
+    f.synced().await;
+    let message = f.message("Planning pack").await;
+    let out = std::path::absolute(f.dir.join("Projects")).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    // A file of the same name is already there and must stay as it is.
+    std::fs::write(out.join("plan.pdf"), b"mine").unwrap();
+    let run = |args: Value| attachments::dispatch(&f.mail, "mail_save_attachments", args);
+
+    // Try Again with nothing to try: refused, no dialog.
+    let e = run(json!({ "messageId": message, "again": "same_folder" }))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status, 409, "{e:?}");
+
+    // Cancelled: a normal answer, nothing written.
+    folders.answer(None);
+    let cancelled = run(json!({ "messageId": message })).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(folder_entries(&out), ["plan.pdf"]);
+
+    folders.answer(Some(out.clone()));
+    let done = run(json!({ "messageId": message })).await.unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    // Only the folder's own name reaches the window, never its path.
+    assert_eq!(done["folder"], "Projects");
+    assert_eq!(
+        saved_rows(&done),
+        [
+            (
+                "plan (2).pdf".into(),
+                "saved".into(),
+                "already_there".into()
+            ),
+            ("notes.txt".into(), "saved".into(), "-".into()),
+            ("photo.jpg".into(), "saved".into(), "-".into()),
+            ("PHOTO (2).jpg".into(), "saved".into(), "same_name".into()),
+        ]
+    );
+    assert_eq!(done["files"][3]["sameNameAs"], "PHOTO.jpg");
+    // Four listed attachments: the picture shown in the text is not one.
+    assert_eq!(folders.asked(), [4, 4]);
+    assert_eq!(
+        folder_entries(&out),
+        [
+            "PHOTO (2).jpg",
+            "notes.txt",
+            "photo.jpg",
+            "plan (2).pdf",
+            "plan.pdf"
+        ]
+    );
+    assert_eq!(std::fs::read(out.join("plan.pdf")).unwrap(), b"mine");
+    assert_eq!(
+        std::fs::read(out.join("plan (2).pdf")).unwrap(),
+        b"%PDF-plan"
+    );
+    assert_eq!(std::fs::read(out.join("PHOTO (2).jpg")).unwrap(), b"second");
+    // Nothing is left to try once everything is saved.
+    let e = run(json!({ "messageId": message, "again": "same_folder" }))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status, 409, "{e:?}");
+    let progress = attachments::dispatch(
+        &f.mail,
+        "mail_save_attachments_progress",
+        json!({ "messageId": message }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(progress, json!({ "running": false, "files": [] }));
+
+    // A folder that cannot be written to stops at once; nothing is written.
+    let gone = out.join("gone");
+    folders.answer(Some(gone.clone()));
+    let failed = run(json!({ "messageId": message })).await.unwrap();
+    assert_eq!(failed["status"], "folder_failed", "{failed}");
+    assert_eq!(
+        saved_rows(&failed),
+        [
+            ("-".into(), "failed".into(), "folder".into()),
+            ("-".into(), "waiting".into(), "-".into()),
+            ("-".into(), "waiting".into(), "-".into()),
+            ("-".into(), "waiting".into(), "-".into()),
+        ]
+    );
+    assert!(!gone.exists());
+
+    // Choose Another Folder…: the four go into the new one, asked once more.
+    let other = std::path::absolute(f.dir.join("Other")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    folders.answer(Some(other.clone()));
+    let again = run(json!({ "messageId": message, "again": "other_folder" }))
+        .await
+        .unwrap();
+    assert_eq!(again["status"], "done", "{again}");
+    assert_eq!(
+        (again["folder"].as_str(), again["retried"].as_u64()),
+        (Some("Other"), Some(4))
+    );
+    assert_eq!(
+        folder_entries(&other),
+        ["PHOTO (2).jpg", "notes.txt", "photo.jpg", "plan.pdf"]
+    );
+    assert_eq!(folders.asked(), [4, 4, 4, 4]);
+}
+
 const HTML_MAIL: &str = "From: Bea <bea@example.net>\r\n\
 To: Ada <ada@example.com>\r\n\
 Subject: Newsletter\r\n\

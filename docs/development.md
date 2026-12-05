@@ -1958,6 +1958,56 @@ only raster pictures to the window, shapes, the order of checks and the rate lim
 state, the viewer's keyboard and focus, Save All, the phone, the Settings card, the
 parsers and the desktop commands).
 
+### Save All For Attachments
+
+Design: `design/mockups/calendar-export-save-all.html`, views 3 to 5, decisions D12 to
+D25. **Listed** attachments are the chips: every part except a picture shown in the text
+(inline, `image/…`, with a Content-ID); the server, the desktop app and the page use the
+same rule (`wemailit_core::save_all::listed`, `serverSource.ts` `listed`).
+
+**Core** (`save_all.rs`, `Scope::attachments_archive`): parses the stored message, keeps
+the listed parts, refuses more than `MAX_ARCHIVE_FILES` (100) or a decoded total above
+`min(MAX_ARCHIVE_BYTES, max_attachment_download_size)` (`AttachmentTooLarge`), drops the
+raw message, leaves out a part that would go over the limit once decoded (its index is
+returned in `left_out`), names the files with `zip_names` (`pictures::unique_names_with`
+with the fallback `attachment`: the shared safe-name rule, unique ignoring case,
+` (2)` before the extension) and stores them with `store_zip` (no compression, no folders,
+no times). Owner-scoped (`owner_tests.rs`).
+
+**Server** (`api/download.rs` `attachment_archive`, mail access class):
+`GET /mail/messages/{messageId}/attachment-archive` answers `attachments.zip`
+(`application/zip`) through `send_file` like one attachment (`attachment` disposition,
+`nosniff`, `no-store`, sandbox CSP, `same-origin` CORP, `HEAD` `405`), after the owner
+lookup and `begin_download` (one download: two at once, 60 a minute). `413` above the
+limits, `404` for a message with no listed attachments or another person's.
+`x-attachments-left-out` carries the left-out indexes, comma-separated. Tests in `mail`,
+`mail_security` and `attachments`.
+
+**Desktop** (`commands/save_all.rs`): `mail_save_attachments` takes only the message id
+(and, for Try Again, `again`); counted as one save, holds one download slot, asks once
+for a folder (`FolderDialog::choose_for_attachments`, starting in Downloads), and writes
+each listed attachment (at most 100, each at most the download limit) with
+`write_new_file`, one at a time. One file's failure (`too_large`, `unreadable`,
+`timed_out`) does not stop the rest; a folder failure stops at once. The files not saved
+are kept in the app (`SaveAllState::pending`, the newest run only) for Try Again, so the
+window never sends names, indexes or paths. `mail_save_attachments_progress` and
+`mail_save_attachments_stop` take only the message id; Stop lets the file being written
+finish. The window sees only the folder's own name, never its path.
+
+**Web** (`mail/useSaveAllAttachments.tsx`, `mail/SaveAllAttachments.tsx`,
+`mail/saveAllText.ts`): shown with two or more listed attachments; greyed from the listed
+sizes above 40 MB together or 100 files, and offline (web only); the states of views 3
+and 4; on a phone a full-width button under the attachments.
+
+**Tests.** Engine: `save_all_tests.rs` (the listed rule, unsafe and repeated names, the
+limits, left-out parts). Server: `tests/attachments.rs`, `tests/mail.rs`,
+`tests/mail_security.rs` (another person's message, unsafe names made safe inside the
+ZIP, the limits, the session kinds, the outside-origin refusal) and `tests/routes.rs`.
+Desktop: `commands/save_all_tests.rs` (arguments, going on past one failure, the folder
+stop, Stop, the wire shapes) and `tests/mail_commands.rs` (never replacing, repeated
+names, Cancel, a folder failure then Choose Another Folder…). Web:
+`mail/saveAllAttachments.test.tsx`.
+
 ### Pictures In The Text (Writing)
 
 The writing half of `design/mockups/pictures-in-mail.html` (decisions 7–18). No table or
@@ -2514,6 +2564,9 @@ for one route of the server and returns that route's result shape:
 | `mail_picture_data` | `{messageId, index}` | `{contentType, data}` (base64; raster pictures only) | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_picture` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_pictures` | `{messageId}` | `{status, folder?, saved}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/picture-archive` |
+| `mail_save_attachments` | `{messageId, again?: "same_folder" \| "other_folder"}` | `{status: "done" \| "cancelled" \| "stopped" \| "folder_failed", folder?, files: FileView[], retried}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/attachment-archive` |
+| `mail_save_attachments_progress` | `{messageId}` | `{running, folder?, files}` | — |
+| `mail_save_attachments_stop` | `{messageId}` | `{stopping}` | — |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
 (see **In the desktop app** under [HTML Mail](#html-mail)); the document with the

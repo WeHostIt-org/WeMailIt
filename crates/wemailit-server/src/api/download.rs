@@ -1,5 +1,9 @@
 //! Downloading attachments:
-//! `GET /mail/messages/{messageId}/attachments/{index}`.
+//! `GET /mail/messages/{messageId}/attachments/{index}`, and Save All:
+//! `GET /mail/messages/{messageId}/attachment-archive` (the listed attachments
+//! in one stored ZIP, see [`attachment_archive`]; the same rules, limits and
+//! headers, and the ZIP's files together never more than one attachment may
+//! be, so the memory bound below holds for it too).
 //!
 //! The route has the mail access class
 //! ([`Access::Mail`](super::Access::Mail)) and the same rules as reading a message
@@ -342,6 +346,102 @@ pub async fn attachment(
         &safe_filename(content.filename.as_deref()),
         "application/octet-stream",
     )
+}
+
+/// The header that names the attachments left out of a Save All ZIP because
+/// they could not be read: their indexes, comma-separated (`2,4`). Absent when
+/// none was left out.
+pub const LEFT_OUT_HEADER: &str = "x-attachments-left-out";
+
+/// Save All on the web: the message's listed attachments in one ZIP.
+///
+/// The same rules as one attachment (owner only, a download: 2 at once, 60 a
+/// minute, the sending deadline). The ZIP only **stores** the files (nothing is
+/// compressed or unpacked on the server), has no folders and no times, and its
+/// entry names are cleaned by the shared file-name rule (no path separators,
+/// `..`, control or direction characters, Windows device names; at most 120
+/// characters) and made unique ignoring case (`photo (2).jpg`). Every
+/// attachment the reading pane lists is in it, except a picture shown in the
+/// text. At most 100 files and the one-attachment limit (40 MiB by default)
+/// together. An attachment whose bytes do not fit is left out and named by
+/// `X-Attachments-Left-Out`. The message is not marked as read. `HEAD` answers
+/// `405`.
+#[utoipa::path(
+    get,
+    path = "/mail/messages/{messageId}/attachment-archive",
+    tag = "mail",
+    security(("session" = [])),
+    params(("messageId" = String, Path, description = "Message id")),
+    responses(
+        (status = 200, description = "The ZIP", content_type = "application/zip", body = AttachmentFile,
+            headers(
+                ("Content-Disposition" = String, description = "`attachment; filename=\"attachments.zip\"`"),
+                ("X-Attachments-Left-Out" = String, description = "Only when some were left out: the `index` of each attachment that could not be read, comma-separated"),
+                ("X-Content-Type-Options" = String, description = "`nosniff`"),
+                ("Cache-Control" = String, description = "`no-store`"),
+                ("Connection" = String, description = "`close`"),
+            )),
+        (status = 405, description = "`HEAD` is not supported; empty body, `Allow: GET`"),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = super::error::ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)", body = super::error::ApiError),
+        (status = 404, description = "`not_found`: no such message of yours, or it lists no attachment", body = super::error::ApiError),
+        (status = 413, description = "`message_too_large`: more than 100 attachments, or larger together than one attachment may be", body = super::error::ApiError),
+        (status = 422, description = "`mail_authentication_failed`", body = super::error::ApiError),
+        (status = 429, description = "`mail_busy` (too many downloads at once) or `rate_limited` (more than 60 downloads of yours in a minute)", body = super::error::ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = super::error::ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = super::error::ApiError),
+    )
+)]
+pub async fn attachment_archive(
+    method: Method,
+    mail: MailAccess,
+    deadline: Option<Extension<ResponseDeadline>>,
+    Path(message): Path<String>,
+) -> ApiResult<Response> {
+    if method == Method::HEAD {
+        return Ok(head_refused());
+    }
+    let id = MessageId(parse_id(&message)?);
+    // The single owner-scoped lookup; also tells which account a rejected password
+    // belongs to.
+    let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
+    // One download: the person's 60 a minute and one of the slots.
+    let slot = mail.begin_download()?;
+    let archive = match mail.mail().attachments_archive(id).await {
+        Ok(a) => a,
+        Err(e) if e.code == MailCode::AuthenticationFailed => {
+            return Err(mail.password_rejected(summary.account_id, &e).await);
+        }
+        Err(e) if e.code == MailCode::TooLarge => {
+            return Err(AppError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::MessageTooLarge,
+                "These attachments are larger together than this server hands out at once.",
+            ));
+        }
+        Err(e) => return Err(mail_error(&e)),
+    };
+    let left_out = archive
+        .left_out
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut res = send_file(
+        &mail,
+        deadline,
+        slot,
+        archive.data,
+        &archive.filename,
+        "application/zip",
+    )?;
+    if !left_out.is_empty() {
+        // Digits and commas only.
+        if let Ok(value) = HeaderValue::from_str(&left_out) {
+            res.headers_mut().insert(LEFT_OUT_HEADER, value);
+        }
+    }
+    Ok(res)
 }
 
 /// `HEAD` refused: `405` with `Allow: GET` (it would fetch and decode the

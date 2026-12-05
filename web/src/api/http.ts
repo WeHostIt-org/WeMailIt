@@ -199,6 +199,11 @@ import {
   type PictureStateWire,
   type PictureWire,
   type SaveAllOutcome,
+  type AttachmentArchive,
+  type SaveAgain,
+  type SaveAttachmentsProgressWire,
+  type SaveAttachmentsWire,
+  type SavedAttachmentWire,
   type TrustedSenderWire,
   type RemoteImagesWire,
   type ReplyState,
@@ -403,6 +408,67 @@ export function parseTrustedSender(value: unknown): TrustedSenderWire | null {
   const address = str(value.address);
   if (!id || !accountId || !address) return null;
   return { id, accountId, address, addedAt: count(value.addedAt) };
+}
+
+/** The response header naming the attachments left out of Save All's ZIP. */
+export const LEFT_OUT_HEADER = "x-attachments-left-out";
+
+/** `x-attachments-left-out`: comma-separated attachment indexes; anything else is dropped. */
+export function leftOutHeader(headers: Headers): number[] {
+  const value = headers.get(LEFT_OUT_HEADER);
+  if (!value) return [];
+  return value
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => /^\d{1,6}$/.test(part))
+    .map(Number);
+}
+
+const SAVED_STATES: readonly SavedAttachmentWire["state"][] = [
+  "waiting",
+  "saving",
+  "saved",
+  "failed",
+];
+const SAVED_NOTES: readonly NonNullable<SavedAttachmentWire["note"]>[] = [
+  "already_there",
+  "same_name",
+  "too_large",
+  "unreadable",
+  "timed_out",
+  "folder",
+];
+
+/** The desktop app's `FileView` list, or null when it is not one (bad rows are dropped). */
+export function savedFiles(value: unknown): SavedAttachmentWire[] | null {
+  if (!Array.isArray(value)) return null;
+  const files: SavedAttachmentWire[] = [];
+  for (const item of value as unknown[]) {
+    if (!isObject(item)) continue;
+    const state = SAVED_STATES.find((s) => s === item.state);
+    const name = str(item.name);
+    if (
+      state === undefined ||
+      !name ||
+      typeof item.index !== "number" ||
+      !Number.isSafeInteger(item.index) ||
+      item.index < 0
+    )
+      continue;
+    const note = SAVED_NOTES.find((n) => n === item.note);
+    const savedAs = str(item.savedAs);
+    const sameNameAs = str(item.sameNameAs);
+    files.push({
+      index: item.index,
+      name,
+      size: count(item.size),
+      state,
+      ...(savedAs ? { savedAs } : {}),
+      ...(sameNameAs ? { sameNameAs } : {}),
+      ...(note ? { note } : {}),
+    });
+  }
+  return files;
 }
 
 /** `?large=true&inside=true` for the frame document (nothing for the defaults). */
@@ -2432,6 +2498,11 @@ export interface MailExchange {
   pictureArchive?(messageId: string): Promise<Reply & { file: Blob | null }>;
   savePicture?(messageId: string, index: number): Promise<Reply>;
   savePictures?(messageId: string): Promise<Reply>;
+  /** Save All for attachments: the server's ZIP (web), or the desktop app's folder. */
+  attachmentArchive?(messageId: string): Promise<Reply & { file: Blob | null }>;
+  saveAttachments?(messageId: string, again?: "same_folder" | "other_folder"): Promise<Reply>;
+  saveAttachmentsProgress?(messageId: string): Promise<Reply>;
+  stopSavingAttachments?(messageId: string): Promise<Reply>;
   trustSender?(messageId: string): Promise<Reply>;
   trustedSenders?(): Promise<Reply>;
   removeTrustedSender?(senderId: string): Promise<Reply>;
@@ -2627,6 +2698,10 @@ class HttpMailExchange implements MailExchange {
 
   pictureArchive(messageId: string): Promise<Reply & { file: Blob | null }> {
     return this.http.download(`/mail/messages/${encodeURIComponent(messageId)}/picture-archive`);
+  }
+
+  attachmentArchive(messageId: string): Promise<Reply & { file: Blob | null }> {
+    return this.http.download(`/mail/messages/${encodeURIComponent(messageId)}/attachment-archive`);
   }
 
   trustSender(messageId: string): Promise<Reply> {
@@ -3557,6 +3632,79 @@ export class ReplyMailClient implements MailClient {
         return { outcome: "saved", folder, saved: count(body.saved) };
     }
     throw this.saveFailure(reply, "Saving the pictures");
+  }
+
+  /**
+   * GET /mail/messages/{id}/attachment-archive → 200 `attachments.zip` of the listed
+   * attachments (Save All). `x-attachments-left-out` names, by index, the ones that could
+   * not be read and are not in it. 413 above the limits; 404 none, gone or not yours.
+   */
+  async attachmentArchive(messageId: string): Promise<AttachmentArchive> {
+    const reply = await (this.exchange.attachmentArchive?.(messageId) ?? notAvailableFile());
+    if (reply.file) return { file: reply.file, leftOut: leftOutHeader(reply.headers) };
+    const code = errorCode(reply.body);
+    if (reply.status === 413)
+      throw new ApiError(
+        "These attachments are larger together than one ZIP file holds. Download them one at a time.",
+        413,
+        code,
+      );
+    if (reply.status === 429 && code === "mail_busy")
+      throw new ApiError(
+        "Other downloads are still running. Wait for them to finish and try again.",
+        429,
+        "mail_busy",
+      );
+    throw mailFailure(reply, "Preparing the ZIP file", this.texts);
+  }
+
+  /**
+   * The desktop app's Save All for attachments (see `TauriMailClient`): `again` tries the
+   * files not saved last time, into the same folder or another one.
+   */
+  async saveAttachments(messageId: string, again?: SaveAgain): Promise<SaveAttachmentsWire> {
+    const reply = await (this.exchange.saveAttachments?.(messageId, again) ?? notAvailable());
+    const body = reply.body;
+    if (reply.status === 200 && isObject(body)) {
+      const status = body.status;
+      const files = savedFiles(body.files);
+      if (
+        files &&
+        (status === "done" ||
+          status === "cancelled" ||
+          status === "stopped" ||
+          status === "folder_failed")
+      ) {
+        const folder = str(body.folder);
+        return { status, files, retried: count(body.retried), ...(folder ? { folder } : {}) };
+      }
+    }
+    if (reply.status === 413)
+      throw new ApiError(
+        errorMessage(reply.body) || "This message has too many attachments to save at once.",
+        413,
+        errorCode(reply.body),
+      );
+    throw this.saveFailure(reply, "Saving the attachments");
+  }
+
+  /** How the desktop app's Save All is going (polled while it runs). */
+  async saveAttachmentsProgress(messageId: string): Promise<SaveAttachmentsProgressWire> {
+    const reply = await (this.exchange.saveAttachmentsProgress?.(messageId) ?? notAvailable());
+    const body = reply.body;
+    const files = isObject(body) ? savedFiles(body.files) : null;
+    if (reply.status === 200 && isObject(body) && files) {
+      const folder = str(body.folder);
+      return { running: body.running === true, files, ...(folder ? { folder } : {}) };
+    }
+    throw mailFailure(reply, "Checking the saving", this.texts);
+  }
+
+  /** Stop: true when a Save All was running and will stop after the file being written. */
+  async stopSavingAttachments(messageId: string): Promise<boolean> {
+    const reply = await (this.exchange.stopSavingAttachments?.(messageId) ?? notAvailable());
+    if (reply.status === 200 && isObject(reply.body)) return reply.body.stopping === true;
+    throw mailFailure(reply, "Stopping the saving", this.texts);
   }
 
   private saveFailure(reply: Reply, what: string): ApiError {

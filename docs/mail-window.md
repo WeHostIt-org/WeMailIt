@@ -149,7 +149,7 @@ your mailbox was added but has never been synced: press Sync.
   attachment can be at most **40 MB** (the administrator can change this with
   `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, one tried while several downloads
   are still running, or more than 60 downloads in a minute, shows the reason under the
-  attachments instead. **Save All** and previewing attachments are not available yet.
+  attachments instead. Previewing attachments is not available yet.
   Downloads (and all other mail) are handed out only to WeMailIt's own page: a link in
   a message, or on another site, that points at an attachment's address is refused, so
   a message cannot make your browser download one of your attachments for you.
@@ -164,6 +164,30 @@ your mailbox was added but has never been synced: press Sync.
   `COM¹`, `LPT³`, `CONIN$`, `CONOUT$`…) gets a leading `_`; a name longer than 120 characters is shortened, keeping an
   extension of up to 16 characters, and trimmed again. A name with nothing usable left
   is `attachment`.
+- **Save All** appears next to the attachments when a message has two or more (with one,
+  its chip already downloads it; pictures shown in the text have their own Save All under
+  Pictures In This Message). It downloads one file, **attachments.zip**, with every listed
+  attachment in it:
+  - The server only puts the files into the ZIP as they are; nothing is compressed and
+    nothing is ever unpacked on the server. There are no folders inside it.
+  - Names inside the ZIP are cleaned as described under **Attachment names**, and made
+    unique ignoring upper and lower case: if two attachments are both called `photo.jpg`,
+    the second is `photo (2).jpg` in the ZIP, and the line under the attachments says so.
+    No name in it can unpack outside the folder you unpack it into.
+  - **Limits**: at most **40 MB** together (the one-attachment limit above, so the
+    administrator's setting applies here too) and at most **100** files. Above that,
+    Save All is greyed and says why ("These attachments are 52.4 MB together, more than
+    one ZIP holds"), and you can still download the attachments one at a time.
+  - It counts as one download (two at once, 60 a minute, as above), and does not mark the
+    message as read. While the server prepares it the button says "Preparing ZIP…".
+  - An attachment that cannot be read from the message is left out; the ZIP still
+    downloads, and the line under the attachments names what is missing so you can try
+    its chip on its own.
+  - If the ZIP cannot be prepared (for example the mail server does not answer in time),
+    nothing is downloaded and **Try Again** is offered.
+  - Without a connection Save All is greyed ("Needs A Connection").
+  - On a phone, the attachments are listed one per row and **Save All** is a full-width
+    button under them, with its line under it.
 - **Slow downloads end.** The server gives each download 60 seconds plus one second per
   64 KiB of the file (about 11 minutes for 40 MB) to be taken; a browser that reads more
   slowly is cut off and the download fails (try again on a better connection). The
@@ -353,7 +377,36 @@ web client, with your computer doing the server's part. The differences:
   a USB stick formatted FAT32 or exFAT) the file is saved without it.
 - **Limits**: as on the server, an attachment can be at most **40 MB**, at most two are
   saved at once and at most 60 a minute, and saving an attachment does not mark its
-  message as read. **Save All** and previews are not available yet.
+  message as read. Previews are not available yet.
+- **Save All…** appears next to the attachments when a message has two or more. It asks
+  once for a folder (Windows' own folder dialog, "Choose A Folder For 5 Attachments",
+  starting in **Downloads**), then saves each attachment into that folder as its own
+  file:
+  - **Nothing is ever replaced.** If a file of that name is already in the folder, the
+    attachment is saved as `name (2)`, `name (3)`… and the list says so ("Saved as
+    Q4 Planning (2).pdf: Q4 Planning.pdf was already there."). Two attachments with the
+    same name get the same treatment ("two attachments are named photo.jpg").
+  - Each file is saved the same way as one attachment: written to a `.wemailit-…part`
+    file first and renamed only when complete, marked as coming from the internet, and
+    never opened or run. The names and the folder are decided by the app, never by the
+    page.
+  - While it saves, a bar and the list show how far it is ("Saving 3 of 5 to
+    Downloads…"). **Stop** finishes the file being written and saves no more; what is
+    saved stays, no half-written file is left, and **Save The Other 3** saves the rest
+    into the same folder.
+  - **One file failing does not stop the others** (for example one that cannot be read
+    from the message, or that takes too long). The result lists each file ("Saved",
+    "Not saved: …"). **Try Again For The Other 2** saves only those, into the same
+    folder, without asking again; **Choose Another Folder…** asks for a new folder for
+    them.
+  - **A folder that cannot be written to stops at once** (full, read only, or no longer
+    there): "Nothing was saved" (or how many were), with **Choose Another Folder…**.
+  - Pressing Cancel in the folder dialog saves nothing and is not an error.
+  - **Limits**: one Save All counts as one save towards the 60 a minute and holds one of
+    the two at once; each file can be at most **40 MB** and a message at most **100**
+    attachments (above that Save All is greyed and says so). There is no total limit,
+    since files are written one at a time. There is no warning for program files (as for
+    one attachment) and no Show In Folder button yet.
 
 ## Writing and Sending
 
@@ -865,7 +918,7 @@ Filters**, for example by date or by sender only).
 
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
-client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
+client), download attachments one at a time or with Save All (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
 junk, move, mark read or unread and flag conversations (one or several at once, from the
 toolbar, the right-click menu or the keyboard), load a message's remote images (and always
 load them from a sender your mail server confirmed), see, open and save the pictures sent
@@ -873,7 +926,7 @@ inside a message, use suggestions from your contacts and Recently Written To, op
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Tag, More Actions (with sample data), Open in New Window, Save All and previewing attachments, contact actions, and
+Tag, More Actions (with sample data), Open in New Window, previewing attachments (and Save All with sample data), contact actions, and
 reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked

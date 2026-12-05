@@ -83,6 +83,14 @@ pub trait FolderDialog: Send + Sync + fmt::Debug {
     /// or `None` when the person cancelled. Blocks; called on a blocking
     /// thread.
     fn choose(&self) -> Option<PathBuf>;
+
+    /// The folder choice for Save All of `count` attachments
+    /// (`mail_save_attachments`); the same as [`Self::choose`] unless a
+    /// dialog words it otherwise.
+    fn choose_for_attachments(&self, count: usize) -> Option<PathBuf> {
+        let _ = count;
+        self.choose()
+    }
 }
 
 /// `{ senderId }`: a sender from `mail_trusted_senders`.
@@ -734,6 +742,20 @@ impl<R: tauri::Runtime> FolderDialog for NativeFolderDialog<R> {
             .picture_dir()
             .or_else(|_| self.app.path().download_dir())
         {
+            dialog = dialog.set_directory(folder);
+        }
+        if let Some(window) = self.app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.pick_folder()
+    }
+
+    fn choose_for_attachments(&self, count: usize) -> Option<PathBuf> {
+        use tauri::Manager as _;
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(format!("Choose A Folder For {count} Attachments"))
+            .set_can_create_directories(true);
+        if let Ok(folder) = self.app.path().download_dir() {
             dialog = dialog.set_directory(folder);
         }
         if let Some(window) = self.app.get_webview_window("main") {

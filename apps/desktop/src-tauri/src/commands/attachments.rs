@@ -45,12 +45,16 @@ use super::error::{mail_error, CommandError, ErrorCode};
 use super::mail::{id, json_size, parse, to_json, MailHost, MAX_ARGS_BYTES};
 
 /// The attachment command names, with the pictures' file commands
-/// ([`super::pictures::PICTURE_FILE_COMMANDS`]).
+/// ([`super::pictures::PICTURE_FILE_COMMANDS`]) and Save All
+/// ([`super::save_all::SAVE_ALL_COMMANDS`]).
 pub const ATTACHMENT_COMMANDS: &[&str] = &[
     "mail_save_attachment",
     "mail_picture_data",
     "mail_save_picture",
     "mail_save_pictures",
+    "mail_save_attachments",
+    "mail_save_attachments_progress",
+    "mail_save_attachments_stop",
 ];
 
 /// The largest piece written at once (the server's download frame).
@@ -287,6 +291,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_save_attachment" => to_json(save(host, parse(args)?).await),
         name if super::pictures::PICTURE_FILE_COMMANDS.contains(&name) => {
             super::pictures::dispatch(host, name, args).await
+        }
+        name if super::save_all::SAVE_ALL_COMMANDS.contains(&name) => {
+            super::save_all::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }

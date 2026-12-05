@@ -4019,6 +4019,7 @@ fn errors() -> Vec<CommandError> {
     ];
     all.extend(super::accounts::example_errors());
     all.extend(super::pictures::example_errors());
+    all.extend(super::save_all::example_errors());
     for code in [
         C::NotFound,
         C::InvalidInput,

@@ -568,6 +568,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/accounts/{accountId}/send",
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
         "/mail/messages/{messageId}/attachments/{index}",
+        "/mail/messages/{messageId}/attachment-archive",
         "/mail/folders/{folderId}/flags",
         "/mail/folders/{folderId}/move",
         "/mail/address-books/{bookId}/contacts",
@@ -610,6 +611,211 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }
+}
+
+/// A message whose attachment names try every unsafe trick (Save All).
+fn unsafe_names_mail() -> String {
+    "From: Mallory <mallory@example.net>\r\n\
+To: ada@example.com, bea@example.org\r\n\
+Subject: Unsafe Names\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <unsafe-names@example.net>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+Files.\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"../../../../Users/Public/evil.bat\"\r\n\
+\r\n\
+one\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename*=UTF-8''..%5C..%5CWindows%5CSystem32%5Cx.dll\r\n\
+\r\n\
+two\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"AUX.txt\"\r\n\
+\r\n\
+three\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename*=UTF-8''a%01b%1Fc%7F%E2%80%AEtxt.exe\r\n\
+\r\n\
+four\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"..\"\r\n\
+\r\n\
+five\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"C:evil.txt\"\r\n\
+\r\n\
+six\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"LONGNAME.pdf\"\r\n\
+\r\n\
+seven\r\n\
+--b--\r\n"
+        .replace("LONGNAME", &"y".repeat(300))
+}
+
+/// The id of the message with the unsafe names, in this person's own copy.
+async fn unsafe_message(c: &mut Client<'_>) -> String {
+    let ids = ids_of(c).await;
+    let inbox = &ids["folderId"];
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    for item in page["items"].as_array().unwrap() {
+        let conv = c
+            .get(&format!(
+                "/api/v1/mail/conversations/{}",
+                item["id"].as_str().unwrap()
+            ))
+            .await
+            .json();
+        for m in conv["messages"].as_array().unwrap() {
+            if m["subject"] == "Unsafe Names" {
+                return m["id"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+    panic!("the message with unsafe names is listed")
+}
+
+/// Save All (`GET /mail/messages/{messageId}/attachment-archive`): the
+/// owner's Mailbox Login and WeMailIt-password sessions get the ZIP; another
+/// person's message reads exactly like a missing one (no ZIP, no file name);
+/// recovery and single sign-on sessions are refused by the sweep above; a
+/// browser request from outside the app is refused before anything is looked
+/// up; entry names from the sender are made safe; and the server's limits
+/// (the one-attachment size and 100 files) hold.
+#[tokio::test]
+async fn save_all_is_only_for_the_owner_and_names_are_made_safe() {
+    let (fake, s) = mailfake::start().await;
+    s.add_user(ADA, USER_PASSWORD).await;
+    fake.add_raw_message("INBOX", unsafe_names_mail().as_bytes());
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let ada_id = unsafe_message(&mut ada).await;
+    let bea_id = unsafe_message(&mut bea).await;
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&ada_id)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.headers.get("content-disposition").unwrap(),
+        "attachment; filename=\"attachments.zip\"; filename*=UTF-8''attachments.zip"
+    );
+    let names: Vec<String> = common::zip_entries(&r.bytes)
+        .into_iter()
+        .map(|(n, _, method)| {
+            assert_eq!(method, 0, "stored only");
+            n
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "_.._.._.._Users_Public_evil.bat",
+            "_.._Windows_System32_x.dll",
+            "_AUX.txt",
+            "a_b_c__txt.exe",
+            "attachment",
+            "C_evil.txt",
+            format!("{}.pdf", "y".repeat(116)).as_str(),
+        ]
+    );
+    for name in &names {
+        assert!(!name.contains(['/', '\\', ':']), "{name}");
+        assert!(
+            !name.chars().any(|c| c.is_control() || c == '\u{202E}'),
+            "{name}"
+        );
+        assert!(name != ".." && !name.starts_with('.'), "{name}");
+    }
+
+    // Ada's WeMailIt-password session reads her own mail too.
+    let mut local = s.client();
+    assert_eq!(local.login(ADA, USER_PASSWORD).await.status, StatusCode::OK);
+    assert_eq!(local.get(&path(&ada_id)).await.status, StatusCode::OK);
+
+    // Bea's copy, named by Ada: exactly what a missing message gets.
+    let foreign = ada.get(&path(&bea_id)).await;
+    let missing = ada.get(&path("987654321")).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, missing.body);
+    assert_eq!(foreign.headers.get("content-disposition"), None);
+    // Bea's own works.
+    assert_eq!(bea.get(&path(&bea_id)).await.status, StatusCode::OK);
+
+    // A link in a message or on another site: refused before anything is read.
+    for site in ["cross-site", "same-site", "none"] {
+        let r = ada
+            .send(
+                Method::GET,
+                &path(&ada_id),
+                None,
+                &[("sec-fetch-site", site), ("sec-fetch-mode", "navigate")],
+            )
+            .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{site}"
+        );
+        assert_eq!(r.headers.get("content-disposition"), None);
+    }
+}
+
+/// Save All holds no more of the server than one attachment download: a ZIP
+/// over the one-attachment limit is refused before anything is sent, and it
+/// takes a download slot and counts towards the download rate.
+#[tokio::test]
+async fn save_all_keeps_the_download_limits() {
+    let (_fakes, s) = mailfake::start_with(
+        FakeSmtpOptions::default(),
+        |mut o| {
+            o.limits.max_attachment_download_size = 8;
+            o
+        },
+        |b| {
+            let mut policies = Policies::default();
+            policies.mail_download.max = 2;
+            b.throttle(&policies)
+        },
+    )
+    .await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let id = own_message(&mut ada).await.unwrap();
+    let path = format!("/api/v1/mail/messages/{id}/attachment-archive");
+    // `a.pdf` is 9 bytes: over the limit of 8.
+    for _ in 0..2 {
+        let r = ada.get(&path).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+            "{}",
+            r.body
+        );
+    }
+    // Both counted as downloads: the third is over the rate.
+    let r = ada.get(&path).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        r.body
+    );
+    assert_eq!(s.state.downloads_running(), 0, "no slot is left taken");
 }
 
 /// Two fake IMAP servers: the real Mail Server, where Bea has her mailbox and a

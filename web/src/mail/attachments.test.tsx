@@ -57,11 +57,12 @@ describe("attachment download (server mail)", () => {
     // Downloading is a GET only: nothing is changed on the server.
     expect(fake.exchanges.slice(at).every((e) => e.method === "GET")).toBe(true);
     expect(within(reader()).queryByRole("alert")).toBeNull();
-    // Save All stays not available yet.
-    expect(within(reader()).getByRole("button", { name: "Save All" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
+    // Save All is greyed: these are more than one ZIP holds (60 MB together).
+    const saveAll = within(reader()).getByRole("button", {
+      name: "Save All 3 Attachments As One ZIP File",
+    });
+    expect(saveAll).toBeDisabled();
+    expect(saveAll).toHaveAccessibleDescription(/more than one ZIP holds \(40 MB\)/);
   });
 
   it("says clearly when an attachment is too large or downloads are busy", async () => {

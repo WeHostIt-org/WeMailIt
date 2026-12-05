@@ -1038,6 +1038,16 @@ const MAX_NAME_TRIES: u32 = 1000;
 /// `picture-N-3.ext`… if even that is taken: every step gives a name not tried before, so this always
 /// ends, within the number of names already taken.
 pub fn unique_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    unique_names_with(names, "picture")
+}
+
+/// [`unique_names`] with `fallback` instead of `picture` in the last-resort
+/// names (`attachment-N.ext` for Save All of attachments). `fallback` must be
+/// a plain safe name stem (letters, digits and `-`).
+pub fn unique_names_with<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    fallback: &str,
+) -> Vec<String> {
     let mut taken = HashSet::new();
     // The next counter to try for each name, so that many copies of one name
     // do not try every earlier counter again (which would take quadratic time).
@@ -1067,7 +1077,7 @@ pub fn unique_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String>
                 } else {
                     format!("-{k}")
                 };
-                safe_filename(Some(&format!("picture-{}{suffix}{ext}", position + 1)))
+                safe_filename(Some(&format!("{fallback}-{}{suffix}{ext}", position + 1)))
             };
             n = n.saturating_add(1);
         }

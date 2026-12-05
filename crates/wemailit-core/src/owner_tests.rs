@@ -303,6 +303,10 @@ async fn attempt(
             handle.fetch_attachment(ids.cached, 0).await.map(drop),
             handle.fetch_attachment(ids.message, 0).await.map(drop),
         ],
+        Operation::AttachmentsArchive => vec![
+            handle.attachments_archive(ids.cached).await.map(drop),
+            handle.attachments_archive(ids.message).await.map(drop),
+        ],
         Operation::HtmlStatus => vec![
             handle.html_status(ids.cached).await.map(drop),
             handle.html_status(ids.message).await.map(drop),

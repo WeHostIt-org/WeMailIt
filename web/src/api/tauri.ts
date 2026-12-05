@@ -289,6 +289,30 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_save_pictures", () => ({ messageId: id(messageId) }));
   }
 
+  /** Save All for attachments in the desktop app is a folder of files, never a ZIP. */
+  attachmentArchive(): Promise<Reply & { file: Blob | null }> {
+    return this.pictureArchive();
+  }
+
+  /**
+   * Save All for attachments: the app asks for a folder and writes each attachment into it.
+   * Only the message (and, for Try Again, which folder) travels: never names or paths.
+   */
+  saveAttachments(messageId: string, again?: "same_folder" | "other_folder"): Promise<Reply> {
+    return this.call("mail_save_attachments", () => ({
+      messageId: id(messageId),
+      ...(again ? { again } : {}),
+    }));
+  }
+
+  saveAttachmentsProgress(messageId: string): Promise<Reply> {
+    return this.call("mail_save_attachments_progress", () => ({ messageId: id(messageId) }));
+  }
+
+  stopSavingAttachments(messageId: string): Promise<Reply> {
+    return this.call("mail_save_attachments_stop", () => ({ messageId: id(messageId) }));
+  }
+
   trustSender(messageId: string): Promise<Reply> {
     return this.call("mail_trust_sender", () => ({ messageId: id(messageId) }));
   }

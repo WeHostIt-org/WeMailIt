@@ -1022,6 +1022,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/messages/{messageId}/attachments/{index}",
             download::attachment,
         )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/attachment-archive",
+            download::attachment_archive,
+        )
         .mail(Method::GET, "/mail/limits", send::limits)
         // Background sync: the person's choice and its status (see `sync_settings`).
         .mail(
@@ -1825,6 +1830,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_actions::set_flags,
         mail_actions::move_messages,
         download::attachment,
+        download::attachment_archive,
         send::limits,
         send::send,
         send::sent_copy,
