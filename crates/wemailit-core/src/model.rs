@@ -543,6 +543,174 @@ pub struct SearchPage {
     pub paging: Paging,
 }
 
+/// Where the words of a [`ServerSearch`] are looked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerSearchField {
+    /// Subject, sender, recipients and the text (IMAP `TEXT`).
+    #[default]
+    All,
+    /// The subject.
+    Subject,
+    /// The sender.
+    From,
+    /// The `To` recipients.
+    To,
+    /// The text of the message, not its header.
+    Body,
+}
+
+/// A search on the mail server of one account
+/// ([`OwnerHandle::search_server`](crate::OwnerHandle::search_server)), for
+/// mail that is not (or not yet) downloaded. There is no "has attachment"
+/// condition: IMAP search has none, and filtering the results afterwards
+/// would leave out matches past the result cap without saying so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerSearch {
+    /// The account whose server is searched.
+    pub account: AccountId,
+    /// Only this folder of the account (any, Junk and Trash too); `None`:
+    /// every folder that can hold messages except Junk and Trash (unless
+    /// `include_trash_and_junk`) and the virtual All Mail and Flagged.
+    pub folder: Option<FolderId>,
+    /// With `folder` `None`: search Junk and Trash too.
+    pub include_trash_and_junk: bool,
+    /// The words; each must be found (in `field`). At most
+    /// [`EngineLimits::max_search_chars`](crate::EngineLimits::max_search_chars)
+    /// characters and
+    /// [`EngineLimits::max_search_words`](crate::EngineLimits::max_search_words)
+    /// words; no control characters. May be empty when another condition is
+    /// set.
+    pub text: String,
+    /// Where the words are looked for.
+    pub field: ServerSearchField,
+    /// Only messages the server received on or after this day (IMAP `SINCE`,
+    /// the server's own time zone).
+    pub since: Option<jiff::civil::Date>,
+    /// Only messages the server received before this day (IMAP `BEFORE`).
+    pub before: Option<jiff::civil::Date>,
+    /// Only unread messages.
+    pub unread: bool,
+    /// Only flagged messages.
+    pub flagged: bool,
+    /// Most hits returned, newest first; 0 means the default (50), more than
+    /// [`SERVER_SEARCH_MAX_RESULTS`](crate::engine::SERVER_SEARCH_MAX_RESULTS)
+    /// is lowered to it.
+    pub limit: u32,
+}
+
+impl ServerSearch {
+    /// A search for `text` in every field, in every folder of `account`
+    /// except Junk and Trash, for the default number of hits.
+    pub fn new(account: AccountId, text: impl Into<String>) -> Self {
+        Self {
+            account,
+            folder: None,
+            include_trash_and_junk: false,
+            text: text.into(),
+            field: ServerSearchField::All,
+            since: None,
+            before: None,
+            unread: false,
+            flagged: false,
+            limit: 0,
+        }
+    }
+}
+
+/// How the search of one folder went ([`ServerSearchFolder`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ServerFolderOutcome {
+    /// Searched; `matched` messages matched (not all of them need be among
+    /// the hits).
+    Searched {
+        /// Messages that matched in this folder.
+        matched: u64,
+    },
+    /// The folder's time ran out (also the search's own time); the folders
+    /// after it were not searched.
+    TimedOut,
+    /// The server refused to open or search the folder.
+    Refused,
+    /// The server cannot search for this text (`BADCHARSET`: no UTF-8
+    /// search).
+    NotSupported,
+    /// The server answered something unusable or the connection failed; the
+    /// folders after it were not searched.
+    Failed,
+    /// Not searched: the folder cap, the search's time, or an earlier
+    /// failure.
+    NotSearched,
+}
+
+/// One folder of a server search and how its search went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ServerSearchFolder {
+    /// The folder.
+    pub folder: FolderId,
+    /// How it went.
+    #[serde(flatten)]
+    pub outcome: ServerFolderOutcome,
+}
+
+/// One message a server search found. Named by folder, `UIDVALIDITY` and
+/// UID; when the message is downloaded (the folder's stored `UIDVALIDITY`
+/// is the server's), also by its local ids, so it opens like any other.
+/// A message that is not downloaded is not stored by the search: the next
+/// sync of the folder stores it as usual.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerSearchHit {
+    /// The account.
+    pub account_id: AccountId,
+    /// The folder holding it.
+    pub folder_id: FolderId,
+    /// The folder's `UIDVALIDITY` on the server when it was searched.
+    pub uidvalidity: u32,
+    /// Its UID in the folder.
+    pub uid: u32,
+    /// The local copy, when downloaded.
+    pub message: Option<MessageId>,
+    /// The local copy's conversation, when downloaded.
+    pub conversation: Option<ConversationId>,
+    /// When the server received it (`INTERNALDATE`, Unix time): the order of
+    /// the hits.
+    pub received: Option<i64>,
+    /// Unix time from the `Date` header, else when it was received.
+    pub date: Option<i64>,
+    /// Subject, decoded.
+    pub subject: Option<String>,
+    /// `From` addresses.
+    pub from: Vec<EmailAddress>,
+    /// `To` addresses.
+    pub to: Vec<EmailAddress>,
+    /// Flags as the server reported them during the search.
+    pub flags: MessageFlags,
+    /// Size in bytes.
+    pub size: u32,
+    /// Whether it has attachments (from `BODYSTRUCTURE`).
+    pub has_attachments: bool,
+    /// Start of the text, for a preview.
+    pub snippet: Option<String>,
+}
+
+/// What a server search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerSearchResults {
+    /// The hits, newest received first.
+    pub hits: Vec<ServerSearchHit>,
+    /// Messages that matched in the folders searched.
+    pub matched: u64,
+    /// More messages matched than `hits` holds (the cap, or hits whose
+    /// details could not be read in time).
+    pub more: bool,
+    /// Every folder the search was meant to cover, in the order searched.
+    pub folders: Vec<ServerSearchFolder>,
+    /// Every folder was searched and every hit kept: the hits are the
+    /// newest matches of the whole account (or folder).
+    pub complete: bool,
+}
+
 /// A conversation with all its messages, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Conversation {

@@ -357,6 +357,26 @@ pub(crate) struct FakeState {
     pub idles: usize,
     /// Wakes the connections in `IDLE` (a push or a drop).
     pub idle_wake: Arc<tokio::sync::Notify>,
+    /// Announces `ESEARCH` (RFC 4731): `UID SEARCH RETURN (...)` is answered
+    /// with `* ESEARCH`. Without it, `RETURN` is refused with `BAD`.
+    pub esearch: bool,
+    /// `UID SEARCH CHARSET UTF-8` is refused with `NO [BADCHARSET]` (a
+    /// server that searches US-ASCII only).
+    pub no_utf8_search: bool,
+    /// `(mailbox, uid, date)`: the `INTERNALDATE` of that message (IMAP form,
+    /// e.g. `05-Jun-2024 10:00:00 +0000`); every other message has
+    /// `03-Jun-2024 10:00:05 +0000`. `SINCE` and `BEFORE` compare its day.
+    pub internal_dates: Vec<(String, u32, String)>,
+}
+
+impl FakeState {
+    /// The `INTERNALDATE` of `uid` in `mailbox` ([`FakeState::internal_dates`]).
+    fn internal_date(&self, mailbox: &str, uid: u32) -> &str {
+        self.internal_dates
+            .iter()
+            .find(|(m, u, _)| m == mailbox && *u == uid)
+            .map_or("03-Jun-2024 10:00:05 +0000", |(_, _, d)| d.as_str())
+    }
 }
 
 impl FakeState {
@@ -881,7 +901,11 @@ async fn session<S: Io>(
         let mut status: String;
         match verb.as_str() {
             "CAPABILITY" => {
-                let _ = write!(out, "* CAPABILITY {}\r\n", capabilities(config, conn));
+                let mut caps = capabilities(config, conn);
+                if state.lock().unwrap().esearch {
+                    caps.push_str(" ESEARCH");
+                }
+                let _ = write!(out, "* CAPABILITY {caps}\r\n");
                 status = "OK CAPABILITY done".into();
             }
             "NOOP" => status = "OK NOOP done".into(),
@@ -1049,7 +1073,7 @@ async fn session<S: Io>(
             }
             "UID SEARCH" => {
                 let st = state.lock().unwrap();
-                (out, status) = uid_search(&st, conn, &args_text);
+                (out, status) = uid_search(&st, conn, &args_text, args);
             }
             "APPEND" => {
                 let mut st = state.lock().unwrap();
@@ -1390,12 +1414,155 @@ fn selected<'a>(st: &'a FakeState, conn: &Conn) -> Option<&'a FakeMailbox> {
         .and_then(|n| st.mailboxes.iter().find(|m| &m.name == n))
 }
 
-fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
+/// One condition of a search on the server ([`search_keys`]).
+enum Cond {
+    Undeleted,
+    Unseen,
+    Flagged,
+    Since((u32, u32, u32)),
+    Before((u32, u32, u32)),
+    /// A header field (`subject:`) holding the text.
+    Header(&'static str, String),
+    Body(String),
+    Text(String),
+}
+
+/// `(year, month, day)` of an IMAP date (`3-Jun-2024`, also the start of an
+/// `INTERNALDATE`).
+fn imap_day(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.trim().split(' ').next()?.split('-');
+    let day: u32 = parts.next()?.trim().parse().ok()?;
+    let month = parts.next()?;
+    let year: u32 = parts.next()?.parse().ok()?;
+    let month = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    .iter()
+    .position(|m| month.eq_ignore_ascii_case(m))?;
+    Some((year, u32::try_from(month).ok()? + 1, day))
+}
+
+/// A search with the keys of a search on the server: an optional
+/// `RETURN (...)`, an optional `CHARSET`, then `UNDELETED`, `UNSEEN`,
+/// `FLAGGED`, `SINCE` / `BEFORE` and `SUBJECT` / `FROM` / `TO` / `BODY` /
+/// `TEXT` with a string (quoted or a literal), matched without case.
+/// Returns the matching UIDs and whether `RETURN` asked for `ESEARCH`, or
+/// the status that refuses the command.
+fn search_keys(st: &FakeState, mb: &FakeMailbox, args: &[u8]) -> Result<(Vec<u32>, bool), String> {
+    let mut rest = args.strip_prefix(b" ").unwrap_or(args);
+    let mut esearch = false;
+    if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"RETURN (") {
+        if !st.esearch {
+            return Err("BAD RETURN without ESEARCH".into());
+        }
+        let close = rest
+            .iter()
+            .position(|&b| b == b')')
+            .ok_or("BAD unterminated RETURN")?;
+        rest = &rest[close + 1..];
+        esearch = true;
+    }
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).to_lowercase();
+    let mut conds = Vec::new();
+    while let Some((token, after)) = take_string(rest) {
+        rest = after;
+        let key = String::from_utf8_lossy(&token).to_ascii_uppercase();
+        let mut operand = || {
+            let (value, after) = take_string(rest).ok_or("BAD missing operand")?;
+            rest = after;
+            Ok::<_, String>(value)
+        };
+        conds.push(match key.as_str() {
+            "CHARSET" => {
+                let charset = String::from_utf8_lossy(&operand()?).to_ascii_uppercase();
+                if charset == "US-ASCII" || (charset == "UTF-8" && !st.no_utf8_search) {
+                    continue;
+                }
+                return Err("NO [BADCHARSET (US-ASCII)] Unsupported charset".into());
+            }
+            "UNDELETED" => Cond::Undeleted,
+            "UNSEEN" => Cond::Unseen,
+            "FLAGGED" => Cond::Flagged,
+            "SINCE" | "BEFORE" => {
+                let day = imap_day(&String::from_utf8_lossy(&operand()?)).ok_or("BAD date")?;
+                if key == "SINCE" {
+                    Cond::Since(day)
+                } else {
+                    Cond::Before(day)
+                }
+            }
+            "SUBJECT" => Cond::Header("subject:", text(operand()?)),
+            "FROM" => Cond::Header("from:", text(operand()?)),
+            "TO" => Cond::Header("to:", text(operand()?)),
+            "BODY" => Cond::Body(text(operand()?)),
+            "TEXT" => Cond::Text(text(operand()?)),
+            _ => return Err(format!("BAD unknown search key {key}")),
+        });
+    }
+    if !rest.iter().all(|&b| b == b' ') {
+        return Err("BAD trailing search text".into());
+    }
+    let matches = |m: &FakeMessage| {
+        let split = m
+            .raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(m.raw.len(), |p| p + 4);
+        let header = String::from_utf8_lossy(&m.raw[..split]).to_lowercase();
+        let body = String::from_utf8_lossy(&m.raw[split..]).to_lowercase();
+        let has = |flag: &str| m.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
+        let day = imap_day(st.internal_date(&mb.name, m.uid));
+        conds.iter().all(|c| match c {
+            Cond::Undeleted => !has("\\Deleted"),
+            Cond::Unseen => !has("\\Seen"),
+            Cond::Flagged => has("\\Flagged"),
+            Cond::Since(d) => day.is_some_and(|day| day >= *d),
+            Cond::Before(d) => day.is_some_and(|day| day < *d),
+            Cond::Header(field, needle) => header
+                .split("\r\n")
+                .any(|l| l.starts_with(*field) && l[field.len()..].contains(needle.as_str())),
+            Cond::Body(needle) => body.contains(needle.as_str()),
+            Cond::Text(needle) => {
+                header.contains(needle.as_str()) || body.contains(needle.as_str())
+            }
+        })
+    };
+    Ok((
+        mb.messages
+            .iter()
+            .filter(|m| matches(m))
+            .map(|m| m.uid)
+            .collect(),
+        esearch,
+    ))
+}
+
+fn uid_search(st: &FakeState, conn: &Conn, args: &str, raw_args: &[u8]) -> (String, String) {
     let Some(mb) = selected(st, conn) else {
         return (String::new(), "BAD no mailbox selected".into());
     };
     let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
     let criteria = args.trim().to_ascii_uppercase();
+    if !(criteria == "ALL" || criteria.starts_with("UID ") || criteria.starts_with("HEADER ")) {
+        let (uids, esearch) = match search_keys(st, mb, raw_args) {
+            Ok(found) => found,
+            Err(status) => return (String::new(), status),
+        };
+        let mut out = String::new();
+        if esearch {
+            out.push_str("* ESEARCH UID");
+            if !uids.is_empty() {
+                let _ = write!(out, " ALL {}", super::session::uid_set(&uids));
+            }
+        } else {
+            out.push_str("* SEARCH");
+            for uid in &uids {
+                let _ = write!(out, " {uid}");
+            }
+        }
+        out.push_str("\r\n");
+        return (out, "OK SEARCH done".into());
+    }
     // `HEADER <field> "<text>"`: a case-insensitive substring of the field's
     // value, as RFC 3501 says.
     let header = criteria.strip_prefix("HEADER ").and_then(|rest| {
@@ -1536,7 +1703,10 @@ fn uid_fetch(
             attrs.push(format!("MODSEQ ({})", m.modseq));
         }
         if rest.contains("INTERNALDATE") {
-            attrs.push("INTERNALDATE \"03-Jun-2024 10:00:05 +0000\"".into());
+            attrs.push(format!(
+                "INTERNALDATE \"{}\"",
+                st.internal_date(&mb.name, m.uid)
+            ));
         }
         if rest.contains("RFC822.SIZE") && !st.omit_size {
             let size = i64::try_from(m.raw.len()).unwrap_or(i64::MAX) + st.size_offset;

@@ -288,6 +288,20 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        Operation::SearchServer => vec![
+            handle
+                .search_server(crate::model::ServerSearch::new(ids.account, "Plan"))
+                .await
+                .map(drop),
+            // Another owner's folder (or none) on the caller's own account.
+            handle
+                .search_server(crate::model::ServerSearch {
+                    folder: Some(ids.folder),
+                    ..crate::model::ServerSearch::new(own, "Plan")
+                })
+                .await
+                .map(drop),
+        ],
         Operation::Conversation => vec![handle.conversation(ids.conversation).await.map(drop)],
         Operation::Message => vec![
             handle.message(ids.message).await.map(drop),
