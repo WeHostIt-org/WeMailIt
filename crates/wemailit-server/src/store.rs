@@ -66,6 +66,7 @@ use crate::settings::{
 use crate::store_pg_schema::PG_MIGRATIONS;
 
 pub mod links;
+pub mod passkeys;
 pub mod people;
 
 /// The schema the server uses when none is configured.
@@ -882,7 +883,10 @@ pub struct User {
     /// Two-step verification must be set up at next sign-in (the first
     /// administrator's choice in setup), whatever the policy says.
     pub two_step_setup_required: bool,
-    /// Two-step verification is on (an authenticator app is confirmed).
+    /// Two-step verification is on: the stored fact `users.two_step_on`, set
+    /// when the first authenticator app or key is confirmed and cleared only by
+    /// Turn Off or a Reset (design/mockups/passkeys.html, D9). An app alone
+    /// also counts, whatever the fact says.
     pub two_step_enabled: bool,
     /// An added person whose first single sign-on still waits for its second
     /// step: they can only finish that sign-in (see [`finish_provisional`]).
@@ -891,7 +895,8 @@ pub struct User {
 
 const USER_COLS: &str = "u.id, u.public_id, u.email, u.name, u.role, u.disabled, \
      u.two_step_setup_required, \
-     EXISTS (SELECT 1 FROM two_step_credentials t WHERE t.user_id = u.id), u.provisional";
+     (u.two_step_on OR EXISTS (SELECT 1 FROM two_step_credentials t WHERE t.user_id = u.id)), \
+     u.provisional";
 
 /// Number of columns in [`USER_COLS`]; further columns of a query start here.
 const USER_COL_COUNT: usize = 9;
@@ -1081,6 +1086,10 @@ pub enum SecondStep {
     RecoveryCode,
     /// The code was skipped because this browser is trusted.
     TrustedBrowser,
+    /// A passkey sign-in: the verified passkey is both steps (D7).
+    Passkey,
+    /// A security key (or passkey) after the first step (D8).
+    SecurityKey,
 }
 
 impl SecondStep {
@@ -1091,6 +1100,8 @@ impl SecondStep {
             Self::Code => "code",
             Self::RecoveryCode => "recovery_code",
             Self::TrustedBrowser => "trusted_browser",
+            Self::Passkey => "passkey",
+            Self::SecurityKey => "security_key",
         }
     }
 
@@ -1100,6 +1111,8 @@ impl SecondStep {
             "code" => Ok(Self::Code),
             "recovery_code" => Ok(Self::RecoveryCode),
             "trusted_browser" => Ok(Self::TrustedBrowser),
+            "passkey" => Ok(Self::Passkey),
+            "security_key" => Ok(Self::SecurityKey),
             other => Err(anyhow!("unknown second step {other:?} in database")),
         }
     }
@@ -1126,6 +1139,11 @@ pub struct Session {
     pub public_id: String,
     /// Until when a "Confirm It Is You" proof made in this session holds (0: none).
     pub confirmed_until: i64,
+    /// The first step (see [`passkeys::first_step`]); `passkey` for a passkey
+    /// sign-in, whose method stays `local_accounts` (D7).
+    pub first_step: String,
+    /// The key that was the first or the second step, if any.
+    pub passkey_id: Option<i64>,
 }
 
 impl Session {
@@ -1160,6 +1178,10 @@ pub struct NewSession<'a> {
     pub label: &'a str,
     /// For Mailbox Login: the IMAP server that checked the password.
     pub verified_endpoint: Option<&'a str>,
+    /// The first step (see [`passkeys::first_step`]).
+    pub first_step: &'a str,
+    /// The key that was the first or the second step.
+    pub passkey_id: Option<i64>,
 }
 
 /// Session method of a password sign-in with Local Accounts (and of the session
@@ -1188,8 +1210,8 @@ pub fn insert_session(conn: &Conn, s: &NewSession<'_>, now: i64) -> Result<()> {
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at, idle_timeout,
                                expires_at, client_ip, method, second_step, public_id, label,
-                               verified_endpoint)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                               verified_endpoint, first_step, passkey_id)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             s.token_hash,
             s.user_id,
@@ -1202,7 +1224,9 @@ pub fn insert_session(conn: &Conn, s: &NewSession<'_>, now: i64) -> Result<()> {
             s.second_step.as_str(),
             s.public_id,
             s.label,
-            s.verified_endpoint
+            s.verified_endpoint,
+            s.first_step,
+            s.passkey_id
         ],
     )?;
     conn.execute(
@@ -1244,7 +1268,8 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
         .query_row(
             &format!(
                 "SELECT {USER_COLS}, s.kind, s.last_seen_at, s.idle_timeout, s.expires_at,
-                        s.method, s.second_step, s.public_id, s.confirmed_until
+                        s.method, s.second_step, s.public_id, s.confirmed_until,
+                        s.first_step, s.passkey_id
                  FROM sessions s JOIN users u ON u.id = s.user_id
                  WHERE s.token_hash = ?1 AND s.expires_at > ?2
                    AND s.last_seen_at + s.idle_timeout > ?2 AND NOT u.disabled"
@@ -1263,6 +1288,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
                     r.get::<String>(n + 5)?,
                     r.get::<Option<String>>(n + 6)?,
                     r.get::<i64>(n + 7)?,
+                    (r.get::<String>(n + 8)?, r.get::<Option<i64>>(n + 9)?),
                 ))
             },
         )
@@ -1275,6 +1301,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
         second,
         public_id,
         confirmed_until,
+        (first_step, passkey_id),
     )) = row
     else {
         return Ok(None);
@@ -1299,6 +1326,8 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
         second_step: SecondStep::parse(&second)?,
         public_id: public_id.unwrap_or_default(),
         confirmed_until,
+        first_step,
+        passkey_id,
     }))
 }
 
@@ -1336,6 +1365,8 @@ pub struct SessionListEntry {
     pub created_at: i64,
     /// Last activity.
     pub last_seen_at: i64,
+    /// The first step (see [`passkeys::first_step`]).
+    pub first_step: String,
 }
 
 /// The live sessions of a user, newest first.
@@ -1346,7 +1377,7 @@ pub struct SessionListEntry {
 pub fn user_sessions(conn: &Conn, user_id: i64, now: i64) -> Result<Vec<SessionListEntry>> {
     let mut stmt = conn.prepare(
         "SELECT public_id, token_hash, kind, method, second_step, label, client_ip, created_at,
-                last_seen_at
+                last_seen_at, first_step
            FROM sessions
           WHERE user_id = ?1 AND expires_at > ?2 AND last_seen_at + idle_timeout > ?2
           ORDER BY created_at DESC, seq DESC",
@@ -1363,12 +1394,14 @@ pub fn user_sessions(conn: &Conn, user_id: i64, now: i64) -> Result<Vec<SessionL
                 r.get::<Option<String>>(6)?,
                 r.get::<i64>(7)?,
                 r.get::<i64>(8)?,
+                r.get::<String>(9)?,
             ))
         })?
         .collect::<wemailit_sql::Result<Vec<_>>>()?;
     rows.into_iter()
         .map(|t| {
             Ok(SessionListEntry {
+                first_step: t.9,
                 public_id: t.0.unwrap_or_default(),
                 token_hash: t.1,
                 kind: SessionKind::parse(&t.2)?,
@@ -1531,6 +1564,22 @@ pub fn user_by_id(conn: &Conn, user_id: i64) -> Result<Option<User>> {
         )
         .optional()?;
     row.map(build_user).transpose()
+}
+
+/// When a session was created (its sign-in, or the password change that
+/// replaced it).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn session_created_at(conn: &Conn, hash: &[u8]) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT created_at FROM sessions WHERE token_hash = ?1",
+            params![hash],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// The sign-in method of a session.
@@ -3932,6 +3981,10 @@ pub struct PendingSignIn {
     pub expires_at: i64,
     /// A single sign-on re-link made only when the sign-in completes.
     pub relink: Option<PendingRelink>,
+    /// The first step (see [`passkeys::first_step`]).
+    pub first_step: String,
+    /// The key that was the first or the second step so far.
+    pub passkey_id: Option<i64>,
 }
 
 /// A new pending sign-in.
@@ -3959,6 +4012,13 @@ pub struct NewPendingSignIn<'a> {
     pub expires_at: i64,
     /// A single sign-on re-link to make when the sign-in completes.
     pub relink: Option<&'a PendingRelink>,
+    /// The first step (see [`passkeys::first_step`]).
+    pub first_step: &'a str,
+    /// The second step already done (a passkey sign-in waiting for its
+    /// recovery codes to be saved), else `none`.
+    pub second_step: SecondStep,
+    /// The key that was the first step.
+    pub passkey_id: Option<i64>,
 }
 
 /// Maximum pending sign-ins per person; the oldest are removed beyond this.
@@ -3979,8 +4039,10 @@ pub fn insert_pending_sign_in(conn: &Conn, p: &NewPendingSignIn<'_>, now: i64) -
         "INSERT INTO pending_sign_ins (token_hash, user_id, kind, method, verified_endpoint, stage,
                                        required_for, client_ip, label, created_at, expires_at,
                                        relink_allowance_id, relink_provider_id, relink_issuer,
-                                       relink_client_id, relink_subject, relink_email)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                       relink_client_id, relink_subject, relink_email,
+                                       first_step, second_step, passkey_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19, ?20)",
         params![
             p.token_hash,
             p.user_id,
@@ -3999,6 +4061,9 @@ pub fn insert_pending_sign_in(conn: &Conn, p: &NewPendingSignIn<'_>, now: i64) -
             p.relink.map(|r| r.client_id.as_str()),
             p.relink.map(|r| r.subject.as_str()),
             p.relink.map(|r| r.email.as_str()),
+            p.first_step,
+            p.second_step.as_str(),
+            p.passkey_id,
         ],
     )?;
     conn.execute(
@@ -4024,7 +4089,8 @@ pub fn live_pending_sign_in(conn: &Conn, hash: &[u8], now: i64) -> Result<Option
                 "SELECT {USER_COLS}, p.kind, p.method, p.verified_endpoint, p.stage, p.second_step,
                         p.required_for, p.codes_reason, p.client_ip, p.label, p.expires_at,
                         p.relink_allowance_id, p.relink_provider_id, p.relink_issuer,
-                        p.relink_client_id, p.relink_subject, p.relink_email
+                        p.relink_client_id, p.relink_subject, p.relink_email,
+                        p.first_step, p.passkey_id
                  FROM pending_sign_ins p JOIN users u ON u.id = p.user_id
                  WHERE p.token_hash = ?1 AND p.expires_at > ?2 AND NOT u.disabled"
             ),
@@ -4072,6 +4138,7 @@ pub fn live_pending_sign_in(conn: &Conn, hash: &[u8], now: i64) -> Result<Option
                     ],
                     r.get::<i64>(n + 9)?,
                     relink,
+                    (r.get::<String>(n + 16)?, r.get::<Option<i64>>(n + 17)?),
                 ))
             },
         )
@@ -4082,6 +4149,7 @@ pub fn live_pending_sign_in(conn: &Conn, hash: &[u8], now: i64) -> Result<Option
         [verified, required, reason, ip],
         expires_at,
         relink,
+        (first_step, passkey_id),
     )) = row
     else {
         return Ok(None);
@@ -4099,7 +4167,23 @@ pub fn live_pending_sign_in(conn: &Conn, hash: &[u8], now: i64) -> Result<Option
         label,
         expires_at,
         relink,
+        first_step,
+        passkey_id,
     }))
+}
+
+/// Records the key that was the second step of a pending sign-in that still
+/// has to show recovery codes (inside the transaction that advanced it).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn set_pending_passkey(conn: &Conn, hash: &[u8], passkey_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_sign_ins SET passkey_id = ?2 WHERE token_hash = ?1",
+        params![hash, passkey_id],
+    )?;
+    Ok(())
 }
 
 /// Moves a pending sign-in from stage `from` to `to` (compare-and-set). Returns
@@ -4168,6 +4252,16 @@ fn sealed_from(key_id: String, alg: &str, nonce: Vec<u8>, ciphertext: Vec<u8>) -
         nonce,
         ciphertext,
     })
+}
+
+/// Whether two-step verification is on for a person (the stored fact, or an
+/// authenticator app; D9).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn two_step_on(conn: &Conn, user_id: i64) -> Result<bool> {
+    Ok(user_by_id(conn, user_id)?.is_some_and(|u| u.two_step_enabled))
 }
 
 /// The confirmed authenticator secret of a person, if two-step verification is on.
@@ -4239,8 +4333,8 @@ pub fn put_two_step_credential(
         ],
     )?;
     conn.execute(
-        "UPDATE users SET two_step_setup_required = FALSE, two_step_reset_at = NULL,
-                          two_step_reset_by = NULL, updated_at = ?2
+        "UPDATE users SET two_step_on = TRUE, two_step_setup_required = FALSE,
+                          two_step_reset_at = NULL, two_step_reset_by = NULL, updated_at = ?2
           WHERE id = ?1",
         params![user_id, now],
     )?;
@@ -4263,17 +4357,24 @@ pub fn accept_two_step_step(conn: &Conn, user_id: i64, step: i64, now: i64) -> R
 }
 
 /// Turns two-step verification off for a person: deletes the authenticator
-/// secret, an unconfirmed one, the recovery codes and the trusted browsers.
-/// Returns whether it was on.
+/// secret, an unconfirmed one, the recovery codes and the trusted browsers,
+/// and clears the stored "on" fact (D9). Keys are the caller's business
+/// (Turn Off and Reset treat them differently, D20, D32). Returns whether it
+/// was on.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn delete_two_step(conn: &Conn, user_id: i64) -> Result<bool> {
-    let n = conn.execute(
+    let app = conn.execute(
         "DELETE FROM two_step_credentials WHERE user_id = ?1",
         params![user_id],
     )?;
+    let fact = conn.execute(
+        "UPDATE users SET two_step_on = FALSE WHERE id = ?1 AND two_step_on",
+        params![user_id],
+    )?;
+    let n = usize::from(app == 1 || fact == 1);
     conn.execute(
         "DELETE FROM two_step_pending_secrets WHERE user_id = ?1",
         params![user_id],
