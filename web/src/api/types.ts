@@ -2141,7 +2141,8 @@ export interface MailClient
   /**
    * Tags (design/mockups/tags.html). The person's tag list with counts, Recently Removed
    * and keywords found in the mail. Throws an `ApiError` whose message can be shown as it
-   * is. Clients without these have no tags (the desktop app for now).
+   * is. Clients without these have no tags. The desktop app keeps its list on the
+   * computer, not synced with a linked server (D5).
    */
   tags?(): Promise<TagListWire>;
   /** Creates a tag (its keyword is made from the name). Throws a `FieldsError` for `422`. */

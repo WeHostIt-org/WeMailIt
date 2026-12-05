@@ -740,8 +740,8 @@ pub struct SearchResultView {
     /// Start of the newest message's text.
     pub snippet: Option<String>,
     /// The IMAP keywords of its messages in `folder_id`, as the engine stores
-    /// them. The desktop app has no tag list yet; these are sent so the view
-    /// matches the contract.
+    /// them (the window shows the tags of the list kept on this computer,
+    /// see `tags.rs`).
     pub keywords: Vec<String>,
 }
 
@@ -877,8 +877,8 @@ pub struct ActionResultView {
     /// After a flag change: flagged before it (for Undo).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was_flagged: Option<bool>,
-    /// After a tag change: whether it had the tag before it (for Undo). Only
-    /// a tag change sets it, and the desktop app makes none yet.
+    /// After a tag change (`mail_tag_mail`): whether it had the tag before it
+    /// (for Undo). Only a tag change sets it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub was_tagged: Option<bool>,
 }

@@ -2689,6 +2689,17 @@ for one route of the server and returns that route's result shape:
 | `mail_trust_sender` | `{messageId}` | `TrustedSenderView` (`409 conflict` in Junk or unverified) | `POST /mail/messages/{id}/trusted-sender` |
 | `mail_trusted_senders` | `{}` | `TrustedSendersView` | `GET /mail/trusted-senders` |
 | `mail_remove_trusted_sender` | `{senderId}` | `null` | `DELETE /mail/trusted-senders/{id}` (204) |
+| `mail_tags` | `{}` | `TagListView` | `GET /mail/tags` |
+| `mail_tag_create` | `{request: NewTagRequest}` | `TagListChangeView` | `POST /mail/tags` |
+| `mail_tag_change` | `{tagId, request: ChangeTagRequest}` | `TagListChangeView` | `PUT /mail/tags/{id}` |
+| `mail_tag_remove` | `{tagId}` | `TagListChangeView` | `POST /mail/tags/{id}/remove` |
+| `mail_tag_restore` | `{tagId}` | `TagListChangeView` | `POST /mail/tags/{id}/restore` |
+| `mail_tag_adopt` | `{request: AdoptTagRequest}` | `TagListChangeView` | `POST /mail/tags/adopt` |
+| `mail_tags_common` | `{}` | `TagListChangeView` | `POST /mail/tags/common` |
+| `mail_tag_mail` | `{folderId, request: TagMailRequest}` | `ActionReportView` | `POST /mail/folders/{id}/tags` |
+| `mail_folder_tag_rules` | `{folderId}` | `FolderTagRulesView` | `GET /mail/folders/{id}/tag-rules` |
+| `mail_tag_conversations` | `{tagId, offset?, limit?}` | `SearchPageView` | `GET /mail/tags/{id}/conversations` |
+| `mail_tag_places` | `{tagId}` | `TagPlacesView` | `GET /mail/tags/{id}/places` |
 | `mail_picture_data` | `{messageId, index}` | `{contentType, data}` (base64; raster pictures only) | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_picture` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_pictures` | `{messageId}` | `{status, folder?, saved}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/picture-archive` |

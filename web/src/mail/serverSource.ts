@@ -305,7 +305,10 @@ export class ServerMailSource implements MailSource {
     return this.desktop ? "folder" : "zip";
   }
 
-  /** Tags: only with a client that has them (the server; the desktop app has none yet). */
+  /**
+   * Tags: only with a client that has them (the server, and the desktop app, whose list is
+   * kept on the computer, D5).
+   */
   readonly setTag?: (
     selection: ConversationSelection,
     tagId: string,
@@ -383,8 +386,8 @@ export class ServerMailSource implements MailSource {
 
   /**
    * The person's tag list, kept until the overview is loaded again or a tag changes. A
-   * client without tags (the desktop app for now), or a list that cannot be loaded, gives
-   * none: the mail is shown without tags, never refused for it.
+   * client without tags, or a list that cannot be loaded, gives none: the mail is shown
+   * without tags, never refused for it.
    */
   private loadTags(): Promise<TagListWire | null> {
     const tags = this.client.tags?.bind(this.client);

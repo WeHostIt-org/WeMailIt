@@ -375,7 +375,8 @@ export function App({
   }, [statusClient, signedInUser, runtime]);
   const syncSettings = useMemo(() => syncSettingsClient(mailClient), [mailClient]);
   const filterSettings = useMemo(() => filtersClient(mailClient), [mailClient]);
-  // Settings → Tags (the web client; the desktop app has no tags yet).
+  // Settings → Tags: the server's list on the web, the list kept on this computer in the
+  // desktop app (D5).
   const tagSettings = useMemo(() => tagsClient(mailClient), [mailClient]);
   // Create Rule From This Message: the filters of the mail the window shows (the same
   // ones as Settings → Filters), none for sample data.
@@ -617,7 +618,12 @@ export function App({
                                 vacation={localMail ? vacationSettings : null}
                                 vacationTag={vac.vacationTag}
                                 onVacationSaved={vac.onVacationSaved}
-                                startPage={vac.startPage === "vacation" ? "vacation" : null}
+                                tags={localMail ? tagSettings : null}
+                                startPage={
+                                  vac.startPage === "vacation" || vac.startPage === "tags"
+                                    ? vac.startPage
+                                    : null
+                                }
                                 startAccountId={vac.startAccountId}
                                 link={desktop.link}
                                 calendar={localMail ? (calendarOfClient?.write ?? null) : null}

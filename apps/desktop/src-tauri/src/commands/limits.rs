@@ -33,8 +33,8 @@ pub struct Policy {
     pub send_recipients: WindowLimit,
     /// Searches. Server: 120 per minute.
     pub searches: WindowLimit,
-    /// Flag changes and moves, counted before anything is looked at. Server: 120
-    /// per minute.
+    /// Flag changes, moves, tags put on or taken off mail and changes of the
+    /// tag list, counted before anything is looked at. Server: 120 per minute.
     pub actions: WindowLimit,
     /// Account checks: adding an account, changing its password, detecting
     /// settings. Each signs in to (or connects to) a mail server. Server: a
@@ -47,7 +47,8 @@ pub struct Policy {
     pub check_timeout: Duration,
     /// Searches running at once. Server: 2 per person.
     pub searches_at_once: usize,
-    /// Flag changes and moves running at once. Server: 2 per person.
+    /// Flag changes, moves and tag changes on mail running at once. Server: 2
+    /// per person.
     pub actions_at_once: usize,
     /// How long a sync command waits before answering "still running" (the sync
     /// goes on). Server: 20 seconds.

@@ -176,7 +176,18 @@ async fn attempt(
         | Operation::KeywordCountsOf
         | Operation::KeywordConversations
         | Operation::KeywordPlacesOf
-        | Operation::TrustedSenders => Vec::new(),
+        | Operation::TrustedSenders
+        // The tag list is the owner's, not an account's (D19), so a handle
+        // restricted to some accounts still has it; another owner's tags are
+        // covered in `another_owners_tags_are_refused_like_missing_ones`.
+        | Operation::TagList
+        | Operation::TagOf
+        | Operation::CreateTag
+        | Operation::AdoptTag
+        | Operation::AddCommonTags
+        | Operation::ChangeTag
+        | Operation::RemoveTag
+        | Operation::RestoreTag => Vec::new(),
         // No owner's sender has this id; a foreign sender is covered in
         // `pictures_tests` (engine).
         Operation::RemoveTrustedSender => {
@@ -1808,6 +1819,81 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     // Alice still works.
     alice.handle.sync_account(alice.account.id).await.unwrap();
     alice.handle.fetch_body(messages[1]).await.unwrap();
+}
+
+/// The desktop app's tag list (D5) is per owner: another owner's tag id is
+/// refused exactly like a missing one, nothing of it is changed, and a
+/// keyword only on another owner's mail cannot be adopted.
+#[tokio::test]
+async fn another_owners_tags_are_refused_like_missing_ones() {
+    use crate::tags::{Keyword, TagColor, TagRefusal};
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = user(&engine, bob_id(), "bob@example.org").await;
+    alice
+        .imap
+        .add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    alice.handle.sync_account(alice.account.id).await.unwrap();
+    let inbox = own_inbox(&alice.handle, alice.account.id).await;
+    let plan = own_message(&alice.handle, alice.account.id).await.unwrap();
+    alice
+        .handle
+        .set_keyword(
+            ActionSelection {
+                folder: inbox,
+                messages: vec![plan],
+                conversations: Vec::new(),
+            },
+            crate::tags::KeywordChange {
+                keyword: Keyword::new("project_harbor").unwrap(),
+                add: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    let hers = alice
+        .handle
+        .create_tag("Secret".into(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hers.keyword, "secret");
+    assert_eq!(alice.handle.tag_list().await.unwrap(), vec![hers.clone()]);
+
+    let other = &bob.handle;
+    assert_eq!(other.tag_list().await.unwrap(), Vec::new());
+    for id in [hers.id, 9_000] {
+        assert_eq!(other.tag(id).await.unwrap(), None);
+        assert_eq!(
+            other
+                .change_tag(id, Some("Mine".into()), Some(TagColor::Pink))
+                .await
+                .unwrap(),
+            Err(TagRefusal::NotFound)
+        );
+        assert_eq!(
+            other.remove_tag(id).await.unwrap(),
+            Err(TagRefusal::NotFound)
+        );
+        assert_eq!(
+            other.restore_tag(id).await.unwrap(),
+            Err(TagRefusal::NotFound)
+        );
+    }
+    // Alice's mail carries `project_harbor`; Bob cannot adopt it, she can.
+    let harbor = Keyword::new("project_harbor").unwrap();
+    assert_eq!(
+        other.adopt_tag(harbor.clone(), None).await.unwrap(),
+        Err(TagRefusal::NotOnMail)
+    );
+    let adopted = alice.handle.adopt_tag(harbor, None).await.unwrap().unwrap();
+    assert_eq!(adopted.name, "project harbor");
+    // Hers is unchanged.
+    assert_eq!(alice.handle.tag(hers.id).await.unwrap(), Some(hers));
+    // A name that cannot be a tag name is refused before the store.
+    let bad = other.create_tag("a\nb".into(), None).await.unwrap_err();
+    assert_eq!(bad.code, ErrorCode::InvalidInput);
 }
 
 /// A handle restricted to one IMAP server sees nothing of the owner's accounts at

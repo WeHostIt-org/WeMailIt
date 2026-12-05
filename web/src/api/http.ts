@@ -2648,7 +2648,7 @@ export interface MailExchange {
   removeTrustedSender?(senderId: string): Promise<Reply>;
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
   moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply>;
-  /** Tags; exchanges without them answer `501` (the desktop app for now). */
+  /** Tags; exchanges without them answer `501`. */
   tags?(): Promise<Reply>;
   createTag?(request: { name: string; color?: TagColorWire }): Promise<Reply>;
   changeTag?(tagId: string, request: { name?: string; color?: TagColorWire }): Promise<Reply>;

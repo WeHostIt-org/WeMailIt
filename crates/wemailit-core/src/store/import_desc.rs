@@ -607,6 +607,24 @@ pub const TABLES: &[Table] = &[
         identity: &[],
         autoincrement: false,
     },
+    // Migration 31 (PostgreSQL 10): the desktop app's tag list. Carried as
+    // it is (an old server store never has rows in it).
+    Table {
+        name: "tag_list",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("name", Text),
+            c("color", Text),
+            c("keyword", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+            c("removed_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
 ];
 
 /// PostgreSQL's search table: not in [`TABLES`], its rows are written by
@@ -671,6 +689,8 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("meta", "key"),
     ("recent_recipients", "address_key"),
     ("send_keys", "key"),
+    // An owner id, as `accounts.owner`.
+    ("tag_list", "owner"),
 ];
 
 /// The largest value the engine stores: a cached message body is at most

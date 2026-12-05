@@ -32,7 +32,11 @@
 //!   the server (`mail_drafts_folder`, `mail_set_drafts_folder`,
 //!   `mail_save_draft`, `mail_open_draft`, `mail_choose_draft_copy`, `mail_save_draft_to_sent`) in
 //!   [`drafts`]; pictures in mail (`mail_pictures`, `mail_trust_sender`,
-//!   `mail_trusted_senders`, `mail_remove_trusted_sender`) in [`pictures`].
+//!   `mail_trusted_senders`, `mail_remove_trusted_sender`) in [`pictures`];
+//!   tags on mail and the tag list kept on this computer (`mail_tags`,
+//!   `mail_tag_create`, `_change`, `_remove`, `_restore`, `_adopt`,
+//!   `mail_tags_common`, `mail_tag_mail`, `mail_folder_tag_rules`,
+//!   `mail_tag_conversations`, `mail_tag_places`) in [`tags`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -77,6 +81,7 @@ pub mod pictures;
 pub mod save_all;
 pub mod send;
 pub mod sent_copies;
+pub mod tags;
 pub mod vacation;
 pub mod window;
 pub mod wire;
@@ -194,6 +199,17 @@ pub const COMMANDS: &[&str] = &[
     "mail_trust_sender",
     "mail_trusted_senders",
     "mail_remove_trusted_sender",
+    "mail_tags",
+    "mail_tag_create",
+    "mail_tag_change",
+    "mail_tag_remove",
+    "mail_tag_restore",
+    "mail_tag_adopt",
+    "mail_tags_common",
+    "mail_tag_mail",
+    "mail_folder_tag_rules",
+    "mail_tag_conversations",
+    "mail_tag_places",
     "account_list",
     "account_detect",
     "account_lookup",
@@ -385,6 +401,17 @@ mail_commands!(
     mail_trust_sender,
     mail_trusted_senders,
     mail_remove_trusted_sender,
+    mail_tags,
+    mail_tag_create,
+    mail_tag_change,
+    mail_tag_remove,
+    mail_tag_restore,
+    mail_tag_adopt,
+    mail_tags_common,
+    mail_tag_mail,
+    mail_folder_tag_rules,
+    mail_tag_conversations,
+    mail_tag_places,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

@@ -85,6 +85,7 @@ mod mail_settings;
 pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
 mod server_search;
+mod tag_list;
 mod tags;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
@@ -8347,6 +8348,80 @@ owner_operations! {
     ///
     /// [`ErrorCode::Internal`] if the store fails.
     KeywordPlacesOf => fn keyword_places(keyword: crate::tags::Keyword) -> crate::tags::KeywordPlaces;
+
+    /// The desktop app's tag list (D5; the server keeps its own): the
+    /// owner's listed tags by name (D21), then those removed in the last 30
+    /// days, the latest removal first. Entries removed more than 30 days ago
+    /// are deleted first (only the list entry; the mail keeps its keyword).
+    /// One list for all the owner's accounts (D19). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TagList => fn tag_list() -> Vec<crate::tags::TagEntry>;
+
+    /// The owner's tag `id`, listed or removed; `None` for an id that is not
+    /// one of the owner's tags.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TagOf => fn tag(id: i64) -> Option<crate::tags::TagEntry>;
+
+    /// Creates a tag called `name` (checked with
+    /// [`crate::tags::check_tag_name`]) in `color`, or the colour fewest
+    /// listed tags have. Its keyword is made from the name once (D2). A tag
+    /// removed in the last 30 days with the same name comes back instead.
+    /// A refusal (full list, taken name, too many rows) is the `Err` of the
+    /// result.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a name that cannot be a tag name;
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateTag => fn create_tag(name: String, color: Option<crate::tags::TagColor>) -> crate::tags::TagChange;
+
+    /// Adds `keyword`, found on the owner's stored mail outside Junk and
+    /// Trash, to the tag list (D4), with the name Found In Your Mail shows.
+    /// A keyword on none of the owner's mail is
+    /// [`crate::tags::TagRefusal::NotOnMail`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    AdoptTag => fn adopt_tag(keyword: crate::tags::Keyword, color: Option<crate::tags::TagColor>) -> crate::tags::TagChange;
+
+    /// Adds the five common tags (D3) not listed yet; how many were added.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    AddCommonTags => fn add_common_tags() -> usize;
+
+    /// Renames the owner's listed tag `id` and/or changes its colour (D17;
+    /// the keyword stays, no mail changes). Both or neither change.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a name that cannot be a tag name;
+    /// [`ErrorCode::Internal`] if the store fails.
+    ChangeTag => fn change_tag(id: i64, name: Option<String>, color: Option<crate::tags::TagColor>) -> crate::tags::TagChange;
+
+    /// Removes the owner's listed tag `id` from the list (D16): kept under
+    /// Recently Removed for 30 days. The mail keeps the keyword.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveTag => fn remove_tag(id: i64) -> crate::tags::TagChange;
+
+    /// Puts the owner's tag `id`, removed in the last 30 days, back on the
+    /// list (D16).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreTag => fn restore_tag(id: i64) -> crate::tags::TagChange;
 
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT
