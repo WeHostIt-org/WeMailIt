@@ -87,13 +87,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let r = c.get("/api/v1/mail/accounts").await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = r.json();
-    let id = accounts[0]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("an account: {accounts}"))
-        .to_owned();
+    let id = c.first_account().await;
     (c, id)
 }
 
@@ -105,14 +99,7 @@ fn sync_path(account: &str) -> String {
 async fn sync(c: &mut Client<'_>, account: &str) -> Value {
     let r = c.send(Method::POST, &sync_path(account), None, &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    for _ in 0..200 {
-        let state = c.get(&sync_path(account)).await.json();
-        if state["state"] == "finished" {
-            return state;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("the calendar sync did not end");
+    c.sync_finished(&sync_path(account)).await
 }
 
 fn shown_path(calendar: &str) -> String {
@@ -232,16 +219,18 @@ async fn calendars_are_found_synced_shown_and_read() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["shown"], true);
     assert_eq!(r.json()["events"], 0);
-    let mut ended = false;
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + common::SYNC_DEADLINE;
+    loop {
         let state = c.get(&sync_path(&account)).await.json();
         if state["state"] == "finished" && state["running"] == false && state["events"] == 3 {
-            ended = true;
             break;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "showing a hidden calendar did not sync it: {state}"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert!(ended, "showing a hidden calendar synced it");
     assert!(calendars.requests() > asked);
     assert!(calendars.only_reads(), "show/hide itself is never sent");
     let week = c.get(WEEK).await.json();

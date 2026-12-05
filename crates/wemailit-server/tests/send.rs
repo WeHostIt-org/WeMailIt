@@ -38,8 +38,7 @@ async fn signed_in<'a>(s: &'a TestServer, email: &str, password: &str) -> Client
 }
 
 async fn account_of(c: &mut Client<'_>) -> String {
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    accounts[0]["id"].as_str().unwrap().to_owned()
+    c.first_account().await
 }
 
 /// The person's newest INBOX message id.

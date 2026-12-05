@@ -51,12 +51,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let r = c.get("/api/v1/mail/accounts").await;
-    let accounts = r.json();
-    let id = accounts[0]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no account: {} {}", r.status, r.body))
-        .to_owned();
+    let id = c.first_account().await;
     (c, id)
 }
 
@@ -66,12 +61,7 @@ async fn synced(c: &mut Client<'_>, account: &str) -> Value {
     for round in 0..2 {
         let r = c.send(Method::POST, &path, None, &[]).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        for _ in 0..200 {
-            if c.get(&path).await.json()["state"] == "finished" {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        c.sync_finished(&path).await;
         if round == 0 {
             // Read-only calendars start hidden: show them all.
             let list = c.get(CALENDARS).await.json();

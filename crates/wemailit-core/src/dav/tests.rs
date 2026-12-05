@@ -2037,28 +2037,43 @@ const JONAS_CARD: &[u8] =
     b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jonas Berg\r\nEMAIL:jonas@berg.example\r\nEND:VCARD\r\n";
 const LIST_CARD: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Team\r\nKIND:group\r\nEND:VCARD\r\n";
 
-/// Waits for the contacts sync of the account to end, and returns how.
+/// Waits for the contacts sync of the account to end (at most
+/// [`sync_wait`]), and returns how.
 async fn contacts_outcome(env: &Env) -> crate::contacts::ContactsOutcome {
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + sync_wait();
+    loop {
         let sync = env.handle.contacts_sync(env.account.id).await.unwrap();
         if let crate::contacts::ContactsSyncState::Finished { outcome, .. } = sync.state {
             return outcome;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the contacts sync did not end within {:?}: {:?}",
+            sync_wait(),
+            sync.state
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the contacts sync did not end");
 }
 
-/// How long `sync_contacts_now` and `sync_calendars_now` wait for the sync
-/// to end. Longer when the engine tests run on PostgreSQL: a fresh schema
-/// on a shared, loaded test disk can be slow. A sync that never ends still
-/// fails the test.
+/// How long the tests wait for a contacts or calendar sync to end: as long
+/// as the engine itself lets one run here (a discovery, then the sync of one
+/// collection, with the times of [`quick`]), and a margin. A shorter wait
+/// fails a sync the engine still allows: measured in the whole core suite,
+/// the sync of `recipients_of_many_lists_of_unknown_members_stop_at_the_work_bound`
+/// (500 lists of 1,000 members) took some 20 s on a 20-thread machine,
+/// against 4 s alone (reading the cards 0.4-0.65 s and storing them
+/// 1.4-1.9 s per batch of 50, against 0.17 s and 0.23 s alone), and the
+/// earlier 20 s wait failed it. Longer when the engine tests run on
+/// PostgreSQL: a fresh schema on a shared, loaded test disk can be slow. A
+/// sync that never ends still fails the test.
 fn sync_wait() -> Duration {
     #[cfg(feature = "postgres")]
     if crate::store::test_engines_on_postgres() {
         return Duration::from_secs(120);
     }
-    Duration::from_secs(20)
+    let times = quick();
+    times.discovery + times.sync + Duration::from_secs(10)
 }
 
 /// Syncs the account's contacts, waiting for the end, and returns how.
@@ -2070,7 +2085,7 @@ async fn sync_contacts_now(env: &Env) -> crate::contacts::ContactsOutcome {
         .unwrap();
     match sync.state {
         crate::contacts::ContactsSyncState::Finished { outcome, .. } => outcome,
-        other => panic!("not finished: {other:?}"),
+        other => panic!("not finished within {:?}: {other:?}", sync_wait()),
     }
 }
 
@@ -2480,16 +2495,23 @@ fn week() -> crate::calendar::EventQuery {
     }
 }
 
-/// Waits for the calendar sync of the account to end, and returns how.
+/// Waits for the calendar sync of the account to end (at most
+/// [`sync_wait`]), and returns how.
 async fn calendar_outcome(env: &Env) -> crate::calendar::CalendarOutcome {
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + sync_wait();
+    loop {
         let sync = env.handle.calendar_sync(env.account.id).await.unwrap();
         if let crate::calendar::CalendarSyncState::Finished { outcome, .. } = sync.state {
             return outcome;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the calendar sync did not end within {:?}: {:?}",
+            sync_wait(),
+            sync.state
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the calendar sync did not end");
 }
 
 /// Syncs the account's calendars, waiting for the end, and returns how.
@@ -2501,7 +2523,7 @@ async fn sync_calendars_now(env: &Env) -> crate::calendar::CalendarOutcome {
         .unwrap();
     match sync.state {
         crate::calendar::CalendarSyncState::Finished { outcome, .. } => outcome,
-        other => panic!("not finished: {other:?}"),
+        other => panic!("not finished within {:?}: {other:?}", sync_wait()),
     }
 }
 

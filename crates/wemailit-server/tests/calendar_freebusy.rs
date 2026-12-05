@@ -40,8 +40,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let id = c.first_account().await;
     (c, id)
 }
 
@@ -50,17 +49,12 @@ async fn calendar_of(c: &mut Client<'_>, account: &str) -> String {
     let path = format!("/api/v1/mail/accounts/{account}/calendars/sync");
     let r = c.send(Method::POST, &path, None, &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    for _ in 0..200 {
-        if c.get(&path).await.json()["state"] == "finished" {
-            let list = c.get(CALENDARS).await.json();
-            return list["accounts"][0]["calendars"][0]["id"]
-                .as_str()
-                .unwrap_or_else(|| panic!("a calendar: {list}"))
-                .to_owned();
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("the calendar sync did not end");
+    c.sync_finished(&path).await;
+    let list = c.get(CALENDARS).await.json();
+    list["accounts"][0]["calendars"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a calendar: {list}"))
+        .to_owned()
 }
 
 fn path(calendar: &str) -> String {

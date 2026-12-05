@@ -26,8 +26,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Cli
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    for a in accounts.as_array().unwrap() {
+    for a in c.mail_accounts().await {
         let id = a["id"].as_str().unwrap();
         let r = c
             .send(
@@ -1188,11 +1187,16 @@ async fn a_late_rejection_keeps_a_newer_password_and_its_session() {
         reached.notified().await;
         let r = new.login_mailbox(ADA, "Ada-Mailbox-New-2").await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        // Wait until the new password is stored.
-        for _ in 0..100 {
-            if count(&s, version_sql).await != v1 {
-                break;
-            }
+        // Wait until the new password is stored (the sign-in may store it in
+        // the background, after answering): the stalled sync must only go on
+        // once it is, or this tests nothing.
+        let deadline = std::time::Instant::now() + common::SYNC_DEADLINE;
+        while count(&s, version_sql).await == v1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the new password was not stored within {:?}",
+                common::SYNC_DEADLINE
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         release.notify_one();
