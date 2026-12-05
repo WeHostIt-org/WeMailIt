@@ -134,9 +134,10 @@ async fn stored_passwords(s: &TestServer) -> i64 {
     count(s, "SELECT COUNT(*) FROM mail_secrets").await
 }
 
+/// A Sync of the person's first account. The sign-in may answer before
+/// Mailbox Login added the account: this waits for it ([`Client::first_account`]).
 async fn sync_account(c: &mut Client<'_>) -> common::Res {
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let id = c.first_account().await;
     c.send(
         Method::POST,
         &format!("/api/v1/mail/accounts/{id}/sync"),
