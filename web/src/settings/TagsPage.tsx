@@ -188,7 +188,7 @@ export function TagsPage({ client }: { client: TagsClient }) {
         <PageHead />
         <div className="page-sections">
           <section className="set-card" aria-busy="true" aria-labelledby={`${id}-yt`}>
-            <div className="set-head">
+            <div className="set-head no-icon">
               <div>
                 <h2 className="set-title" id={`${id}-yt`}>
                   Your Tags
@@ -548,7 +548,7 @@ export function TagsPage({ client }: { client: TagsClient }) {
           </section>
         ) : (
           <section className="set-card" aria-labelledby={`${id}-yt`}>
-            <div className="set-head tags-head">
+            <div className="set-head no-icon tags-head">
               <div>
                 <h2 className="set-title" id={`${id}-yt`}>
                   Your Tags{" "}
@@ -640,7 +640,7 @@ export function TagsPage({ client }: { client: TagsClient }) {
         )}
         {list.found.length > 0 && (
           <section className="set-card" aria-labelledby={`${id}-found`}>
-            <div className="set-head">
+            <div className="set-head no-icon">
               <div>
                 <h2 className="set-title" id={`${id}-found`}>
                   Found In Your Mail
@@ -685,7 +685,7 @@ export function TagsPage({ client }: { client: TagsClient }) {
         )}
         {list.recentlyRemoved.length > 0 && (
           <section className="set-card" aria-labelledby={`${id}-rr`}>
-            <div className="set-head">
+            <div className="set-head no-icon">
               <div>
                 <h2 className="set-title" id={`${id}-rr`}>
                   Recently Removed

@@ -1686,6 +1686,11 @@ button.tg-dh:hover {
   gap: var(--space-4);
 }
 
+/* Each choice's explanation sits inside its label text, on a line of its own. */
+.export-form .check .help {
+  display: block;
+}
+
 .export-file {
   display: flex;
   gap: var(--space-3);
