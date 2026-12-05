@@ -199,8 +199,7 @@ async fn mail_synced_through_the_api_lands_in_the_mail_schema() {
     let mut c = s.client();
     let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let account = c.first_account().await;
     let r = c
         .send(
             Method::POST,

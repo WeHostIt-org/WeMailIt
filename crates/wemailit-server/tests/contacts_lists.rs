@@ -118,8 +118,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let id = c.first_account().await;
     (c, id)
 }
 
@@ -127,15 +126,8 @@ async fn sync(c: &mut Client<'_>, account: &str) {
     let path = format!("/api/v1/mail/accounts/{account}/contacts/sync");
     let r = c.send(Method::POST, &path, None, &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    for _ in 0..200 {
-        let state = c.get(&path).await.json();
-        if state["state"] == "finished" {
-            assert_eq!(state["outcome"], "synced", "{state}");
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("the contacts sync did not end");
+    let state = c.sync_finished(&path).await;
+    assert_eq!(state["outcome"], "synced", "{state}");
 }
 
 fn names(page: &Value) -> Vec<String> {

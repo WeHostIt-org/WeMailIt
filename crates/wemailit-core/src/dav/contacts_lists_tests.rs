@@ -671,9 +671,11 @@ async fn recipients_of_many_lists_of_unknown_members_stop_at_the_work_bound() {
         env.dav
             .put_item(&path, &format!("l{l}.vcf"), card.as_bytes());
     }
-    // A sync that runs out of time stores what it has and says it is not
-    // complete; the next one carries on. On a slow store that takes more
-    // than one sync, so sync until the book is complete.
+    // A sync that runs out of its time (30 s here, `quick`) keeps what it
+    // stored and ends as failed; the next one carries on from there. On a
+    // slow store that takes more than one sync, so sync until the book is
+    // complete. Each sync is waited for as long as the engine lets it run
+    // (`sync_wait`): in the whole suite this one takes some 20 s.
     let mut outcome = sync_contacts_now(&env).await;
     for _ in 0..20 {
         if matches!(

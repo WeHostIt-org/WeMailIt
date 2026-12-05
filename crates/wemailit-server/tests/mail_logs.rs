@@ -56,8 +56,7 @@ async fn mailbox_passwords_never_reach_the_log() {
         c.login_mailbox(ADA, ADA_PASSWORD).await.status,
         StatusCode::OK
     );
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let id = c.first_account().await;
     let r = c
         .send(
             Method::POST,
@@ -103,8 +102,7 @@ async fn mailbox_passwords_never_reach_the_log() {
         StatusCode::OK
     );
     fake.add_user(BEA, "Bea-Changed-Password-x81");
-    let accounts = b.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let id = b.first_account().await;
     b.send(
         Method::POST,
         &format!("/api/v1/mail/accounts/{id}/sync"),

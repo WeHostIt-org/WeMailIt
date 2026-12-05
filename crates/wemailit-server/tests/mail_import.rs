@@ -2467,15 +2467,8 @@ fn options_for(fakes: &mailfake::MailFakes, dav: &FakeContacts) -> MailOptions {
 async fn sync_at(c: &mut Client<'_>, path: &str) {
     let r = c.send(Method::POST, path, None, &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    for _ in 0..400 {
-        let state = c.get(path).await.json();
-        if state["state"] == "finished" {
-            assert_eq!(state["outcome"], "synced", "{state}");
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("the sync at {path} did not end");
+    let state = c.sync_finished(path).await;
+    assert_eq!(state["outcome"], "synced", "{state}");
 }
 
 /// What Ada sees: every folder's conversations, each conversation, each
@@ -2600,8 +2593,7 @@ async fn an_engine_made_store_reads_the_same_after_the_import() {
     let mut c = s.client();
     let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let account = c.first_account().await;
     let r = c
         .send(
             Method::POST,
@@ -2762,8 +2754,7 @@ async fn a_store_the_sqlite_engine_wrote_reads_the_same_after_the_import() {
     let mut c = s.client();
     let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let account = c.first_account().await;
     let r = c
         .send(
             Method::POST,
