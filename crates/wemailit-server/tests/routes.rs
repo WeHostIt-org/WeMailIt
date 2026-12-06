@@ -769,6 +769,191 @@ async fn recovery_sessions_get_403_on_passkey_changes() {
     }
 }
 
+/// Administrator routes, other than the passkey ones above, that refuse the
+/// recovery sign-in as a whole (`refuse_recovery` / `refuse_from_recovery` /
+/// Mailcow `require_change`): people and devices, Mailcow control, the mail
+/// server, and who may sign in or re-link with single sign-on.
+const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
+    ("PUT", "/admin/settings/mail-server"),
+    ("DELETE", "/admin/settings/mail-server"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/invitations",
+    ),
+    ("POST", "/admin/mailcow/test"),
+    ("PUT", "/admin/mailcow/connection"),
+    ("PUT", "/admin/mailcow/changes-allowed"),
+    ("POST", "/admin/mailcow/connection/remove"),
+    ("POST", "/admin/mailcow/mailboxes"),
+    ("PUT", "/admin/mailcow/mailboxes/{address}"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/state"),
+    ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/password-link"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+    ),
+    ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
+    ),
+    ("POST", "/admin/mailcow/aliases"),
+    ("PUT", "/admin/mailcow/aliases/{id}"),
+    ("POST", "/admin/mailcow/aliases/{id}/state"),
+    ("POST", "/admin/mailcow/quarantine/{id}/release"),
+    ("POST", "/admin/mailcow/queue/retry"),
+    ("GET", "/admin/people"),
+    ("POST", "/admin/people"),
+    ("GET", "/admin/people/{userId}"),
+    ("POST", "/admin/people/{userId}/block"),
+    ("POST", "/admin/people/{userId}/unblock"),
+    ("POST", "/admin/people/{userId}/mailcow/block"),
+    ("POST", "/admin/people/{userId}/mailcow/allow"),
+    ("GET", "/admin/devices"),
+    ("POST", "/admin/devices/{deviceId}/lock"),
+    ("POST", "/admin/devices/{deviceId}/unlock"),
+    ("POST", "/admin/devices/{deviceId}/unlink"),
+];
+
+/// Administrator routes a recovery session may use, each reviewed: reads, the
+/// settings the recovery sign-in exists to repair (Local Accounts and single
+/// sign-on providers; Mailbox Login only off, checked inside `put_sign_in`),
+/// the two-step policy, and taking single sign-on access away.
+const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
+    ("GET", "/admin/settings/general"),
+    ("PUT", "/admin/settings/general"),
+    ("GET", "/admin/settings/sign-in"),
+    // Partly refused inside: Mailbox Login changes except turning it off.
+    ("PUT", "/admin/settings/sign-in"),
+    ("GET", "/admin/settings/mail-server"),
+    ("GET", "/admin/two-step"),
+    ("PUT", "/admin/two-step"),
+    ("GET", "/admin/passkeys"),
+    ("GET", "/admin/audit-log"),
+    ("GET", "/admin/single-sign-on"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
+    ),
+    ("PUT", "/admin/single-sign-on/providers/{providerId}"),
+    ("POST", "/admin/single-sign-on/providers/{providerId}/check"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/remove",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
+    ),
+    ("GET", "/admin/mailcow"),
+    ("GET", "/admin/mailcow/overview"),
+    ("GET", "/admin/mailcow/mailboxes"),
+    ("GET", "/admin/mailcow/aliases"),
+    ("GET", "/admin/mailcow/domains"),
+    ("GET", "/admin/mailcow/mailboxes/{address}/app-passwords"),
+    ("GET", "/admin/mailcow/quarantine"),
+    ("GET", "/admin/mailcow/queue"),
+    ("GET", "/admin/mailcow/logs/{kind}"),
+    ("GET", "/admin/mailcow/changes"),
+];
+
+/// adminrecover-sec L2 (c): every administrator route has been reviewed for the
+/// recovery sign-in. Each is in exactly one list: refused (the passkey list or
+/// `ADMIN_ROUTES_REFUSED_TO_RECOVERY`), `RECOVER_ANOTHER_PERSON_ROUTES`, or
+/// `ADMIN_ROUTES_ALLOWED_FOR_RECOVERY`. A new administrator route fails here
+/// until someone puts it in one of them. The refused GET routes are also sent
+/// from a recovery session and must answer `403 forbidden`.
+#[tokio::test]
+async fn every_administrator_route_is_classified_for_the_recovery_sign_in() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let (_, table) = routes(&s.state);
+    let admin_routes: Vec<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::Administrator)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    assert!(admin_routes.len() > 10, "{admin_routes:?}");
+    let refused_passkeys: Vec<(&str, &str)> = PASSKEY_ROUTES_REFUSED_TO_RECOVERY
+        .iter()
+        .map(|(m, p, _)| (*m, *p))
+        .collect();
+    let recover: Vec<(&str, &str)> = RECOVER_ANOTHER_PERSON_ROUTES
+        .iter()
+        .map(|(m, p, _)| (*m, *p))
+        .collect();
+    let lists: [(&str, &[(&str, &str)]); 4] = [
+        ("PASSKEY_ROUTES_REFUSED_TO_RECOVERY", &refused_passkeys),
+        (
+            "ADMIN_ROUTES_REFUSED_TO_RECOVERY",
+            ADMIN_ROUTES_REFUSED_TO_RECOVERY,
+        ),
+        ("RECOVER_ANOTHER_PERSON_ROUTES", &recover),
+        (
+            "ADMIN_ROUTES_ALLOWED_FOR_RECOVERY",
+            ADMIN_ROUTES_ALLOWED_FOR_RECOVERY,
+        ),
+    ];
+    for (m, p) in &admin_routes {
+        let found: Vec<&str> = lists
+            .iter()
+            .filter(|(_, list)| list.iter().any(|(lm, lp)| lm == m && lp == p))
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "{m} {p} must be in exactly one recovery list, is in {found:?}"
+        );
+    }
+    // No stale entries: every listed administrator route exists as one.
+    for (name, list) in &lists[1..] {
+        for (m, p) in *list {
+            assert!(
+                admin_routes.iter().any(|(am, ap)| am == m && ap == p),
+                "{name}: {m} {p} is not an administrator route"
+            );
+        }
+    }
+    // The refused reads answer 403 forbidden to a recovery session.
+    let mut a = s.client();
+    let r = a
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": common::ADMIN_EMAIL, "password": common::ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    for (m, p) in ADMIN_ROUTES_REFUSED_TO_RECOVERY
+        .iter()
+        .filter(|(m, _)| *m == "GET")
+    {
+        let res = a
+            .send(Method::GET, &common::concrete(p, "1"), None, &[])
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{m} {p} answered {}",
+            res.body
+        );
+    }
+}
+
 #[tokio::test]
 async fn every_route_is_in_the_openapi_document_and_vice_versa() {
     use utoipa::OpenApi;
