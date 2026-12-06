@@ -37,6 +37,8 @@ import {
 import {
   ApiError,
   type CalendarSettingsWire,
+  type TagColorWire,
+  type TagMailRequestWire,
   type EventAnswerRequestWire,
   type FreeBusyRequestWire,
   type EventChangeWire,
@@ -324,6 +326,64 @@ export class TauriMailExchange implements MailExchange {
 
   removeTrustedSender(senderId: string): Promise<Reply> {
     return this.call("mail_remove_trusted_sender", () => ({ senderId: id(senderId) }));
+  }
+
+  // Tags (D5): the list is kept on this computer, not synced with a linked server.
+
+  tags(): Promise<Reply> {
+    return this.call("mail_tags", () => ({}));
+  }
+
+  createTag(request: { name: string; color?: TagColorWire }): Promise<Reply> {
+    return this.call("mail_tag_create", () => ({ request }));
+  }
+
+  changeTag(tagId: string, request: { name?: string; color?: TagColorWire }): Promise<Reply> {
+    return this.call("mail_tag_change", () => ({ tagId: id(tagId), request }));
+  }
+
+  removeTag(tagId: string): Promise<Reply> {
+    return this.call("mail_tag_remove", () => ({ tagId: id(tagId) }));
+  }
+
+  restoreTag(tagId: string): Promise<Reply> {
+    return this.call("mail_tag_restore", () => ({ tagId: id(tagId) }));
+  }
+
+  adoptTag(request: { keyword: string; color?: TagColorWire }): Promise<Reply> {
+    return this.call("mail_tag_adopt", () => ({ request }));
+  }
+
+  addCommonTags(): Promise<Reply> {
+    return this.call("mail_tags_common", () => ({}));
+  }
+
+  tagMail(folderId: string, request: TagMailRequestWire): Promise<Reply> {
+    return this.call("mail_tag_mail", () => ({
+      folderId: id(folderId),
+      request: {
+        messageIds: ids(request.messageIds) ?? [],
+        conversationIds: ids(request.conversationIds) ?? [],
+        tagId: id(request.tagId),
+        add: request.add,
+      },
+    }));
+  }
+
+  folderTagRules(folderId: string): Promise<Reply> {
+    return this.call("mail_folder_tag_rules", () => ({ folderId: id(folderId) }));
+  }
+
+  tagConversations(tagId: string, page: { offset: number; limit: number }): Promise<Reply> {
+    return this.call("mail_tag_conversations", () => ({
+      tagId: id(tagId),
+      offset: page.offset,
+      limit: page.limit,
+    }));
+  }
+
+  tagPlaces(tagId: string): Promise<Reply> {
+    return this.call("mail_tag_places", () => ({ tagId: id(tagId) }));
   }
 
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply> {

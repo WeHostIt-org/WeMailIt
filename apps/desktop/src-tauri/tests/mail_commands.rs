@@ -330,6 +330,142 @@ async fn flags_and_moves_reach_the_mail_server() {
     assert_eq!(f.mail.in_flight().count(), 0);
 }
 
+/// Tags (design/mockups/tags.html D5): a tag from the list kept on this
+/// computer goes on real mail and off again with the Undo answer; removing
+/// the tag from the list never touches the mail; a removed tag can only be
+/// taken off; another owner's tag is not found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)] // One story, step by step.
+async fn tags_go_on_mail_and_removing_one_from_the_list_leaves_the_mail() {
+    let f = fixture().await;
+    f.synced().await;
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let conversation = num(&page["items"][0]["id"]);
+    let uids = f.imap.uids("INBOX");
+    let keywords_on_server = || -> usize {
+        uids.iter()
+            .filter_map(|uid| f.imap.flags("INBOX", *uid))
+            .filter(|flags| {
+                flags
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case("project_harbor"))
+            })
+            .count()
+    };
+
+    let made = f
+        .call(
+            "mail_tag_create",
+            json!({ "request": { "name": "Project Harbor" } }),
+        )
+        .await;
+    let tag = num(&made["tagId"]);
+    // Not known before WeMailIt has changed tags in the folder.
+    let rules = f
+        .call("mail_folder_tag_rules", json!({ "folderId": inbox }))
+        .await;
+    assert_eq!(rules["known"], false, "{rules}");
+
+    // On: the server keeps the keyword; the answer says it was not there.
+    let on = f
+        .call(
+            "mail_tag_mail",
+            json!({ "folderId": inbox, "request": {
+                "conversationIds": [conversation], "tagId": tag, "add": true } }),
+        )
+        .await;
+    assert_eq!(on["done"], 1, "{on}");
+    assert_eq!(on["results"][0]["wasTagged"], false, "{on}");
+    assert_eq!(keywords_on_server(), 1);
+    let rules = f
+        .call("mail_folder_tag_rules", json!({ "folderId": inbox }))
+        .await;
+    assert_eq!(rules["known"], true, "{rules}");
+    assert_eq!(rules["notAcceptedTagIds"], json!([]), "{rules}");
+    let list = f.call("mail_tags", json!({})).await;
+    assert_eq!(list["tags"][0]["conversationCount"], 1, "{list}");
+    let own = f
+        .call("mail_tag_conversations", json!({ "tagId": tag }))
+        .await;
+    assert_eq!(num(&own["items"][0]["id"]), conversation, "{own}");
+    let places = f.call("mail_tag_places", json!({ "tagId": tag })).await;
+    assert_eq!(places["messageCount"], 1, "{places}");
+
+    // Off (Undo): it was there.
+    let off = f
+        .call(
+            "mail_tag_mail",
+            json!({ "folderId": inbox, "request": {
+                "conversationIds": [conversation], "tagId": tag, "add": false } }),
+        )
+        .await;
+    assert_eq!(off["results"][0]["wasTagged"], true, "{off}");
+    assert_eq!(keywords_on_server(), 0);
+    // On again, then the tag is removed from the list: the mail keeps it.
+    f.call(
+        "mail_tag_mail",
+        json!({ "folderId": inbox, "request": {
+            "conversationIds": [conversation], "tagId": tag, "add": true } }),
+    )
+    .await;
+    let removed = f.call("mail_tag_remove", json!({ "tagId": tag })).await;
+    assert_eq!(keywords_on_server(), 1);
+    assert_eq!(removed["list"]["tags"], json!([]), "{removed}");
+    assert_eq!(
+        num(&removed["list"]["recentlyRemoved"][0]["id"]),
+        tag,
+        "{removed}"
+    );
+    // While under Recently Removed it is not offered under Found.
+    assert_eq!(removed["list"]["found"], json!([]), "{removed}");
+
+    // A removed tag cannot be put on, but can still be taken off.
+    let err = f
+        .fail(
+            "mail_tag_mail",
+            json!({ "folderId": inbox, "request": {
+                "conversationIds": [conversation], "tagId": tag, "add": true } }),
+        )
+        .await;
+    assert_eq!(err.status, 404, "{err:?}");
+    let off = f
+        .call(
+            "mail_tag_mail",
+            json!({ "folderId": inbox, "request": {
+                "conversationIds": [conversation], "tagId": tag, "add": false } }),
+        )
+        .await;
+    assert_eq!(off["results"][0]["wasTagged"], true, "{off}");
+    assert_eq!(keywords_on_server(), 0);
+
+    // Another owner's tag is not found, like a missing one.
+    let engine = f.host.as_ref().unwrap().engine().clone();
+    let theirs = engine
+        .for_owner(OwnerId::new("user:bob").unwrap())
+        .create_tag("Secret".into(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    for id in [theirs.id, 9_000] {
+        for add in [true, false] {
+            let err = f
+                .fail(
+                    "mail_tag_mail",
+                    json!({ "folderId": inbox, "request": {
+                        "conversationIds": [conversation], "tagId": id, "add": add } }),
+                )
+                .await;
+            assert_eq!(err.status, 404, "{err:?}");
+        }
+        let err = f.fail("mail_tag_places", json!({ "tagId": id })).await;
+        assert_eq!(err.status, 404, "{err:?}");
+    }
+    assert_eq!(f.mail.in_flight().count(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sending_saves_a_sent_copy_and_a_repeat_sends_nothing() {
     let f = fixture().await;

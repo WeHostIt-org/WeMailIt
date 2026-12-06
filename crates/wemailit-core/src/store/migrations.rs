@@ -1027,6 +1027,40 @@ ALTER TABLE calendar_subscriptions ADD COLUMN not_before INTEGER;
 ALTER TABLE calendar_deleted ADD COLUMN meeting TEXT;
 ALTER TABLE calendar_deleted ADD COLUMN origin_frame INTEGER;
 ",
+    // 31: the desktop app's tag list (`store/tag_list.rs`, design/mockups/
+    //    tags.html D5). One list per owner (D19), not per account: a name,
+    //    a colour and the tag's fixed IMAP keyword (D2). The tag itself is
+    //    the keyword on the mail; nothing here touches mail. `removed_at` is
+    //    set when the tag is removed from the list (Recently Removed, D16);
+    //    30 days later the row is deleted (the owner's one exception to
+    //    "nothing is deleted": only the list entry goes, the mail keeps its
+    //    keyword). The server keeps its own list in its own store and does
+    //    not use this table.
+    //
+    //    The constraints are the server's `mail_tags` ones: a name of 1 to
+    //    40 characters, one of the six colours, a keyword of 1 to 50 bytes
+    //    (an ASCII atom), each keyword once per owner ignoring case (removed
+    //    rows too, so Restore never meets a clash), and each name once among
+    //    the listed tags. `lower()` folds ASCII letters only on both back
+    //    ends; the store also compares names in full Unicode before writing
+    //    (`same_tag_name`), so this index only ever backs that check up.
+    r"
+CREATE TABLE tag_list (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+    color      TEXT    NOT NULL
+               CHECK (color IN ('cyan', 'green', 'blue', 'amber', 'pink', 'grey')),
+    keyword    TEXT    NOT NULL CHECK (length(keyword) BETWEEN 1 AND 50),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX tag_list_owner ON tag_list (owner, removed_at);
+CREATE UNIQUE INDEX tag_list_keyword ON tag_list (owner, lower(keyword));
+CREATE UNIQUE INDEX tag_list_listed_name ON tag_list (owner, lower(name))
+    WHERE removed_at IS NULL;
+",
 ];
 
 /// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):

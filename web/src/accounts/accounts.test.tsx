@@ -1592,6 +1592,7 @@ describe("desktop settings: mail", () => {
       "WeMailIt Server",
       "Mail",
       "Filters",
+      "Tags",
       "Calendar",
       "Vacation Reply",
       "Appearance",

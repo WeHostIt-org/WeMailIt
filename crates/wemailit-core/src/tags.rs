@@ -1,10 +1,14 @@
 //! Tags on mail (design/mockups/tags.html).
 //!
 //! A tag is an IMAP keyword on each message (D1): other mail programs see it,
-//! and it stays with the mail. The host (the server's Postgres, later the
-//! desktop's SQLite) keeps only each person's list of tags: a name, a colour
-//! and the tag's **fixed keyword**, made once when the tag is created
-//! ([`Keyword::for_name`], D2) and never changed by a rename.
+//! and it stays with the mail. The host keeps only each person's list of
+//! tags: a name, a colour and the tag's **fixed keyword**, made once when the
+//! tag is created ([`Keyword::for_name`], D2) and never changed by a rename.
+//! The server keeps its list in its own Postgres store; the desktop app keeps
+//! its list in the mail store (`tag_list`, [`TagEntry`], the engine's
+//! `OwnerHandle::tag_list` and the changes beside it). The two are not
+//! synced (D5): both read the keywords on the mail, so a tag made on one
+//! side shows under Found In Your Mail on the other.
 //!
 //! Security (D2, D22): a keyword never comes from a caller as text. The host
 //! looks the keyword up in the person's own list by the tag's id, and
@@ -502,6 +506,44 @@ pub struct KeywordPlaces {
 
 /// The most messages [`KeywordPlaces`] lists.
 pub const MAX_KEYWORD_PLACES: usize = 10_000;
+
+/// One tag of a person's list kept in the mail store (the desktop app's list,
+/// D5): its row in `tag_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagEntry {
+    /// The row's id (what the window sends).
+    pub id: i64,
+    /// The name (1 to [`MAX_TAG_NAME_CHARS`] characters).
+    pub name: String,
+    /// The colour.
+    pub color: TagColor,
+    /// The fixed IMAP keyword (D2).
+    pub keyword: String,
+    /// When it was removed from the list (`None` while listed).
+    pub removed_at: Option<i64>,
+}
+
+/// Why a change to a person's tag list was not made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum TagRefusal {
+    /// The list holds [`MAX_TAGS`] tags already.
+    Full,
+    /// Another listed tag has this name (ignoring case): its name as listed.
+    NameTaken(String),
+    /// No such tag of the person (or, for Restore, removed too long ago).
+    NotFound,
+    /// The keyword is a tag of the list already.
+    AlreadyListed,
+    /// A new row would pass [`MAX_TAG_ROWS`] (removed tags count too), or no
+    /// free keyword could be made for the name.
+    TooManyRows,
+    /// Adopt: the keyword is on none of the person's stored mail (outside
+    /// Junk and Trash), or it cannot be a tag.
+    NotOnMail,
+}
+
+/// What a change to the tag list gives: the tag, or why it was not made.
+pub type TagChange = std::result::Result<TagEntry, TagRefusal>;
 
 #[cfg(test)]
 mod tests {

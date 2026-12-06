@@ -166,6 +166,17 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_trust_sender",
     "mail_trusted_senders",
     "mail_remove_trusted_sender",
+    "mail_tags",
+    "mail_tag_create",
+    "mail_tag_change",
+    "mail_tag_remove",
+    "mail_tag_restore",
+    "mail_tag_adopt",
+    "mail_tags_common",
+    "mail_tag_mail",
+    "mail_folder_tag_rules",
+    "mail_tag_conversations",
+    "mail_tag_places",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -976,6 +987,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         name if super::pictures::PICTURES_COMMANDS.contains(&name) => {
             super::pictures::dispatch(host, name, args).await
         }
+        name if super::tags::TAG_COMMANDS.contains(&name) => {
+            super::tags::dispatch(host, name, args).await
+        }
         _ => Err(CommandError::not_found()),
     }
 }
@@ -1031,7 +1045,7 @@ pub(super) fn id(value: i64) -> Result<i64, CommandError> {
 }
 
 /// An offset or page size: a whole number in `range`, else `422` on `field`.
-fn bounded(
+pub(super) fn bounded(
     value: Option<i64>,
     default: u32,
     range: std::ops::RangeInclusive<u32>,
@@ -1929,7 +1943,7 @@ async fn sync_status(host: &MailHost, _: NoArgs) -> Result<SyncStatusView, Comma
 
 /// The local owner's folder with this id; anything else is "not found".
 /// Checked before the request is looked at, as on the server.
-async fn own_folder(mail: &OwnerHandle, folder: i64) -> Result<FolderId, CommandError> {
+pub(super) async fn own_folder(mail: &OwnerHandle, folder: i64) -> Result<FolderId, CommandError> {
     let folder = FolderId(id(folder)?);
     for account in mail.accounts().await.map_err(|e| mail_error(&e))? {
         let folders = mail
@@ -1944,7 +1958,7 @@ async fn own_folder(mail: &OwnerHandle, folder: i64) -> Result<FolderId, Command
 }
 
 /// The selection of an action in `folder` (the server's `selection`).
-fn selection(
+pub(super) fn selection(
     folder: FolderId,
     message_ids: &[i64],
     conversation_ids: &[i64],
@@ -2007,6 +2021,29 @@ where
         Ok(Err(e)) => Err(action_error(&e)),
         Err(_) => Err(CommandError::internal()),
     }
+}
+
+impl MailHost {
+    /// Counts one change towards the mail action window (the server's
+    /// `count_action`), for commands of other modules.
+    pub(super) fn hit_action(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.actions, |p| p.actions)
+    }
+}
+
+/// Puts a tag's keyword on the selected messages or takes it off, in an
+/// action slot, like [`set_flags`] (the tag commands' `mail_tag_mail`).
+pub(super) async fn run_keyword_action(
+    host: &MailHost,
+    selection: ActionSelection,
+    change: wemailit_core::tags::KeywordChange,
+) -> Result<ActionReportView, CommandError> {
+    let mail = host.mail()?;
+    let slot = host.slot(SlotKind::Action)?;
+    run_action(host, slot, async move {
+        mail.set_keyword(selection, change).await
+    })
+    .await
 }
 
 async fn set_flags(host: &MailHost, args: FlagsArgs) -> Result<ActionReportView, CommandError> {

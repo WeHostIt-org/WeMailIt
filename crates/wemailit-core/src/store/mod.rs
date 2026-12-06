@@ -34,6 +34,7 @@ mod pg;
 mod pg_schema;
 mod pictures;
 mod sql;
+mod tag_list;
 mod tags;
 
 #[cfg(feature = "postgres")]
@@ -2431,6 +2432,8 @@ fn delete_empty_conversations(tx: &Conn, account: AccountId) -> Result<()> {
 mod pictures_tests;
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+mod tag_list_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(all(test, feature = "postgres"))]

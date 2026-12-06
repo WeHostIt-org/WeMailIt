@@ -644,7 +644,7 @@ when you have chosen several (see
 | **Move To** (V)                                     | Opens a list of the account's folders under the button (see [Move To](#move-to)).                                                                                                                                                                     |
 | **Mark Unread** (Shift+U) / **Mark Read** (Shift+I) | One button beside Flag; its icon and name say what it will do (an unread conversation shows Mark Read). A conversation you mark unread stays unread while it is open.                                                                                 |
 | **Flag**                                            | Flags the conversation, or removes the flag (**Remove Flag**). The button shows whether it is flagged.                                                                                                                                                |
-| **Tag** (T)                                         | Opens your tag list under the button, to put tags on the conversation or take them off (see [Tags](#tags)). Web client with a WeMailIt server; desktop app planned.                                                                                    |
+| **Tag** (T)                                         | Opens your tag list under the button, to put tags on the conversation or take them off (see [Tags](#tags)). Web client with a WeMailIt server, and the desktop app.                                                                                      |
 
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
@@ -695,7 +695,7 @@ when you have chosen several (see
   [Filters](filters.md#create-rule-from-this-message)). It is also the last item of a
   conversation's right-click menu, greyed (**Works On One Message**) with several
   conversations chosen. With sample data More is not available yet.
-- **Not available yet:** **Open in New Window**, Tag in the desktop app, and Reply,
+- **Not available yet:** **Open in New Window**, and Reply,
   Reply All and Forward on several conversations at once. See [Mail Sync](mail-sync.md#changing-mail) for how
   changes are made on the mail server.
 
@@ -813,8 +813,14 @@ the chosen conversations come from two accounts; pointing at it (or focusing it)
 ### Tags
 
 Tags mark mail across folders, for example everything about one project
-(design/mockups/tags.html). They work in the web client with a WeMailIt server; the
-desktop app is planned. You have one list of up to 20 tags for all your mail accounts.
+(design/mockups/tags.html). They work in the web client with a WeMailIt server and in
+the desktop app. You have one list of up to 20 tags for all your mail accounts.
+
+- **The desktop app's list.** The desktop app keeps its tag list (names and colours) on
+  your computer. It is not copied to or from a WeMailIt server, even when the app is
+  linked to one. Both read the tags on the mail itself, so a tag made in the web client
+  shows in the desktop app under **Found In Your Mail** in Settings → Tags, where **Add To
+  My Tags** puts it on the desktop list too (and the other way round).
 
 - **Where tags are kept.** A tag is stored on the messages themselves, as a keyword on
   the mail server, so Thunderbird, SOGo and other mail programs can see it. Each tag's
@@ -832,7 +838,7 @@ desktop app is planned. You have one list of up to 20 tags for all your mail acc
 - **Folders that keep no new tags.** Some mail servers limit the keywords one folder can
   hold. A tag the folder does not accept is greyed with **Not Accepted Here**. WeMailIt
   knows this only after it has once changed tags in that folder since the WeMailIt
-  server last started; before that, the mail server's refusal shows in the red strip and
+  server (or the desktop app) last started; before that, the mail server's refusal shows in the red strip and
   nothing changes.
 - **Read-only folders.** A folder the mail server opens read-only is not shown in
   advance: putting a tag on mail there is refused before anything changes, and the red
@@ -868,8 +874,8 @@ desktop app is planned. You have one list of up to 20 tags for all your mail acc
 - **Recently Removed.** A removed tag can be restored for 30 days with **Restore**. After
   30 days it is deleted from your list for good. Your mail is never changed by this: the
   messages keep the tag's keyword, and it can show again under **Found In Your Mail**.
-  If you restore a tag you also took off the mail, and this browser tab still has the
-  list of those messages, the note offers **Put It Back On N Messages**.
+  If you restore a tag you also took off the mail, and this browser tab (or the desktop
+  app's window) still has the list of those messages, the note offers **Put It Back On N Messages**.
 - **Limits.** Up to 20 tags in your list, and up to 200 tags made in the last 30 days,
   counting the removed ones (they stop counting once deleted).
 
@@ -1001,13 +1007,13 @@ You can browse folders, filter and sort the list, search, open conversations, ex
 and collapse messages, sync (web client), write, reply to and forward messages (web
 client), download attachments one at a time or with Save All (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
 junk, move, mark read or unread, flag and tag conversations (one or several at once, from the
-toolbar, the right-click menu or the keyboard; tags in the web client), load a message's remote images (and always
+toolbar, the right-click menu or the keyboard), load a message's remote images (and always
 load them from a sender your mail server confirmed), see, open and save the pictures sent
 inside a message, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Tag in the desktop app, More Actions (with sample data), Open in New Window, previewing attachments (and Save All with sample data), contact actions, and
+More Actions (with sample data), Open in New Window, previewing attachments (and Save All with sample data), contact actions, and
 reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked

@@ -531,6 +531,37 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/trusted-senders/{senderId}",
         204,
     ),
+    ("mail_tags", "get", "/mail/tags", 200),
+    ("mail_tag_create", "post", "/mail/tags", 200),
+    ("mail_tag_change", "put", "/mail/tags/{tagId}", 200),
+    ("mail_tag_remove", "post", "/mail/tags/{tagId}/remove", 200),
+    (
+        "mail_tag_restore",
+        "post",
+        "/mail/tags/{tagId}/restore",
+        200,
+    ),
+    ("mail_tag_adopt", "post", "/mail/tags/adopt", 200),
+    ("mail_tags_common", "post", "/mail/tags/common", 200),
+    (
+        "mail_tag_mail",
+        "post",
+        "/mail/folders/{folderId}/tags",
+        200,
+    ),
+    (
+        "mail_folder_tag_rules",
+        "get",
+        "/mail/folders/{folderId}/tag-rules",
+        200,
+    ),
+    (
+        "mail_tag_conversations",
+        "get",
+        "/mail/tags/{tagId}/conversations",
+        200,
+    ),
+    ("mail_tag_places", "get", "/mail/tags/{tagId}/places", 200),
 ];
 
 struct Checker {
@@ -3425,6 +3456,132 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(meeting_results());
     all.extend(drafts_results());
     all.extend(pictures_results());
+    all.extend(tags_results());
+    all
+}
+
+/// The tag commands' results, with every field filled and with the lists
+/// empty.
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn tags_results() -> Vec<(&'static str, u16, Value, bool)> {
+    use super::tags as tg;
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let list = tg::TagListView {
+            tags: if full {
+                vec![tg::TagView {
+                    id: "4".into(),
+                    name: "Project Harbor".into(),
+                    color: tg::TagColorView::Blue,
+                    keyword: "project_harbor".into(),
+                    conversation_count: 2,
+                    message_count: 3,
+                }]
+            } else {
+                Vec::new()
+            },
+            recently_removed: if full {
+                vec![tg::RemovedTagView {
+                    id: "5".into(),
+                    name: "Old".into(),
+                    color: tg::TagColorView::Grey,
+                    keyword: "old".into(),
+                    removed_at: 1_700_000_000,
+                    restore_until: 1_702_592_000,
+                }]
+            } else {
+                Vec::new()
+            },
+            found: if full {
+                vec![tg::FoundKeywordView {
+                    keyword: "Project_Board".into(),
+                    name: "Project Board".into(),
+                    conversation_count: 1,
+                    message_count: 1,
+                }]
+            } else {
+                Vec::new()
+            },
+            max_tags: 20,
+            max_name_length: 40,
+        };
+        let change = |tag: bool| tg::TagListChangeView {
+            tag_id: tag.then(|| "4".into()),
+            added: u32::from(!tag) * 5,
+            list: list.clone(),
+        };
+        all.extend([
+            ("mail_tags", 200, to_value(list.clone()), full),
+            ("mail_tag_create", 200, to_value(change(full)), full),
+            ("mail_tag_change", 200, to_value(change(full)), full),
+            ("mail_tag_remove", 200, to_value(change(full)), full),
+            ("mail_tag_restore", 200, to_value(change(full)), full),
+            ("mail_tag_adopt", 200, to_value(change(full)), full),
+            ("mail_tags_common", 200, to_value(change(full)), full),
+            ("mail_tag_mail", 200, to_value(action_report(full)), full),
+            (
+                "mail_folder_tag_rules",
+                200,
+                to_value(tg::FolderTagRulesView {
+                    known: full,
+                    any_new: !full,
+                    not_accepted_tag_ids: if full { vec!["4".into()] } else { Vec::new() },
+                }),
+                full,
+            ),
+            (
+                "mail_tag_conversations",
+                200,
+                to_value(search_page(full)),
+                full,
+            ),
+            (
+                "mail_tag_places",
+                200,
+                to_value(tg::TagPlacesView {
+                    folders: if full {
+                        vec![tg::TagFolderView {
+                            folder_id: "3".into(),
+                            account_id: "1".into(),
+                            message_ids: vec!["11".into()],
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    conversation_count: u32::from(full),
+                    message_count: u32::from(full),
+                    more: false,
+                }),
+                full,
+            ),
+        ]);
+    }
+    for color in [
+        tg::TagColorView::Cyan,
+        tg::TagColorView::Green,
+        tg::TagColorView::Amber,
+        tg::TagColorView::Pink,
+    ] {
+        all.push((
+            "mail_tags",
+            200,
+            to_value(tg::TagListView {
+                tags: vec![tg::TagView {
+                    id: "4".into(),
+                    name: "A".into(),
+                    color,
+                    keyword: "a".into(),
+                    conversation_count: 0,
+                    message_count: 0,
+                }],
+                recently_removed: Vec::new(),
+                found: Vec::new(),
+                max_tags: 20,
+                max_name_length: 40,
+            }),
+            true,
+        ));
+    }
     all
 }
 
@@ -3689,7 +3846,72 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
             to_value(super::pictures::SenderArgs { sender_id: 7 }),
         ),
     ]);
+    all.extend(tags_arguments());
     all
+}
+
+/// The tag commands' arguments with every field given.
+fn tags_arguments() -> Vec<(&'static str, Value)> {
+    use super::tags as tg;
+    vec![
+        ("mail_tags", to_value(NoArgs {})),
+        (
+            "mail_tag_create",
+            to_value(tg::TagCreateArgs {
+                request: tg::NewTagRequest {
+                    name: "Finance".into(),
+                    color: Some(tg::TagColorView::Blue),
+                },
+            }),
+        ),
+        (
+            "mail_tag_change",
+            to_value(tg::TagChangeArgs {
+                tag_id: 4,
+                request: tg::ChangeTagRequest {
+                    name: Some("Money".into()),
+                    color: Some(tg::TagColorView::Green),
+                },
+            }),
+        ),
+        ("mail_tag_remove", to_value(tg::TagArgs { tag_id: 4 })),
+        ("mail_tag_restore", to_value(tg::TagArgs { tag_id: 4 })),
+        (
+            "mail_tag_adopt",
+            to_value(tg::TagAdoptArgs {
+                request: tg::AdoptTagRequest {
+                    keyword: "Project_Board".into(),
+                    color: Some(tg::TagColorView::Amber),
+                },
+            }),
+        ),
+        ("mail_tags_common", to_value(NoArgs {})),
+        (
+            "mail_tag_mail",
+            to_value(tg::TagMailArgs {
+                folder_id: 3,
+                request: tg::TagMailRequest {
+                    message_ids: vec![11],
+                    conversation_ids: vec![21],
+                    tag_id: 4,
+                    add: true,
+                },
+            }),
+        ),
+        (
+            "mail_folder_tag_rules",
+            to_value(tg::FolderRulesArgs { folder_id: 3 }),
+        ),
+        (
+            "mail_tag_conversations",
+            to_value(tg::TagConversationsArgs {
+                tag_id: 4,
+                offset: Some(0),
+                limit: Some(50),
+            }),
+        ),
+        ("mail_tag_places", to_value(tg::TagArgs { tag_id: 4 })),
+    ]
 }
 
 fn attachment(full: bool) -> MailAttachmentView {
@@ -4053,6 +4275,23 @@ fn errors() -> Vec<CommandError> {
     all.extend(super::accounts::example_errors());
     all.extend(super::pictures::example_errors());
     all.extend(super::save_all::example_errors());
+    {
+        use super::tags as tg;
+        use wemailit_core::tags::TagRefusal as R;
+        for name in ["", &"x".repeat(41), "a\nb"] {
+            all.push(tg::checked_name(name).unwrap_err());
+        }
+        for refusal in [
+            R::Full,
+            R::NameTaken("Finance".into()),
+            R::NotFound,
+            R::AlreadyListed,
+            R::TooManyRows,
+            R::NotOnMail,
+        ] {
+            all.push(tg::refusal(refusal));
+        }
+    }
     for code in [
         C::NotFound,
         C::InvalidInput,
@@ -4395,6 +4634,21 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_save_draft_to_sent" => {
             serde_json::from_value::<SaveToSentArgs>(args.clone()).map(drop)
         }
+        "mail_tag_create" => {
+            serde_json::from_value::<super::tags::TagCreateArgs>(args.clone()).map(drop)
+        }
+        "mail_tag_change" => {
+            serde_json::from_value::<super::tags::TagChangeArgs>(args.clone()).map(drop)
+        }
+        "mail_tag_adopt" => {
+            serde_json::from_value::<super::tags::TagAdoptArgs>(args.clone()).map(drop)
+        }
+        "mail_tag_mail" => {
+            serde_json::from_value::<super::tags::TagMailArgs>(args.clone()).map(drop)
+        }
+        "mail_tag_conversations" => {
+            serde_json::from_value::<super::tags::TagConversationsArgs>(args.clone()).map(drop)
+        }
         _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
     }
 }
@@ -4520,6 +4774,17 @@ fn the_smallest_arguments_match_too() {
             json!({ "accountId": 1, "request": { "idempotencyKey": "k", "text": "",
                 "draft": { "messageId": 15, "draftId": null } } }),
         ),
+        (
+            "mail_tag_create",
+            json!({ "request": { "name": "Finance" } }),
+        ),
+        ("mail_tag_change", json!({ "tagId": 4, "request": {} })),
+        ("mail_tag_adopt", json!({ "request": { "keyword": "x" } })),
+        (
+            "mail_tag_mail",
+            json!({ "folderId": 3, "request": { "tagId": 4, "add": false } }),
+        ),
+        ("mail_tag_conversations", json!({ "tagId": 4 })),
     ];
     for (command, args) in minimal {
         // The desktop accepts them...

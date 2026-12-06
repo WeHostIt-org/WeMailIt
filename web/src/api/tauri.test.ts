@@ -76,6 +76,121 @@ describe("Export As Calendar File in the desktop app", () => {
 
 const page = { items: [], total: 0, offset: 0, limit: 50 };
 const report = { folderId: "3", done: 1, failed: 0, unknown: 0, results: [] };
+
+describe("tags in the desktop app (D5)", () => {
+  const list = {
+    tags: [
+      {
+        id: "4",
+        name: "Finance",
+        color: "blue",
+        keyword: "finance",
+        conversationCount: 2,
+        messageCount: 3,
+      },
+    ],
+    recentlyRemoved: [],
+    found: [
+      { keyword: "Project_Board", name: "Project Board", conversationCount: 1, messageCount: 1 },
+    ],
+    maxTags: 20,
+    maxNameLength: 40,
+  };
+  const change = { tagId: "4", added: 1, list };
+
+  it("asks the app for the list kept on this computer, with integer ids", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_tags: list,
+      mail_tag_create: change,
+      mail_tag_change: change,
+      mail_tag_remove: change,
+      mail_tag_restore: change,
+      mail_tag_adopt: change,
+      mail_tags_common: { added: 5, list },
+      mail_tag_mail: report,
+      mail_folder_tag_rules: { known: true, anyNew: false, notAcceptedTagIds: ["4"] },
+      mail_tag_places: { folders: [], conversationCount: 0, messageCount: 0, more: false },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect((await mail.tags()).tags[0]?.name).toBe("Finance");
+    expect((await mail.createTag("Finance", "blue")).tagId).toBe("4");
+    await mail.changeTag("4", { name: "Money" });
+    await mail.removeTag("4");
+    await mail.restoreTag("4");
+    await mail.adoptTag("Project_Board");
+    expect((await mail.addCommonTags()).added).toBe(5);
+    await mail.tagMail("3", { conversationIds: ["21"], tagId: "4", add: true });
+    expect((await mail.folderTagRules("3")).notAcceptedTagIds).toEqual(["4"]);
+    expect((await mail.tagPlaces("4")).more).toBe(false);
+    expect(calls).toEqual([
+      { command: "mail_tags", args: {} },
+      { command: "mail_tag_create", args: { request: { name: "Finance", color: "blue" } } },
+      { command: "mail_tag_change", args: { tagId: 4, request: { name: "Money" } } },
+      { command: "mail_tag_remove", args: { tagId: 4 } },
+      { command: "mail_tag_restore", args: { tagId: 4 } },
+      { command: "mail_tag_adopt", args: { request: { keyword: "Project_Board" } } },
+      { command: "mail_tags_common", args: {} },
+      {
+        command: "mail_tag_mail",
+        args: {
+          folderId: 3,
+          request: { messageIds: [], conversationIds: [21], tagId: 4, add: true },
+        },
+      },
+      { command: "mail_folder_tag_rules", args: { folderId: 3 } },
+      { command: "mail_tag_places", args: { tagId: 4 } },
+    ]);
+  });
+
+  it("asks for a tag's own list with the page as top-level arguments", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_tag_conversations: { ...page, offset: 50, limit: 25 },
+    });
+    const mail = new TauriMailClient(invoke);
+    const own = await mail.tagConversations("4", { offset: 50, limit: 25 });
+    expect(own).toMatchObject({ items: [], offset: 50, limit: 25 });
+    expect(calls).toEqual([
+      { command: "mail_tag_conversations", args: { tagId: 4, offset: 50, limit: 25 } },
+    ]);
+    // A tag the app does not know (removed long ago, or another's) is not found.
+    const gone = fakeInvoke({ mail_tag_conversations: reject(commandError(404, "not_found")) });
+    await expect(
+      new TauriMailClient(gone.invoke).tagConversations("4", { offset: 0, limit: 50 }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("answers ids that are no whole numbers as not found, without asking the app", async () => {
+    const { invoke, calls } = fakeInvoke({});
+    const mail = new TauriMailClient(invoke);
+    await expect(mail.removeTag("tag-unknown")).rejects.toMatchObject({ status: 404 });
+    await expect(
+      mail.tagMail("3", { messageIds: ["x"], tagId: "4", add: true }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(mail.tagPlaces("0")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toEqual([]);
+  });
+
+  it("shows the app's refusal of a name like the server's", async () => {
+    const { invoke } = fakeInvoke({
+      mail_tag_create: reject(
+        commandError(422, "validation_failed", {
+          fields: [
+            {
+              field: "name",
+              code: "taken",
+              message: "You already have a tag called Finance (upper and lower case do not count).",
+            },
+          ],
+        }),
+      ),
+    });
+    await expect(new TauriMailClient(invoke).createTag("finance")).rejects.toMatchObject({
+      name: "FieldsError",
+      status: 422,
+      fields: [{ field: "name", code: "taken" }],
+    });
+  });
+});
 const sendRequest: SendRequestWire = {
   idempotencyKey: "press-1",
   to: [{ address: "bea@example.net" }],
