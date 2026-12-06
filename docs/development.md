@@ -993,7 +993,7 @@ The UI is the main mail window from the approved mockup
 | `styles/tokens.css`, `styles/global.css` | Design tokens and base styles |
 | `styles/forms.css` | Shared form controls (fields, buttons, radios, callouts) for setup and sign-in |
 | `api/` | The only code that talks to the server: `types.ts` (`SetupClient`, `AuthClient`, `MailClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
-| `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
+| `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, The Server Is Busy, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
 | `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
 | `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere). `SignInFrame.tsx` is the sign-in layout shared by these pages, the two-step pages and setup's Welcome and Setup Is Complete (story panel, step line, `GoLabel`, `BusyStatus`, and `SignInFramePreview` for Review); `NetworkBackground.tsx` and `networkField.ts` draw the story panel's turning field of points (paused for reduced motion and hidden tabs, `still` for the preview). `setup/web/SetupSplit.tsx` puts a setup step in the frame |
 | `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
@@ -1226,9 +1226,11 @@ when the window changes.
 
 **Start-up.** In a browser the app first asks `GET /api/v1/setup/status`, then
 `GET /api/v1/auth/session`, then `GET /api/v1/auth/methods`, and shows setup, the mail
-window, the sign-in page, or (signed out at `/recovery`) the recovery page. Any failure
-shows **Cannot Reach The Server** with Try Again; the app never falls through to the mail
-window.
+window, the sign-in page, or (signed out at `/recovery`) the recovery page. A `503`
+answer (`server_busy`, or a proxy's own 503 page without a code) shows **The Server Is
+Busy** with the line "The server is busy right now. Wait a moment and try again." Any
+other failure (no answer, a network error, any other status) shows **Cannot Reach The
+Server**. Both have Try Again; the app never falls through to the mail window.
 
 **Talking to the server.** `http.ts` follows `api/openapi.json`: errors are
 `ApiError` bodies (`code`, `message`, `fields`, `retryAfterSeconds`). The CSRF
@@ -5210,7 +5212,8 @@ How `store.rs` uses the database:
   warning). `AppError::calm` in `api/error.rs` does this when a response is made,
   so every route answers alike without listing it. Every other failure stays
   `500 internal`. The web client shows the same busy message for any `503` (a
-  proxy's included) and the desktop app says the server is busy when linking.
+  proxy's included); on the start screen that answer has its own title, **The
+  Server Is Busy**. The desktop app says the server is busy when linking.
 - **Replacing the connection.** It is dropped and made again at the next call
   when it is closed, when the adapter could not confirm that a transaction ended
   (`Conn::is_broken`: a `ROLLBACK` stopped twice, for example by a late cancel),
