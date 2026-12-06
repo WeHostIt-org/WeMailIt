@@ -76,6 +76,12 @@ status bar at the bottom of the window counts down to the lock, for example **Lo
 2 Days And 4 Hours**, with **Try Again** beside it; hover over it for the date. Each
 check-in that reaches the server starts the count again.
 
+If the server answers but is busy for a moment, the page says **Server Busy** instead,
+with "The Server Is Busy. The server is busy right now. Wait a moment and try again."
+Nothing changes: the app stays linked, keeps its sign-in and tries again by itself after
+a few seconds, and **Try Again** works as usual. The same line is shown if the server is
+busy while you link the app or sign in again; press the button again in a moment.
+
 Changing the computer's date does not stop the count: the app measures the time it was
 running with a clock that cannot be set, and a date set back adds nothing. Time while
 the app is closed is counted by the computer's date, so a date set back while the app

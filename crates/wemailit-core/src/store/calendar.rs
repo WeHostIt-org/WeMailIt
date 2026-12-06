@@ -113,7 +113,13 @@ pub(crate) struct EventRow {
 ///
 /// A removed subscription (`subscribed` 2, kept under Recently Deleted) is
 /// not one: its events are neither shown nor found until it is put back.
+/// Nor is a calendar the mail server no longer lists (`gone_at`, kept 30
+/// days, [`crate::dav::GONE_KEEP_SECS`]): it and its events are hidden from
+/// every reader that uses this condition (calendar lists, ranges, details,
+/// search, reminders, export, writes, meetings, busy times) until it is
+/// listed again.
 pub(super) const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND c.subscribed <> 2 \
+     AND c.gone_at IS NULL \
      AND (c.components = '' OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
 
 /// Writes the index rows of stored item `item` (inside the caller's

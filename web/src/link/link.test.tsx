@@ -14,7 +14,16 @@ import { DesktopLinkGate, LINK_CHANGED_EVENT } from "./DesktopLinkGate.tsx";
 import { LinkStatusItem } from "./LinkStatusItem.tsx";
 import { ServerLinkPage } from "./ServerLinkPage.tsx";
 import { fakeLink, LINKED, locked, Refusal, SERVER, STANDALONE } from "./fakeLink.ts";
-import { checkResult, lockTexts, spelledCode, timeLeft } from "./linkText.ts";
+import { SERVER_BUSY } from "../api/types.ts";
+import {
+  SERVER_BUSY_TAG,
+  SERVER_BUSY_TITLE,
+  checkResult,
+  isServerBusy,
+  lockTexts,
+  spelledCode,
+  timeLeft,
+} from "./linkText.ts";
 
 const NOW = 1_795_100_100_000;
 const now = () => NOW;
@@ -103,6 +112,40 @@ describe("DesktopLinkGate", () => {
     expect(
       await screen.findByText("The server could not be reached. The app stays locked."),
     ).toBeInTheDocument();
+  });
+
+  it("Try Again that finds the server busy says so, and the app stays as it was", async () => {
+    const link = fakeLink({ ...locked("offline"), busy: true });
+    const onUnlocked = gate(link);
+    fireEvent.click(await screen.findByRole("button", { name: "Try Again" }));
+    expect(
+      await screen.findByText(
+        "The server is busy right now. Wait a moment and try again. The app stays locked until it can check in.",
+      ),
+    ).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/could not be reached/)).not.toBeInTheDocument();
+    expect(onUnlocked).not.toHaveBeenCalled();
+  });
+
+  it("a busy server during Sign In Again is said in the server's words", async () => {
+    const link = fakeLink(locked("sign_in_required"));
+    link.answers.link_sign_in_again = () =>
+      new Refusal({
+        status: 503,
+        code: "server_busy",
+        message: "The server is busy right now. Wait a moment and try again.",
+        retryAfterSeconds: 5,
+      });
+    gate(link);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign In Again" }));
+    expect(
+      await screen.findByText("The server is busy right now. Wait a moment and try again."),
+    ).toBeInTheDocument();
+    // Still the same lock screen: busy is not a refused sign-in.
+    expect(
+      screen.getByRole("heading", { name: "Sign In Again To Keep Using This App" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign In Again" })).toBeEnabled();
   });
 
   it("unlocks after Try Again and loads the mail again", async () => {
@@ -592,6 +635,74 @@ describe("Settings → WeMailIt Server", () => {
     expect(screen.getByText(/keeps trying by itself/)).toBeInTheDocument();
   });
 
+  it("says the server is busy (503 server_busy), never that it cannot be reached", async () => {
+    const link = fakeLink({ ...LINKED, busy: true });
+    page(link);
+    expect(await screen.findByText("Server Busy")).toHaveClass("tag", "tag-warn");
+    expect(screen.getByText("The Server Is Busy.")).toBeInTheDocument();
+    expect(
+      screen.getByText(/The server is busy right now\. Wait a moment and try again\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/tries again by itself/)).toBeInTheDocument();
+    expect(screen.queryByText("Cannot Reach The Server")).not.toBeInTheDocument();
+    expect(screen.queryByText(/has not reached/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/cannot reach/i)).not.toBeInTheDocument();
+    // Still linked: no Link button, no Unlink.
+    expect(screen.getByRole("heading", { name: "Linked" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /unlink/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(
+      await screen.findByText("The server is busy right now. Wait a moment and try again.", {
+        selector: "[role=status]",
+      }),
+    ).toBeInTheDocument();
+    expect(link.calls("link_check_now")).toHaveLength(1);
+  });
+
+  it("a busy server with the countdown says when the app locks, without 'cannot reach'", async () => {
+    page(
+      fakeLink({
+        ...LINKED,
+        busy: true,
+        offline: { secondsLeft: 3600 * 5, lockAt: 1_795_300_000, limitSeconds: 7 * 86400 },
+      }),
+    );
+    expect(await screen.findByText("Server Busy")).toBeInTheDocument();
+    expect(
+      screen.getByText(/If it cannot check in by then.*locks itself in 5 hours/),
+    ).toBeVisible();
+    expect(screen.queryByText(/cannot reach/i)).not.toBeInTheDocument();
+  });
+
+  it("a busy server when starting says so as a warning, not 'could not be reached'", async () => {
+    const link = fakeLink(STANDALONE);
+    link.answers.link_start = () =>
+      new Refusal({
+        status: 503,
+        code: "server_busy",
+        message: "The server is busy right now. Wait a moment and try again.",
+        retryAfterSeconds: 5,
+      });
+    page(link);
+    fireEvent.click(await screen.findByRole("button", { name: "Link To A WeMailIt Server" }));
+    fireEvent.change(screen.getByLabelText("Server Address"), {
+      target: { value: "webmail.example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(
+      await screen.findByLabelText("I Understand That Only My Administrator Can Unlink This App"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Link And Sign In" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The Server Is Busy. The server is busy right now. Wait a moment and try again.",
+    );
+    expect(alert).toHaveClass("callout", "warn");
+    expect(alert).not.toHaveTextContent(/reach/i);
+    // The warning stays, so Link And Sign In can be pressed again.
+    expect(screen.getByRole("button", { name: "Link And Sign In" })).toBeEnabled();
+  });
+
   it("Check Now says what it found", async () => {
     page(fakeLink(LINKED));
     fireEvent.click(await screen.findByRole("button", { name: "Check Now" }));
@@ -630,6 +741,14 @@ describe("TauriLinkClient", () => {
     const client = new TauriLinkClient(() => Promise.resolve({ state: "open" }));
     const err = await client.state().catch((e: unknown) => e);
     expect((err as AccountError).status).toBe(500);
+  });
+
+  it("reads busy only from an app that says so, and never together with unreachable", () => {
+    expect(parseLinkState({ ...LINKED, busy: true }).busy).toBe(true);
+    expect(parseLinkState({ ...LINKED, busy: true, unreachable: true }).busy).toBe(false);
+    // An older app sends no `busy` at all.
+    const older = JSON.parse(JSON.stringify({ ...LINKED, busy: undefined })) as unknown;
+    expect(parseLinkState(older).busy).toBe(false);
   });
 
   it("keeps a locked state locked even without a reason", () => {
@@ -705,5 +824,22 @@ describe("texts", () => {
     expect(checkResult(locked("administrator"))).toBe(
       "The server answered: the app is still locked.",
     );
+  });
+
+  it("says a busy server is busy, in the web start screen's words", () => {
+    expect(SERVER_BUSY_TITLE).toBe("The Server Is Busy");
+    expect(SERVER_BUSY_TAG).toBe("Server Busy");
+    expect(checkResult({ ...LINKED, busy: true })).toBe(SERVER_BUSY);
+    expect(checkResult({ ...locked("offline"), busy: true })).toBe(
+      `${SERVER_BUSY} The app stays locked until it can check in.`,
+    );
+    expect(checkResult({ ...LINKED, busy: true })).not.toMatch(/reach/i);
+  });
+
+  it("tells a link command's 503 server_busy apart from other errors", () => {
+    expect(isServerBusy(new AccountError(SERVER_BUSY, 503, "server_busy"))).toBe(true);
+    expect(isServerBusy(new AccountError("x", 502, "server_unreachable"))).toBe(false);
+    expect(isServerBusy(new AccountError("x", 503, "internal"))).toBe(false);
+    expect(isServerBusy(new Error("x"))).toBe(false);
   });
 });

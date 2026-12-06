@@ -154,7 +154,8 @@ What the app does with each answer of a check-in:
 | `200` | Did reach the server: does what `status` says and restarts the offline countdown from `serverTime` |
 | `401 unauthenticated` | The server does not know this token any more (it was replaced by Sign In Again on another copy of the app, or the server's data was reset). Lock at once, as for `locked`, with "This server no longer knows this app": the way back is to link again (step 1), which makes a new device. Sign In Again cannot help: it needs a token the server knows |
 | `429 rate_limited` | Wait `Retry-After` seconds and check in again; this did not reach the server for the offline countdown |
-| `413`, `5xx`, or no answer | Did not reach the server: keep the last state, keep counting down, try again at the next check-in |
+| `503 server_busy` | The server is there but busy for a moment (its database). Not "cannot reach", not a sign-in failure: keep the link, the token and the last state, show **Server Busy**, wait `Retry-After` (5) and check in again. Nothing was confirmed, so the offline countdown keeps counting |
+| `413`, other `5xx`, or no answer | Did not reach the server: keep the last state, keep counting down, try again at the next check-in |
 
 The server no longer answers `422` at check-in: a body it cannot use is
 ignored (see above).
@@ -256,8 +257,21 @@ What the app does, in `apps/desktop/src-tauri/src/server_link/` (user guide:
   (a `401` whose body is not the server's error is not reached, as from a proxy)
   locks at once ("Your WeMailIt Server No Longer Knows This App") and allows
   linking again to the same server only; `429` waits `Retry-After` (1 second to
-  1 hour) and counts as not reached; anything else is not reached. An answer for
-  a token that was replaced meanwhile (Sign In Again, linking again) is ignored.
+  1 hour) and counts as not reached; `503 server_busy` (the server's own code)
+  sets `busy` instead of `unreachable` in `link_state`, changes nothing else
+  (no unlink, the token kept, the lock or verdict as it was) and also waits
+  `Retry-After` (5 seconds when it gives none); a `503` without that code (a
+  proxy's page while the server is down) is not reached; anything else is not
+  reached. An answer for a token that was replaced meanwhile (Sign In Again,
+  linking again) is ignored.
+- **A busy server.** Settings → WeMailIt Server shows the tag **Server Busy**
+  (never **Cannot Reach The Server**) and "**The Server Is Busy.** The server is
+  busy right now. Wait a moment and try again.", the same words as the web start
+  screen; Try Again says the same line, and on a lock screen adds that the app
+  stays locked until it can check in. Starting a link or Sign In Again when the
+  server answers `503` rejects with `503 server_busy` (those words and the
+  server's `Retry-After`), not `502 server_unreachable`; the warning stays so
+  Link And Sign In can be pressed again.
 - **Lock.** While locked, every mail, contacts, calendar, attachment and
   account command answers `403 forbidden` in the app itself (and the HTML mail
   frame and background sync stop; sync starts again on unlock); the page shows

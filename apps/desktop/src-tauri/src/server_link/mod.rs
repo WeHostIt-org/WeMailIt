@@ -15,7 +15,9 @@
 //!   `active`, `locked` (administrator, person blocked, sign in required),
 //!   `unlinked` (back to standalone, the token forgotten, the mail kept).
 //!   `401 unauthenticated` means the server no longer knows this app; `429`
-//!   waits `Retry-After`; anything else did not reach the server.
+//!   waits `Retry-After`; `503 server_busy` means the server is there but
+//!   busy for a moment (`busy`, not `unreachable`; nothing else changes) and
+//!   also waits `Retry-After`; anything else did not reach the server.
 //! - **Lock** ([`crate::commands::MailHost::set_locked`]): while the effective
 //!   state is locked, every mail, account and attachment command, the mail
 //!   frame and background sync refuse in Rust, and the window is told at once
@@ -331,6 +333,9 @@ struct Live {
     last_tick_wall: i64,
     /// The last check-in did not reach the server.
     unreachable: bool,
+    /// The last check-in reached the server, which answered `503
+    /// server_busy` (busy for a moment). Never set with `unreachable`.
+    busy: bool,
     /// The secret store could not be read at start and nothing believed says
     /// the app is standalone: locked until it can be read.
     token_unknown: bool,
@@ -409,6 +414,9 @@ pub enum CheckIn {
     Forgotten,
     /// `429`: try again after this many seconds.
     RateLimited(u64),
+    /// `503 server_busy`: the server is busy for a moment; try again after
+    /// this many seconds. Nothing else changes (not reached, not forgotten).
+    Busy(u64),
     /// No usable answer.
     NotReached,
     /// The link changed while it was asked (a new token): the answer applied
@@ -436,6 +444,9 @@ pub struct LinkStateView {
     pub last_check_in: Option<i64>,
     /// The last check-in did not reach the server.
     pub unreachable: bool,
+    /// The last check-in found the server busy (`503 server_busy`): it is
+    /// there, so this is not `unreachable`; the app tries again soon.
+    pub busy: bool,
     /// While linked, from the warning time on: the countdown.
     pub offline: Option<OfflineView>,
     /// While locked: why.
@@ -581,6 +592,7 @@ fn view(live: &Live, now: i64) -> LinkStateView {
             linked_at: None,
             last_check_in: None,
             unreachable: live.unreachable,
+            busy: live.busy,
             offline: None,
             lock,
             unlinked: live.saved.unlinked.clone(),
@@ -621,6 +633,7 @@ fn view(live: &Live, now: i64) -> LinkStateView {
         linked_at: Some(link.linked_at),
         last_check_in: link.last_check_in,
         unreachable: live.unreachable,
+        busy: live.busy,
         offline,
         lock: reason.map(|reason| LockView {
             reason,
@@ -811,6 +824,7 @@ impl LinkHost {
                     last_tick_wall: saved.link.as_ref().map_or(now_wall, |l| l.checkpoint_wall),
                     saved,
                     unreachable: false,
+                    busy: false,
                     token_unknown: opening.token_unknown,
                     pending: None,
                     link_gen: 0,
@@ -1044,6 +1058,7 @@ impl LinkHost {
         let Ok(stored) = self.read_token().await else {
             self.commit(|live| {
                 live.unreachable = true;
+                live.busy = false;
                 false
             });
             return CheckIn::NotReached;
@@ -1077,6 +1092,7 @@ impl LinkHost {
                 self.commit(|live| {
                     if live.link_gen == generation {
                         live.unreachable = false;
+                        live.busy = false;
                         let proven = proven(live);
                         if let Some(link) = live.saved.link.as_mut() {
                             token_gone(link, proven);
@@ -1102,6 +1118,7 @@ impl LinkHost {
                 let Ok(answer) = serde_json::from_slice::<CheckInAnswer>(&a.body) else {
                     self.commit(|live| {
                         live.unreachable = true;
+                        live.busy = false;
                         false
                     });
                     return CheckIn::NotReached;
@@ -1127,6 +1144,7 @@ impl LinkHost {
                 self.commit(|live| {
                     if live.link_gen == generation {
                         live.unreachable = false;
+                        live.busy = false;
                         // The token entry named this server, and its server
                         // answered: it is proven.
                         if let Some(link) = live.saved.link.as_mut() {
@@ -1141,13 +1159,31 @@ impl LinkHost {
             Ok(a) if a.status == 429 => {
                 self.commit(|live| {
                     live.unreachable = true;
+                    live.busy = false;
                     false
                 });
                 CheckIn::RateLimited(a.retry_after.unwrap_or(60).clamp(1, 3600))
             }
+            // The server answered `503 server_busy`: it is there, but busy
+            // for a moment. Not "cannot reach", not a sign-in failure: the
+            // link, its token and the verdict stay as they are; only the
+            // offline time keeps counting, as nothing was confirmed.
+            Ok(a) if a.status == 503 && is_server_busy(&a.body) => {
+                self.commit(|live| {
+                    live.unreachable = false;
+                    live.busy = true;
+                    false
+                });
+                CheckIn::Busy(
+                    a.retry_after
+                        .unwrap_or(crate::commands::error::SERVER_BUSY_RETRY_SECONDS)
+                        .clamp(1, 3600),
+                )
+            }
             Ok(_) | Err(_) => {
                 self.commit(|live| {
                     live.unreachable = true;
+                    live.busy = false;
                     false
                 });
                 CheckIn::NotReached
@@ -1184,6 +1220,7 @@ impl LinkHost {
                 live.proven_server = None;
                 live.link_gen += 1;
                 live.unreachable = false;
+                live.busy = false;
                 flow::end_pending(&self.inner.results, live, WaitOutcome::Cancelled);
                 true
             });
@@ -1237,6 +1274,7 @@ impl LinkHost {
             };
             applied = true;
             live.unreachable = false;
+            live.busy = false;
             live.proven_server = Some(link.server.clone());
             link.verdict = verdict;
             link.check_needed = false;
@@ -1283,7 +1321,7 @@ impl LinkHost {
     pub async fn run(self) {
         loop {
             let wait = match self.check_in().await {
-                CheckIn::RateLimited(seconds) => {
+                CheckIn::RateLimited(seconds) | CheckIn::Busy(seconds) => {
                     self.inner.unit * u32::try_from(seconds).unwrap_or(3600)
                 }
                 _ => self.check_in_interval(),
@@ -1354,11 +1392,23 @@ fn read_seal(tokens: Option<&dyn DeviceTokenStore>) -> (Option<Secret>, Option<S
 /// A `401` in the server's own error shape (`code: "unauthenticated"`); a
 /// proxy's `401` is not believed.
 fn is_unauthenticated(body: &[u8]) -> bool {
+    error_code(body).as_deref() == Some("unauthenticated")
+}
+
+/// `503 server_busy`: the WeMailIt server itself said it is busy for a
+/// moment (`AppError::calm` on the server). A `503` without that code (a
+/// proxy's page while the server is down) is not believed to be the server.
+fn is_server_busy(body: &[u8]) -> bool {
+    error_code(body).as_deref() == Some("server_busy")
+}
+
+/// The `code` of an error body, when it is one.
+fn error_code(body: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Problem {
         code: String,
     }
-    serde_json::from_slice::<Problem>(body).is_ok_and(|p| p.code == "unauthenticated")
+    serde_json::from_slice::<Problem>(body).ok().map(|p| p.code)
 }
 
 // ---------------------------------------------------------------------------

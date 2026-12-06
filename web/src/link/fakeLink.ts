@@ -19,6 +19,7 @@ export const STANDALONE: LinkState = {
   linkedAt: null,
   lastCheckIn: null,
   unreachable: false,
+  busy: false,
   offline: null,
   lock: null,
   unlinked: null,

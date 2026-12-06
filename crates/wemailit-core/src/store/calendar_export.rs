@@ -16,6 +16,15 @@ use wemailit_sql::{params, params_from_iter, OptionalExt, Value};
 use super::calendar::EVENT_CALENDAR;
 use super::contacts::visible_clause;
 use super::{Store, Visible, WritableCalendar};
+
+/// The pages below read only a calendar that is not gone
+/// ([`crate::dav::GONE_KEEP_SECS`]): one the mail server stops listing while
+/// an export runs gives nothing more from then on.
+const NOT_GONE_ROW: &str =
+    "EXISTS (SELECT 1 FROM dav_collections c WHERE c.id = e.collection_id AND c.gone_at IS NULL)";
+/// [`NOT_GONE_ROW`] for a stored item.
+const NOT_GONE_ITEM: &str =
+    "EXISTS (SELECT 1 FROM dav_collections c WHERE c.id = d.collection_id AND c.gone_at IS NULL)";
 use crate::contacts::book_name;
 use crate::error::Result;
 use crate::model::{AccountId, DavCollectionId};
@@ -87,10 +96,13 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<(i64, i64, String)>> {
         Ok(self.conn.query_map(
-            "SELECT e.id, e.item_id, e.data FROM calendar_events e \
-             WHERE e.collection_id = ?1 AND e.account_id = ?2 AND e.id > ?3 \
-                 AND e.span_start < ?5 AND (e.span_end > ?4 OR e.data LIKE ?6) \
-             ORDER BY e.id LIMIT ?7",
+            &format!(
+                "SELECT e.id, e.item_id, e.data FROM calendar_events e \
+                 WHERE e.collection_id = ?1 AND e.account_id = ?2 AND e.id > ?3 \
+                     AND e.span_start < ?5 AND (e.span_end > ?4 OR e.data LIKE ?6) \
+                     AND {NOT_GONE_ROW} \
+                 ORDER BY e.id LIMIT ?7"
+            ),
             params![
                 calendar.0,
                 account.0,
@@ -115,10 +127,13 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<i64>> {
         Ok(self.conn.query_map(
-            "SELECT d.id FROM dav_items d \
-             WHERE d.collection_id = ?1 AND d.account_id = ?2 AND d.id > ?3 \
-                 AND NOT EXISTS (SELECT 1 FROM calendar_events e WHERE e.item_id = d.id) \
-             ORDER BY d.id LIMIT ?4",
+            &format!(
+                "SELECT d.id FROM dav_items d \
+                 WHERE d.collection_id = ?1 AND d.account_id = ?2 AND d.id > ?3 \
+                     AND NOT EXISTS (SELECT 1 FROM calendar_events e WHERE e.item_id = d.id) \
+                     AND {NOT_GONE_ITEM} \
+                 ORDER BY d.id LIMIT ?4"
+            ),
             params![
                 calendar.0,
                 account.0,
@@ -139,9 +154,12 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<(i64, Vec<u8>)>> {
         Ok(self.conn.query_map(
-            "SELECT d.id, d.raw FROM dav_items d \
-             WHERE d.collection_id = ?1 AND d.account_id = ?2 AND d.id > ?3 \
-             ORDER BY d.id LIMIT ?4",
+            &format!(
+                "SELECT d.id, d.raw FROM dav_items d \
+                 WHERE d.collection_id = ?1 AND d.account_id = ?2 AND d.id > ?3 \
+                     AND {NOT_GONE_ITEM} \
+                 ORDER BY d.id LIMIT ?4"
+            ),
             params![
                 calendar.0,
                 account.0,
@@ -171,6 +189,7 @@ impl Store {
             &format!(
                 "SELECT d.id, d.raw FROM dav_items d \
                  WHERE d.collection_id = ? AND d.account_id = ? AND d.id IN ({marks}) \
+                     AND {NOT_GONE_ITEM} \
                  ORDER BY d.id"
             ),
             params_from_iter(values),

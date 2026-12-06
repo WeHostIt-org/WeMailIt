@@ -78,6 +78,8 @@ struct FakeState {
     next: u32,
     /// Answer every check-in with this status (and `Retry-After: 7`).
     check_in_status: Option<u16>,
+    /// The error `code` of those answers (`x` when not set).
+    check_in_code: Option<&'static str>,
     /// Answer the next link request with this status.
     create_status: Option<u16>,
     /// Answer check-ins only after this long (the answer is decided then).
@@ -286,7 +288,7 @@ fn answer(
                 return (
                     status,
                     vec![("Retry-After".into(), "7".into())],
-                    json!({"code": "x", "message": "x"}).to_string(),
+                    json!({"code": s.check_in_code.unwrap_or("x"), "message": "x"}).to_string(),
                 );
             }
             let Some(d) = device else {
@@ -868,21 +870,25 @@ async fn wrong_addresses_and_server_refusals_are_explained() {
         .unwrap_err();
     assert_eq!(err.status, 429);
     assert_eq!(err.retry_after_seconds, Some(9));
-    // The server is busy for a moment (`503 server_busy`): try again, not
-    // "check the address".
+    // The server is busy for a moment (`503 server_busy`): its own answer,
+    // `503 server_busy` with the server's `Retry-After` and the server's
+    // words; never "could not reach" or "check the address".
     fake.lock().create_status = Some(503);
     let err = app
         .call("link_start", json!({ "serverAddress": fake.url }))
         .await
         .unwrap_err();
-    assert_eq!(err.status, 502);
-    assert_eq!(err.code.as_str(), "server_unreachable");
-    assert!(
-        err.message
-            .ends_with("is busy right now. Wait a moment and try again."),
-        "{}",
-        err.message
+    assert_eq!(err.status, 503);
+    assert_eq!(err.code.as_str(), "server_busy");
+    assert_eq!(
+        err.message,
+        "The server is busy right now. Wait a moment and try again."
     );
+    assert_eq!(err.retry_after_seconds, Some(9));
+    assert!(!err.message.contains("reach"), "{}", err.message);
+    // Nothing was linked, and nothing opened in the browser.
+    assert_eq!(app.state().await["state"], "standalone");
+    assert!(app.stored_token().is_none());
     // Nobody there.
     let closed = {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1065,6 +1071,68 @@ async fn rate_limits_and_server_errors_do_not_count_as_reaching_the_server() {
     assert_eq!(app.host.check_in().await, CheckIn::Reached);
     let state = app.state().await;
     assert!(state["offline"].is_null());
+    assert_eq!(state["unreachable"], false);
+    assert_eq!(state["busy"], false);
+}
+
+#[tokio::test]
+async fn a_busy_server_is_told_apart_from_an_unreachable_one_and_changes_nothing() {
+    let fake = Fake::start().await;
+    let app = App::new("busy");
+    app.link(&fake).await;
+    let token = app.stored_token().unwrap();
+    app.clock.pass(2 * DAY);
+
+    // `503 server_busy` with `Retry-After: 7`: busy, not unreachable; the
+    // link, its token and the verdict stay; the wait is the server's.
+    fake.lock().check_in_status = Some(503);
+    fake.lock().check_in_code = Some("server_busy");
+    assert_eq!(app.host.check_in().await, CheckIn::Busy(7));
+    let state = app.state().await;
+    assert_eq!(state["state"], "linked");
+    assert_eq!(state["busy"], true);
+    assert_eq!(state["unreachable"], false);
+    assert!(state["lock"].is_null());
+    assert_eq!(app.stored_token().as_deref(), Some(token.as_str()));
+    assert!(!app.mail.is_locked());
+    // Try Again answers the state, busy too (not an error, not a sign-in).
+    let state = app.call("link_check_now", json!({})).await.unwrap();
+    assert_eq!(state["busy"], true);
+    assert_eq!(state["unreachable"], false);
+    assert_eq!(state["state"], "linked");
+    // Nothing was confirmed: the offline time keeps counting.
+    app.clock.pass(3 * DAY);
+    assert_eq!(app.state().await["offline"]["secondsLeft"], 2 * DAY);
+
+    // A 503 without the server's code (a proxy's page while the server is
+    // down) is not believed to be the server: not reached.
+    fake.lock().check_in_code = None;
+    assert_eq!(app.host.check_in().await, CheckIn::NotReached);
+    let state = app.state().await;
+    assert_eq!(state["busy"], false);
+    assert_eq!(state["unreachable"], true);
+
+    // A locked app found busy stays locked as it was: busy is not a verdict.
+    fake.lock().check_in_status = None;
+    fake.set_verdict("locked:administrator");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    fake.lock().check_in_status = Some(503);
+    fake.lock().check_in_code = Some("server_busy");
+    assert_eq!(app.host.check_in().await, CheckIn::Busy(7));
+    let state = app.state().await;
+    assert_eq!(state["state"], "locked");
+    assert_eq!(state["lock"]["reason"], "administrator");
+    assert_eq!(state["busy"], true);
+    assert_eq!(app.stored_token().as_deref(), Some(token.as_str()));
+
+    // Reached again: busy is cleared.
+    fake.lock().check_in_status = None;
+    fake.lock().check_in_code = None;
+    fake.set_verdict("active");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    let state = app.state().await;
+    assert_eq!(state["state"], "linked");
+    assert_eq!(state["busy"], false);
     assert_eq!(state["unreachable"], false);
 }
 
@@ -1394,6 +1462,13 @@ async fn the_link_views_match_what_the_web_client_reads() {
     let done = waiter.await.unwrap().unwrap();
     real.insert("linked".into(), app.state().await);
     assert_eq!(done["state"], real["linked"], "link_wait answers the state");
+
+    // The server is busy for a moment (`503 server_busy`).
+    fake.lock().check_in_status = Some(503);
+    fake.lock().check_in_code = Some("server_busy");
+    assert_eq!(app.host.check_in().await, CheckIn::Busy(7));
+    real.insert("busy".into(), app.state().await);
+    fake.lock().check_in_code = None;
 
     // 5 days and 4 hours without the server: 52 hours left.
     fake.lock().check_in_status = Some(503);

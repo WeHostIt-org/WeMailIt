@@ -4,6 +4,7 @@
  */
 
 import type { LinkState, LockReason } from "../api/tauriLink.ts";
+import { ApiError, SERVER_BUSY } from "../api/types.ts";
 import { formatDay, formatWhen } from "../twostep/text.ts";
 
 /** Said on every lock screen: locking never removes anything. */
@@ -55,12 +56,29 @@ export function lockTexts(state: LinkState): { title: string; text: string } {
   }
 }
 
+/**
+ * A server that answered `503 server_busy` (the check-in's `busy`, or a link command's error):
+ * there, but busy for a moment. The same title and words as the web start screen
+ * (`StartBusy`), never "Cannot Reach".
+ */
+export const SERVER_BUSY_TITLE = "The Server Is Busy";
+/** The short tag of Settings → WeMailIt Server while the server is busy. */
+export const SERVER_BUSY_TAG = "Server Busy";
+
+/** A link command's error was the server's `503 server_busy`. */
+export function isServerBusy(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 503 && err.code === "server_busy";
+}
+
 /** The result line of Try Again (the lock screen, Settings and the status bar). */
 export function checkResult(state: LinkState): string {
-  if (state.state === "locked")
+  if (state.state === "locked") {
+    if (state.busy) return `${SERVER_BUSY} The app stays locked until it can check in.`;
     return state.unreachable
       ? "The server could not be reached. The app stays locked."
       : "The server answered: the app is still locked.";
+  }
+  if (state.busy) return SERVER_BUSY;
   return state.unreachable
     ? "The server could not be reached. Try again later."
     : "The server was reached.";
