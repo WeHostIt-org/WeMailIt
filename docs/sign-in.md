@@ -962,17 +962,44 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   ago, so asking again would prove nothing; a stolen administrator password would
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
-- **It can recover another person's account.** An administrator can always do this:
-  [Reset](#resetting-someones-two-step-verification) of another person's two-step
-  verification works from a recovery session, with a fresh "Confirm It Is You", never
-  on yourself, and is recorded in the audit log with `fromRecoverySignIn: true`.
+- **It can recover another person's account.** An administrator can always do this.
+  From a recovery session these five actions work for **another person**, each with a
+  fresh "Confirm It Is You" (asked every time, even where a normal session would not
+  ask), never on yourself (`409 conflict`), and each recorded in the audit log with
+  `fromRecoverySignIn: true`:
+  - [Reset](#resetting-someones-two-step-verification) of their two-step verification
+    (`POST /admin/two-step/people/{userId}/reset`, audit `two_step.reset`);
+  - **Remove** one of their passkeys or security keys on Administration → People
+    (`POST /admin/people/{userId}/passkeys/{keyId}/remove`, audit
+    `passkey.removed_by_administrator`);
+  - **Unblock** them on Administration → People (`POST /admin/people/{userId}/unblock`,
+    audit `person.unblocked`);
+  - **Reset Password** for their mailbox on Administration → Mailcow
+    (`POST /admin/mailcow/mailboxes/{address}/password-link`, audit
+    `mailcow.mailbox.password_link`, and `mailcow.mailbox.sign_in_blocked` when it
+    blocks sign-in). Every other Mailcow check still applies (a saved read-write key,
+    Allow Changes From WeMailIt on); not your own mailbox;
+  - **Allow Re-Link** of one person to a single sign-on provider
+    (`POST /admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink`,
+    audit `sso.relink_allowed`). **Allow All** stays refused.
+
+  To find the person and the key, a recovery session can also read People, a person's
+  panel and a person's keys (`GET /admin/people`, `GET /admin/people/{userId}`,
+  `GET /admin/people/{userId}/passkeys`). Everything else about people stays refused:
+  Add Person, Block Person, the Mailcow block and allow on People, Devices (reading and
+  changing), Withdraw Link and every other Mailcow change, and your own keys, second
+  step and settings as described elsewhere on this page.
+
   Know what that proof is worth: when the administrator has no second step, "Confirm It
   Is You" on a recovery session asks for the same WeMailIt password that opened the
-  session, so **the administrator's password alone is enough to reset other people**.
-  With a second step, it takes the password and two separate second-step answers (one
-  to sign in, one to confirm). One "Confirm It Is You" allows resets for **5 minutes**,
-  for as many people as are reset in that time. Turn two-step verification on for
-  every administrator to make this path need more than a password.
+  session, so **the administrator's password alone is enough to recover other
+  people**. With a second step, it takes the password and two separate second-step
+  answers (one to sign in, one to confirm). One "Confirm It Is You" lasts **5 minutes**,
+  for as many actions as are done in that time. And note that **Reset Password makes a
+  link that sets a new mailbox password**: whoever holds the link can then sign in to
+  that mailbox and read its mail. So the recovery sign-in is no longer only a way back
+  in for the administrator; it is a way to recover everyone. Turn two-step verification
+  on for every administrator to make this path need more than a password.
 
 ## Two-Step Verification
 
@@ -1220,14 +1247,15 @@ WeMailIt requires that check for every key.
   them too and ends their sessions.
 - The recovery sign-in can read this card but not change it. From it, these are refused
   with `403 forbidden`, before anything else is checked: adding, renaming or removing
-  your own keys; reading or removing another person's keys; the review after a password
-  change; and **Also Remove My Passkeys** when turning two-step verification off. The
-  web hides the review and the tick box there.
-- **Reset** of another person's two-step verification is allowed from the recovery
-  sign-in: an administrator can always recover another person's account. It still needs
-  an administrator, a fresh Confirm It Is You, and never works on yourself. It removes
-  that person's keys as any reset does. The Reset dialog there gives only how many keys
-  go, not their names, because the recovery sign-in cannot read a person's keys.
+  your own keys; the review after a password change; and **Also Remove My Passkeys**
+  when turning two-step verification off. The web hides the review and the tick box
+  there.
+- **Reset** of another person's two-step verification, reading another person's keys
+  and **Remove** of one of them are allowed from the recovery sign-in: an administrator
+  can always recover another person's account. They still need an administrator, Reset
+  and Remove a fresh Confirm It Is You, and they never work on yourself (`409
+  conflict`). The audit entry has `fromRecoverySignIn`. On People, the recovery sign-in
+  does not offer Remove on your own keys.
 - What the recovery sign-in can still do: change your password (no review is offered;
   your keys stay and can be checked after a normal sign-in), set up a second step, and
   turn your own two-step verification off where the policy allows it. Turning it off removes your second-step-only

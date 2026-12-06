@@ -4146,8 +4146,10 @@ export class FakeServer implements ApiClients {
       return err(403, "forbidden", "Only administrators can do this.");
     const pk = this.passkeyState;
     const input = isObject(body) ? body : {};
-    // As the server (passkeysweb-sec L1): the recovery sign-in reads the settings only.
-    if (session.kind === "recovery" && !(path === "/admin/passkeys" && method === "GET"))
+    // As the server (passkeysweb-sec L1): the recovery sign-in reads the settings, and
+    // reads and removes another person's keys (owner's decision, 2026-12-05: an
+    // administrator can always recover another person's account); nothing else.
+    if (session.kind === "recovery" && path === "/admin/passkeys" && method !== "GET")
       return err(
         403,
         "forbidden",
@@ -4208,9 +4210,13 @@ export class FakeServer implements ApiClients {
             },
           ],
         });
-      if (session.kind === "recovery")
-        return err(403, "forbidden", "The recovery sign-in cannot remove keys.");
       if (!this.proofOk(session)) return this.confirmRequired();
+      if (session.kind === "recovery" && target?.id === you.id)
+        return err(
+          409,
+          "conflict",
+          "You cannot remove your own keys from the recovery sign-in. Sign in normally to do this.",
+        );
       const key = target
         ? pk.keysOf(target.id).find((k) => k.id === decodeURIComponent(parts[2] ?? ""))
         : undefined;

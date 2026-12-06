@@ -883,7 +883,11 @@ function MailboxDetail({
           <ChangeButton
             label="Reset Password"
             icon="key"
-            why={box.state === "turned_off" && why === "" ? "Turn the mailbox on first." : why}
+            why={
+              box.state === "turned_off" && section.recoverWhy === ""
+                ? "Turn the mailbox on first."
+                : section.recoverWhy
+            }
             onClick={() => {
               onDialog({ kind: "reset" });
             }}

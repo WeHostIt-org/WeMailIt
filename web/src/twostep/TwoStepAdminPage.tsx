@@ -27,12 +27,6 @@ interface TwoStepAdminPageProps {
   toast: (message: string) => void;
   /** "Account Security" on your own row. */
   onOpenSecurity: () => void;
-  /**
-   * Signed in with the recovery sign-in. Reset is still offered: an administrator can
-   * always recover another person's account (owner's decision, 2026-12-05). The key
-   * names are not read first, because the recovery sign-in cannot read a person's keys.
-   */
-  recovery?: boolean;
 }
 
 const SIGNS_IN_WITH: Record<SignsInWith, string> = {
@@ -95,11 +89,7 @@ function failureMessage(err: unknown): string {
   return err instanceof Error && err.message ? err.message : NETWORK_ERROR;
 }
 
-export function TwoStepAdminPage({
-  toast,
-  onOpenSecurity,
-  recovery = false,
-}: TwoStepAdminPageProps) {
+export function TwoStepAdminPage({ toast, onOpenSecurity }: TwoStepAdminPageProps) {
   const { admin, account, passkeys } = useClients();
   const [saved, setSaved] = useState<TwoStepAdmin | null>(null);
   const [draft, setDraft] = useState<TwoStepSettings | null>(null);
@@ -228,10 +218,10 @@ export function TwoStepAdminPage({
         Promise.resolve(true),
       );
       if (!ok) return;
-      // The dialog names the keys the reset removes (D20). The recovery sign-in cannot
-      // read a person's keys, so there the dialog gives only their number.
+      // The dialog names the keys the reset removes (D20), on the recovery sign-in too
+      // (it may read another person's keys since 2026-12-05).
       let names: string[] = [];
-      if (person.passkeys > 0 && !recovery) {
+      if (person.passkeys > 0) {
         const keys = await passkeys.personKeys(person.id).catch(() => null);
         names = (keys ?? []).filter((k) => k.state !== "removed").map((k) => k.name);
       }

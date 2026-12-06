@@ -20,7 +20,9 @@
 //! Only people created by single sign-on whose link to this provider was removed,
 //! without a WeMailIt password, not disabled and linked to no provider can be
 //! allowed; administrators only while "Allow Administrators" is on (checked again
-//! when it is used). Not from the recovery sign-in. A change of the provider's
+//! when it is used). Allowing one person works from the recovery sign-in too
+//! (an administrator can always recover another person's account; owner's
+//! decision, 2026-12-05), never for yourself; Allow All does not. A change of the provider's
 //! issuer, client id or email claim, removing the provider, disabling the person
 //! or the person being linked anywhere withdraws the permission. Allowing,
 //! cancelling and using a permission are recorded in the audit log
@@ -469,8 +471,10 @@ pub async fn get_single_sign_on(
 /// created by single sign-on whose link to this provider was removed, who are
 /// linked to no provider, not disabled and have no WeMailIt password;
 /// administrators only while "Allow Administrators" is on. Replaces an earlier
-/// permission. Needs a fresh "Confirm It Is You"; refused from the recovery
-/// sign-in. Recorded as `sso.relink_allowed`.
+/// permission. Needs a fresh "Confirm It Is You"; never for yourself. Works
+/// from the recovery sign-in too (an administrator can always recover another
+/// person's account; owner's decision, 2026-12-05). Recorded as
+/// `sso.relink_allowed`, with `fromRecoverySignIn`.
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
@@ -495,7 +499,10 @@ pub async fn allow_relink(
     Path((provider_id, user_id)): Path<(String, String)>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
     let now = state.clock().now();
-    super::admin::refuse_from_recovery(&current, "who may re-link to single sign-on")?;
+    // Allowed from the recovery sign-in (owner's decision, 2026-12-05). Still
+    // an administrator (route class), still a fresh proof, never yourself
+    // (below), and the audit entry says the recovery sign-in was used.
+    let from_recovery = current.session.kind == store::SessionKind::Recovery;
     super::account::require_proof(&current, now)?;
     let ip = ip.to_string();
     let st = state.clone();
@@ -537,6 +544,7 @@ pub async fn allow_relink(
                     "targetId": target.public_id,
                     "expiresAt": expires_at,
                     "bulk": false,
+                    "fromRecoverySignIn": from_recovery,
                 }),
                 now,
             )?;

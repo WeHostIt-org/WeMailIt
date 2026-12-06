@@ -740,7 +740,11 @@ change route against the fake Mailcow and checks that it never saw a delete.
   connection, a key Mailcow did not refuse, a read-write key, the switch on, and
   Confirm It Is You for Mailcow in this session (the first change asks for a fresh
   proof; the session is then remembered in `mailcow_confirmed_sessions`, cleared when
-  the key is replaced or removed or changes are turned off). Saving a new key and
+  the key is replaced or removed or changes are turned off). The one route that skips
+  "not the recovery sign-in" is `password_link` (Reset Password): from a recovery
+  session it first needs a fresh proof (`require_proof`, every time), refuses the
+  administrator's own mailbox (`409`), then runs the rest of the gate
+  (`require_change_checks`) and audits `fromRecoverySignIn`. Saving a new key and
   turning changes on need a fresh proof every time. Turning changes off and removing
   the key need none (they only take power away).
   `every_change_passes_the_gate_in_order` covers the order.
@@ -6013,7 +6017,11 @@ in [desktop-link.md](desktop-link.md).
   - device token (`Access::Device`): `POST /device/check-in`,
     `POST /device/sign-in-requests`.
 - **Rules.** Every admin route checks the administrator role on the server,
-  and refuses the recovery sign-in, for reading as for changing (`403`).
+  and refuses the recovery sign-in (`403`), except `GET /admin/people`,
+  `GET /admin/people/{userId}` and Unblock (an administrator can always recover
+  another person's account, 2026-12-05). From a recovery session Unblock always needs
+  a fresh Confirm It Is You, refuses yourself (`409`) and audits
+  `fromRecoverySignIn`.
   Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
   administrator has two-step verification on (`403 confirm_required`; the page
   asks only when the server does). Every

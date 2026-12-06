@@ -244,6 +244,55 @@ describe("administration: mailcow, connected", () => {
       /recovery sign-in/,
     );
   });
+
+  it("a recovery session can still make a Reset Password link for another person", async () => {
+    const { fake } = await openMailcow("readWrite", (f) => {
+      f.sessionsFromRecovery();
+    });
+    expect(await screen.findByText("Recovery session.")).toBeVisible();
+    await openMailbox("Lee Chen");
+    // An administrator can always recover another person's account (2026-12-05).
+    const reset = screen.getByRole("button", { name: "Reset Password" });
+    expect(reset).toBeEnabled();
+    expect(reset).not.toHaveAccessibleDescription(/recovery sign-in/);
+    fireEvent.click(reset);
+    const dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
+    await confirmWithPassword();
+    const once = await screen.findByRole("dialog", {
+      name: "Password Link For lee.chen@example.test",
+    });
+    expect(within(once).getByLabelText("Reset link").textContent).toMatch(
+      /\/mailbox-password#[A-Za-z0-9_-]{20,}$/,
+    );
+    const box = fake.mailcowServer.mailboxes.find((b) => b.address === "lee.chen@example.test");
+    expect(box?.state).toBe("sign_in_blocked");
+    // Never the administrator's own mailbox from there, and nothing else changes.
+    expect(
+      fake.mailcowServer.adminRoute(
+        "POST",
+        `/admin/mailcow/mailboxes/${encodeURIComponent(RECOVERY_CALLER.email)}/password-link`,
+        RECOVERY_CALLER,
+        { blockSignIn: false },
+      ).status,
+    ).toBe(409);
+    expect(
+      fake.mailcowServer.adminRoute(
+        "POST",
+        "/admin/mailcow/mailboxes/lee.chen%40example.test/password-link",
+        { ...RECOVERY_CALLER, proofOk: false },
+        { blockSignIn: false },
+      ).status,
+    ).toBe(403);
+    expect(
+      fake.mailcowServer.adminRoute(
+        "POST",
+        "/admin/mailcow/mailboxes/lee.chen%40example.test/state",
+        RECOVERY_CALLER,
+        { state: "allowed" },
+      ).status,
+    ).toBe(403);
+  });
 });
 
 describe("administration: mailcow, mailboxes", () => {
@@ -821,3 +870,5 @@ const ADMIN_CALLER = {
   proofOk: true,
   sessionId: "test-session",
 };
+
+const RECOVERY_CALLER = { ...ADMIN_CALLER, recovery: true, sessionId: "recovery-session" };

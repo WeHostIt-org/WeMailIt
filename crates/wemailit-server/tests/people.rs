@@ -866,20 +866,170 @@ async fn the_recovery_sign_in_cannot_block_or_add_people() {
         )
         .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
-    // Nor read People and Devices (nor make Mailcow be read).
-    for path in [
-        "/api/v1/admin/people".to_owned(),
-        format!("/api/v1/admin/people/{}", id_of(SAM)),
-        "/api/v1/admin/devices".to_owned(),
+    // Even with a fresh proof: Block, Add Person, the Mailcow block and allow.
+    r_client.confirm_password(ADMIN_PASSWORD).await;
+    let sam = id_of(SAM);
+    for (path, body) in [
+        (
+            format!("/api/v1/admin/people/{sam}/block"),
+            json!({ "blockSignIn": true, "blockMailcow": false }),
+        ),
+        (
+            "/api/v1/admin/people".to_owned(),
+            json!({ "email": "jonas@example.com", "name": "Jonas" }),
+        ),
+        (
+            format!("/api/v1/admin/people/{sam}/mailcow/block"),
+            json!({}),
+        ),
+        (
+            format!("/api/v1/admin/people/{sam}/mailcow/allow"),
+            json!({}),
+        ),
     ] {
-        let r = r_client.get(&path).await;
+        let r = r_client.post(&path, &body).await;
         assert_eq!(
             (r.status, r.code().as_str()),
             (StatusCode::FORBIDDEN, "forbidden"),
-            "{path}"
+            "{path}: {}",
+            r.body
         );
-        assert!(!r.body.contains(SAM), "{path}");
     }
+    // Nor read Devices.
+    let r = r_client.get("/api/v1/admin/devices").await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+    assert!(!r.body.contains(SAM));
+    // People and a person's panel can be read ("admins can recover
+    // everything", 2026-12-05): Unblock needs them.
+    let r = r_client.get("/api/v1/admin/people").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains(SAM));
+    let r = r_client.get(&format!("/api/v1/admin/people/{sam}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Nothing changed.
+    assert!(!audit_rows(&s)
+        .iter()
+        .any(|(_, action, _)| action.starts_with("person.")));
+}
+
+/// "Admins can recover everything" (owner's decision, 2026-12-05): an
+/// administrator on the recovery sign-in can Unblock another person. A fresh
+/// "Confirm It Is You" is always needed there, never for yourself, and the
+/// audit entry says the recovery sign-in was used. Not for someone who is not
+/// an administrator.
+#[tokio::test]
+async fn an_administrator_can_unblock_from_the_recovery_sign_in() {
+    let mc = fake(MailcowState::NotSetUp);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    s.add_user(INES, USER_PASSWORD).await;
+    let sam = id_of(SAM);
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{sam}/block"),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Someone who is not an administrator: refused.
+    let mut ines = signed_in(&s, INES, USER_PASSWORD).await;
+    let r = ines
+        .post(&format!("/api/v1/admin/people/{sam}/unblock"), &json!({}))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+
+    let mut rec = s.client();
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["session"]["kind"], "recovery", "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    // The administrator has no two-step verification, yet from the recovery
+    // sign-in a fresh proof is still needed.
+    let unblock = format!("/api/v1/admin/people/{sam}/unblock");
+    let r = rec.post(&unblock, &json!({})).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    rec.confirm_password(ADMIN_PASSWORD).await;
+    // Never yourself.
+    let me = rec.get("/api/v1/admin/people").await.json()["you"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = rec
+        .post(&format!("/api/v1/admin/people/{me}/unblock"), &json!({}))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "conflict"),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("yourself"), "{}", r.body);
+    // The unblock itself.
+    let r = rec.post(&unblock, &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["detail"]["person"]["status"], "active");
+    signed_in(&s, SAM, USER_PASSWORD).await;
+    // Audited with who did it and that the recovery sign-in was used.
+    let rows: Vec<(String, Value)> = audit_rows(&s)
+        .into_iter()
+        .filter(|(_, action, _)| action == "person.unblocked")
+        .map(|(actor, _, d)| (actor, d))
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, ADMIN_EMAIL);
+    assert_eq!(rows[0].1["target"], SAM);
+    assert_eq!(rows[0].1["targetId"], sam);
+    assert_eq!(rows[0].1["fromRecoverySignIn"], true);
+
+    // A normal session's Unblock records false.
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{sam}/block"),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = a.post(&unblock, &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let last = audit_rows(&s)
+        .into_iter()
+        .rfind(|(_, action, _)| action == "person.unblocked")
+        .unwrap();
+    assert_eq!(last.2["fromRecoverySignIn"], false);
+
+    // Block stays refused from the recovery sign-in.
+    let r = rec
+        .post(
+            &format!("/api/v1/admin/people/{sam}/block"),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
 }
 
 #[tokio::test]

@@ -538,6 +538,7 @@ export function App({
                 onOpenMailcow={openMailcowPage}
                 openAddress={peopleAddress}
                 onOpenedAddress={openedPeopleAddress}
+                recovery={user.recovery}
               />
             ) : page === "admin" && user.administrator && adminPage === "devices" ? (
               <DevicesPage toast={showToast} />
@@ -548,7 +549,6 @@ export function App({
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}
-                recovery={user.recovery}
                 onOpenSecurity={() => {
                   openAccountPage("security");
                 }}

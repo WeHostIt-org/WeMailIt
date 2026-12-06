@@ -801,10 +801,12 @@ fn conflict(message: &str) -> AppError {
 }
 
 /// The recovery sign-in is for getting back in: it cannot add, rename or
-/// remove keys (the review after a password change included), remove or read
-/// another person's keys, or change the passkey switches (design: "Not from
-/// the recovery sign-in"). Turning two-step off with `alsoRemovePasskeys`
-/// (`account.rs`) and Reset (`admin.rs`) refuse it too.
+/// remove its own keys (the review after a password change included), or
+/// change the passkey switches (design: "Not from the recovery sign-in").
+/// Turning two-step off with `alsoRemovePasskeys` (`account.rs`) refuses it
+/// too. Reading and removing another person's keys are allowed from it (an
+/// administrator can always recover another person's account; owner's
+/// decision, 2026-12-05), see [`admin_person_keys`] and [`admin_remove`].
 fn refuse_recovery(current: &CurrentSession) -> ApiResult<()> {
     if current.session.kind == SessionKind::Recovery {
         return Err(AppError::new(
@@ -3017,7 +3019,9 @@ fn person_by_public_id(conn: &Connection, id: &str) -> anyhow::Result<Option<Use
     store::user_by_public_id(conn, id)
 }
 
-/// A person's passkeys and security keys.
+/// A person's passkeys and security keys. Readable from the recovery sign-in
+/// too, so an administrator there can find the key to remove for another
+/// person.
 #[utoipa::path(
     get,
     path = "/admin/people/{userId}/passkeys",
@@ -3033,11 +3037,13 @@ fn person_by_public_id(conn: &Connection, id: &str) -> anyhow::Result<Option<Use
 )]
 pub async fn admin_person_keys(
     State(state): State<AppState>,
-    current: CurrentSession,
+    _current: CurrentSession,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<PersonKeysResponse>> {
-    // As every other People route: the recovery sign-in cannot see people.
-    refuse_recovery(&current)?;
+    // Allowed from the recovery sign-in (owner's decision, 2026-12-05: an
+    // administrator can always recover another person's account): Remove For
+    // A Person needs the key's id. A read; still an administrator (route
+    // class).
     let rp_id = relying_party(&state).map(|rp| rp.id);
     let keys = state
         .db()
@@ -3083,6 +3089,10 @@ pub struct AdminRemoveRequest {
 /// and kept; every session and pending sign-in where it was a step ends. Unlike
 /// the person's own Remove, never refused: this is the way out when it was
 /// their last second step and no recovery codes are left (D15).
+///
+/// Works from the recovery sign-in too (an administrator can always recover
+/// another person's account), but there never on your own keys (409); the
+/// audit entry has `fromRecoverySignIn`.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/passkeys/{keyId}/remove",
@@ -3096,8 +3106,9 @@ pub struct AdminRemoveRequest {
     responses(
         (status = 204, description = "Removed"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
+        (status = 409, description = "`conflict`: your own key, from the recovery sign-in", body = ApiError),
         (status = 422, description = "`validation_failed`: `reason`", body = ApiError),
     )
 )]
@@ -3108,7 +3119,11 @@ pub async fn admin_remove(
     Path((user_id, key_id)): Path<(String, String)>,
     ApiJson(body): ApiJson<AdminRemoveRequest>,
 ) -> ApiResult<StatusCode> {
-    refuse_recovery(&current)?;
+    // Allowed from the recovery sign-in too (owner's decision, 2026-12-05: an
+    // administrator can always recover another person's account). Still an
+    // administrator (route class), still a fresh proof, never your own keys
+    // from there, and the audit entry says the recovery sign-in was used.
+    let from_recovery = current.session.kind == SessionKind::Recovery;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let reason = body.reason.trim().to_owned();
@@ -3131,12 +3146,17 @@ pub async fn admin_remove(
         .call(move |c| {
             let tx = store::write_tx(c)?;
             let Some(user) = person_by_public_id(&tx, &user_id)? else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
+            if from_recovery && user.id == admin.id {
+                return Ok(Err(conflict(
+                    "You cannot remove your own keys from the recovery sign-in. Sign in normally to do this.",
+                )));
+            }
             let Some(key) =
                 pk::by_public_id(&tx, user.id, &key_id)?.filter(|k| k.removed_at.is_none())
             else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
             pk::mark_removed(&tx, key.id, &admin.email, &reason, now)?;
             let ended = pk::end_sessions_of(&tx, &[key.id])?;
@@ -3154,13 +3174,14 @@ pub async fn admin_remove(
                     "reason": crate::api::auth::audit_target(&reason),
                     "sessionsEnded": ended,
                     "trustedBrowsersForgotten": forgotten,
+                    "fromRecoverySignIn": from_recovery,
                 }),
                 now,
             )?;
             tx.commit()?;
-            Ok(Some(user.id))
+            Ok(Ok(Some(user.id)))
         })
-        .await?;
+        .await??;
     let Some(target) = target else {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,

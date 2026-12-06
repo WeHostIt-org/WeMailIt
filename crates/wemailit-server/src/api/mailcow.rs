@@ -18,7 +18,12 @@
 //!   From WeMailIt on; and Confirm It Is You for Mailcow in this session ([`require_change`]):
 //!   the first change of a session needs a fresh proof, which is then remembered
 //!   for the session (`mailcow_confirmed_sessions`, cleared when the key is
-//!   replaced or removed or changes are turned off).
+//!   replaced or removed or changes are turned off). The one exception to "not
+//!   the recovery sign-in" is Reset Password for another person's mailbox
+//!   ([`password_link`]): an administrator can always recover another person's
+//!   account (owner's decision, 2026-12-05). From the recovery sign-in it needs
+//!   a fresh proof every time and never works on the administrator's own
+//!   mailbox. Withdraw Link and every other change stay refused there.
 //! - Turning changes off and removing the key need no proof (they only take
 //!   power away).
 //!
@@ -857,6 +862,18 @@ pub(crate) async fn require_change(
     ip: std::net::IpAddr,
 ) -> ApiResult<Loaded> {
     refuse_from_recovery(current, "Mailcow")?;
+    require_change_checks(state, current, ip).await
+}
+
+/// [`require_change`] without the recovery refusal: every other check, in the
+/// same order. Only for Reset Password ([`password_link`]), which an
+/// administrator may use from the recovery sign-in to recover another person
+/// (owner's decision, 2026-12-05); that route checks the rest itself.
+async fn require_change_checks(
+    state: &AppState,
+    current: &CurrentSession,
+    ip: std::net::IpAddr,
+) -> ApiResult<Loaded> {
     let loaded = mailcow::load(state, false).await.map_err(api_error)?;
     if loaded.control.key_access != KeyAccess::ReadWrite {
         return Err(api_error(MailcowError::ReadOnlyKey));
@@ -2701,6 +2718,37 @@ pub struct PasswordLinkCreated {
     pub link_base: Option<String>,
 }
 
+/// The gate of Reset Password. Allowed from the recovery sign-in (owner's
+/// decision, 2026-12-05: an administrator can always recover another person's
+/// account). From there: a fresh proof first, as for Reset of two-step
+/// verification; never the administrator's own mailbox; then every other check
+/// of the gate. From a normal sign-in: the usual gate.
+async fn password_link_gate(
+    state: &AppState,
+    current: &CurrentSession,
+    ip: std::net::IpAddr,
+    address: &str,
+) -> ApiResult<(String, Loaded)> {
+    let from_recovery = current.session.kind == store::SessionKind::Recovery;
+    if from_recovery {
+        super::account::require_proof(current, state.clock().now())?;
+    }
+    let mailbox = mailbox_param(address)?;
+    if from_recovery && client::same_mailbox(&mailbox, &current.session.user.email) {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "You cannot reset your own mailbox password from the recovery sign-in.",
+        ));
+    }
+    let loaded = if from_recovery {
+        require_change_checks(state, current, ip).await?
+    } else {
+        require_change(state, current, ip).await?
+    };
+    Ok((mailbox, loaded))
+}
+
 /// Makes a one-time Reset Password link (24 hours; earlier unused links of the
 /// mailbox stop working). With `blockSignIn`, an allowed mailbox's sign-in is
 /// blocked (`active: 2`) now and allowed again when the password is set. A
@@ -2708,6 +2756,12 @@ pub struct PasswordLinkCreated {
 /// link) keeps that block on the new link, so using it allows sign-in; a block
 /// an administrator set stays (`staysBlocked`). A turned-off mailbox gets no
 /// link. WeMailIt never sees or keeps the password.
+///
+/// Works from the recovery sign-in too (an administrator can always recover
+/// another person's account): there it needs a fresh "Confirm It Is You" every
+/// time (the session's Mailcow confirmation is not enough), never works on the
+/// administrator's own mailbox (409), and the audit entry has
+/// `fromRecoverySignIn: true`. Every other Mailcow change stays refused there.
 #[utoipa::path(
     post,
     path = "/admin/mailcow/mailboxes/{address}/password-link",
@@ -2719,9 +2773,9 @@ pub struct PasswordLinkCreated {
         (status = 200, description = "Made", body = PasswordLinkCreated),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict` (the mailbox is turned off), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
+        (status = 409, description = "`conflict` (the mailbox is turned off, or it is your own from the recovery sign-in), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`mailcow_refused`", body = ApiError),
         (status = 429, description = "`mailcow_paused`", body = ApiError),
         (status = 502, description = "`mailcow_unreachable` or `mailcow_outcome_unknown`", body = ApiError),
@@ -2735,8 +2789,8 @@ pub async fn password_link(
     Path(address): Path<String>,
     ApiJson(input): ApiJson<PasswordLinkInput>,
 ) -> ApiResult<Json<PasswordLinkCreated>> {
-    let mailbox = mailbox_param(&address)?;
-    let loaded = require_change(&state, &current, ip).await?;
+    let from_recovery = current.session.kind == store::SessionKind::Recovery;
+    let (mailbox, loaded) = password_link_gate(&state, &current, ip, &address).await?;
     let who = actor(&current, ip);
     let _lock = state.mailcow().lock_mailbox(&mailbox).await;
     let m = current_mailbox(&state, &loaded, &mailbox)
@@ -2784,7 +2838,7 @@ pub async fn password_link(
                 who.clone(),
                 "mailcow.mailbox.sign_in_blocked",
                 mailbox.clone(),
-                json!({ "for": "password_link" }),
+                json!({ "for": "password_link", "fromRecoverySignIn": from_recovery }),
                 result,
             )
             .await?;
@@ -2822,7 +2876,7 @@ pub async fn password_link(
                 "mailcow.mailbox.password_link",
                 json!({
                     "target": m2, "result": "done", "blockedSignIn": blocks,
-                    "staysBlocked": stays_blocked
+                    "staysBlocked": stays_blocked, "fromRecoverySignIn": from_recovery
                 }),
                 now,
             )?;

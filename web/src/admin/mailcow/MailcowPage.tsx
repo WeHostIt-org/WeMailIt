@@ -230,12 +230,14 @@ export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPage
   const mode = modeOf(c);
   const down = downSince !== null;
   const why = blockedWhy(status, down);
+  const recoverWhy = blockedWhy(status, down, true);
   const host = hostOf(c.address);
   const section: Section = {
     client,
     status,
     connection: c,
     why,
+    recoverWhy,
     revision,
     nowMs,
     change,

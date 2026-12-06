@@ -594,8 +594,21 @@ export class FakeMailcow {
         return this.change(caller, () => this.editMailbox(caller, box, body));
       if (method === "PUT" && rest === "protocols")
         return this.change(caller, () => this.setProtocols(caller, box, body));
-      if (method === "POST" && rest === "password-link")
+      if (method === "POST" && rest === "password-link") {
+        // As the server: allowed from the recovery sign-in for another person's mailbox
+        // (owner's decision, 2026-12-05), with a fresh proof every time.
+        if (caller.recovery) {
+          if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
+          if (address.toLowerCase() === caller.email.toLowerCase())
+            return err(
+              409,
+              "conflict",
+              "You cannot reset your own mailbox password from the recovery sign-in.",
+            );
+          return this.gateChecks(caller) ?? this.passwordLink(caller, box, body);
+        }
         return this.change(caller, () => this.passwordLink(caller, box, body));
+      }
       // Only takes power away and never contacts Mailcow: no change switch or Confirm It Is You.
       if (method === "POST" && rest === "password-link/withdraw")
         return this.withdrawLink(caller, box);
@@ -653,6 +666,11 @@ export class FakeMailcow {
    */
   gate(caller: MailcowCaller): Answer | null {
     if (caller.recovery) return this.recoveryRefused();
+    return this.gateChecks(caller);
+  }
+
+  /** The gate without the recovery refusal (Reset Password from the recovery sign-in). */
+  private gateChecks(caller: MailcowCaller): Answer | null {
     const c = this.connection;
     if (!c) return err(409, "mailcow_not_set_up", "Mailcow control is not set up.");
     if (c.keyRefused) return this.keyRefusedAnswer(c.keyRefused.reason);

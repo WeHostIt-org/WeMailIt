@@ -595,7 +595,14 @@ export class FakePeople {
     if (you.role !== "administrator" || you.blocked)
       return err(403, "forbidden", "Only administrators can do this.");
     const parts = path.split("/").slice(2); // ["people", id, "block"]
-    if (caller.recovery)
+    // As the server: the recovery sign-in reads People and a person's panel and may
+    // Unblock another person (owner's decision, 2026-12-05: an administrator can always
+    // recover another person's account); everything else here is refused to it.
+    const recoveryAllowed =
+      parts[0] === "people" &&
+      ((method === "GET" && parts.length <= 2) ||
+        (method === "POST" && parts.length === 3 && parts[2] === "unblock"));
+    if (caller.recovery && !recoveryAllowed)
       return err(
         403,
         "forbidden",
@@ -610,14 +617,17 @@ export class FakePeople {
     if (method === "GET" && parts.length === 2) return ok(this.panel(you, target));
     if (method !== "POST") return err(404, "not_found", "No such API endpoint");
     const action = parts.slice(2).join("/");
-    // Block and Unblock: a fresh proof with two-step verification on. The Mailcow
-    // changes: Administration · Mailcow's gate instead (it asks once per session).
-    if (you.twoStepOn && !caller.proofFresh && !action.startsWith("mailcow/"))
+    // Block and Unblock: a fresh proof with two-step verification on (from the recovery
+    // sign-in always). The Mailcow changes: Administration · Mailcow's gate instead (it
+    // asks once per session).
+    if ((you.twoStepOn || caller.recovery) && !caller.proofFresh && !action.startsWith("mailcow/"))
       return err(403, "confirm_required", "Confirm it is you first.");
     switch (action) {
       case "block":
         return this.block(caller, target, body);
       case "unblock": {
+        if (caller.recovery && target.id === you.id)
+          return conflict("You cannot unblock yourself from the recovery sign-in.");
         if (!target.blocked) return conflict("This person is not blocked.");
         this.host.setBlocked(target.id, false);
         const e = this.extra(target.id);

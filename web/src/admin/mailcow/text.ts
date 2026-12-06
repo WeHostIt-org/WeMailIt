@@ -76,10 +76,14 @@ export function modeOf(c: MailcowConnection): Mode {
   return c.changesAllowed ? "rw" : "off";
 }
 
-/** Why change buttons are greyed out, or "" when changes are possible. */
-export function blockedWhy(status: MailcowStatus, down: boolean): string {
+/**
+ * Why change buttons are greyed out, or "" when changes are possible. With `recover`, for
+ * Reset Password: an administrator can always recover another person's account, so the
+ * recovery sign-in does not grey it out (owner's decision, 2026-12-05).
+ */
+export function blockedWhy(status: MailcowStatus, down: boolean, recover = false): string {
   const c = status.connection;
-  if (status.recoverySession)
+  if (status.recoverySession && !recover)
     return "This is the recovery sign-in: nothing in Mailcow can be changed from it. Sign in normally to make changes.";
   if (!c) return "";
   if (c.keyRefused)
