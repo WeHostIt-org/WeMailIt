@@ -12,6 +12,12 @@
 //! collection, and per account and per owner as sums over their
 //! collections (at most [`crate::dav::MAX_COLLECTIONS`] per account and
 //! kind), never by counting items.
+//!
+//! An address book that discovery no longer lists is kept for 30 days,
+//! marked gone (`gone_at`, migration 32, [`crate::dav::GONE_BOOK_KEEP_SECS`]):
+//! every read, sync, write and cap of this module and of the contacts store
+//! leaves it out, as if it were not here, until it is listed again or
+//! forgotten.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -386,9 +392,12 @@ fn collection_current(
     if account_host(conn, owner, account)?.as_deref() != Some(host) {
         return Ok(false);
     }
+    // A gone address book ([`crate::dav::GONE_BOOK_KEEP_SECS`]) is never
+    // synced or written to: as if it were not here.
     Ok(conn
         .prepare_cached(
-            "SELECT 1 FROM dav_collections WHERE id = ?1 AND account_id = ?2 AND host = ?3",
+            "SELECT 1 FROM dav_collections WHERE id = ?1 AND account_id = ?2 AND host = ?3 \
+                 AND gone_at IS NULL",
         )?
         .query_row(params![id.0, account.0, host], |_| Ok(()))
         .optional()?
@@ -406,8 +415,78 @@ pub(super) fn collection_is_current(
     collection_current(conn, owner, account, id, host)
 }
 
+/// Deletes gone address book `id` with its items (and so its contacts
+/// index), inside the caller's transaction.
+fn drop_gone_book(tx: &Conn, id: i64) -> Result<()> {
+    tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [id])?;
+    tx.execute(
+        "DELETE FROM dav_collections WHERE id = ?1 AND gone_at IS NOT NULL",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// Deletes the address books of `owner` (of account `account` only, if
+/// given) gone **more than** [`crate::dav::GONE_BOOK_KEEP_SECS`] before
+/// `at`, inside the caller's transaction ([`Store::forget_gone_books`]).
+fn forget_gone(tx: &Conn, owner: &OwnerId, account: Option<AccountId>, at: i64) -> Result<u32> {
+    const OLD: &str = "SELECT c.id FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+         WHERE a.owner = ?1 AND c.kind = 'contacts' AND c.subscribed = 0 \
+             AND c.gone_at IS NOT NULL AND c.gone_at < ?2";
+    let cut = at - crate::dav::GONE_BOOK_KEEP_SECS;
+    let old: Vec<i64> = match account {
+        Some(account) => tx
+            .prepare_cached(&format!("{OLD} AND c.account_id = ?3 ORDER BY c.id"))?
+            .query_map(params![owner.as_str(), cut, account.0], |r| r.get(0))?
+            .collect::<SqlResult<_>>()?,
+        None => tx
+            .prepare_cached(&format!("{OLD} ORDER BY c.id"))?
+            .query_map(params![owner.as_str(), cut], |r| r.get(0))?
+            .collect::<SqlResult<_>>()?,
+    };
+    for id in &old {
+        drop_gone_book(tx, *id)?;
+    }
+    Ok(u32::try_from(old.len()).unwrap_or(u32::MAX))
+}
+
+/// Keeps at most [`crate::dav::MAX_GONE_BOOKS`] gone address books of
+/// account `account`, holding at most `cap` together (items and bytes),
+/// the latest gone first; the others are deleted with their contacts
+/// before their 30 days (inside the caller's transaction). So a server that
+/// keeps listing new books and dropping them cannot make WeMailIt's kept
+/// copies grow without end, while gone books never count toward the caps
+/// of the books still listed.
+fn bound_gone(tx: &Conn, account: AccountId, cap: Cap) -> Result<()> {
+    let gone: Vec<(i64, i64, i64)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id, item_count, item_bytes FROM dav_collections \
+             WHERE account_id = ?1 AND kind = 'contacts' AND subscribed = 0 \
+                 AND gone_at IS NOT NULL \
+             ORDER BY gone_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<SqlResult<_>>()?
+    };
+    let mut kept = Usage::default();
+    let mut full = false;
+    for (n, (id, items, bytes)) in gone.into_iter().enumerate() {
+        let next = kept.plus(items, bytes);
+        if !full && n < crate::dav::MAX_GONE_BOOKS && !next.over(cap) {
+            kept = next;
+            continue;
+        }
+        // From the first one that does not fit, the older ones go too: a
+        // book is never kept in place of a later one.
+        full = true;
+        drop_gone_book(tx, id)?;
+    }
+    Ok(())
+}
+
 /// The use of collection `id`, of account `account`, and of all of
-/// `owner`'s accounts, from the running totals.
+/// `owner`'s accounts, from the running totals. Gone address books
+/// ([`crate::dav::GONE_BOOK_KEEP_SECS`]) are not counted.
 fn usage(
     conn: &Conn,
     owner: &OwnerId,
@@ -428,14 +507,14 @@ fn usage(
     let account = conn
         .prepare_cached(
             "SELECT COALESCE(SUM(item_count), 0), COALESCE(SUM(item_bytes), 0) \
-             FROM dav_collections WHERE account_id = ?1",
+             FROM dav_collections WHERE account_id = ?1 AND gone_at IS NULL",
         )?
         .query_row([account.0], row)?;
     let owner = conn
         .prepare_cached(
             "SELECT COALESCE(SUM(c.item_count), 0), COALESCE(SUM(c.item_bytes), 0) \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
-             WHERE a.owner = ?1",
+             WHERE a.owner = ?1 AND c.gone_at IS NULL",
         )?
         .query_row([owner.as_str()], row)?;
     Ok((collection, account, owner))
@@ -449,11 +528,21 @@ impl Store {
     }
 
     /// Replaces the stored collections of `kind` of account `id` of `owner`
-    /// with `found` (discovered on `host`): known ones (by `href_key`) keep
-    /// their id, shown/hidden choice, items and sync state; new ones are
-    /// shown and start without a token; ones no longer found are removed
-    /// with their items. `None` when the account is gone or now points at
-    /// another host (checked in the transaction).
+    /// with `found` (a whole discovery on `host`; a failed or partial one
+    /// never comes here): known ones (by `href_key`) keep their id,
+    /// shown/hidden choice, items and sync state; new ones are shown and
+    /// start without a token.
+    ///
+    /// Ones no longer found: a calendar is removed with its items; an
+    /// address book is marked gone ([`crate::dav::GONE_BOOK_KEEP_SECS`]) and
+    /// keeps its contacts, hidden, for 30 days. A gone book found again
+    /// comes back with its id and contacts; its sync token, ctag and its
+    /// items' `ETag`s are dropped, so its next sync lists and fetches every
+    /// card again rather than trust what it had (a book made again at the
+    /// same path may reuse old `ETag`s). Gone books past 30 days, or past
+    /// [`crate::dav::MAX_GONE_BOOKS`] or `gone_cap` together (newest kept
+    /// first), are forgotten here. `None` when the account is gone or now
+    /// points at another host (checked in the transaction).
     pub fn replace_dav_collections(
         &mut self,
         owner: &OwnerId,
@@ -461,12 +550,48 @@ impl Store {
         kind: DavKind,
         host: &str,
         found: &[FoundCollection],
+        gone_cap: Cap,
     ) -> Result<Option<Vec<DavCollection>>> {
         let tx = super::sql::write_tx(&self.conn)?;
         if account_host(&tx, owner, id)?.as_deref() != Some(host) {
             return Ok(None);
         }
         let at = now();
+        // Books gone more than 30 days are forgotten first: listed again
+        // now, such a book comes back as a new one, without its old copy.
+        if kind == DavKind::Contacts {
+            forget_gone(&tx, owner, Some(id), at)?;
+        }
+        let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
+        // Mail-server collections of this kind stored now: id, key, whether
+        // marked gone. Calendars subscribed by address are never on the
+        // server, never touched here.
+        let stored: Vec<(i64, String, bool)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, href_key, gone_at IS NOT NULL FROM dav_collections \
+                 WHERE account_id = ?1 AND kind = ?2 AND subscribed = 0",
+            )?;
+            let rows = stmt.query_map(params![id.0, kind.as_str()], |r| {
+                Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<bool>(2)?))
+            })?;
+            rows.collect::<SqlResult<_>>()?
+        };
+        // Gone books listed again: back, to be fetched afresh.
+        for (back, _, _) in stored
+            .iter()
+            .filter(|(_, key, gone)| *gone && keys.contains(&key.as_str()))
+        {
+            tx.execute(
+                "UPDATE dav_collections SET gone_at = NULL, sync_token = NULL, ctag = NULL, \
+                     full_pending = 0 \
+                 WHERE id = ?1",
+                [back],
+            )?;
+            tx.execute(
+                "UPDATE dav_items SET etag = NULL WHERE collection_id = ?1",
+                [back],
+            )?;
+        }
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO dav_collections (account_id, kind, host, href, href_key, home, \
@@ -502,34 +627,55 @@ impl Store {
                 ])?;
             }
         }
-        // Gone from the server: dropped with their items. Calendars
-        // subscribed by address are never on the server, never dropped here.
-        let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
-        let stale: Vec<i64> = {
-            let mut stmt = tx.prepare_cached(
-                "SELECT id, href_key FROM dav_collections \
-                 WHERE account_id = ?1 AND kind = ?2 AND subscribed = 0",
-            )?;
-            let rows = stmt.query_map(params![id.0, kind.as_str()], |r| {
-                Ok((r.get::<i64>(0)?, r.get::<String>(1)?))
-            })?;
-            rows.filter_map(std::result::Result::ok)
-                .filter(|(_, key)| !keys.contains(&key.as_str()))
-                .map(|(id, _)| id)
-                .collect()
-        };
+        // No longer listed (and not gone already: a gone book keeps the
+        // time it went).
+        let stale: Vec<i64> = stored
+            .iter()
+            .filter(|(_, key, gone)| !*gone && !keys.contains(&key.as_str()))
+            .map(|(stale, _, _)| *stale)
+            .collect();
         for stale_id in stale {
-            tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [stale_id])?;
-            tx.execute("DELETE FROM dav_collections WHERE id = ?1", [stale_id])?;
+            match kind {
+                // Calendars: dropped with their items, as always.
+                DavKind::Calendar => {
+                    tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [stale_id])?;
+                    tx.execute("DELETE FROM dav_collections WHERE id = ?1", [stale_id])?;
+                }
+                // Address books: kept, hidden, with their contacts.
+                DavKind::Contacts => {
+                    tx.execute(
+                        "UPDATE dav_collections SET gone_at = ?2 WHERE id = ?1",
+                        params![stale_id, at],
+                    )?;
+                }
+            }
+        }
+        if kind == DavKind::Contacts {
+            bound_gone(&tx, id, gone_cap)?;
         }
         tx.commit()?;
         Ok(Some(self.dav_collections(owner, id, kind)?))
     }
 
+    /// **The one place gone address books are forgotten by age**
+    /// ([`crate::dav::GONE_BOOK_KEEP_SECS`], the owner's decision): the
+    /// books of `owner` gone **more than** 30 days before `at` are deleted
+    /// with their contacts (WeMailIt's copy only; nothing is deleted on the
+    /// mail server). A book gone exactly 30 days ago is still kept. Run by
+    /// each contacts sync of the owner (also when discovery fails) and by
+    /// every discovery of address books, never by a read. Returns how many
+    /// went.
+    pub(crate) fn forget_gone_books(&mut self, owner: &OwnerId, at: i64) -> Result<u32> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        let n = forget_gone(&tx, owner, None, at)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// The stored collections of `kind` of account `id` of `owner` (on the
     /// account's current host), in the order found: the mail server's only
     /// (what a sync goes through; a calendar subscribed by address is never
-    /// asked of the mail server).
+    /// asked of the mail server), never a gone address book.
     pub fn dav_collections(
         &self,
         owner: &OwnerId,
@@ -543,7 +689,7 @@ impl Store {
             "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
              JOIN accounts a ON a.id = c.account_id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = ?3 AND c.host = ?4 \
-                 AND c.subscribed = 0 \
+                 AND c.subscribed = 0 AND c.gone_at IS NULL \
              ORDER BY c.id"
         ))?;
         let rows = stmt.query_map(
@@ -557,7 +703,8 @@ impl Store {
 
     /// Collection `id` if it belongs to an account of `owner` and is the
     /// mail server's (a calendar subscribed by address is not: it is never
-    /// synced with, nor read through, the mail server's DAV routes).
+    /// synced with, nor read through, the mail server's DAV routes) and is
+    /// not a gone address book (as if it were not here).
     pub fn dav_collection(
         &self,
         owner: &OwnerId,
@@ -568,7 +715,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
                  JOIN accounts a ON a.id = c.account_id \
-                 WHERE c.id = ?1 AND a.owner = ?2 AND c.subscribed = 0"
+                 WHERE c.id = ?1 AND a.owner = ?2 AND c.subscribed = 0 AND c.gone_at IS NULL"
             ))?
             .query_row(params![id.0, owner.as_str()], collection_row)
             .optional()?)
@@ -583,7 +730,7 @@ impl Store {
     ) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE dav_collections SET shown = ?3 WHERE id = ?1 AND subscribed = 0 \
-             AND account_id IN (SELECT id FROM accounts WHERE owner = ?2)",
+             AND gone_at IS NULL AND account_id IN (SELECT id FROM accounts WHERE owner = ?2)",
             params![id.0, owner.as_str(), shown],
         )?;
         Ok(n > 0)
@@ -598,7 +745,8 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT i.href_key, i.etag FROM dav_items i \
              JOIN accounts a ON a.id = i.account_id \
-             WHERE i.collection_id = ?1 AND a.owner = ?2",
+             JOIN dav_collections c ON c.id = i.collection_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2 AND c.gone_at IS NULL",
         )?;
         let rows = stmt.query_map(params![id.0, owner.as_str()], |r| {
             Ok((r.get::<String>(0)?, r.get::<Option<String>>(1)?))
@@ -837,7 +985,8 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT i.id, i.collection_id, i.href, i.etag, i.last_seen, i.raw FROM dav_items i \
              JOIN accounts a ON a.id = i.account_id \
-             WHERE i.collection_id = ?1 AND a.owner = ?2 \
+             JOIN dav_collections c ON c.id = i.collection_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2 AND c.gone_at IS NULL \
              ORDER BY i.id LIMIT ?3 OFFSET ?4",
         )?;
         let mut items = Vec::new();
@@ -862,6 +1011,28 @@ impl Store {
             },
         )?;
         Ok(items)
+    }
+
+    /// Makes gone collection `id` gone since `at` (tests: its 30 days run
+    /// out without waiting).
+    #[cfg(test)]
+    pub(crate) fn set_gone_at(&mut self, id: DavCollectionId, at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE dav_collections SET gone_at = ?2 WHERE id = ?1 AND gone_at IS NOT NULL",
+            params![id.0, at],
+        )?;
+        Ok(())
+    }
+
+    /// When collection `id` went, if it is gone; `None` when it is listed;
+    /// `Err` when there is no such row (tests).
+    #[cfg(test)]
+    pub(crate) fn gone_at(&self, id: DavCollectionId) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT gone_at FROM dav_collections WHERE id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?)
     }
 
     /// Rows in the DAV tables for account `id` (tests check the clean-up).

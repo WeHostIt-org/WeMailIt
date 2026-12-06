@@ -1218,6 +1218,10 @@ async fn seed_calendar_event(
                     crate::dav::DavKind::Calendar,
                     "127.0.0.1",
                     &[found],
+                    crate::store::Cap {
+                        items: u64::MAX,
+                        bytes: u64::MAX,
+                    },
                 )?
                 .unwrap()[0]
                 .id;
@@ -1288,6 +1292,10 @@ async fn seed_contact(
                     crate::dav::DavKind::Contacts,
                     "127.0.0.1",
                     &[found],
+                    crate::store::Cap {
+                        items: u64::MAX,
+                        bytes: u64::MAX,
+                    },
                 )?
                 .unwrap()[0]
                 .id;
