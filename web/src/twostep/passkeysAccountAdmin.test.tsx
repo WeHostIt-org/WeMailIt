@@ -479,8 +479,8 @@ describe("view 6: the administrator", () => {
     expect(dialog).toHaveTextContent("Removes their passkey or security key: Pixel 8.");
   });
 
-  it("offers no Reset on the recovery sign-in and says why (recheck C)", async () => {
-    await openPage(
+  it("offers Reset on the recovery sign-in: an administrator can always recover an account", async () => {
+    const fake = await openPage(
       "Administration",
       { twoStep: { policy: "optional", enabledFor: [FAKE_USER.email] } },
       (f) => {
@@ -492,13 +492,24 @@ describe("view 6: the administrator", () => {
     const nav = screen.getByRole("navigation", { name: "Administration" });
     fireEvent.click(within(nav).getByRole("button", { name: "Two-Step Verification" }));
     await pageTitle("Two-Step Verification");
+    expect(await screen.findByText(FAKE_USER.email)).toBeInTheDocument();
+    expect(screen.queryByText(/Reset is not available on the recovery sign-in/)).toBeNull();
+    click(`Reset Two-Step Verification For ${FAKE_USER.name}`);
+    await confirmWithPassword();
+    const dialog = await screen.findByRole("alertdialog", {
+      name: `Reset Two-Step Verification For ${FAKE_USER.name}?`,
+    });
+    // The recovery sign-in cannot read the person's keys: their number only, no names.
+    expect(dialog).toHaveTextContent("Removes their passkey or security key.");
+    expect(dialog).not.toHaveTextContent("Pixel 8");
+    expect(fake.sent(`/admin/people/u2/passkeys`)).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset Two-Step Verification" }));
     expect(
-      await screen.findByText(/Reset is not available on the recovery sign-in/),
+      await screen.findByText(
+        `Two-step verification reset for ${FAKE_USER.name}. Recorded in the audit log.`,
+      ),
     ).toBeInTheDocument();
-    expect(screen.getByText(FAKE_USER.email)).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: `Reset Two-Step Verification For ${FAKE_USER.name}` }),
-    ).toBeNull();
+    expect(fake.sent(`/admin/two-step/people/u2/reset`)).toEqual([{ reason: null }]);
   });
 
   it("shows the settings card with counts and the old-address notice", async () => {

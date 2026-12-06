@@ -1576,7 +1576,9 @@ pub const RESET_REASON_MAX: usize = 200;
 /// Turns it off, deletes the app's secret, recovery codes and trusted browsers,
 /// and signs them out everywhere. If the policy requires it, they set it up again
 /// at their next sign-in. Needs a fresh "Confirm It Is You". Administrators can
-/// reset anyone else, including other administrators, but not themselves.
+/// reset anyone else, including other administrators, but not themselves. Works
+/// from the recovery sign-in too (an administrator can always recover another
+/// person's account); the audit entry then has `fromRecoverySignIn: true`.
 #[utoipa::path(
     post,
     path = "/admin/two-step/people/{userId}/reset",
@@ -1587,7 +1589,7 @@ pub const RESET_REASON_MAX: usize = 200;
     responses(
         (status = 204, description = "Reset; they are signed out"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict`: you cannot reset your own", body = ApiError),
         (status = 422, description = "`validation_failed`: `reason` too long", body = ApiError),
@@ -1600,10 +1602,12 @@ pub async fn reset_two_step(
     axum::extract::Path(user_id): axum::extract::Path<String>,
     ApiJson(body): ApiJson<ResetTwoStepRequest>,
 ) -> ApiResult<StatusCode> {
-    // Before the id is looked at, like the People routes: a reset removes the
-    // person's keys too (D20), and the recovery sign-in cannot remove another
-    // person's keys (passkeysweb-sec-recheck C).
-    refuse_from_recovery(&current, "another person's two-step verification")?;
+    // Allowed from the recovery sign-in too: an administrator can always
+    // recover another person's account (owner's decision, 2026-12-05; this
+    // reverses passkeysweb-sec-recheck C). Still an administrator (route
+    // class), still a fresh proof, never yourself, and the audit entry says
+    // the recovery sign-in was used.
+    let from_recovery = current.session.kind == store::SessionKind::Recovery;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let reason = body
@@ -1667,6 +1671,7 @@ pub async fn reset_two_step(
                     "reason": reason,
                     "sessionsEnded": true,
                     "passkeysRemoved": keys_removed,
+                    "fromRecoverySignIn": from_recovery,
                 }),
                 now,
             )?;

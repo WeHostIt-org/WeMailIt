@@ -2198,9 +2198,10 @@ async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
         )
         .await;
     forbidden(&r, "remove for a person");
-    // passkeysweb-sec-recheck: adding, the review after a password change,
-    // Turn Off with `alsoRemovePasskeys`, and Reset (which removes the
-    // person's keys, D20) are refused too.
+    // passkeysweb-sec-recheck: adding, the review after a password change and
+    // Turn Off with `alsoRemovePasskeys` are refused too. (Reset of another
+    // person's two-step is allowed since the owner's decision of 2026-12-05:
+    // see `an_administrator_can_reset_two_step_from_the_recovery_sign_in`.)
     let r = r_client
         .post(
             "/api/v1/account/passkeys/register/begin",
@@ -2222,13 +2223,6 @@ async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
         )
         .await;
     forbidden(&r, "turn off with alsoRemovePasskeys");
-    let r = r_client
-        .post(
-            &format!("/api/v1/admin/two-step/people/{USER_ID}/reset"),
-            &json!({ "reason": "x" }),
-        )
-        .await;
-    forbidden(&r, "reset");
     // Nothing changed: the person's key is kept and their two-step stays on.
     assert_eq!(
         count(&s, "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NULL"),
@@ -2309,6 +2303,193 @@ async fn the_recovery_sign_in_can_still_set_up_a_second_step() {
         .post("/api/v1/account/two-step/disable", &json!({}))
         .await;
     assert_ne!(r.code(), "forbidden", "{}", r.body);
+}
+
+/// Owner's decision (2026-12-05): "An admin should always be able to recover a
+/// user account". An administrator on the recovery sign-in can Reset another
+/// person's two-step verification: still with a fresh proof, never their own,
+/// and audited with who did it and that the recovery sign-in was used. A
+/// recovery sign-in of someone who is not an administrator is still refused.
+#[tokio::test]
+async fn an_administrator_can_reset_two_step_from_the_recovery_sign_in() {
+    let s = server();
+    let _ = s.set_up().await;
+    let (mut user, _a, _) = person_with_passkey(&s, USER).await;
+    let mut r_client = s.client();
+    let r = r_client
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["session"]["kind"], "recovery", "{}", r.body);
+    keep_csrf(&mut r_client, &r);
+    let reset = format!("/api/v1/admin/two-step/people/{USER_ID}/reset");
+
+    // Still needs a fresh Confirm It Is You.
+    let r = r_client
+        .post(&reset, &json!({ "reason": "Lost phone" }))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    r_client.confirm_password(ADMIN_PASSWORD).await;
+
+    // Never your own, from the recovery sign-in either.
+    let people = r_client.get("/api/v1/admin/two-step").await.json()["people"].clone();
+    let me = people
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["you"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = r_client
+        .post(
+            &format!("/api/v1/admin/two-step/people/{me}/reset"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "conflict"),
+        "{}",
+        r.body
+    );
+
+    // The reset itself: two-step off, every key marked removed, signed out.
+    let r = r_client
+        .post(&reset, &json!({ "reason": "Lost phone" }))
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(
+        count(&s, "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NULL"),
+        0
+    );
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM passkeys WHERE removed_reason = 'two_step_reset'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM users WHERE email = 'user@example.com' AND two_step_on"
+        ),
+        0
+    );
+    assert_eq!(
+        user.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Audited: who did it, whom, the reason, and that it came from the
+    // recovery sign-in.
+    let rows: Vec<(String, String)> = s.dir.sql(|c| {
+        c.query_map(
+            "SELECT actor, details FROM audit_log WHERE action = 'two_step.reset' ORDER BY id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, ADMIN_EMAIL);
+    let details: Value = serde_json::from_str(&rows[0].1).unwrap();
+    assert_eq!(details["target"], USER);
+    assert_eq!(details["targetId"], USER_ID);
+    assert_eq!(details["reason"], "Lost phone");
+    assert_eq!(details["fromRecoverySignIn"], true);
+    assert_eq!(details["passkeysRemoved"], 1);
+
+    // Nothing else opened up: the recovery sign-in still cannot change the
+    // passkey switches or open mail.
+    let r = r_client
+        .put("/api/v1/admin/passkeys", &json!({ "signIn": false }))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    let r = r_client.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+
+    // Someone who is not an administrator cannot get the recovery sign-in;
+    // and a recovery session of theirs (made directly here) is refused.
+    let mut u_rec = s.client();
+    let r = u_rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": USER, "password": USER_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    let token = "r".repeat(43);
+    let hash = wemailit_server::crypto::hash_token(&token);
+    let now = s.clock.now();
+    s.state
+        .db()
+        .call(move |c| {
+            let id = wemailit_server::store::user_by_public_id(c, USER_ID)?
+                .expect("the person")
+                .id;
+            wemailit_server::store::insert_session(
+                c,
+                &wemailit_server::store::NewSession {
+                    token_hash: &hash,
+                    public_id: "s-user-recovery",
+                    user_id: id,
+                    kind: wemailit_server::store::SessionKind::Recovery,
+                    idle_timeout: 900,
+                    expires_at: now + 3600,
+                    client_ip: None,
+                    method: wemailit_server::store::SESSION_METHOD_RECOVERY,
+                    second_step: wemailit_server::store::SecondStep::None,
+                    first_step: "password",
+                    passkey_id: None,
+                    label: "Test",
+                    verified_endpoint: None,
+                },
+                now,
+            )?;
+            wemailit_server::store::set_session_confirmed_until(c, &hash, now + 300)
+        })
+        .await
+        .unwrap();
+    u_rec.cookies.insert(SESSION.into(), token);
+    let r = u_rec.get("/api/v1/auth/session").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["session"]["kind"], "recovery", "{}", r.body);
+    keep_csrf(&mut u_rec, &r);
+    let r = u_rec
+        .post(
+            &format!("/api/v1/admin/two-step/people/{me}/reset"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'two_step.reset'"
+        ),
+        1
+    );
 }
 
 /// passkeysweb-sec L5: a switch left out keeps its stored value, so an old

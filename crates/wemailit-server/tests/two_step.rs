@@ -1417,6 +1417,7 @@ async fn administrators_reset_others_but_not_themselves() {
     assert_eq!(entry["actor"], ADMIN_EMAIL);
     assert_eq!(entry["details"]["target"], USER_EMAIL);
     assert_eq!(entry["details"]["reason"], "Lost phone");
+    assert_eq!(entry["details"]["fromRecoverySignIn"], false);
 }
 
 // ---------------------------------------------------------------------------

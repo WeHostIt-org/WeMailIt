@@ -7278,7 +7278,7 @@
           "admin"
         ],
         "summary": "Reset another person's two-step verification (they lost their phone and\ntheir recovery codes).",
-        "description": "Turns it off, deletes the app's secret, recovery codes and trusted browsers,\nand signs them out everywhere. If the policy requires it, they set it up again\nat their next sign-in. Needs a fresh \"Confirm It Is You\". Administrators can\nreset anyone else, including other administrators, but not themselves.",
+        "description": "Turns it off, deletes the app's secret, recovery codes and trusted browsers,\nand signs them out everywhere. If the policy requires it, they set it up again\nat their next sign-in. Needs a fresh \"Confirm It Is You\". Administrators can\nreset anyone else, including other administrators, but not themselves. Works\nfrom the recovery sign-in too (an administrator can always recover another\nperson's account); the audit entry then has `fromRecoverySignIn: true`.",
         "operationId": "reset_two_step",
         "parameters": [
           {
@@ -7316,7 +7316,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {

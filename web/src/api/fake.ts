@@ -3488,13 +3488,8 @@ export class FakeServer implements ApiClients {
       return err(403, "forbidden", "Only administrators can do this.");
     const parts = path.split("/").slice(3); // ["people", "u2", "reset"]
     if (method === "POST" && parts[0] === "people" && parts[2] === "reset" && parts.length === 3) {
-      // As the server: before the id is looked at, since a reset removes the person's keys.
-      if (session.kind === "recovery")
-        return err(
-          403,
-          "forbidden",
-          "The recovery sign-in cannot change another person's two-step verification. Sign in normally to do this.",
-        );
+      // As the server: an administrator can always recover another person's account,
+      // from the recovery sign-in too (owner's decision, 2026-12-05).
       const input = isObject(body) ? body : {};
       const reason = input.reason;
       if (

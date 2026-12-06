@@ -700,8 +700,14 @@ const PASSKEY_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str, &str)] = &[
         "/account/two-step/disable",
         r#"{"alsoRemovePasskeys":true}"#,
     ),
-    ("POST", "/admin/two-step/people/{userId}/reset", "{}"),
 ];
+
+/// Administrator actions that recover another person's account and are allowed
+/// from the recovery sign-in (owner's decision, 2026-12-05: "An admin should
+/// always be able to recover a user account"). They still need a fresh proof,
+/// so without one they answer `confirm_required`, not `forbidden`.
+const RECOVER_ANOTHER_PERSON_ROUTES: &[(&str, &str, &str)] =
+    &[("POST", "/admin/two-step/people/{userId}/reset", "{}")];
 
 #[tokio::test]
 async fn recovery_sessions_get_403_on_passkey_changes() {
@@ -733,6 +739,30 @@ async fn recovery_sessions_get_403_on_passkey_changes() {
         assert_eq!(
             (res.status, res.code().as_str()),
             (StatusCode::FORBIDDEN, "forbidden"),
+            "{m} {p} answered {}",
+            res.body
+        );
+    }
+    for (m, p, body) in RECOVER_ANOTHER_PERSON_ROUTES {
+        let route = table
+            .iter()
+            .find(|r| r.method.as_str() == *m && r.path == *p)
+            .unwrap_or_else(|| panic!("{m} {p} is a route"));
+        assert_eq!(route.access, Access::Administrator, "{m} {p}");
+        assert!(
+            !PASSKEY_ROUTES_REFUSED_TO_RECOVERY
+                .iter()
+                .any(|(rm, rp, _)| rm == m && rp == p),
+            "{m} {p} is in one list only"
+        );
+        let method = Method::from_bytes(m.as_bytes()).unwrap();
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        let res = a
+            .send(method, &common::concrete(p, "1"), Some(&body), &[])
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "confirm_required"),
             "{m} {p} answered {}",
             res.body
         );
