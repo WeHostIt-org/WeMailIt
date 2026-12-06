@@ -10,13 +10,24 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent }
 
 import type { DesktopLinkClient, LinkState, PendingLink } from "../api/tauriLink.ts";
 import { AccountError } from "../api/tauriAccounts.ts";
+import { SERVER_BUSY } from "../api/types.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { AccountPagesCard } from "./AccountPagesCard.tsx";
 import { LinkCodePanel } from "./LinkCodePanel.tsx";
 import { useLinkState } from "./linkState.ts";
-import { checkResult, day, serverName, signedInAs, timeLeft, when } from "./linkText.ts";
+import {
+  SERVER_BUSY_TAG,
+  SERVER_BUSY_TITLE,
+  checkResult,
+  day,
+  isServerBusy,
+  serverName,
+  signedInAs,
+  timeLeft,
+  when,
+} from "./linkText.ts";
 import "./link.css";
 
 type Step =
@@ -478,6 +489,8 @@ function LinkWarning({
   const [understood, setUnderstood] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  /** The server answered `503 server_busy`: its own title, a warning, not an error. */
+  const [serverBusy, setServerBusy] = useState(false);
 
   useLayoutEffect(() => {
     headingRef.current?.focus();
@@ -486,11 +499,20 @@ function LinkWarning({
   const start = async () => {
     setBusy(true);
     setProblem(null);
+    setServerBusy(false);
     onStarting?.(true);
     try {
       onStarted(await client.start(typed));
     } catch (err) {
-      setProblem(err instanceof Error ? err.message : "The desktop app did not answer.");
+      const isBusy = isServerBusy(err);
+      setServerBusy(isBusy);
+      setProblem(
+        isBusy
+          ? SERVER_BUSY
+          : err instanceof Error
+            ? err.message
+            : "The desktop app did not answer.",
+      );
       setBusy(false);
     } finally {
       onStarting?.(false);
@@ -553,10 +575,18 @@ function LinkWarning({
           </label>
         </div>
         {problem && (
-          <div className="callout bad" role="alert">
-            <Icon name="alert" />
+          <div className={serverBusy ? "callout warn" : "callout bad"} role="alert">
+            <Icon name={serverBusy ? "clock" : "alert"} />
             <div>
-              <p>{problem}</p>
+              <p>
+                {serverBusy ? (
+                  <>
+                    <strong>{SERVER_BUSY_TITLE}.</strong> {problem}
+                  </>
+                ) : (
+                  problem
+                )}
+              </p>
             </div>
           </div>
         )}
@@ -632,30 +662,50 @@ function Linked({
           <p className="set-desc">Only your administrator can unlink this app.</p>
         </div>
         <span className="head-act">
-          {state.unreachable ? (
+          {state.busy ? (
+            <span className="tag tag-warn">{SERVER_BUSY_TAG}</span>
+          ) : state.unreachable ? (
             <span className="tag tag-warn">Cannot Reach The Server</span>
           ) : (
             <span className="tag tag-on">Linked</span>
           )}
         </span>
       </header>
-      {(state.unreachable || offline) && (
+      {state.busy ? (
+        // The server answered, busy for a moment: not "has not reached" (it was reached).
         <div className="set-body">
           <div className="callout warn">
             <Icon name="clock" />
             <div>
               <p>
-                <strong>
-                  WeMailIt has not reached the server since {when(state.lastCheckIn, nowMs)}.
-                </strong>{" "}
+                <strong>{SERVER_BUSY_TITLE}.</strong> {SERVER_BUSY}{" "}
                 {offline
-                  ? `If it still cannot reach it, this app locks itself in ${timeLeft(offline.secondsLeft)}, on ${day(offline.lockAt)}.`
-                  : "It keeps trying by itself. Check that this computer is online, then press Try Again."}{" "}
+                  ? `If it cannot check in by then, this app locks itself in ${timeLeft(offline.secondsLeft)}, on ${day(offline.lockAt)}.`
+                  : "WeMailIt tries again by itself."}{" "}
                 Your mail stays on this computer.
               </p>
             </div>
           </div>
         </div>
+      ) : (
+        (state.unreachable || offline) && (
+          <div className="set-body">
+            <div className="callout warn">
+              <Icon name="clock" />
+              <div>
+                <p>
+                  <strong>
+                    WeMailIt has not reached the server since {when(state.lastCheckIn, nowMs)}.
+                  </strong>{" "}
+                  {offline
+                    ? `If it still cannot reach it, this app locks itself in ${timeLeft(offline.secondsLeft)}, on ${day(offline.lockAt)}.`
+                    : "It keeps trying by itself. Check that this computer is online, then press Try Again."}{" "}
+                  Your mail stays on this computer.
+                </p>
+              </div>
+            </div>
+          </div>
+        )
       )}
       <dl className="link-kv">
         <div className="kv-row">
@@ -691,7 +741,7 @@ function Linked({
             void checkNow();
           }}
         >
-          {state.unreachable ? "Try Again" : "Check Now"}
+          {state.unreachable || state.busy ? "Try Again" : "Check Now"}
         </button>
       </footer>
     </section>

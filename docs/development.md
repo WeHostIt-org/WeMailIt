@@ -5213,7 +5213,12 @@ How `store.rs` uses the database:
   so every route answers alike without listing it. Every other failure stays
   `500 internal`. The web client shows the same busy message for any `503` (a
   proxy's included); on the start screen that answer has its own title, **The
-  Server Is Busy**. The desktop app says the server is busy when linking.
+  Server Is Busy**. The desktop app's Server Link tells a busy server apart from
+  an unreachable one: a link command that gets a `503` rejects with `503
+  server_busy` (the same words, the server's `Retry-After`), and a check-in
+  answered `503 server_busy` sets `busy` (not `unreachable`) in `link_state`, so
+  Settings → WeMailIt Server shows the tag **Server Busy** and **The Server Is
+  Busy.** with the same line (see `docs/desktop-link.md`).
 - **Replacing the connection.** It is dropped and made again at the next call
   when it is closed, when the adapter could not confirm that a transaction ended
   (`Conn::is_broken`: a `ROLLBACK` stopped twice, for example by a late cancel),

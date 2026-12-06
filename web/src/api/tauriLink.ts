@@ -10,7 +10,8 @@
  * Every other command answers `403 forbidden` while it is locked.
  *
  * Errors are the server's error body with the status it would have used, as for the
- * account commands (`AccountError`).
+ * account commands (`AccountError`). A WeMailIt server that answered `503` (busy for a
+ * moment) is `503 server_busy` with `retryAfterSeconds`, not `502 server_unreachable`.
  */
 
 import { toError } from "./tauriAccounts.ts";
@@ -101,6 +102,11 @@ export interface LinkState {
   lastCheckIn: number | null;
   /** The last check-in did not reach the server. */
   unreachable: boolean;
+  /**
+   * The last check-in reached the server, which answered `503 server_busy`: it is there but
+   * busy for a moment ("The Server Is Busy", never "Cannot Reach"). Never with `unreachable`.
+   */
+  busy: boolean;
   /** While linked, from the warning time on. */
   offline: { secondsLeft: number; lockAt: number; limitSeconds: number } | null;
   lock: LinkLock | null;
@@ -212,6 +218,8 @@ export function parseLinkState(value: unknown): LinkState {
     linkedAt: num(value.linkedAt),
     lastCheckIn: num(value.lastCheckIn),
     unreachable: value.unreachable === true,
+    // Busy only when the app says so and not also unreachable (an older app sends neither).
+    busy: value.busy === true && value.unreachable !== true,
     offline,
     lock,
     unlinked,

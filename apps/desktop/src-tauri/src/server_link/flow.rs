@@ -148,11 +148,10 @@ fn unexpected_error(server: &str) -> CommandError {
     ))
 }
 
-/// `503`: the server answered, but is busy for a moment.
-fn busy_error(server: &str) -> CommandError {
-    CommandError::server_unreachable(&format!(
-        "{server} is busy right now. Wait a moment and try again."
-    ))
+/// `503` (`server_busy`, or a proxy's own 503): the server answered, but is
+/// busy for a moment. Its own `503 server_busy`, never "could not reach".
+fn busy_error(retry_after: Option<u64>) -> CommandError {
+    CommandError::server_busy(retry_after)
 }
 
 fn forgotten_error() -> CommandError {
@@ -274,8 +273,8 @@ impl LinkHost {
     ///
     /// `409 conflict` while linked ("only your administrator can unlink") or
     /// when the person declines, `422` for the address, `429` (too fast, or
-    /// from the server), `502 server_unreachable`, `500` when the engine is
-    /// not running.
+    /// from the server), `502 server_unreachable`, `503 server_busy` (the
+    /// server is busy for a moment), `500` when the engine is not running.
     pub async fn start_link(&self, typed: &str) -> Result<PendingView, CommandError> {
         let server = self.check_address(typed)?;
         if self.inner.tokens.is_none() {
@@ -402,7 +401,7 @@ impl LinkHost {
         match answer.status {
             201 => {}
             429 => return Err(CommandError::rate_limited(answer.retry_after.unwrap_or(60))),
-            503 => return Err(busy_error(&shown)),
+            503 => return Err(busy_error(answer.retry_after)),
             422 => {
                 return Err(CommandError::problem(
                     "serverAddress",
@@ -779,6 +778,7 @@ impl LinkHost {
             }
             written = true;
             live.unreachable = false;
+            live.busy = false;
             let keep = live.saved.link.take().filter(|_| kind == FlowKind::SignIn);
             let (linked_at, old_person, contact) = keep.map_or((now, None, None), |l| {
                 (l.linked_at, l.person, l.administrator_contact)
