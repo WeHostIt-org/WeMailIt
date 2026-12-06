@@ -317,9 +317,12 @@ impl Scope {
                 host,
             )) => {
                 let owner = self.owner.clone();
+                // Gone address books are kept within the account's caps,
+                // apart from (never counted with) the books still listed.
+                let gone_cap = self.dav_caps().account;
                 let stored = access
                     .interruptible(claim.until_cancelled(self.db().call(move |s| {
-                        s.replace_dav_collections(&owner, id, kind, &host, &collections)
+                        s.replace_dav_collections(&owner, id, kind, &host, &collections, gone_cap)
                     })))
                     .await?
                     .ok_or_else(|| account_not_found(id))?;

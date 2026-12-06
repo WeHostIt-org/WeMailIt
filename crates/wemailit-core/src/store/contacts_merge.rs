@@ -132,7 +132,8 @@ impl Store {
                     JOIN accounts a ON a.id = i.account_id \
                     JOIN dav_items d ON d.id = i.item_id \
                     WHERE i.account_id = ?1 AND a.owner = ?2 AND c.host = ?3 \
-                        AND c.kind = 'contacts' AND c.shown = 1 AND i.is_group = 0";
+                        AND c.kind = 'contacts' AND c.shown = 1 AND c.gone_at IS NULL \
+                        AND i.is_group = 0";
         let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) {from}"),
             params![account.0, owner.as_str(), host],
@@ -143,7 +144,7 @@ impl Store {
             "SELECT COUNT(*), MAX(c.last_synced_at) FROM dav_collections c \
              JOIN accounts a ON a.id = c.account_id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = 'contacts' \
-                 AND c.host = ?3 AND c.shown = 1",
+                 AND c.host = ?3 AND c.shown = 1 AND c.gone_at IS NULL",
             params![account.0, owner.as_str(), host],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -186,8 +187,11 @@ impl Store {
             let found = self
                 .conn
                 .prepare_cached(
-                    "SELECT item_id FROM contact_emails WHERE account_id = ?1 \
-                     AND address_key = ?2 ORDER BY item_id LIMIT ?3",
+                    "SELECT e.item_id FROM contact_emails e \
+                     JOIN contact_index i ON i.item_id = e.item_id \
+                     JOIN dav_collections c ON c.id = i.collection_id \
+                     WHERE e.account_id = ?1 AND e.address_key = ?2 AND c.gone_at IS NULL \
+                     ORDER BY e.item_id LIMIT ?3",
                 )?
                 .query_map(params![account.0, key, per_value], |r| r.get(0))?
                 .collect::<SqlResult<Vec<i64>>>()?;
@@ -198,8 +202,11 @@ impl Store {
             let found = self
                 .conn
                 .prepare_cached(
-                    "SELECT item_id FROM contact_index WHERE account_id = ?1 \
-                     AND name_key = ?2 AND is_group = 0 ORDER BY item_id LIMIT ?3",
+                    "SELECT i.item_id FROM contact_index i \
+                     JOIN dav_collections c ON c.id = i.collection_id \
+                     WHERE i.account_id = ?1 AND i.name_key = ?2 AND i.is_group = 0 \
+                         AND c.gone_at IS NULL \
+                     ORDER BY i.item_id LIMIT ?3",
                 )?
                 .query_map(params![account.0, name_key, per_value], |r| r.get(0))?
                 .collect::<SqlResult<Vec<i64>>>()?;
@@ -209,9 +216,11 @@ impl Store {
         if !mine.is_empty() {
             // Only the numbers' column of the account's people.
             let mut stmt = self.conn.prepare_cached(
-                "SELECT item_id, dup_phones FROM contact_index WHERE account_id = ?1 \
-                 AND is_group = 0 AND dup_phones IS NOT NULL AND dup_phones <> '' \
-                 ORDER BY item_id",
+                "SELECT i.item_id, i.dup_phones FROM contact_index i \
+                 JOIN dav_collections c ON c.id = i.collection_id \
+                 WHERE i.account_id = ?1 AND i.is_group = 0 AND i.dup_phones IS NOT NULL \
+                     AND i.dup_phones <> '' AND c.gone_at IS NULL \
+                 ORDER BY i.item_id",
             )?;
             let rows = stmt.query_map(params![account.0], |r| {
                 Ok((r.get::<i64>(0)?, r.get::<String>(1)?))
@@ -263,7 +272,8 @@ impl Store {
              JOIN accounts a ON a.id = i.account_id \
              JOIN dav_items d ON d.id = i.item_id \
              WHERE i.account_id = ? AND a.owner = ? AND c.host = ? \
-                 AND c.kind = 'contacts' AND c.shown = 1 AND i.is_group = 0",
+                 AND c.kind = 'contacts' AND c.shown = 1 AND c.gone_at IS NULL \
+                 AND i.is_group = 0",
         );
         if let Some(only) = only {
             if only.is_empty() {

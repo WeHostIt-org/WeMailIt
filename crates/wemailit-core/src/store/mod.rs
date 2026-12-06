@@ -2429,6 +2429,8 @@ fn delete_empty_conversations(tx: &Conn, account: AccountId) -> Result<()> {
 }
 
 #[cfg(test)]
+mod dav_gone_tests;
+#[cfg(test)]
 mod pictures_tests;
 #[cfg(test)]
 mod search_tests;

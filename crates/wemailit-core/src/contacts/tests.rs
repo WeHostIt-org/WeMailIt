@@ -870,6 +870,7 @@ async fn env() -> Env {
                         book("team", "Team", true),
                         book("hidden", "Hidden", false),
                     ],
+                    caps().account,
                 )?
                 .unwrap();
             let by = |slug: &str| {

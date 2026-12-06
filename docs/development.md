@@ -6684,8 +6684,34 @@ crate-private and unused).
   `not_https`, `tls`, `not_allowed`). A `401` / `403` at the well-known address still
   tries `/SOGo/dav/`; `sign_in_refused` is the outcome only when no address found
   anything and one refused the sign-in. Found replaces the stored collections of that
-  kind (known ones keep their id, `shown`, items and sync state; ones gone are dropped
-  with their items; new ones are shown); the other outcomes keep what was stored.
+  kind (known ones keep their id, `shown`, items and sync state; new ones are shown);
+  the other outcomes, and a discovery that fails part way (a home's listing that
+  fails or is cut off ends the whole discovery with an error), keep what was stored.
+  A calendar no longer listed is dropped with its items. An address book no longer
+  listed (gone from the server, or now past `MAX_COLLECTIONS`, `MAX_HOMES` or outside
+  its home) is kept for 30 days with its contacts (`GONE_BOOK_KEEP_SECS`, the owner's
+  decision of 2026-12-05; migration 32 / PostgreSQL 11, `dav_collections.gone_at`):
+  see **Gone address books** below.
+- **Gone address books** (`store/dav.rs`). While `gone_at` is set the book and its
+  contacts are hidden from every read (address books, contacts, search, completion,
+  the sender check, recipients, lists, Find Duplicates, export, `dav_collections`,
+  `dav_items`), it is not offered as a place to save or move contacts (it is "not
+  found"), never synced or written to (`collection_current` refuses it), and its
+  items are not counted toward any storage cap. Nothing is deleted in Mailcow.
+  Listed again, the mark is cleared at once and the book is back with the same id and
+  its contacts; its sync token, ctag and its cards' ETags are dropped, so its next
+  sync lists and fetches every card again (a book made again at the same path may
+  reuse old ETags, as SOGo numbers them from the start; until then a card without an
+  ETag cannot be edited or deleted, never blindly). A book gone **more than** 30 days
+  is deleted with its contacts (a book gone exactly 30 days ago is kept), by
+  `Store::forget_gone_books` at the start of every contacts sync of the owner (also
+  when discovery then fails) and by every discovery of address books, before any book
+  is brought back; never by a read. So a server cannot make the kept copies grow
+  without end, an account keeps at most `MAX_GONE_BOOKS` (200) gone books, holding
+  together at most the account's caps (`max_dav_items_per_account`,
+  `max_dav_bytes_per_account`); past that the books that went first are deleted
+  sooner. Removing the account, or pointing it at another host, deletes gone books
+  with everything else.
 - **Sync** (`OwnerHandle::sync_dav_collection(collection)`, `dav/sync.rs`).
   `sync-collection` from the stored token when the collection offers it (a
   `sync-token`, or the report in `supported-report-set`); `403`/`409` with

@@ -123,6 +123,23 @@ pub const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Most collections kept per account and kind.
 pub const MAX_COLLECTIONS: usize = 200;
 
+/// How long WeMailIt keeps its copy of an address book that discovery no
+/// longer lists (gone from the server, or past [`MAX_COLLECTIONS`],
+/// [`MAX_HOMES`] or outside its home): 30 days after it went (the owner's
+/// decision, 2026-12-05). While it is kept it is hidden everywhere, never
+/// synced or written to, and not counted toward any limit; listed again
+/// within that time, it comes back with the same id and its contacts. A
+/// book gone **more than** 30 days is forgotten with its contacts
+/// (`Store::forget_gone_books`). Calendars are not kept: a calendar no longer
+/// listed is dropped at once, as before.
+pub const GONE_BOOK_KEEP_SECS: i64 = 30 * 86_400;
+
+/// Most gone address books kept per account (newest first): a server that
+/// keeps listing new books and dropping them cannot make the kept copies
+/// grow without end. Their items and bytes together are also kept within
+/// the account's storage caps (`Store::replace_dav_collections`).
+pub const MAX_GONE_BOOKS: usize = MAX_COLLECTIONS;
+
 /// Largest answer to a `PROPFIND` or `sync-collection` (listings): room for
 /// a listing of [`MAX_ITEMS_PER_COLLECTION`] members at about 640 bytes each
 /// (a long `SOGo` item path with its `ETag` and status takes about 300).

@@ -1325,7 +1325,7 @@ async fn re_pointing_the_account_drops_its_dav_data() {
     let found = crate::dav::discover::FoundCollection::for_tests(CALENDAR_HOME, &path);
     let replaced = db
         .call(move |s| {
-            s.replace_dav_collections(&o, account, DavKind::Calendar, "127.0.0.1", &[found])
+            s.replace_dav_collections(&o, account, DavKind::Calendar, "127.0.0.1", &[found], BIG)
         })
         .await
         .unwrap();
@@ -3247,3 +3247,6 @@ mod calendar_freebusy;
 
 #[path = "calendar_export_tests.rs"]
 mod calendar_export;
+
+#[path = "contacts_gone_tests.rs"]
+mod contacts_gone;

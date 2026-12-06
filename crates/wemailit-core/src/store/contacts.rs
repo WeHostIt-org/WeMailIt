@@ -839,7 +839,7 @@ impl Store {
             "SELECT c.id, c.display_name, c.read_only, c.last_synced_at, c.href, c.home \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = 'contacts' \
-                 AND c.host = ?3 AND c.shown = 1 \
+                 AND c.host = ?3 AND c.shown = 1 AND c.gone_at IS NULL \
              ORDER BY c.id",
         )?;
         let rows = stmt.query_map(params![id.0, owner.as_str(), host], |r| {
@@ -887,7 +887,8 @@ impl Store {
                 "SELECT COUNT(*) FROM contact_index i \
                  JOIN dav_collections c ON c.id = i.collection_id \
                  JOIN accounts a ON a.id = i.account_id \
-                 WHERE i.account_id = ?1 AND a.owner = ?2 AND c.host = ?3 AND c.shown = 1",
+                 WHERE i.account_id = ?1 AND a.owner = ?2 AND c.host = ?3 AND c.shown = 1 \
+                     AND c.gone_at IS NULL",
             )?
             .query_row(params![id.0, owner.as_str(), host], |r| r.get(0))?;
         let last: Option<i64> = self
@@ -896,7 +897,7 @@ impl Store {
                 "SELECT MAX(c.last_synced_at) FROM dav_collections c \
                  JOIN accounts a ON a.id = c.account_id \
                  WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = 'contacts' \
-                     AND c.host = ?3 AND c.shown = 1",
+                     AND c.host = ?3 AND c.shown = 1 AND c.gone_at IS NULL",
             )?
             .query_row(params![id.0, owner.as_str(), host], |r| r.get(0))?;
         Ok((u32::try_from(n).unwrap_or(u32::MAX), last))
@@ -924,7 +925,8 @@ impl Store {
             ContactShow::Lists => " AND i.is_group = 1",
         };
         let mut filter = format!(
-            "a.owner = ? AND c.kind = 'contacts' AND c.shown = 1{kind} AND {}",
+            "a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 AND c.gone_at IS NULL{kind} \
+             AND {}",
             visible_clause("c", visible, &mut values)
         );
         if let Some(book) = book {
@@ -978,7 +980,7 @@ impl Store {
              JOIN accounts a ON a.id = i.account_id \
              JOIN dav_items d ON d.id = i.item_id \
              WHERE i.item_id = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
-                 AND {clause}"
+                 AND c.gone_at IS NULL AND {clause}"
         );
         let stored = self
             .conn
@@ -1029,7 +1031,7 @@ impl Store {
                  JOIN dav_collections c ON c.id = i.collection_id \
                  JOIN accounts a ON a.id = i.account_id \
                  WHERE i.item_id IN ({}) AND a.owner = ? AND c.kind = 'contacts' \
-                     AND c.shown = 1 AND {clause}",
+                     AND c.shown = 1 AND c.gone_at IS NULL AND {clause}",
                 placeholders(chunk.len())
             );
             let mut stmt = self.conn.prepare(&sql)?;
@@ -1377,7 +1379,7 @@ impl Store {
                  JOIN dav_collections c ON c.id = i.collection_id \
                  JOIN accounts a ON a.id = i.account_id \
                  WHERE i.item_id IN ({}) AND a.owner = ? AND c.kind = 'contacts' \
-                     AND c.shown = 1 AND {clause}",
+                     AND c.shown = 1 AND c.gone_at IS NULL AND {clause}",
                 placeholders(chunk.len())
             );
             let mut chunk_values: Vec<Value> = Vec::with_capacity(chunk.len() + values.len());
@@ -1431,7 +1433,7 @@ impl Store {
              JOIN accounts a ON a.id = i.account_id \
              JOIN dav_items d ON d.id = i.item_id \
              WHERE i.item_id = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
-                 AND {clause}"
+                 AND c.gone_at IS NULL AND {clause}"
         );
         Ok(self
             .conn
@@ -1468,7 +1470,9 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT i.id FROM dav_items i JOIN accounts a ON a.id = i.account_id \
-                 WHERE i.collection_id = ?1 AND i.href_key = ?2 AND a.owner = ?3",
+                 JOIN dav_collections c ON c.id = i.collection_id \
+                 WHERE i.collection_id = ?1 AND i.href_key = ?2 AND a.owner = ?3 \
+                     AND c.gone_at IS NULL",
             )?
             .query_row(params![book.0, key, owner.as_str()], |r| r.get(0))
             .optional()?
@@ -1808,7 +1812,7 @@ impl Store {
              JOIN dav_collections c ON c.id = i.collection_id \
              JOIN accounts a ON a.id = i.account_id \
              WHERE i.item_id = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
-                 AND {clause}"
+                 AND c.gone_at IS NULL AND {clause}"
         );
         let me: Option<Me> = self
             .conn
@@ -1941,7 +1945,8 @@ impl Store {
             "SELECT d.raw FROM contact_index i \
              JOIN dav_items d ON d.id = i.item_id \
              JOIN accounts a ON a.id = i.account_id \
-             WHERE i.collection_id = ?1 AND a.owner = ?2 \
+             JOIN dav_collections c ON c.id = i.collection_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2 AND c.gone_at IS NULL \
              ORDER BY i.sort_first, i.item_id",
         )?;
         let mut out = ExportText::default();
@@ -2015,7 +2020,7 @@ impl Store {
                  JOIN accounts a ON a.id = i.account_id \
                  LEFT JOIN rr ON rr.k = e.address_key \
                  WHERE a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 AND i.is_group = 0 \
-                     AND {book_visible}{matching} \
+                     AND c.gone_at IS NULL AND {book_visible}{matching} \
              ) \
              SELECT item_id, name, address, label_kind, label_custom, email_count, \
                  display_name, href, last \
@@ -2070,7 +2075,7 @@ impl Store {
              JOIN dav_collections c ON c.id = i.collection_id \
              JOIN accounts a ON a.id = i.account_id \
              WHERE a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 AND i.is_group = 1 \
-                 AND {clause}{matching} \
+                 AND c.gone_at IS NULL AND {clause}{matching} \
              ORDER BY i.sort_first, i.item_id LIMIT {limit}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -2110,7 +2115,8 @@ impl Store {
                  JOIN contact_index i ON i.item_id = e.item_id \
                  JOIN dav_collections c ON c.id = i.collection_id \
                  WHERE e.address_key = r.address_key AND c.kind = 'contacts' \
-                     AND c.shown = 1 AND i.is_group = 0 AND {book_visible}) \
+                     AND c.shown = 1 AND c.gone_at IS NULL AND i.is_group = 0 \
+                     AND {book_visible}) \
              ORDER BY r.last_sent_at DESC, r.{row} DESC",
             row = super::sql::row_order(&self.conn),
         );
@@ -2202,7 +2208,7 @@ impl Store {
              JOIN dav_collections c ON c.id = i.collection_id \
              JOIN accounts a ON a.id = i.account_id \
              WHERE e.address_key = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
-                 AND i.is_group = 0 AND {clause} \
+                 AND c.gone_at IS NULL AND i.is_group = 0 AND {clause} \
              ORDER BY c.read_only, i.item_id LIMIT 1"
         );
         Ok(self
@@ -2238,7 +2244,8 @@ impl Store {
              JOIN dav_collections c ON c.id = i.collection_id \
              JOIN accounts a ON a.id = i.account_id \
              WHERE i.name_key = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
-                 AND i.is_group = 0 AND {clause} ORDER BY c.read_only, i.item_id LIMIT 1"
+                 AND c.gone_at IS NULL AND i.is_group = 0 AND {clause} \
+             ORDER BY c.read_only, i.item_id LIMIT 1"
         );
         let found = self
             .conn

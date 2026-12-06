@@ -433,6 +433,18 @@ impl Scope {
         if let Err(e) = self.db().call(move |s| s.purge_expired_deleted(now)).await {
             tracing::info!(owner = %self.owner, error = %e, "Recently Deleted upkeep failed");
         }
+        // Upkeep: this owner's address books gone from the server more than
+        // 30 days ago are forgotten now, even when discovery then fails.
+        let owner = self.owner.clone();
+        match self
+            .db()
+            .call(move |s| s.forget_gone_books(&owner, now))
+            .await
+        {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(owner = %self.owner, books = n, "forgot gone address books"),
+            Err(e) => tracing::info!(owner = %self.owner, error = %e, "gone books upkeep failed"),
+        }
         let host = match self.account(id).await {
             Ok(a) => host_key(&a.config.imap.host),
             Err(e) => return failed(self, &e),

@@ -348,8 +348,17 @@ sync takes very long, the window stops waiting for it after a few minutes and sa
 A sync finds your address books on your mail server (only on your account's own mail
 server, over HTTPS), then fetches what changed. While it runs, the window shows how far
 it is; during the very first sync, contacts show as they arrive. An account without
-address books says so quietly under its name in the address books. The window says
-plainly when:
+address books says so quietly under its name in the address books.
+
+When your mail server no longer lists an address book (it was deleted or unshared
+there, or it falls past the 200 address books WeMailIt takes from one account), WeMailIt keeps
+its copy for 30 days but hides it: its contacts are not shown, searched or offered in
+Mail, and nothing can be saved or moved into it. If the book is listed again within
+those 30 days, it comes back with its contacts and is then synced afresh from the
+server. After 30 days the copy is forgotten. A sync that fails, or finds no contacts
+service, never hides a book.
+
+The window says plainly when:
 
 | What you see | What it means |
 |---|---|

@@ -614,6 +614,13 @@ CREATE UNIQUE INDEX tag_list_listed_name ON tag_list (owner, lower(name))
     WHERE removed_at IS NULL;
 "#;
 
+/// Migration 11: when an address book that discovery no longer lists went
+/// (SQLite migration 32, `crate::dav::GONE_BOOK_KEEP_SECS`): kept, hidden,
+/// for 30 days, then deleted with its contacts; NULL while listed.
+pub(super) const GONE_BOOKS: &str = r"
+ALTER TABLE dav_collections ADD COLUMN gone_at BIGINT;
+";
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -628,4 +635,5 @@ pub(super) const PG_MIGRATIONS: &[&[&str]] = &[
     &[SUBSCRIPTION_BACKOFF],
     &[DELETED_EVENT_MEETINGS],
     &[TAG_LIST],
+    &[GONE_BOOKS],
 ];

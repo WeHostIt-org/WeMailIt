@@ -966,6 +966,13 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   [Reset](#resetting-someones-two-step-verification) of another person's two-step
   verification works from a recovery session, with a fresh "Confirm It Is You", never
   on yourself, and is recorded in the audit log with `fromRecoverySignIn: true`.
+  Know what that proof is worth: when the administrator has no second step, "Confirm It
+  Is You" on a recovery session asks for the same WeMailIt password that opened the
+  session, so **the administrator's password alone is enough to reset other people**.
+  With a second step, it takes the password and two separate second-step answers (one
+  to sign in, one to confirm). One "Confirm It Is You" allows resets for **5 minutes**,
+  for as many people as are reset in that time. Turn two-step verification on for
+  every administrator to make this path need more than a password.
 
 ## Two-Step Verification
 

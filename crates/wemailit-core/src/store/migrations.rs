@@ -1061,6 +1061,19 @@ CREATE UNIQUE INDEX tag_list_keyword ON tag_list (owner, lower(keyword));
 CREATE UNIQUE INDEX tag_list_listed_name ON tag_list (owner, lower(name))
     WHERE removed_at IS NULL;
 ",
+    // 32: an address book that discovery no longer lists is kept for 30
+    //    days (`crate::dav::GONE_BOOK_KEEP_SECS`, the owner's decision of
+    //    2026-12-05) instead of being dropped at once: `gone_at` is when it
+    //    went (Unix seconds), NULL while it is listed. While it is set the
+    //    book and its contacts are hidden from every read, never synced or
+    //    written to, and not counted toward any limit; listed again, the
+    //    mark is cleared and the book comes back with its id and contacts.
+    //    A book gone more than 30 days is deleted with its contacts.
+    //    Calendars are never marked (dropped at once, as before). Existing
+    //    rows start listed.
+    r"
+ALTER TABLE dav_collections ADD COLUMN gone_at INTEGER;
+",
 ];
 
 /// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):
