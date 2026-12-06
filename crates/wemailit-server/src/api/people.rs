@@ -15,8 +15,11 @@
 //!
 //! # Rules (enforced here, inside one write transaction each)
 //!
-//! - Administrators only (the route class), never from a recovery sign-in,
-//!   for reading as for changing.
+//! - Administrators only (the route class). From a recovery sign-in only the
+//!   reads (People, a person's panel) and Unblock of another person (with a
+//!   fresh proof, audited `fromRecoverySignIn`): an administrator can always
+//!   recover another person's account (owner's decision, 2026-12-05). Add
+//!   Person, Block, the Mailcow block and allow, and the devices stay refused.
 //! - An administrator cannot block themselves, and the one who blocks must be
 //!   an administrator who can sign in, read again inside [`store::write_tx`]
 //!   (which serialises every writer). Together these keep at least one
@@ -902,7 +905,9 @@ fn conflict(message: &str) -> AppError {
 }
 
 /// Refuses the recovery sign-in, which is for getting back in, not for
-/// administering people.
+/// administering people. Not used by the People reads and Unblock: an
+/// administrator can always recover another person's account (owner's
+/// decision, 2026-12-05), and those need to see the person.
 fn refuse_recovery(current: &CurrentSession) -> ApiResult<()> {
     if current.session.kind == SessionKind::Recovery {
         return Err(AppError::new(
@@ -926,12 +931,16 @@ fn require_proof_if_two_step(current: &CurrentSession, now: i64) -> ApiResult<()
 /// The actor, read again inside the write transaction: still an
 /// administrator who can sign in (another administrator may have blocked or
 /// demoted them a moment ago).
-fn actor_still_administrator(conn: &Conn, current: &CurrentSession) -> anyhow::Result<bool> {
+pub(super) fn actor_still_administrator(
+    conn: &Conn,
+    current: &CurrentSession,
+) -> anyhow::Result<bool> {
     Ok(pp::usable_person(conn, current.session.user.id)?
         .is_some_and(|u| pp::is_active_administrator(&u)))
 }
 
-fn no_longer_administrator() -> AppError {
+/// 403 for an actor who stopped being an administrator who can sign in.
+pub(super) fn no_longer_administrator() -> AppError {
     AppError::new(
         StatusCode::FORBIDDEN,
         ErrorCode::Forbidden,
@@ -975,6 +984,8 @@ async fn person_response(
 /// mailbox, their linked desktop apps and whether they are blocked. With
 /// Mailcow set up (read-only or changes allowed), also the mailboxes in
 /// Mailcow without a WeMailIt account. Reading Mailcow never changes it.
+/// Readable from the recovery sign-in, so an administrator there can find a
+/// person to recover (Unblock, Remove For A Person).
 #[utoipa::path(
     get,
     path = "/admin/people",
@@ -983,14 +994,13 @@ async fn person_response(
     responses(
         (status = 200, description = "The People page", body = PeopleResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also from the recovery sign-in)", body = ApiError),
+        (status = 403, description = "`forbidden`", body = ApiError),
     )
 )]
 pub async fn people(
     State(state): State<AppState>,
     current: CurrentSession,
 ) -> ApiResult<Json<PeopleResponse>> {
-    refuse_recovery(&current)?;
     let view = mailcow_view(&state, &state.mailcow_budget(), None).await;
     let rows = state.db().call(|c| pp::people(c)).await?;
     let sync = view.mailboxes.as_ref().map(|list| {
@@ -1024,7 +1034,8 @@ pub async fn people(
 }
 
 /// One person's panel: sign-in methods, linked mailbox, web sessions, linked
-/// desktop apps and recent activity from the audit log.
+/// desktop apps and recent activity from the audit log. Readable from the
+/// recovery sign-in, as `GET /admin/people`.
 #[utoipa::path(
     get,
     path = "/admin/people/{userId}",
@@ -1034,7 +1045,7 @@ pub async fn people(
     responses(
         (status = 200, description = "The panel", body = PersonResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also from the recovery sign-in)", body = ApiError),
+        (status = 403, description = "`forbidden`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
     )
 )]
@@ -1043,7 +1054,6 @@ pub async fn person(
     current: CurrentSession,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<PersonResponse>> {
-    refuse_recovery(&current)?;
     let budget = state.mailcow_budget();
     Ok(Json(
         person_response(&state, &budget, None, current.session.user.id, user_id).await?,
@@ -1697,7 +1707,10 @@ pub async fn block(
 /// stored mail password is not restored; sign-in to the mailbox stays blocked
 /// in Mailcow (Allow Sign-In In Mailcow Again does that). Needs a fresh
 /// "Confirm It Is You" when you have two-step verification on. Recorded as
-/// `person.unblocked`.
+/// `person.unblocked`. Works from the recovery sign-in too (an administrator
+/// can always recover another person's account): there it always needs a
+/// fresh "Confirm It Is You", never works on yourself, and the audit entry has
+/// `fromRecoverySignIn: true`.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/unblock",
@@ -1707,9 +1720,9 @@ pub async fn block(
     responses(
         (status = 200, description = "Unblocked; their panel", body = PersonResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: not blocked", body = ApiError),
+        (status = 409, description = "`conflict`: not blocked, or yourself from the recovery sign-in", body = ApiError),
     )
 )]
 pub async fn unblock(
@@ -1718,9 +1731,16 @@ pub async fn unblock(
     current: CurrentSession,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<PersonResponse>> {
-    refuse_recovery(&current)?;
+    // Allowed from the recovery sign-in (owner's decision, 2026-12-05: an
+    // administrator can always recover another person's account). From there
+    // a fresh proof is always needed, as for Reset, and never for yourself.
+    let from_recovery = current.session.kind == SessionKind::Recovery;
     let now = state.clock().now();
-    require_proof_if_two_step(&current, now)?;
+    if from_recovery {
+        super::account::require_proof(&current, now)?;
+    } else {
+        require_proof_if_two_step(&current, now)?;
+    }
     let ip = ip.to_string();
     let cur = current.clone();
     let public_id = state
@@ -1733,6 +1753,11 @@ pub async fn unblock(
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found("person")));
             };
+            if from_recovery && target.id == cur.session.user.id {
+                return Ok(Err(conflict(
+                    "You cannot unblock yourself from the recovery sign-in.",
+                )));
+            }
             if !pp::unblock_sign_in(&tx, target.id, now)? {
                 return Ok(Err(conflict("This person is not blocked.")));
             }
@@ -1741,7 +1766,11 @@ pub async fn unblock(
                 &cur,
                 &ip,
                 "person.unblocked",
-                serde_json::json!({ "target": target.email, "targetId": target.public_id }),
+                serde_json::json!({
+                    "target": target.email,
+                    "targetId": target.public_id,
+                    "fromRecoverySignIn": from_recovery,
+                }),
                 now,
             )?;
             tx.commit()?;

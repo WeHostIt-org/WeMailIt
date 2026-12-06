@@ -108,6 +108,13 @@ interface PeoplePageProps {
   onOpenTwoStep?: () => void;
   /** Account Security (your own WeMailIt Password item). */
   onOpenSecurity?: () => void;
+  /**
+   * Signed in with the recovery sign-in. An administrator can always recover another
+   * person's account (owner's decision, 2026-12-05), so the page is read and Unblock and
+   * Remove For A Person are offered for someone else; every other change is not offered
+   * (the server refuses it there).
+   */
+  recovery?: boolean;
 }
 
 /** Block Person whose Mailcow part failed: the panel says so, with Try Again. */
@@ -196,6 +203,7 @@ export function PeoplePage({
   onOpenedAddress,
   onOpenTwoStep,
   onOpenSecurity,
+  recovery = false,
 }: PeoplePageProps) {
   const { people: client, account, passkeys, passwordLinks } = useClients();
   /** Bumped to read the open person's keys again. */
@@ -574,13 +582,23 @@ export function PeoplePage({
     }
   };
 
-  /** Withdraw Link: no confirmation, it only takes access away (D13). */
+  /**
+   * Withdraw Link: no confirmation, it only takes access away (D13); from the recovery
+   * sign-in the server asks for a fresh Confirm It Is You first (security review M1).
+   */
   const withdrawLink = async (personId: string, name: string) => {
     if (pending) return;
     setActionError(null);
     setPending(true);
     try {
-      const r = await passwordLinks.withdraw(personId);
+      let r = await passwordLinks.withdraw(personId);
+      if (r.kind === "confirmRequired") {
+        const again = await proof.run(`withdraw ${name}'s password link`, () =>
+          passwordLinks.withdraw(personId),
+        );
+        if (again === null) return;
+        r = again;
+      }
       if (r.kind === "ok") {
         toast(`Password link for ${name} withdrawn. It no longer works.`);
       } else if (r.kind === "failed") {
@@ -728,10 +746,14 @@ export function PeoplePage({
               onRead={() => {
                 void syncNow();
               }}
-              onAdd={(mailbox) => {
-                setActionError(null);
-                setDialog({ kind: "add", mailbox });
-              }}
+              onAdd={
+                recovery
+                  ? null
+                  : (mailbox) => {
+                      setActionError(null);
+                      setDialog({ kind: "add", mailbox });
+                    }
+              }
             />
           )}
         </div>
@@ -780,7 +802,7 @@ export function PeoplePage({
                   outcome={partial.outcome}
                   devices={detail.devices.map((d) => d.name)}
                   name={person.name}
-                  canRetry={panel.mailcow.canBlock && !noMailbox(detail)}
+                  canRetry={panel.mailcow.canBlock && !noMailbox(detail) && !recovery}
                   busy={pending}
                   onRetry={() => {
                     void mailcowChange(true);
@@ -846,10 +868,15 @@ export function PeoplePage({
               blocked={person.status === "blocked"}
               load={loadKeys}
               revision={keysRevision + revision}
-              onRemove={(key) => {
-                setActionError(null);
-                setDialog({ kind: "removeKey", person, key });
-              }}
+              onRemove={
+                // Never your own keys from the recovery sign-in (the server refuses it).
+                recovery && detail.isYou
+                  ? null
+                  : (key) => {
+                      setActionError(null);
+                      setDialog({ kind: "removeKey", person, key });
+                    }
+              }
             />
             <div className="panel-sec">
               <h3>Linked Mailbox</h3>
@@ -909,6 +936,7 @@ export function PeoplePage({
                     device={d}
                     nowMs={nowMs}
                     busy={pending}
+                    canChange={!recovery}
                     onLock={() => {
                       setActionError(null);
                       setDialog({ kind: "lock", device: d });
@@ -959,6 +987,7 @@ export function PeoplePage({
                 }}
                 canChangeMailcow={panel.mailcow.canBlock}
                 retryShown={partial?.personId === person.id}
+                recovery={recovery}
               />
             </div>
           </aside>
@@ -1233,7 +1262,8 @@ function SyncCard({
   syncing: boolean;
   onShow: () => void;
   onRead: () => void;
-  onAdd: (mailbox: OrphanMailbox) => void;
+  /** Add Person; null on the recovery sign-in, which cannot add people. */
+  onAdd: ((mailbox: OrphanMailbox) => void) | null;
 }) {
   const nosuch = people.filter((p) => p.mailbox === "no_such_mailbox");
   const orphans = sync.withoutAccount;
@@ -1305,17 +1335,19 @@ function SyncCard({
                         {o.createdAt === null ? "Unknown" : formatWhen(o.createdAt, nowMs)}
                       </td>
                       <td className="act">
-                        <button
-                          type="button"
-                          className="btn btn-secondary sm"
-                          aria-label={`Add Person ${o.address}`}
-                          onClick={() => {
-                            onAdd(o);
-                          }}
-                        >
-                          <Icon name="plus" size="sm" />
-                          Add Person
-                        </button>
+                        {onAdd && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary sm"
+                            aria-label={`Add Person ${o.address}`}
+                            onClick={() => {
+                              onAdd(o);
+                            }}
+                          >
+                            <Icon name="plus" size="sm" />
+                            Add Person
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1361,6 +1393,7 @@ function PanelDevice({
   device,
   nowMs,
   busy,
+  canChange,
   onLock,
   onUnlock,
   onUnlink,
@@ -1368,6 +1401,8 @@ function PanelDevice({
   device: DeviceView;
   nowMs: number;
   busy: boolean;
+  /** False on the recovery sign-in: devices cannot be locked or unlinked from it. */
+  canChange: boolean;
   onLock: () => void;
   onUnlock: () => void;
   onUnlink: () => void;
@@ -1386,40 +1421,44 @@ function PanelDevice({
           {device.lastCheckInAt === null ? "never" : formatWhen(device.lastCheckInAt, nowMs)} ·{" "}
           {count(device.mailAccounts, "mail account", "mail accounts")}
         </div>
-        <div className="row-acts">
-          {locked || blocked ? (
-            <button
-              type="button"
-              className="btn btn-secondary sm"
-              data-device-act={device.id}
-              disabled={blocked || busy}
-              aria-describedby={blocked ? whyId : undefined}
-              onClick={onUnlock}
-            >
-              Unlock Device
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-secondary sm"
-              data-device-act={device.id}
-              onClick={onLock}
-            >
-              <Icon name="lock" size="sm" />
-              Lock Device
-            </button>
-          )}
-          {device.status !== "unlink_pending" && (
-            <button type="button" className="btn btn-secondary sm" onClick={onUnlink}>
-              <Icon name="x" size="sm" />
-              Unlink Device
-            </button>
-          )}
-        </div>
-        {blocked && (
-          <p className="why" id={whyId}>
-            Unblock the person first: their desktop apps stay locked while they are blocked.
-          </p>
+        {canChange && (
+          <>
+            <div className="row-acts">
+              {locked || blocked ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary sm"
+                  data-device-act={device.id}
+                  disabled={blocked || busy}
+                  aria-describedby={blocked ? whyId : undefined}
+                  onClick={onUnlock}
+                >
+                  Unlock Device
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary sm"
+                  data-device-act={device.id}
+                  onClick={onLock}
+                >
+                  <Icon name="lock" size="sm" />
+                  Lock Device
+                </button>
+              )}
+              {device.status !== "unlink_pending" && (
+                <button type="button" className="btn btn-secondary sm" onClick={onUnlink}>
+                  <Icon name="x" size="sm" />
+                  Unlink Device
+                </button>
+              )}
+            </div>
+            {blocked && (
+              <p className="why" id={whyId}>
+                Unblock the person first: their desktop apps stay locked while they are blocked.
+              </p>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -1507,6 +1546,7 @@ function PanelFoot({
   onRetryBlock,
   canChangeMailcow,
   retryShown,
+  recovery,
 }: {
   detail: PersonPanel["detail"];
   busy: boolean;
@@ -1517,8 +1557,16 @@ function PanelFoot({
   canChangeMailcow: boolean;
   /** The Partly Done notice above already offers Try Again. */
   retryShown: boolean;
+  /** The recovery sign-in: only Unblock of someone else is offered. */
+  recovery: boolean;
 }) {
   const blocked = detail.person.status === "blocked";
+  if (recovery)
+    return blocked && !detail.isYou ? (
+      <button type="button" className="btn btn-primary" onClick={onUnblock}>
+        Unblock
+      </button>
+    ) : null;
   const mailcowButtons = (
     <>
       {canChangeMailcow &&

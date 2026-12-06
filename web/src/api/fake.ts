@@ -1858,7 +1858,13 @@ export class FakeServer implements ApiClients {
     this.passkeyState.secondStep = pk.secondStep ?? true;
     this.mailcowServer = new FakeMailcow({
       now: () => this.now,
-      people: () => this.accounts.map((a) => ({ id: a.id, name: a.name, email: a.email })),
+      people: () =>
+        this.accounts.map((a) => ({
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          administrator: a.role === "administrator",
+        })),
       addPerson: (name, email) => {
         if (this.accounts.some((a) => a.email === email)) return "exists";
         this.accounts.push({
@@ -2086,6 +2092,12 @@ export class FakeServer implements ApiClients {
   /** Tests: the open sessions count as recovery sign-ins. */
   sessionsFromRecovery(): void {
     for (const s of this.sessions.values()) s.kind = "recovery";
+  }
+
+  /** Tests: makes a person (by address) an administrator. */
+  makeAdministrator(email: string): void {
+    const a = this.accounts.find((x) => x.email === email);
+    if (a) a.role = "administrator";
   }
 
   /** Tests: a person (by name) links to the first provider, as after a sign-in. */
@@ -4236,8 +4248,10 @@ export class FakeServer implements ApiClients {
       return err(403, "forbidden", "Only administrators can do this.");
     const pk = this.passkeyState;
     const input = isObject(body) ? body : {};
-    // As the server (passkeysweb-sec L1): the recovery sign-in reads the settings only.
-    if (session.kind === "recovery" && !(path === "/admin/passkeys" && method === "GET"))
+    // As the server (passkeysweb-sec L1): the recovery sign-in reads the settings, and
+    // reads and removes another person's keys (owner's decision, 2026-12-05: an
+    // administrator can always recover another person's account); nothing else.
+    if (session.kind === "recovery" && path === "/admin/passkeys" && method !== "GET")
       return err(
         403,
         "forbidden",
@@ -4298,9 +4312,13 @@ export class FakeServer implements ApiClients {
             },
           ],
         });
-      if (session.kind === "recovery")
-        return err(403, "forbidden", "The recovery sign-in cannot remove keys.");
       if (!this.proofOk(session)) return this.confirmRequired();
+      if (session.kind === "recovery" && target?.id === you.id)
+        return err(
+          409,
+          "conflict",
+          "You cannot remove your own keys from the recovery sign-in. Sign in normally to do this.",
+        );
       const key = target
         ? pk.keysOf(target.id).find((k) => k.id === decodeURIComponent(parts[2] ?? ""))
         : undefined;
@@ -4554,6 +4572,20 @@ export class FakeServer implements ApiClients {
     const parts = path.split("/").slice(3).map(decodeURIComponent);
     if (parts[0] !== "providers") return err(404, "not_found", "No such API endpoint");
     const known = this.ssoFirstPresent && parts[1] === FAKE_SSO_PROVIDER_ID;
+    // As on the server (security review H1): from the recovery sign-in nothing that
+    // decides who signs in as whom may change.
+    const recoveryRefused =
+      session.kind === "recovery" &&
+      ((method === "PUT" && parts.length === 2) ||
+        (method === "POST" &&
+          ((parts.length === 3 && (parts[2] === "remove" || parts[2] === "allow-relink-all")) ||
+            (parts.length === 5 && parts[2] === "people" && parts[4] === "remove-link"))));
+    if (recoveryRefused)
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot change single sign-on. Sign in normally with your WeMailIt password to change it.",
+      );
     if (method === "PUT" && parts.length === 2) {
       if (!known) return err(404, "not_found", "No such provider.");
       return this.ssoChangeProvider(session, body, false);
@@ -4645,6 +4677,12 @@ export class FakeServer implements ApiClients {
       });
       return ok(this.ssoBody());
     }
+    if (session.kind === "recovery" && target.role === "administrator")
+      return err(
+        409,
+        "conflict",
+        "You cannot allow an administrator to re-link from the recovery sign-in. Sign in normally to do this.",
+      );
     const refusal = this.relinkRefusal(target);
     if (refusal !== null) return err(409, "conflict", refusal);
     this.allowRelinkFor(target, you);

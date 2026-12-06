@@ -65,6 +65,7 @@ interface FakeLink {
   createdAt: number;
   expiresAt: number;
   stoppedPassword: boolean;
+  fromRecovery: boolean;
   usedAt: number | null;
   usedIp: string | null;
   usedLabel: string | null;
@@ -86,6 +87,10 @@ const ok = (body: unknown, status = 200): PasswordLinkAnswer => ({ status, body 
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function notFromRecovery(name: string): string {
+  return `${name} is an administrator. Not from the recovery sign-in: sign in normally, or use the server command make-password-link. Nothing changed.`;
 }
 
 function firstName(name: string): string {
@@ -137,6 +142,8 @@ export class FakePasswordLinks {
     if (p.id === caller.id) return "yourself" as const;
     if (!p.hasPassword) return "no_password" as const;
     if (p.blocked) return "blocked" as const;
+    // Security review H1: never for an administrator from the recovery sign-in.
+    if (caller.recovery && p.administrator) return "administrator_from_recovery" as const;
     return null;
   }
 
@@ -182,7 +189,19 @@ export class FakePasswordLinks {
       return ok(this.status(caller, person));
     }
     if (method === "POST" && parts.length === 3 && parts[2] === "withdraw") {
+      // Security review M1: from the recovery sign-in, a fresh proof and never an
+      // administrator or yourself.
+      if (caller.recovery && !caller.proofFresh)
+        return err(403, "confirm_required", "Confirm it is you first.");
       if (!person) return err(404, "not_found", "No such person.");
+      if (caller.recovery && person.id === caller.id)
+        return err(
+          409,
+          "conflict",
+          "Not from the recovery sign-in for your own account. Nothing changed.",
+        );
+      if (caller.recovery && person.administrator)
+        return err(409, "conflict", notFromRecovery(person.name));
       if (!this.withdraw(person.id, "withdrawn"))
         return err(409, "conflict", `There is no open password link for ${person.name}.`);
       this.host.audit(caller.email, "account.password_link_withdrawn", person.email);
@@ -219,6 +238,8 @@ export class FakePasswordLinks {
           "conflict",
           `${person.name} is blocked, so no link was made. Unblock ${firstName(person.name)} first.`,
         );
+      case "administrator_from_recovery":
+        return err(409, "conflict", notFromRecovery(person.name));
       case null:
         break;
     }
@@ -258,6 +279,7 @@ export class FakePasswordLinks {
       createdAt: now,
       expiresAt: now + LINK_SECONDS,
       stoppedPassword: stop,
+      fromRecovery: caller.recovery,
       usedAt: null,
       usedIp: null,
       usedLabel: null,
@@ -282,6 +304,7 @@ export class FakePasswordLinks {
       return null;
     const person = this.host.person(link.personId);
     if (!person || person.blocked || !person.hasPassword) return null;
+    if (link.fromRecovery && person.administrator) return null;
     return { link, person };
   }
 

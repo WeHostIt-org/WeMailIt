@@ -12,7 +12,8 @@
 //!   recovery sign-in, then marked `fromRecoverySignIn` in the audit log): needs
 //!   a fresh Confirm It Is You (5 minutes). In one write transaction: the actor
 //!   is still an administrator who can sign in; the person exists; is not the
-//!   actor (D10); has a WeMailIt password (D9); is not blocked (D9); the actor
+//!   actor (D10); has a WeMailIt password (D9); is not blocked (D9); from a
+//!   recovery session, is not an administrator (security review H1); the actor
 //!   made fewer than [`ADMIN_LINKS_PER_HOUR`] links in the last hour and the
 //!   person got fewer than [`PERSON_LINKS_PER_DAY`] in the last day (D15). Then
 //!   the open link is withdrawn (`new_link`), with Stop The Current Password Now
@@ -22,7 +23,9 @@
 //!   verification, keys and the Mailcow mailbox password are not touched (D6
 //!   to D8).
 //! - `POST /admin/people/{userId}/password-link/withdraw` (administrators;
-//!   also the recovery sign-in; no proof: it only takes access away, D13).
+//!   no proof in a normal session: it only takes access away, D13). From the
+//!   recovery sign-in: a fresh proof, and never for an administrator or
+//!   yourself (security review M1).
 //! - `POST /set-password/check` and `POST /set-password/set` (public; the link
 //!   is the only credential): the sign-in limits per client address; a link
 //!   that does not work is counted as a failed sign-in for the address and
@@ -98,6 +101,9 @@ pub enum PasswordLinkRefusal {
     NoPassword,
     /// They are blocked: Unblock first (D9).
     Blocked,
+    /// They are an administrator and this is a recovery session (security
+    /// review H1): sign in normally, or use the server command.
+    AdministratorFromRecovery,
 }
 
 /// The person's open link.
@@ -207,7 +213,36 @@ fn refusal_error(why: PasswordLinkRefusal, target: &User) -> AppError {
             target.name,
             first_name(target)
         )),
+        PasswordLinkRefusal::AdministratorFromRecovery => {
+            conflict(administrator_from_recovery(target))
+        }
     }
+}
+
+/// Security review H1: from a recovery session, never for an administrator.
+fn administrator_from_recovery(target: &User) -> String {
+    format!(
+        "{} is an administrator. Not from the recovery sign-in: sign in normally, or use \
+         the server command make-password-link. Nothing changed.",
+        target.name
+    )
+}
+
+/// [`refusal`], then (security review H1) a recovery session is refused an
+/// administrator target.
+fn refusal_for_session(
+    conn: &Conn,
+    actor_id: i64,
+    from_recovery: bool,
+    target: &User,
+) -> anyhow::Result<Option<PasswordLinkRefusal>> {
+    if let Some(why) = refusal(conn, Some(actor_id), target)? {
+        return Ok(Some(why));
+    }
+    if from_recovery && target.role == Role::Administrator {
+        return Ok(Some(PasswordLinkRefusal::AdministratorFromRecovery));
+    }
+    Ok(None)
 }
 
 /// What the panel and the dialog show about one person's WeMailIt password.
@@ -238,7 +273,7 @@ pub async fn status(
             let Some(target) = store::user_by_public_id(c, &user_id)? else {
                 return Ok(None);
             };
-            let refused = refusal(c, Some(you), &target)?;
+            let refused = refusal_for_session(c, you, recovery, &target)?;
             let password = pl::password_state(c, target.id)?;
             let open = pl::open_link(c, target.id, now)?;
             let apps = pl::linked_app_names(c, target.id)?;
@@ -468,7 +503,7 @@ fn checked_reason(reason: Option<String>) -> ApiResult<Option<String>> {
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: yourself, no WeMailIt password, or blocked", body = ApiError),
+        (status = 409, description = "`conflict`: yourself, no WeMailIt password, blocked, or an administrator from the recovery sign-in", body = ApiError),
         (status = 422, description = "`validation_failed`: `reason`", body = ApiError),
         (status = 429, description = "`rate_limited`: 10 links per administrator per hour or 3 per person per day", body = ApiError),
     )
@@ -498,7 +533,7 @@ pub async fn make(
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found()));
             };
-            if let Some(why) = refusal(&tx, Some(actor.id), &target)? {
+            if let Some(why) = refusal_for_session(&tx, actor.id, from_recovery, &target)? {
                 return Ok(Err(refusal_error(why, &target)));
             }
             let (by_actor, oldest) = pl::made_by_since(&tx, actor.id, now - 3600)?;
@@ -552,8 +587,10 @@ pub async fn make(
 // Withdraw
 // ---------------------------------------------------------------------------
 
-/// Withdraw the person's open password link (no confirmation: it only takes
-/// access away). A password it stopped stays stopped; a new link sets one.
+/// Withdraw the person's open password link (no confirmation in a normal
+/// session: it only takes access away). From the recovery sign-in it needs a
+/// fresh "Confirm It Is You" and is refused for an administrator or yourself
+/// (`409`). A password it stopped stays stopped; a new link sets one.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/password-link/withdraw",
@@ -563,9 +600,9 @@ pub async fn make(
     responses(
         (status = 204, description = "Withdrawn"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (not an administrator) or `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required` (recovery sign-in)", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: no open link", body = ApiError),
+        (status = 409, description = "`conflict`: no open link; from the recovery sign-in also an administrator or yourself", body = ApiError),
     )
 )]
 pub async fn withdraw(
@@ -576,6 +613,12 @@ pub async fn withdraw(
 ) -> ApiResult<StatusCode> {
     let from_recovery = current.session.kind == store::SessionKind::Recovery;
     let now = state.clock().now();
+    // Security review M1: from a recovery session, Withdraw is a change to
+    // another person like making a link: a fresh proof, and never for an
+    // administrator (nor yourself). A normal session needs no proof (D13).
+    if from_recovery {
+        super::account::require_proof(&current, now)?;
+    }
     let ip = ip.to_string();
     state
         .db()
@@ -589,6 +632,14 @@ pub async fn withdraw(
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found()));
             };
+            if from_recovery && target.id == actor.id {
+                return Ok(Err(conflict(
+                    "Not from the recovery sign-in for your own account. Nothing changed.",
+                )));
+            }
+            if from_recovery && target.role == Role::Administrator {
+                return Ok(Err(conflict(administrator_from_recovery(&target))));
+            }
             if !pl::withdraw(&tx, target.id, &actor.email, Withdrawal::Withdrawn, now)? {
                 return Ok(Err(conflict(format!(
                     "There is no open password link for {}.",
@@ -1110,7 +1161,9 @@ fn make_in_database(
         Some(PasswordLinkRefusal::Blocked) => {
             anyhow::bail!("{normalized} is blocked; unblock them first; nothing was made")
         }
-        Some(PasswordLinkRefusal::Yourself) => unreachable!("the server command is nobody"),
+        Some(PasswordLinkRefusal::Yourself | PasswordLinkRefusal::AdministratorFromRecovery) => {
+            unreachable!("the server command is nobody and no recovery session")
+        }
     }
     let reason = reason
         .map(|r| super::auth::audit_target(r.trim()))

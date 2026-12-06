@@ -811,7 +811,14 @@ async fn the_recovery_sign_in_can_make_and_withdraw_links() {
     let token = make_token(&mut r_client, USER_EMAIL, &json!({})).await;
     let mut p = s.client();
     assert_eq!(check(&mut p, &token).await.status, StatusCode::OK);
+    // Security review M1: from the recovery sign-in Withdraw needs a fresh
+    // proof too (a normal session does not, D13).
+    s.clock.advance(6 * 60);
     let w = format!("{}/withdraw", link_path(USER_EMAIL));
+    let r = r_client.send(Method::POST, &w, None, &[]).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    assert_eq!(check(&mut p, &token).await.status, StatusCode::OK);
+    r_client.confirm_password(ADMIN_PASSWORD).await;
     let r = r_client.send(Method::POST, &w, None, &[]).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
     assert_eq!(check(&mut p, &token).await.status, StatusCode::NOT_FOUND);
@@ -830,6 +837,93 @@ async fn the_recovery_sign_in_can_make_and_withdraw_links() {
         .unwrap()
     });
     assert!(stored);
+}
+
+/// Security review H1: the chain from a recovery session of administrator A
+/// (Confirm It Is You, Reset Two-Step of administrator B, a password link for
+/// B) ends in a `409`: no link, so no normal session as B. The status greys the
+/// button; Withdraw of B's link (made in a normal session) is refused too
+/// (M1); a link made from recovery stops working when its person becomes an
+/// administrator before it is used. A normal session may still make a link
+/// for another administrator.
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_make_or_withdraw_links_for_an_administrator() {
+    const OTHER: &str = "other@example.com";
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(OTHER, USER_PASSWORD).await;
+    make_administrator(&s, OTHER);
+    s.add_user(USER_EMAIL, USER_PASSWORD).await;
+
+    let mut r_client = recovery_client(&s).await;
+    // 1. Confirm It Is You; 2. Reset Two-Step of B (still allowed).
+    r_client.confirm_password(ADMIN_PASSWORD).await;
+    let r = r_client
+        .post(
+            &format!("/api/v1/admin/two-step/people/{}/reset", id_of(OTHER)),
+            &json!({}),
+        )
+        .await;
+    assert!(r.status.is_success(), "{}", r.body);
+    // The panel's state says why before anything is tried.
+    let st = r_client.get(&link_path(OTHER)).await;
+    assert_eq!(st.status, StatusCode::OK, "{}", st.body);
+    assert_eq!(st.json()["refused"], "administrator_from_recovery");
+    // 3. A password link for B: 409, nothing made, nothing stopped.
+    let r = r_client.post(&link_path(OTHER), &json!({})).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.code(), "conflict");
+    assert!(
+        r.body.contains("Not from the recovery sign-in"),
+        "{}",
+        r.body
+    );
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM account_password_links"), 0);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM password_credentials WHERE stopped_at IS NOT NULL"
+        ),
+        0
+    );
+    let mut b = s.client();
+    assert_eq!(
+        b.login(OTHER, USER_PASSWORD).await.status,
+        StatusCode::OK,
+        "B's password still works"
+    );
+
+    // M1: a link for B made in a normal session cannot be withdrawn from
+    // recovery (even with a fresh proof); it keeps working.
+    let token = make_token(&mut a, OTHER, &json!({ "stopCurrentPassword": false })).await;
+    let w = format!("{}/withdraw", link_path(OTHER));
+    let r = r_client.send(Method::POST, &w, None, &[]).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    let mut p = s.client();
+    assert_eq!(check(&mut p, &token).await.status, StatusCode::OK);
+    // Nor yourself from recovery.
+    let admin_id: String = s.dir.sql(|c| {
+        c.query_row(
+            &format!("SELECT public_id FROM users WHERE email = '{ADMIN_EMAIL}'"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let mine = format!("/api/v1/admin/people/{admin_id}/password-link/withdraw");
+    let r = r_client.send(Method::POST, &mine, None, &[]).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+
+    // A link made from recovery for a person who is then made an
+    // administrator no longer works.
+    let token = make_token(&mut r_client, USER_EMAIL, &json!({})).await;
+    assert_eq!(check(&mut p, &token).await.status, StatusCode::OK);
+    make_administrator(&s, USER_EMAIL);
+    assert_eq!(check(&mut p, &token).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        set(&mut p, &token, NEW_PASSWORD).await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 // ---------------------------------------------------------------------------

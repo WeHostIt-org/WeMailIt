@@ -2141,9 +2141,11 @@ async fn administrators_see_counts_change_switches_reset_and_remove() {
     );
 }
 
-/// passkeysweb-sec L1: the recovery sign-in cannot rename or remove keys,
-/// remove another person's key, read a person's keys or change the switches,
-/// even after Confirm It Is You ("Not from the recovery sign-in").
+/// passkeysweb-sec L1: the recovery sign-in cannot rename or remove its own
+/// keys or change the switches, even after Confirm It Is You ("Not from the
+/// recovery sign-in"). Reading and removing another person's keys are allowed
+/// since "admins can recover everything" (2026-12-05): see
+/// `an_administrator_can_remove_a_persons_key_from_the_recovery_sign_in`.
 #[tokio::test]
 async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
     let s = server();
@@ -2180,24 +2182,6 @@ async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
         .put("/api/v1/admin/passkeys", &json!({ "signIn": false }))
         .await;
     forbidden(&r, "switches");
-    let path = format!("/api/v1/admin/people/{USER_ID}/passkeys");
-    forbidden(&r_client.get(&path).await, "person's keys");
-    let key_id: String = {
-        let mut admin = s.client();
-        let r = admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
-        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        admin.get(&path).await.json()["keys"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let r = r_client
-        .post(
-            &format!("{path}/{key_id}/remove"),
-            &json!({ "reason": "x" }),
-        )
-        .await;
-    forbidden(&r, "remove for a person");
     // passkeysweb-sec-recheck: adding, the review after a password change and
     // Turn Off with `alsoRemovePasskeys` are refused too. (Reset of another
     // person's two-step is allowed since the owner's decision of 2026-12-05:
@@ -2267,6 +2251,156 @@ async fn the_recovery_sign_in_cannot_change_keys_or_switches() {
         )
         .await;
     forbidden(&r, "review after a recovery password change");
+}
+
+/// "Admins can recover everything" (owner's decision, 2026-12-05): an
+/// administrator on the recovery sign-in can read another person's keys and
+/// remove one (Remove For A Person). Still a fresh proof, never their own keys
+/// from there, audited with `fromRecoverySignIn`; not for someone who is not an
+/// administrator. Their own keys and the switches stay refused.
+#[tokio::test]
+async fn an_administrator_can_remove_a_persons_key_from_the_recovery_sign_in() {
+    let s = server();
+    let mut admin = s.set_up().await;
+    let (_user, _a, _) = person_with_passkey(&s, USER).await;
+    let path = format!("/api/v1/admin/people/{USER_ID}/passkeys");
+
+    // Someone who is not an administrator: refused, reading and removing.
+    s.add_user(OTHER, USER_PASSWORD).await;
+    let mut other = signed_in(&s, OTHER).await;
+    other.confirm_password(USER_PASSWORD).await;
+    assert_eq!(other.get(&path).await.status, StatusCode::FORBIDDEN);
+    let key_id = admin.get(&path).await.json()["keys"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let remove = format!("{path}/{key_id}/remove");
+    let r = other.post(&remove, &json!({ "reason": "x" })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+
+    let mut r_client = s.client();
+    let r = r_client
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["session"]["kind"], "recovery", "{}", r.body);
+    keep_csrf(&mut r_client, &r);
+
+    // The person's keys can be read from the recovery sign-in.
+    let r = r_client.get(&path).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["keys"][0]["id"], key_id.as_str());
+
+    // Still needs a fresh Confirm It Is You.
+    let r = r_client.post(&remove, &json!({ "reason": "Lost" })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    r_client.confirm_password(ADMIN_PASSWORD).await;
+
+    // Never your own keys from the recovery sign-in.
+    let me = r_client.get("/api/v1/auth/session").await.json()["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = r_client
+        .post(
+            &format!("/api/v1/admin/people/{me}/passkeys/k-any/remove"),
+            &json!({ "reason": "x" }),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "conflict"),
+        "{}",
+        r.body
+    );
+
+    // The removal itself.
+    let r = r_client.post(&remove, &json!({ "reason": "Lost" })).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(
+        count(&s, "SELECT COUNT(*) FROM passkeys WHERE removed_at IS NULL"),
+        0
+    );
+    let rows: Vec<(String, String)> = s.dir.sql(|c| {
+        c.query_map(
+            "SELECT actor, details FROM audit_log \
+             WHERE action = 'passkey.removed_by_administrator' ORDER BY id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, ADMIN_EMAIL);
+    let details: Value = serde_json::from_str(&rows[0].1).unwrap();
+    assert_eq!(details["target"], USER);
+    assert_eq!(details["targetId"], USER_ID);
+    assert_eq!(details["keyId"], key_id.as_str());
+    assert_eq!(details["fromRecoverySignIn"], true);
+
+    // Nothing else opened up: own keys and the switches stay refused.
+    let r = r_client
+        .post("/api/v1/account/passkeys/k-any/remove", &json!({}))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    let r = r_client
+        .put("/api/v1/admin/passkeys", &json!({ "signIn": false }))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+}
+
+/// A normal session's Remove For A Person records `fromRecoverySignIn: false`.
+#[tokio::test]
+async fn remove_for_a_person_from_a_normal_session_records_no_recovery() {
+    let s = server();
+    let mut admin = s.set_up().await;
+    let (_user, _a, _) = person_with_passkey(&s, USER).await;
+    let path = format!("/api/v1/admin/people/{USER_ID}/passkeys");
+    let key_id = admin.get(&path).await.json()["keys"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    admin.confirm_password(ADMIN_PASSWORD).await;
+    let r = admin
+        .post(
+            &format!("{path}/{key_id}/remove"),
+            &json!({ "reason": "x" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    let details: String = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT details FROM audit_log WHERE action = 'passkey.removed_by_administrator'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let details: Value = serde_json::from_str(&details).unwrap();
+    assert_eq!(details["fromRecoverySignIn"], false);
 }
 
 /// passkeysweb-sec-recheck: the recovery sign-in can still set up a new

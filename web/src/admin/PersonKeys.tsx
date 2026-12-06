@@ -23,7 +23,8 @@ interface PersonKeysProps {
   load: (userId: string) => Promise<PasskeyView[] | null>;
   /** Bumped by the page to read the keys again (after Block, Unblock, a reset). */
   revision: number;
-  onRemove: (key: PasskeyView) => void;
+  /** Remove For A Person; null when not offered (your own keys on the recovery sign-in). */
+  onRemove: ((key: PasskeyView) => void) | null;
 }
 
 export function PersonKeys({ person, blocked, load, revision, onRemove }: PersonKeysProps) {
@@ -113,18 +114,20 @@ export function PersonKeys({ person, blocked, load, revision, onRemove }: Person
                   </>
                 )}
                 <div className="sub">{adminKeyMeta(k)}</div>
-                <div className="row-acts pk-admin-acts">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    aria-label={`Remove ${k.name} for ${person.name}`}
-                    onClick={() => {
-                      onRemove(k);
-                    }}
-                  >
-                    Remove
-                  </button>
-                </div>
+                {onRemove && (
+                  <div className="row-acts pk-admin-acts">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      aria-label={`Remove ${k.name} for ${person.name}`}
+                      onClick={() => {
+                        onRemove(k);
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           ),

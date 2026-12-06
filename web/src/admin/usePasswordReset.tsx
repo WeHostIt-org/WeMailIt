@@ -17,7 +17,7 @@ import {
 import { ShownOnceDialog } from "./mailcow/Dialog.tsx";
 import { clock } from "./mailcow/text.ts";
 import { ResetPasswordDialog } from "./PasswordReset.tsx";
-import { resetAction, type ResetTarget } from "./passwordResetText.ts";
+import { refusalText, resetAction, type ResetTarget } from "./passwordResetText.ts";
 import { firstName } from "./peopleText.ts";
 
 /** `useProof().run`. */
@@ -64,6 +64,8 @@ export function usePasswordReset({
       if (!ok) return null;
       const r = await passwordLinks.status(target.id);
       if (r.kind === "ok") {
+        // Refused (changed since the page was read): say why, open nothing.
+        if (r.value.refused !== null) return refusalText(r.value);
         setStatus(r.value);
         return null;
       }

@@ -12,7 +12,12 @@
 import { ApiError, type FieldProblem } from "./types.ts";
 
 /** Wire: `PasswordLinkRefusal`. Why no link can be made for this person. */
-export type PasswordLinkRefusal = "yourself" | "no_password" | "blocked";
+export type PasswordLinkRefusal =
+  | "yourself"
+  | "no_password"
+  | "blocked"
+  /** An administrator, from the recovery sign-in (security review H1). */
+  | "administrator_from_recovery";
 
 /** Wire: `OpenPasswordLink`. */
 export interface OpenPasswordLink {

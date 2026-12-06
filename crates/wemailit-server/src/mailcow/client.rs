@@ -253,6 +253,28 @@ pub fn same_mailbox(a: &str, b: &str) -> bool {
     normalise_address(a).eq_ignore_ascii_case(&normalise_address(b))
 }
 
+/// [`same_mailbox`], with each domain compared in its ASCII (punycode) form
+/// after IDNA conversion, so `dana@bücher.example` and
+/// `dana@xn--bcher-kva.example` are the same mailbox. A domain IDNA refuses is
+/// compared as written. For refusing the administrator's own mailbox, where a
+/// match must not be missed.
+pub fn same_mailbox_any_form(a: &str, b: &str) -> bool {
+    fn ascii_form(address: &str) -> String {
+        let t = address.trim();
+        match t.rsplit_once('@') {
+            Some((local, domain)) => {
+                let domain = match url::Host::parse(domain) {
+                    Ok(url::Host::Domain(d)) => d,
+                    _ => domain.to_lowercase(),
+                };
+                format!("{}@{domain}", local.to_lowercase())
+            }
+            None => t.to_lowercase(),
+        }
+    }
+    same_mailbox(a, b) || ascii_form(a) == ascii_form(b)
+}
+
 // ---------------------------------------------------------------------------
 // Write bodies
 // ---------------------------------------------------------------------------
@@ -1161,6 +1183,30 @@ pub fn log_lines(kind: LogKind, value: &Value) -> Vec<LogLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_mailbox_matches_every_form_of_its_domain() {
+        assert!(same_mailbox_any_form(
+            "dana@xn--bcher-kva.example",
+            "Dana@Bücher.example"
+        ));
+        assert!(same_mailbox_any_form(
+            "Dana@BÜCHER.example",
+            "dana@xn--bcher-kva.example"
+        ));
+        assert!(same_mailbox_any_form(
+            " dana@Example.com ",
+            "DANA@example.com"
+        ));
+        assert!(!same_mailbox_any_form(
+            "dana@xn--bcher-kva.example",
+            "dana@bucher.example"
+        ));
+        assert!(!same_mailbox_any_form(
+            "lee@example.com",
+            "dana@example.com"
+        ));
+    }
 
     #[test]
     fn no_route_deletes() {

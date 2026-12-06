@@ -600,20 +600,21 @@ export function App({
                 }}
                 openAddress={peopleAddress}
                 onOpenedAddress={openedPeopleAddress}
+                recovery={user.recovery}
               />
             ) : page === "admin" && user.administrator && adminPage === "devices" ? (
               <DevicesPage toast={showToast} />
             ) : page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
-              <SingleSignOnPage toast={showToast} you={user.email} />
+              <SingleSignOnPage toast={showToast} you={user.email} recovery={user.recovery} />
             ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
               <MailcowPage toast={showToast} onOpenPeople={openInPeople} />
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}
-                recovery={user.recovery}
                 onOpenSecurity={() => {
                   openAccountPage("security");
                 }}
+                recovery={user.recovery}
               />
             ) : ownPage === "mail-accounts" ? (
               <MailAccountsPage toast={showToast} />

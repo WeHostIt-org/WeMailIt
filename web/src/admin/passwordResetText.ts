@@ -2,8 +2,25 @@
  * Words and small rules for Reset WeMailIt Password (design/mockups/admin-password-reset.html).
  */
 
-import type { PasswordLinkFailure } from "../api/passwordLinks.ts";
+import type { PasswordLinkFailure, PasswordLinkStatus } from "../api/passwordLinks.ts";
 import { minutes } from "./mailcow/text.ts";
+import { firstName } from "./peopleText.ts";
+
+/** Why no link can be made for this person (`status.refused` is set). */
+export function refusalText(status: PasswordLinkStatus): string {
+  switch (status.refused) {
+    case "yourself":
+      return "You cannot make a password link for yourself. Change your own password in Account Security.";
+    case "no_password":
+      return `${status.name} has no WeMailIt password: they sign in with their mailbox password or single sign-on.`;
+    case "blocked":
+      return `${status.name} is blocked. Unblock ${firstName(status.name)} first.`;
+    case "administrator_from_recovery":
+      return `${status.name} is an administrator. Not from the recovery sign-in: sign in normally, or use the server command make-password-link.`;
+    case null:
+      return "";
+  }
+}
 
 /** Who the action is for. */
 export interface ResetTarget {

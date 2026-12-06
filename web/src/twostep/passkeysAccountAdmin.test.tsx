@@ -499,10 +499,9 @@ describe("view 6: the administrator", () => {
     const dialog = await screen.findByRole("alertdialog", {
       name: `Reset Two-Step Verification For ${FAKE_USER.name}?`,
     });
-    // The recovery sign-in cannot read the person's keys: their number only, no names.
-    expect(dialog).toHaveTextContent("Removes their passkey or security key.");
-    expect(dialog).not.toHaveTextContent("Pixel 8");
-    expect(fake.sent(`/admin/people/u2/passkeys`)).toEqual([]);
+    // The recovery sign-in may read another person's keys ("admins can recover
+    // everything", 2026-12-05): the dialog names them, as on a normal sign-in.
+    expect(dialog).toHaveTextContent("Removes their passkey or security key: Pixel 8.");
     fireEvent.click(within(dialog).getByRole("button", { name: "Reset Two-Step Verification" }));
     expect(
       await screen.findByText(

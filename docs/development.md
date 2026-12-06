@@ -761,10 +761,15 @@ tells them apart.
 **Never reachable with a device token**: the routes are not in the device router,
 and `tests/password_links.rs` (`people_and_desktop_apps_cannot_use_the_routes`)
 checks a desktop app's token and a person who is not an administrator are refused
-on every one. From the recovery sign-in, `GET` and the withdraw route are allowed
-(`ADMIN_ROUTES_ALLOWED_FOR_RECOVERY` in `tests/routes.rs`) and making a link is in
-`RECOVER_ANOTHER_PERSON_ROUTES`; the status leaves out the names of linked desktop
-apps there (`null`), giving only their number.
+on every one. From the recovery sign-in, `GET` is allowed
+(`ADMIN_ROUTES_ALLOWED_FOR_RECOVERY` in `tests/routes.rs`); making a link and
+Withdraw Link are in `RECOVER_ANOTHER_PERSON_ROUTES`: both need a fresh proof there
+and refuse an administrator target (`409`; `refused: administrator_from_recovery` in
+the status), and Withdraw refuses yourself (security review H1, M1). `live_link`
+also refuses a link made from recovery once its person is an administrator, so a
+promotion before use does not reopen the chain (reset an administrator's second step,
+set their password, sign in as them). The status leaves out the names of linked
+desktop apps there (`null`), giving only their number.
 
 **The command** `wemailit-server make-password-link <email> [--reason <text>]
 [--keep-current-password]` works on the database in one write transaction while
@@ -800,7 +805,16 @@ change route against the fake Mailcow and checks that it never saw a delete.
   connection, a key Mailcow did not refuse, a read-write key, the switch on, and
   Confirm It Is You for Mailcow in this session (the first change asks for a fresh
   proof; the session is then remembered in `mailcow_confirmed_sessions`, cleared when
-  the key is replaced or removed or changes are turned off). Saving a new key and
+  the key is replaced or removed or changes are turned off). The one change route that
+  skips "not the recovery sign-in" is `password_link` (Reset Password; Withdraw Link,
+  which is not a change, is below): from a recovery
+  session `recovery_mailbox` first needs a fresh proof (`require_proof`, every time),
+  refuses the administrator's own mailbox (`409`: their address, every
+  `mail_account_links` row of their person, every mail engine account they own, all
+  compared with `same_mailbox_any_form`, which also matches the IDNA form of the
+  domain), then refuses any mailbox that is not a WeMailIt person's who is not an
+  administrator (`409`, from `links::addresses_with_role`), then runs the rest of the gate
+  (`require_change_checks`) and audits `fromRecoverySignIn`. Saving a new key and
   turning changes on need a fresh proof every time. Turning changes off and removing
   the key need none (they only take power away).
   `every_change_passes_the_gate_in_order` covers the order.
@@ -927,9 +941,12 @@ Try Again: Block In Mailcow withdraws them in the transaction that marks the cha
 asked. **Withdraw Link**
 (`POST /admin/mailcow/mailboxes/{address}/password-link/withdraw`) needs the
 administrator role but not the change switch or Confirm It Is You, since it only takes
-power away and never contacts Mailcow; a recovery sign-in is refused. `ChangeDone`
+power away and never contacts Mailcow. From a recovery sign-in it passes
+`recovery_mailbox` like Reset Password (fresh proof, not your own mailbox, only a
+person who is not an administrator) and audits `fromRecoverySignIn`. `ChangeDone`
 carries `linksWithdrawn`. Withdraw Link leaves the mailbox blocked (the page says
-so) and is disabled in a recovery session. Making any link also deletes rows, of every
+so); in a recovery session it is disabled for a mailbox without a person or of an
+administrator. Making any link also deletes rows, of every
 mailbox, that expired, were used or were withdrawn more than a day ago.
 
 **Using a link.** `POST /mailbox-password/set` takes the per-mailbox lock (also taken by
@@ -6073,7 +6090,11 @@ in [desktop-link.md](desktop-link.md).
   - device token (`Access::Device`): `POST /device/check-in`,
     `POST /device/sign-in-requests`.
 - **Rules.** Every admin route checks the administrator role on the server,
-  and refuses the recovery sign-in, for reading as for changing (`403`).
+  and refuses the recovery sign-in (`403`), except `GET /admin/people`,
+  `GET /admin/people/{userId}` and Unblock (an administrator can always recover
+  another person's account, 2026-12-05). From a recovery session Unblock always needs
+  a fresh Confirm It Is You, refuses yourself (`409`) and audits
+  `fromRecoverySignIn`.
   Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
   administrator has two-step verification on (`403 confirm_required`; the page
   asks only when the server does). Every

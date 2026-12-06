@@ -44,6 +44,12 @@ interface SingleSignOnPageProps {
   toast: (message: string) => void;
   /** The signed-in administrator's email: "Allowed by you". */
   you: string;
+  /**
+   * The recovery sign-in: nothing that decides who signs in as whom can change (Change
+   * Provider, Remove Link, Add Person, Allow Re-Link For All, and Allow Re-Link for an
+   * administrator), as on the server. Allow Re-Link for anyone else and Cancel stay.
+   */
+  recovery?: boolean;
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
 }
@@ -80,7 +86,12 @@ interface Allowing {
   leftOut: SsoPerson[];
 }
 
-export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPageProps) {
+export function SingleSignOnPage({
+  toast,
+  you,
+  recovery = false,
+  now = Date.now,
+}: SingleSignOnPageProps) {
   const { admin, account } = useClients();
   const [data, setData] = useState<SingleSignOnAdmin | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -364,6 +375,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
             allowAdministrators={data.allowAdministrators}
             nowMs={nowMs}
             you={you}
+            recovery={recovery}
             relinkDays={data.relinkDays}
             prominent={banners.includes(p)}
             peopleHeadingId={peopleId(p)}
@@ -521,6 +533,7 @@ interface ProviderSectionProps {
   allowAdministrators: boolean;
   nowMs: number;
   you: string;
+  recovery: boolean;
   relinkDays: number;
   prominent: boolean;
   peopleHeadingId: string;
@@ -562,6 +575,7 @@ function ProviderCard({
   onCopy,
   changeId,
   onChange,
+  recovery,
 }: ProviderSectionProps) {
   const id = useId();
   const redirect = p.redirectUri ?? p.redirectPath;
@@ -581,10 +595,12 @@ function ProviderCard({
           </p>
         </div>
         <span className="head-act">
-          <button type="button" className="btn btn-secondary" id={changeId} onClick={onChange}>
-            <Icon name="pen" size="sm" />
-            Change Provider
-          </button>
+          {!recovery && (
+            <button type="button" className="btn btn-secondary" id={changeId} onClick={onChange}>
+              <Icon name="pen" size="sm" />
+              Change Provider
+            </button>
+          )}
         </span>
       </header>
       <dl className="sso-kv">
@@ -688,6 +704,7 @@ function PeopleCard({
   onUnlink,
   onAdd,
   onCancelAdded,
+  recovery,
 }: ProviderSectionProps) {
   const people = p.people;
   const nl = notLinked(people);
@@ -713,7 +730,7 @@ function PeopleCard({
           <p className="set-desc">{parts.join(" · ")}</p>
         </div>
         <span className="head-act">
-          {adminAdded && (
+          {adminAdded && !recovery && (
             <button type="button" className="btn btn-secondary" onClick={onAdd}>
               <Icon name="plus" size="sm" />
               Add Person
@@ -721,7 +738,7 @@ function PeopleCard({
           )}
         </span>
       </header>
-      {el.length >= 2 && (
+      {el.length >= 2 && !recovery && (
         <div className={prominent ? "bulk strong" : "bulk"}>
           <p className="help" id={bulkHelpId}>
             Each person can sign in once through {p.buttonName} within {relinkDays} days to be
@@ -783,6 +800,7 @@ function PeopleCard({
                   <ActionCell
                     person={person}
                     id={actId(person)}
+                    recovery={recovery}
                     onAllow={() => {
                       onAllow([person]);
                     }}
@@ -926,16 +944,20 @@ const BLOCKED: Record<NonNullable<SsoPerson["relinkBlocked"]>, string> = {
 function ActionCell({
   person: p,
   id,
+  recovery,
   onAllow,
   onCancel,
   onUnlink,
 }: {
   person: SsoPerson;
   id: string;
+  recovery: boolean;
   onAllow: () => void;
   onCancel: () => void;
   onUnlink: () => void;
 }) {
+  // From the recovery sign-in a link is never removed.
+  if (p.status === "linked" && recovery) return null;
   if (p.status === "linked")
     return (
       <button
@@ -960,7 +982,14 @@ function ActionCell({
         Cancel Re-Link
       </button>
     );
-  if (p.relinkBlocked !== null)
+  // From the recovery sign-in an administrator is never allowed to re-link.
+  const blocked =
+    p.relinkBlocked !== null
+      ? BLOCKED[p.relinkBlocked]
+      : recovery && p.role === "administrator"
+        ? "Not from the recovery sign-in."
+        : null;
+  if (blocked !== null)
     return (
       <>
         <button
@@ -974,7 +1003,7 @@ function ActionCell({
           Allow Re-Link
         </button>
         <span className="act-why" id={`${id}-why`}>
-          {BLOCKED[p.relinkBlocked]}
+          {blocked}
         </span>
       </>
     );

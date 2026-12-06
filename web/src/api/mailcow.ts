@@ -124,7 +124,8 @@ export interface MailcowMailbox {
   messages: number;
   lastSignIn: { service: string; at: number }[];
   protocols: Protocols;
-  person: { id: string; name: string } | null;
+  /** The WeMailIt person with this address; `administrator`: from the recovery sign-in, Reset Password and Withdraw Link refuse their mailbox. */
+  person: { id: string; name: string; administrator: boolean } | null;
   /** An open password link, until when. */
   resetLinkExpiresAt: number | null;
   /** Sign-in is blocked by WeMailIt for a password link (not by an administrator): a new link keeps the block and allows sign-in when used. */

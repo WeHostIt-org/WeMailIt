@@ -297,16 +297,20 @@ export function PasswordItem({
   const name = status?.name ?? "";
   const open = status?.openLink ?? null;
   const blocked = blockedNow || status?.refused === "blocked";
+  // Security review H1 and M1: from the recovery sign-in, neither Reset nor Withdraw
+  // for an administrator.
+  const notFromRecovery = !blocked && status?.refused === "administrator_from_recovery";
+  const refused = blocked || notFromRecovery;
   const resetButton = (
     <button
       type="button"
       className="btn btn-secondary sm"
       data-password-reset={status?.id}
       aria-label={`Reset WeMailIt Password For ${name}`}
-      aria-disabled={blocked || busy || undefined}
-      aria-describedby={blocked ? whyId : undefined}
+      aria-disabled={refused || busy || undefined}
+      aria-describedby={refused ? whyId : undefined}
       onClick={() => {
-        if (!blocked && !busy) onReset();
+        if (!refused && !busy) onReset();
       }}
     >
       <Icon name="key" size="sm" />
@@ -352,8 +356,12 @@ export function PasswordItem({
                     className="btn btn-secondary sm"
                     data-password-withdraw={status.id}
                     aria-label={`Withdraw Password Link For ${name}`}
+                    aria-disabled={notFromRecovery || undefined}
+                    aria-describedby={notFromRecovery ? whyId : undefined}
                     disabled={busy}
-                    onClick={onWithdraw}
+                    onClick={() => {
+                      if (!notFromRecovery) onWithdraw();
+                    }}
                   >
                     Withdraw Link
                   </button>
@@ -363,6 +371,11 @@ export function PasswordItem({
                 <p className="why" id={whyId}>
                   Unblock {firstName(name)} first. Blocking withdrew any password link that was
                   open.
+                </p>
+              )}
+              {notFromRecovery && (
+                <p className="why" id={whyId}>
+                  Not from the recovery sign-in.
                 </p>
               )}
             </>

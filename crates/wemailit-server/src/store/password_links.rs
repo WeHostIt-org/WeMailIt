@@ -251,7 +251,9 @@ pub struct LiveLink {
 }
 
 /// The link with this hash if it still works: not used, not withdrawn, not
-/// expired, for a person who is not blocked and has a WeMailIt password.
+/// expired, for a person who is not blocked and has a WeMailIt password. A
+/// link made from a recovery session never works for an administrator, also
+/// one promoted after it was made (security review H1).
 ///
 /// # Errors
 ///
@@ -263,6 +265,7 @@ pub fn live_link(conn: &Conn, token_hash: &[u8; 32], now: i64) -> Result<Option<
                FROM account_password_links l JOIN users u ON u.id = l.user_id
               WHERE l.token_hash = ?1 AND l.used_at IS NULL AND l.withdrawn_at IS NULL
                 AND l.expires_at > ?2 AND NOT u.disabled AND NOT u.provisional
+                AND NOT (l.from_recovery AND u.role = 'administrator')
                 AND EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = u.id)",
             params![token_hash.as_slice(), now],
             |r| {

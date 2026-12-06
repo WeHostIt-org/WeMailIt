@@ -678,18 +678,14 @@ async fn recovery_sessions_get_403_on_every_mail_route() {
     }
 }
 
-/// The passkey routes that change keys or switches, or show a person's keys,
-/// refuse the recovery sign-in (passkeysweb-sec L1) before any id is looked at.
+/// The passkey routes that change your own keys or the switches refuse the
+/// recovery sign-in (passkeysweb-sec L1) before any id is looked at. Reading
+/// and removing another person's keys moved out (owner's decision,
+/// 2026-12-05: "admins can recover everything").
 const PASSKEY_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str, &str)] = &[
     ("PUT", "/account/passkeys/{keyId}", r#"{"name":"x"}"#),
     ("POST", "/account/passkeys/{keyId}/remove", "{}"),
     ("PUT", "/admin/passkeys", r#"{"signIn":true}"#),
-    ("GET", "/admin/people/{userId}/passkeys", ""),
-    (
-        "POST",
-        "/admin/people/{userId}/passkeys/{keyId}/remove",
-        r#"{"reason":"x"}"#,
-    ),
     (
         "POST",
         "/account/passkeys/register/begin",
@@ -709,12 +705,44 @@ const PASSKEY_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str, &str)] = &[
 
 /// Administrator actions that recover another person's account and are allowed
 /// from the recovery sign-in (owner's decision, 2026-12-05: "An admin should
-/// always be able to recover a user account"). They still need a fresh proof,
-/// so without one they answer `confirm_required`, not `forbidden`.
+/// always be able to recover a user account"; and "admins can recover
+/// everything"). They still need a fresh proof (from the recovery sign-in
+/// always, Unblock and Reset Password included), so without one they answer
+/// `confirm_required`, not `forbidden`. None works on the administrator's own
+/// account from the recovery sign-in.
 const RECOVER_ANOTHER_PERSON_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/admin/two-step/people/{userId}/reset", "{}"),
-    // Reset WeMailIt Password (admin-password-reset D1).
+    (
+        "POST",
+        "/admin/people/{userId}/passkeys/{keyId}/remove",
+        r#"{"reason":"x"}"#,
+    ),
+    ("POST", "/admin/people/{userId}/unblock", "{}"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/password-link",
+        r#"{"blockSignIn":true}"#,
+    ),
+    // Security review L2: a link made by mistake can be withdrawn at once.
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+        "{}",
+    ),
+    // Never for an administrator from the recovery sign-in (H1).
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
+        "{}",
+    ),
+    // Reset WeMailIt Password (admin-password-reset D1); never for an
+    // administrator from the recovery sign-in (security review H1, M1).
     ("POST", "/admin/people/{userId}/password-link", "{}"),
+    (
+        "POST",
+        "/admin/people/{userId}/password-link/withdraw",
+        "{}",
+    ),
 ];
 
 #[tokio::test]
@@ -779,15 +807,13 @@ async fn recovery_sessions_get_403_on_passkey_changes() {
 
 /// Administrator routes, other than the passkey ones above, that refuse the
 /// recovery sign-in as a whole (`refuse_recovery` / `refuse_from_recovery` /
-/// Mailcow `require_change`): people and devices, Mailcow control, the mail
-/// server, and who may sign in or re-link with single sign-on.
+/// Mailcow `require_change`): changing people and devices, Mailcow control,
+/// the mail server, and who may sign in or re-link with single sign-on (all at
+/// once; and, since security review H1, every change of a provider and Remove
+/// Link). The recover-another-person routes above are the only exceptions.
 const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ("PUT", "/admin/settings/mail-server"),
     ("DELETE", "/admin/settings/mail-server"),
-    (
-        "POST",
-        "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
-    ),
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
@@ -795,6 +821,15 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/invitations",
+    ),
+    ("PUT", "/admin/single-sign-on/providers/{providerId}"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/remove",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
     ),
     ("POST", "/admin/mailcow/test"),
     ("PUT", "/admin/mailcow/connection"),
@@ -804,11 +839,6 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ("PUT", "/admin/mailcow/mailboxes/{address}"),
     ("POST", "/admin/mailcow/mailboxes/{address}/state"),
     ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
-    ("POST", "/admin/mailcow/mailboxes/{address}/password-link"),
-    (
-        "POST",
-        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
-    ),
     ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
     (
         "POST",
@@ -819,11 +849,8 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ("POST", "/admin/mailcow/aliases/{id}/state"),
     ("POST", "/admin/mailcow/quarantine/{id}/release"),
     ("POST", "/admin/mailcow/queue/retry"),
-    ("GET", "/admin/people"),
     ("POST", "/admin/people"),
-    ("GET", "/admin/people/{userId}"),
     ("POST", "/admin/people/{userId}/block"),
-    ("POST", "/admin/people/{userId}/unblock"),
     ("POST", "/admin/people/{userId}/mailcow/block"),
     ("POST", "/admin/people/{userId}/mailcow/allow"),
     ("GET", "/admin/devices"),
@@ -833,14 +860,22 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
 ];
 
 /// Administrator routes a recovery session may use, each reviewed: reads, the
-/// settings the recovery sign-in exists to repair (Local Accounts and single
-/// sign-on providers; Mailbox Login only off, checked inside `put_sign_in`),
-/// the two-step policy, and taking single sign-on access away.
+/// settings the recovery sign-in exists to repair (Local Accounts; Mailbox
+/// Login only off and single sign-on not at all, both checked inside
+/// `put_sign_in`), the two-step policy, cancelling a permission to re-link or
+/// an invitation, and checking a provider change without saving it. The People
+/// reads (the list, a person's panel and a person's keys) were added with
+/// "admins can recover everything" (2026-12-05): Unblock and Remove For A
+/// Person need them to find the person and the key.
 const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
+    ("GET", "/admin/people"),
+    ("GET", "/admin/people/{userId}"),
+    ("GET", "/admin/people/{userId}/passkeys"),
     ("GET", "/admin/settings/general"),
     ("PUT", "/admin/settings/general"),
     ("GET", "/admin/settings/sign-in"),
-    // Partly refused inside: Mailbox Login changes except turning it off.
+    // Partly refused inside: Mailbox Login changes except turning it off, and
+    // every change of single sign-on.
     ("PUT", "/admin/settings/sign-in"),
     ("GET", "/admin/settings/mail-server"),
     ("GET", "/admin/two-step"),
@@ -852,16 +887,7 @@ const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
         "POST",
         "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
     ),
-    ("PUT", "/admin/single-sign-on/providers/{providerId}"),
     ("POST", "/admin/single-sign-on/providers/{providerId}/check"),
-    (
-        "POST",
-        "/admin/single-sign-on/providers/{providerId}/remove",
-    ),
-    (
-        "POST",
-        "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
-    ),
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
@@ -877,9 +903,8 @@ const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
     ("GET", "/admin/mailcow/logs/{kind}"),
     ("GET", "/admin/mailcow/changes"),
     // Reset WeMailIt Password: the state (from the recovery sign-in without the
-    // names of linked desktop apps) and Withdraw Link, which only takes access away.
+    // names of linked desktop apps).
     ("GET", "/admin/people/{userId}/password-link"),
-    ("POST", "/admin/people/{userId}/password-link/withdraw"),
 ];
 
 /// adminrecover-sec L2 (c): every administrator route has been reviewed for the
@@ -964,6 +989,114 @@ async fn every_administrator_route_is_classified_for_the_recovery_sign_in() {
             res.body
         );
     }
+}
+
+/// A path of `ADMIN_ROUTES_REFUSED_TO_RECOVERY` with real-looking values, so a
+/// refusal cannot be mistaken for a bad address or id.
+fn refused_path(p: &str) -> String {
+    let p = p
+        .replace("{address}", "lee.chen@example.com")
+        .replace("/app-passwords/{id}", "/app-passwords/7")
+        .replace("/aliases/{id}", "/aliases/3")
+        .replace("/quarantine/{id}", "/quarantine/11");
+    common::concrete(&p, "1")
+}
+
+/// A valid body for each changing route of `ADMIN_ROUTES_REFUSED_TO_RECOVERY`
+/// (none where the route takes none), so the refusal is the recovery rule and
+/// not a rejected body.
+fn refused_body(m: &str, p: &str) -> Option<serde_json::Value> {
+    let body = match (m, p) {
+        ("PUT", "/admin/settings/mail-server") => {
+            json!({ "kind": "mailcow", "host": "mx.example.com" })
+        }
+        ("POST", "/admin/single-sign-on/providers/{providerId}/invitations") => {
+            json!({ "name": "Lee Park", "email": "lee@example.com" })
+        }
+        ("PUT", "/admin/single-sign-on/providers/{providerId}") => json!({
+            "type": "generic", "buttonName": "Other SSO", "issuer": "https://idp.example.com",
+            "clientId": "c", "scopes": ["openid", "email"], "emailClaim": "email",
+            "newPeople": "create_automatically", "requireVerifiedEmail": true,
+            "privateNetwork": false, "allowAdministrators": true, "removeIdentityLinks": true
+        }),
+        ("POST", "/admin/single-sign-on/providers/{providerId}/remove") => {
+            json!({ "removeIdentityLinks": true })
+        }
+        ("POST", "/admin/mailcow/test") | ("PUT", "/admin/mailcow/connection") => json!({
+            "address": "https://mail.example.com",
+            "keySource": "new",
+            "apiKey": "Some-Key-Value",
+            "changesAllowed": false
+        }),
+        ("PUT", "/admin/mailcow/changes-allowed") => json!({ "allowed": true }),
+        ("POST", "/admin/mailcow/mailboxes") => json!({
+            "localPart": "ravi", "domain": "example.com", "name": "Ravi Patel",
+            "quotaMib": 1024, "addPerson": false
+        }),
+        ("PUT", "/admin/mailcow/mailboxes/{address}") => json!({ "name": "Lee C." }),
+        ("POST", "/admin/mailcow/mailboxes/{address}/state") => {
+            json!({ "state": "sign_in_blocked" })
+        }
+        ("PUT", "/admin/mailcow/mailboxes/{address}/protocols") => {
+            json!({ "imap": true, "pop3": false })
+        }
+        ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords") => {
+            json!({ "name": "Work Phone", "protocols": ["imap", "smtp"] })
+        }
+        (
+            "POST",
+            "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state"
+            | "/admin/mailcow/aliases/{id}/state",
+        ) => json!({ "active": false }),
+        ("POST", "/admin/mailcow/aliases") => {
+            json!({ "address": "jobs@example.com", "goto": ["dana@example.com"] })
+        }
+        ("PUT", "/admin/mailcow/aliases/{id}") => json!({ "goto": ["dana@example.com"] }),
+        ("POST", "/admin/mailcow/queue/retry") => json!({}),
+        ("POST", "/admin/people") => json!({ "email": "jonas@example.com", "name": "Jonas" }),
+        ("POST", "/admin/people/{userId}/block") => {
+            json!({ "blockSignIn": true, "blockMailcow": false })
+        }
+        _ => return None,
+    };
+    Some(body)
+}
+
+/// "Admins can recover everything" (2026-12-05) opened only the
+/// recover-another-person routes. Every other refused administrator route that
+/// changes something still answers `403 forbidden` to a recovery session, even
+/// with a fresh "Confirm It Is You" and a valid body.
+#[tokio::test]
+async fn the_other_refused_administrator_changes_still_refuse_a_recovery_session() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let mut a = s.client();
+    let r = a
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": common::ADMIN_EMAIL, "password": common::ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    a.confirm_password(common::ADMIN_PASSWORD).await;
+    let mut sent = 0;
+    for (m, p) in ADMIN_ROUTES_REFUSED_TO_RECOVERY
+        .iter()
+        .filter(|(m, _)| *m != "GET")
+    {
+        let method = Method::from_bytes(m.as_bytes()).unwrap();
+        let body = refused_body(m, p);
+        let res = a.send(method, &refused_path(p), body.as_ref(), &[]).await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{m} {p} answered {}",
+            res.body
+        );
+        sent += 1;
+    }
+    assert!(sent > 20, "{sent}");
 }
 
 #[tokio::test]

@@ -487,12 +487,116 @@ describe("reset wemailit password: the panel item", () => {
     expect(reset).toHaveAccessibleDescription(/Unblock Lee first/);
   });
 
+  it("an administrator from the recovery sign-in: Reset and Withdraw are greyed", () => {
+    const onReset = vi.fn();
+    const onWithdraw = vi.fn();
+    render(
+      <PasswordItem
+        {...base}
+        onReset={onReset}
+        onWithdraw={onWithdraw}
+        status={status({
+          administrator: true,
+          recovery: true,
+          refused: "administrator_from_recovery",
+          openLink: {
+            createdAt: 1_900_000_000,
+            expiresAt: 1_900_086_400,
+            madeBy: "Test Administrator",
+            stoppedPassword: false,
+          },
+        })}
+      />,
+    );
+    const reset = screen.getByRole("button", { name: "Reset WeMailIt Password For Lee Chen" });
+    const withdraw = screen.getByRole("button", { name: "Withdraw Password Link For Lee Chen" });
+    for (const b of [reset, withdraw]) {
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      expect(b).toHaveAccessibleDescription("Not from the recovery sign-in.");
+      fireEvent.click(b);
+    }
+    expect(onReset).not.toHaveBeenCalled();
+    expect(onWithdraw).not.toHaveBeenCalled();
+  });
+
   it("you: points to Account Security instead", () => {
     const onOpenSecurity = vi.fn();
     render(<PasswordItem {...base} isYou status={null} onOpenSecurity={onOpenSecurity} />);
     fireEvent.click(screen.getByRole("button", { name: "Change Password In Account Security" }));
     expect(onOpenSecurity).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: /Reset WeMailIt Password/ })).toBeNull();
+  });
+});
+
+describe("reset wemailit password: the recovery sign-in (security review H1, M1)", () => {
+  const recoveryCaller = (proofFresh: boolean) => ({
+    ...adminCaller(),
+    recovery: true,
+    proofFresh,
+  });
+
+  const path = "/admin/people/u2/password-link";
+
+  it("refuses an administrator; a link it made stops when the person is promoted", () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const links = fake.passwordLinkState;
+    // For a person who is not an administrator, recovery may make a link.
+    const made = links.adminRoute("POST", path, {}, recoveryCaller(true));
+    expect(made.status).toBe(200);
+    const token = (made.body as PasswordLinkMade).linkToken;
+    expect(links.publicRoute("POST", "/set-password/check", { token }).status).toBe(200);
+    // Withdraw from recovery needs a fresh proof (M1).
+    expect(
+      links.adminRoute("POST", `${path}/withdraw`, undefined, recoveryCaller(false)),
+    ).toMatchObject({ status: 403, body: { code: "confirm_required" } });
+    // Promoted before it is used: the link no longer works.
+    fake.makeAdministrator(FAKE_USER.email);
+    expect(links.publicRoute("POST", "/set-password/check", { token }).status).toBe(404);
+    // Now an administrator: the state says why, making and withdrawing are a 409.
+    expect(links.adminRoute("GET", path, undefined, recoveryCaller(true))).toMatchObject({
+      status: 200,
+      body: { refused: "administrator_from_recovery" },
+    });
+    expect(links.adminRoute("POST", path, {}, recoveryCaller(true))).toMatchObject({
+      status: 409,
+    });
+    // A normal session may still make one for another administrator.
+    const normal = links.adminRoute("POST", path, {}, adminCaller());
+    expect(normal.status).toBe(200);
+    expect(
+      links.adminRoute("POST", `${path}/withdraw`, undefined, recoveryCaller(true)),
+    ).toMatchObject({ status: 409 });
+    const second = (normal.body as PasswordLinkMade).linkToken;
+    expect(links.publicRoute("POST", "/set-password/check", { token: second }).status).toBe(200);
+  });
+
+  it("the Two-Step page greys Reset WeMailIt Password for an administrator", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    fake.makeAdministrator(FAKE_USER.email);
+    fake.sessionsFromRecovery();
+    render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Account" })).getByRole("menuitem", {
+        name: "Administration",
+      }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "People" });
+    fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Administration" })).getByRole("button", {
+        name: "Two-Step Verification",
+      }),
+    );
+    await screen.findByRole("heading", { level: 1, name: "Two-Step Verification" });
+    const row = (await screen.findByText(FAKE_USER.email)).closest("tr");
+    if (!row) throw new Error("no row");
+    const reset = within(row).getByRole("button", {
+      name: `Reset WeMailIt Password For ${FAKE_USER.name}`,
+    });
+    expect(reset).toHaveAttribute("aria-disabled", "true");
+    expect(reset).toHaveAccessibleDescription("Not from the recovery sign-in.");
+    fireEvent.click(reset);
+    expect(screen.queryByRole("dialog", { name: "Confirm It Is You" })).toBeNull();
   });
 });
 

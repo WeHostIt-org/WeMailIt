@@ -1980,10 +1980,122 @@ async fn only_people_whose_link_to_this_provider_was_removed_can_be_allowed() {
     );
 }
 
+/// "Admins can recover everything" (owner's decision, 2026-12-05): an
+/// administrator on the recovery sign-in can allow one person to re-link.
+/// Still a fresh proof, never yourself, audited with `fromRecoverySignIn`; not
+/// for someone who is not an administrator. Allow All stays refused there.
 #[tokio::test]
-async fn the_recovery_sign_in_cannot_allow_re_link() {
+async fn the_recovery_sign_in_can_allow_one_person_to_re_link_but_not_all() {
     let idp = FakeIdp::start().await;
     let s = stranded(&idp).await;
+    // Someone who is not an administrator.
+    s.add_user("bea@example.com", common::USER_PASSWORD).await;
+    let mut bea = browser(&s, 8);
+    let r = bea.login("bea@example.com", common::USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    bea.confirm_password(common::USER_PASSWORD).await;
+    let provider = {
+        let mut a = admin(&s).await;
+        row(&mut a, SAM).await.0
+    };
+    let sam = person_id(&s, SAM).await;
+    let one = format!("{PAGE}/providers/{provider}/people/{sam}/allow-relink");
+    let r = bea.post(&one, &json!({})).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+
+    let mut rec = browser(&s, 9);
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    // Still needs a fresh "Confirm It Is You".
+    let r = rec.post(&one, &json!({})).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    rec.confirm_password(ADMIN_PASSWORD).await;
+    // Never yourself.
+    let me = person_id(&s, ADMIN_EMAIL).await;
+    let r = rec
+        .post(
+            &format!("{PAGE}/providers/{provider}/people/{me}/allow-relink"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "conflict"),
+        "{}",
+        r.body
+    );
+    // Allow All stays refused.
+    let r = rec
+        .post(
+            &format!("{PAGE}/providers/{provider}/allow-relink-all"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+    // Allowing Sam.
+    let r = rec.post(&one, &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let (_, row_sam) = row(&mut rec, SAM).await;
+    assert_eq!(row_sam["status"], "relink_allowed", "{row_sam}");
+    assert_eq!(row_sam["relinkAllowedBy"], ADMIN_EMAIL);
+    let mut a = admin(&s).await;
+    let log = audit_entries(&mut a).await;
+    let allowed: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["action"] == "sso.relink_allowed")
+        .collect();
+    assert_eq!(allowed.len(), 1, "{allowed:?}");
+    assert_eq!(allowed[0]["actor"], ADMIN_EMAIL);
+    assert_eq!(allowed[0]["details"]["target"], SAM);
+    assert_eq!(allowed[0]["details"]["bulk"], false);
+    assert_eq!(allowed[0]["details"]["fromRecoverySignIn"], true);
+    // The permission works as any other: Sam re-links.
+    let mut c = browser(&s, 3);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam-2", SAM)).await;
+    assert_signed_in(&r, &c);
+}
+
+/// Security review H1: the chain "point the provider elsewhere (or remove a
+/// link), let administrators in, allow re-link, sign in as them" is closed
+/// from the recovery sign-in. Nothing of single sign-on can change there, and
+/// Allow Re-Link refuses an administrator; an ordinary person can still be
+/// allowed, and settings outside single sign-on can still be saved.
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_change_who_signs_in_as_whom_through_single_sign_on() {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    // Another administrator.
+    s.add_user("ada@example.com", common::USER_PASSWORD).await;
+    sql(
+        &s,
+        "UPDATE users SET role = 'administrator' WHERE email = 'ada@example.com'",
+    )
+    .await;
     let mut rec = browser(&s, 9);
     let r = rec
         .post(
@@ -1995,13 +2107,153 @@ async fn the_recovery_sign_in_cannot_allow_re_link() {
     rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
     // Even with a fresh "Confirm It Is You".
     rec.confirm_password(ADMIN_PASSWORD).await;
-    let r = allow(&mut rec, &s, SAM).await;
+    let before = rec.get("/api/v1/admin/settings/sign-in").await.json();
+    let forbidden = |r: &Res, what: &str| {
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{what}: {}",
+            r.body
+        );
+    };
+
+    // 1. Point the provider at another identity provider, in either form.
+    let r = change_provider(&mut rec, |p| {
+        p["issuer"] = json!("https://attacker.example.com");
+        p["clientSecret"] = json!("Another-Secret-Value");
+    })
+    .await;
+    forbidden(&r, "issuer");
+    for (field, value) in [
+        ("clientId", json!("attacker-client")),
+        ("clientSecret", json!("Another-Secret-Value")),
+        ("emailClaim", json!("preferred_username")),
+        ("requireVerifiedEmail", json!(false)),
+        ("buttonName", json!("Sign In Here")),
+    ] {
+        let r = change_provider(&mut rec, |p| p[field] = value.clone()).await;
+        forbidden(&r, field);
+    }
+    let (provider, _) = row(&mut rec, SAM).await;
+    let sam = person_id(&s, SAM).await;
+    let r = rec
+        .put(
+            &format!("{PAGE}/providers/{provider}"),
+            &json!({
+                "type": "generic", "buttonName": "Other SSO",
+                "issuer": "https://attacker.example.com", "clientId": "c",
+                "clientSecret": "Another-Secret-Value", "scopes": ["openid", "email"],
+                "emailClaim": "email", "newPeople": "create_automatically",
+                "requireVerifiedEmail": true, "privateNetwork": false,
+                "allowAdministrators": true, "removeIdentityLinks": true
+            }),
+        )
+        .await;
+    forbidden(&r, "change provider");
+    // Adding, removing or turning off a provider.
+    let current = rec.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"]["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "generic", "buttonName": "Other SSO",
+                      "issuer": "https://attacker.example.com", "clientId": "c",
+                      "clientSecret": "Another-Secret-Value",
+                      "emailClaim": "email", "newPeople": "create_automatically",
+                      "requireVerifiedEmail": true, "privateNetwork": false }));
+    let r = rec.put("/api/v1/admin/settings/sign-in", &body).await;
+    forbidden(&r, "add provider");
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"]["enabled"] = json!(false);
+    let r = rec.put("/api/v1/admin/settings/sign-in", &body).await;
+    forbidden(&r, "single sign-on off");
+    let r = rec
+        .post(
+            &format!("{PAGE}/providers/{provider}/remove"),
+            &json!({ "removeIdentityLinks": true }),
+        )
+        .await;
+    forbidden(&r, "remove provider");
+    // ... or remove one person's link.
+    let r = rec
+        .post(
+            &format!("{PAGE}/providers/{provider}/people/{sam}/remove-link"),
+            &json!({}),
+        )
+        .await;
+    forbidden(&r, "remove link");
+
+    // 2. Let administrators in.
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"]["allowAdministrators"] = json!(true);
+    let r = rec.put("/api/v1/admin/settings/sign-in", &body).await;
+    forbidden(&r, "allow administrators");
+
+    // 3. Allow an administrator to re-link: refused, whatever "Allow
+    // Administrators" says.
+    let ada = person_id(&s, "ada@example.com").await;
+    let r = rec
+        .post(
+            &format!("{PAGE}/providers/{provider}/people/{ada}/allow-relink"),
+            &json!({}),
+        )
+        .await;
     assert_eq!(
         (r.status, r.code().as_str()),
-        (StatusCode::FORBIDDEN, "forbidden"),
+        (StatusCode::CONFLICT, "conflict"),
         "{}",
         r.body
     );
+    assert!(r.body.contains("an administrator"), "{}", r.body);
+
+    // Nothing of single sign-on changed.
+    let after = rec.get("/api/v1/admin/settings/sign-in").await.json();
+    assert_eq!(after["singleSignOn"], before["singleSignOn"]);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+
+    // Settings outside single sign-on can still be saved.
+    let mut body = sign_in_body(&current);
+    body["localAccounts"]["selfRegistration"] = json!(true);
+    let r = rec.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["singleSignOn"], before["singleSignOn"]);
+    // And an ordinary person can still be allowed to re-link.
+    let r = allow(&mut rec, &s, SAM).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// Allow All from the recovery sign-in, and a normal session's single allow
+/// recording `fromRecoverySignIn: false`.
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_allow_everyone_to_re_link() {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    {
+        let mut a = admin(&s).await;
+        a.confirm_password(ADMIN_PASSWORD).await;
+        assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+        let log = audit_entries(&mut a).await;
+        let allowed = log
+            .iter()
+            .find(|e| e["action"] == "sso.relink_allowed")
+            .unwrap();
+        assert_eq!(allowed["details"]["fromRecoverySignIn"], false);
+        assert_eq!(cancel(&mut a, &s, SAM).await.status, StatusCode::OK);
+    }
+    let mut rec = browser(&s, 9);
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    // Even with a fresh "Confirm It Is You".
+    rec.confirm_password(ADMIN_PASSWORD).await;
     let (provider, _) = row(&mut rec, SAM).await;
     let r = rec
         .post(

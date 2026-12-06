@@ -625,19 +625,23 @@ pub fn open_links(conn: &Conn, now: i64) -> Result<Vec<(String, i64)>> {
     Ok(rows)
 }
 
-/// WeMailIt people (not provisional) by email address: `(public id, name)`.
+/// WeMailIt people (not provisional) by email address: `(public id, name,
+/// administrator)`.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn people_by_email(conn: &Conn) -> Result<std::collections::HashMap<String, (String, String)>> {
-    let mut stmt =
-        conn.prepare("SELECT email, public_id, name FROM users WHERE NOT provisional")?;
+pub fn people_by_email(
+    conn: &Conn,
+) -> Result<std::collections::HashMap<String, (String, String, bool)>> {
+    let mut stmt = conn.prepare(
+        "SELECT email, public_id, name, role = 'administrator' FROM users WHERE NOT provisional",
+    )?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
                 r.get::<String>(0)?,
-                (r.get::<String>(1)?, r.get::<String>(2)?),
+                (r.get::<String>(1)?, r.get::<String>(2)?, r.get::<bool>(3)?),
             ))
         })?
         .collect::<wemailit_sql::Result<Vec<_>>>()?;

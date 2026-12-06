@@ -4072,6 +4072,7 @@
           "admin"
         ],
         "summary": "Makes a one-time Reset Password link (24 hours; earlier unused links of the\nmailbox stop working). With `blockSignIn`, an allowed mailbox's sign-in is\nblocked (`active: 2`) now and allowed again when the password is set. A\nmailbox already blocked by WeMailIt for a link (Add Mailbox or an earlier\nlink) keeps that block on the new link, so using it allows sign-in; a block\nan administrator set stays (`staysBlocked`). A turned-off mailbox gets no\nlink. WeMailIt never sees or keeps the password.",
+        "description": "Works from the recovery sign-in too (an administrator can always recover\nanother person's account): there it needs a fresh \"Confirm It Is You\" every\ntime (the session's Mailcow confirmation is not enough), works only for the\nmailbox of a WeMailIt person who is not an administrator (409 for the\nadministrator's own mailbox, another administrator's, a shared one or one\nwithout a person), and the audit entry has `fromRecoverySignIn: true`.\nWithdraw Link works there on the same terms; every other Mailcow change\nstays refused.",
         "operationId": "password_link",
         "parameters": [
           {
@@ -4126,7 +4127,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4146,7 +4147,7 @@
             }
           },
           "409": {
-            "description": "`conflict` (the mailbox is turned off), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "description": "`conflict` (the mailbox is turned off; or, from the recovery sign-in, it is not the mailbox of a person who is not an administrator, your own included), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4210,6 +4211,7 @@
           "admin"
         ],
         "summary": "Withdraws the mailbox's open Reset Password link: it stops working at once\n(the row is kept for the record). Does not contact Mailcow, so it works\nalso with changes switched off. A sign-in block the link made stays: a new\nlink carries it (using that link allows sign-in), or an administrator\nallows sign-in. `already` when no link was open.",
+        "description": "Works from the recovery sign-in too, on the terms of Make Link there: a\nfresh \"Confirm It Is You\", only the mailbox of a person who is not an\nadministrator (409 otherwise, the administrator's own included), and the\naudit entry has `fromRecoverySignIn: true`.",
         "operationId": "withdraw_password_link",
         "parameters": [
           {
@@ -4244,7 +4246,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
+            "description": "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required` (the recovery sign-in)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4255,6 +4257,16 @@
           },
           "404": {
             "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: from the recovery sign-in, not the mailbox of a person who is not an administrator (your own included)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5266,7 +5278,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Everyone who has a WeMailIt account, how they sign in, their Mailcow\nmailbox, their linked desktop apps and whether they are blocked. With\nMailcow set up (read-only or changes allowed), also the mailboxes in\nMailcow without a WeMailIt account. Reading Mailcow never changes it.",
+        "summary": "Everyone who has a WeMailIt account, how they sign in, their Mailcow\nmailbox, their linked desktop apps and whether they are blocked. With\nMailcow set up (read-only or changes allowed), also the mailboxes in\nMailcow without a WeMailIt account. Reading Mailcow never changes it.\nReadable from the recovery sign-in, so an administrator there can find a\nperson to recover (Unblock, Remove For A Person).",
         "operationId": "people",
         "responses": {
           "200": {
@@ -5290,7 +5302,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also from the recovery sign-in)",
+            "description": "`forbidden`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5387,7 +5399,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "One person's panel: sign-in methods, linked mailbox, web sessions, linked\ndesktop apps and recent activity from the audit log.",
+        "summary": "One person's panel: sign-in methods, linked mailbox, web sessions, linked\ndesktop apps and recent activity from the audit log. Readable from the\nrecovery sign-in, as `GET /admin/people`.",
         "operationId": "person",
         "parameters": [
           {
@@ -5422,7 +5434,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also from the recovery sign-in)",
+            "description": "`forbidden`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5698,7 +5710,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "A person's passkeys and security keys.",
+        "summary": "A person's passkeys and security keys. Readable from the recovery sign-in\ntoo, so an administrator there can find the key to remove for another\nperson.",
         "operationId": "admin_person_keys",
         "parameters": [
           {
@@ -5766,7 +5778,7 @@
           "admin"
         ],
         "summary": "Remove one of a person's keys (Remove For A Person).",
-        "description": "Needs a fresh \"Confirm It Is You\" and a reason. The key is marked removed\nand kept; every session and pending sign-in where it was a step ends. Unlike\nthe person's own Remove, never refused: this is the way out when it was\ntheir last second step and no recovery codes are left (D15).",
+        "description": "Needs a fresh \"Confirm It Is You\" and a reason. The key is marked removed\nand kept; every session and pending sign-in where it was a step ends. Unlike\nthe person's own Remove, never refused: this is the way out when it was\ntheir last second step and no recovery codes are left (D15).\n\nWorks from the recovery sign-in too (an administrator can always recover\nanother person's account), but there never on your own keys (409); the\naudit entry has `fromRecoverySignIn`.",
         "operationId": "admin_remove",
         "parameters": [
           {
@@ -5813,7 +5825,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5824,6 +5836,16 @@
           },
           "404": {
             "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: your own key, from the recovery sign-in",
             "content": {
               "application/json": {
                 "schema": {
@@ -5997,7 +6019,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: yourself, no WeMailIt password, or blocked",
+            "description": "`conflict`: yourself, no WeMailIt password, blocked, or an administrator from the recovery sign-in",
             "content": {
               "application/json": {
                 "schema": {
@@ -6040,7 +6062,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Withdraw the person's open password link (no confirmation: it only takes\naccess away). A password it stopped stays stopped; a new link sets one.",
+        "summary": "Withdraw the person's open password link (no confirmation in a normal\nsession: it only takes access away). From the recovery sign-in it needs a\nfresh \"Confirm It Is You\" and is refused for an administrator or yourself\n(`409`). A password it stopped stays stopped; a new link sets one.",
         "operationId": "withdraw",
         "parameters": [
           {
@@ -6068,7 +6090,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (not an administrator) or `csrf_rejected`",
+            "description": "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required` (recovery sign-in)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6088,7 +6110,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: no open link",
+            "description": "`conflict`: no open link; from the recovery sign-in also an administrator or yourself",
             "content": {
               "application/json": {
                 "schema": {
@@ -6111,7 +6133,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Unblock: the person can sign in to WeMailIt again by every method they had.\nTheir linked desktop apps open after they sign in again in the app; the\nstored mail password is not restored; sign-in to the mailbox stays blocked\nin Mailcow (Allow Sign-In In Mailcow Again does that). Needs a fresh\n\"Confirm It Is You\" when you have two-step verification on. Recorded as\n`person.unblocked`.",
+        "summary": "Unblock: the person can sign in to WeMailIt again by every method they had.\nTheir linked desktop apps open after they sign in again in the app; the\nstored mail password is not restored; sign-in to the mailbox stays blocked\nin Mailcow (Allow Sign-In In Mailcow Again does that). Needs a fresh\n\"Confirm It Is You\" when you have two-step verification on. Recorded as\n`person.unblocked`. Works from the recovery sign-in too (an administrator\ncan always recover another person's account): there it always needs a\nfresh \"Confirm It Is You\", never works on yourself, and the audit entry has\n`fromRecoverySignIn: true`.",
         "operationId": "unblock",
         "parameters": [
           {
@@ -6146,7 +6168,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6166,7 +6188,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: not blocked",
+            "description": "`conflict`: not blocked, or yourself from the recovery sign-in",
             "content": {
               "application/json": {
                 "schema": {
@@ -6566,7 +6588,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)",
+            "description": "`forbidden` (also from the recovery sign-in when anything of single sign-on or Mailbox Login other than turning it off would change), `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)",
             "content": {
               "application/json": {
                 "schema": {
@@ -6712,7 +6734,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7127,7 +7149,7 @@
           "admin"
         ],
         "summary": "Allow one person to re-link to a provider.",
-        "description": "For 7 days, once: the next single sign-on through this provider whose `email`\nclaim equals their address and is verified (`email_verified: true`, even when\nthe provider does not require it) links that sign-in to them. Only for people\ncreated by single sign-on whose link to this provider was removed, who are\nlinked to no provider, not disabled and have no WeMailIt password;\nadministrators only while \"Allow Administrators\" is on. Replaces an earlier\npermission. Needs a fresh \"Confirm It Is You\"; refused from the recovery\nsign-in. Recorded as `sso.relink_allowed`.",
+        "description": "For 7 days, once: the next single sign-on through this provider whose `email`\nclaim equals their address and is verified (`email_verified: true`, even when\nthe provider does not require it) links that sign-in to them. Only for people\ncreated by single sign-on whose link to this provider was removed, who are\nlinked to no provider, not disabled and have no WeMailIt password;\nadministrators only while \"Allow Administrators\" is on. Replaces an earlier\npermission. Needs a fresh \"Confirm It Is You\"; never for yourself. Works\nfrom the recovery sign-in too (an administrator can always recover another\nperson's account; owner's decision, 2026-12-05), but there never for an\nadministrator (409). Recorded as `sso.relink_allowed`, with\n`fromRecoverySignIn`.",
         "operationId": "allow_relink",
         "parameters": [
           {
@@ -7191,7 +7213,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: this person cannot be allowed to re-link (the message says why)",
+            "description": "`conflict`: this person cannot be allowed to re-link (the message says why; from the recovery sign-in also any administrator)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7345,7 +7367,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7443,7 +7465,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -34500,7 +34522,8 @@
         "enum": [
           "yourself",
           "no_password",
-          "blocked"
+          "blocked",
+          "administrator_from_recovery"
         ]
       },
       "PasswordLinkStatus": {
@@ -34943,9 +34966,14 @@
         "description": "The WeMailIt person with a mailbox's address.",
         "required": [
           "id",
-          "name"
+          "name",
+          "administrator"
         ],
         "properties": {
+          "administrator": {
+            "type": "boolean",
+            "description": "The person is an administrator (from the recovery sign-in, Reset\nPassword and Withdraw Link refuse their mailbox)."
+          },
           "id": {
             "type": "string",
             "description": "Person id."
