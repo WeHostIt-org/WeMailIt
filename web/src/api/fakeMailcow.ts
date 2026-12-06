@@ -108,6 +108,7 @@ export interface MailcowPerson {
   id: string;
   name: string;
   email: string;
+  administrator: boolean;
 }
 
 /** What the fake server lends the Mailcow part. */
@@ -594,11 +595,34 @@ export class FakeMailcow {
         return this.change(caller, () => this.editMailbox(caller, box, body));
       if (method === "PUT" && rest === "protocols")
         return this.change(caller, () => this.setProtocols(caller, box, body));
-      if (method === "POST" && rest === "password-link")
+      if (method === "POST" && rest === "password-link") {
+        // As the server: allowed from the recovery sign-in for the mailbox of a person who
+        // is not an administrator (owner's decisions, 2026-12-05), with a fresh proof
+        // every time.
+        if (caller.recovery)
+          return (
+            this.recoveryMailbox(
+              caller,
+              address,
+              "You cannot reset your own mailbox password from the recovery sign-in.",
+            ) ??
+            this.gateChecks(caller) ??
+            this.passwordLink(caller, box, body)
+          );
         return this.change(caller, () => this.passwordLink(caller, box, body));
-      // Only takes power away and never contacts Mailcow: no change switch or Confirm It Is You.
+      }
+      // Only takes power away and never contacts Mailcow: no change switch or Confirm It Is You
+      // (from the recovery sign-in: on the terms of Reset Password there).
       if (method === "POST" && rest === "password-link/withdraw")
-        return this.withdrawLink(caller, box);
+        return (
+          (caller.recovery
+            ? this.recoveryMailbox(
+                caller,
+                address,
+                "You cannot withdraw your own mailbox's link from the recovery sign-in.",
+              )
+            : null) ?? this.withdrawLink(caller, box)
+        );
       if (method === "POST" && rest === "app-passwords")
         return this.change(caller, () => this.createAppPassword(caller, box, body));
       if (method === "POST" && parts[2] === "app-passwords" && parts[4] === "state")
@@ -653,6 +677,11 @@ export class FakeMailcow {
    */
   gate(caller: MailcowCaller): Answer | null {
     if (caller.recovery) return this.recoveryRefused();
+    return this.gateChecks(caller);
+  }
+
+  /** The gate without the recovery refusal (Reset Password from the recovery sign-in). */
+  private gateChecks(caller: MailcowCaller): Answer | null {
     const c = this.connection;
     if (!c) return err(409, "mailcow_not_set_up", "Mailcow control is not set up.");
     if (c.keyRefused) return this.keyRefusedAnswer(c.keyRefused.reason);
@@ -1029,9 +1058,9 @@ export class FakeMailcow {
 
   // ------------------------------------------------------------ reads
 
-  private person(address: string): { id: string; name: string } | null {
+  private person(address: string): { id: string; name: string; administrator: boolean } | null {
     const p = this.host.people().find((x) => x.email.toLowerCase() === address);
-    return p ? { id: p.id, name: p.name } : null;
+    return p ? { id: p.id, name: p.name, administrator: p.administrator } : null;
   }
 
   private view(b: Box): MailcowMailbox {
@@ -1285,8 +1314,25 @@ export class FakeMailcow {
     return n;
   }
 
+  /**
+   * As the server, from the recovery sign-in, for a Reset Password link change: a fresh
+   * proof, never your own mailbox, and only the mailbox of a person who is not an
+   * administrator. Null when allowed.
+   */
+  private recoveryMailbox(caller: MailcowCaller, address: string, own: string): Answer | null {
+    if (!caller.proofOk) return err(403, "confirm_required", "Confirm it is you first.");
+    if (address.toLowerCase() === caller.email.toLowerCase()) return err(409, "conflict", own);
+    const p = this.host.people().find((x) => x.email.toLowerCase() === address.toLowerCase());
+    if (!p || p.administrator)
+      return err(
+        409,
+        "conflict",
+        "From the recovery sign-in this works only for the mailbox of a person who is not an administrator. Sign in normally to do this.",
+      );
+    return null;
+  }
+
   private withdrawLink(caller: MailcowCaller, box: Box | undefined): Answer {
-    if (caller.recovery) return this.recoveryRefused();
     if (!box) return this.noMailbox();
     const n = this.withdrawLinks(caller, box.address, "withdrawn");
     return ok({ result: n > 0 ? "done" : "already", linksWithdrawn: n });

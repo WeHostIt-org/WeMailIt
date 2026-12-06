@@ -13,13 +13,17 @@ import { engineOk } from "../test/renderApp.tsx";
 const PROVIDER = FAKE_SSO_PROVIDER_ID;
 
 /** Signed in as the administrator, on Administration · Single Sign-On. */
-async function openSingleSignOn(singleSignOn: FakeSingleSignOn = {}) {
+async function openSingleSignOn(
+  singleSignOn: FakeSingleSignOn = {},
+  setup?: (fake: FakeServer) => void,
+) {
   // The page counts days with the real clock, so the fake runs on it too.
   const fake = new FakeServer({
     start: "signedIn",
     singleSignOn,
     clock: () => Date.now() / 1000,
   });
+  setup?.(fake);
   render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
   fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));
   const menu = screen.getByRole("menu", { name: "Account" });
@@ -113,6 +117,29 @@ describe("administration: single sign-on", () => {
     expect(casey).toHaveAccessibleDescription("Administrators cannot use single sign-on here");
     // The notice while anyone is not linked.
     expect(notice()).not.toBeNull();
+  });
+
+  it("from a recovery sign-in only Allow Re-Link for a person who is not an administrator stays", async () => {
+    await openSingleSignOn({ people: "mixed", allowAdministrators: true }, (fake) => {
+      fake.sessionsFromRecovery();
+    });
+    const provider = screen.getByRole("region", { name: "Provider" });
+    expect(within(provider).queryByRole("button", { name: /Change Provider/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Person" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow Re-Link For All/ })).toBeNull();
+    expect(
+      within(row("Lee Chen")).queryByRole("button", { name: "Remove Link For Lee Chen" }),
+    ).toBeNull();
+    // An administrator: never from the recovery sign-in, even with "Allow Administrators" on.
+    const casey = within(row("Casey Ford")).getByRole("button", {
+      name: "Allow Re-Link For Casey Ford",
+    });
+    expect(casey).toBeDisabled();
+    expect(casey).toHaveAccessibleDescription("Not from the recovery sign-in.");
+    // A person who is not an administrator can still be allowed.
+    expect(
+      within(row("Jamie Ross")).getByRole("button", { name: "Allow Re-Link For Jamie Ross" }),
+    ).toBeEnabled();
   });
 
   it("asks Confirm It Is You before Allow Re-Link, then allows one person", async () => {

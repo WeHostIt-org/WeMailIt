@@ -62,6 +62,9 @@ import type { AccountPage } from "./shell/AccountMenu.tsx";
 import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
 import { MAILBOX_PASSWORD_PATH, MailboxPasswordPage } from "./signin/MailboxPasswordPage.tsx";
+import { SET_PASSWORD_PATH, SetPasswordPage } from "./signin/SetPasswordPage.tsx";
+import { PasswordLinkNoticePage } from "./signin/PasswordLinkNoticePage.tsx";
+import type { PasswordLinkNotice } from "./api/passwordLinks.ts";
 import { RecoveryPage } from "./signin/RecoveryPage.tsx";
 import { SignInPage } from "./signin/SignInPage.tsx";
 import { usePageBackStack } from "./layout/hooks.ts";
@@ -311,6 +314,26 @@ export function App({
   // each sync makes every view reload.
   const [syncRevision, setSyncRevision] = useState(0);
   const signedInUser = start.kind === "mail" ? start.user : null;
+  // Reset WeMailIt Password D17: once, after the first sign-in since a password link was
+  // used, a notice comes before Mail (web only: the desktop app never sees the password).
+  const [linkNotice, setLinkNotice] = useState<{
+    for: SessionUser;
+    notice: PasswordLinkNotice;
+  } | null>(null);
+  useEffect(() => {
+    if (runtime !== "web" || !signedInUser || signedInUser.recovery) return;
+    let cancelled = false;
+    clients.passwordLinks.notice().then(
+      (r) => {
+        if (!cancelled && r.kind === "ok" && r.value)
+          setLinkNotice({ for: signedInUser, notice: r.value });
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, signedInUser, clients]);
   // The desktop app's own engine, when it has accounts (else the sample data).
   const localMail =
     runtime === "desktop" && start.kind === "mail" && start.local === true && desktop
@@ -439,6 +462,23 @@ export function App({
         </ClientsContext>
       </BackContext>
     );
+  // A one-time WeMailIt password link (Reset WeMailIt Password) needs no sign-in, and
+  // setting the password does not sign in: Sign In goes to the sign-in page.
+  if (runtime === "web" && path === SET_PASSWORD_PATH)
+    return (
+      <BackContext value={back}>
+        <ClientsContext value={clients}>
+          <SetPasswordPage
+            client={clients.passwordLinks}
+            onSignIn={() => {
+              window.history.replaceState(null, "", "/");
+              setPath("/");
+              recheck();
+            }}
+          />
+        </ClientsContext>
+      </BackContext>
+    );
   switch (start.kind) {
     case "checking":
       screen = <StartChecking />;
@@ -499,6 +539,22 @@ export function App({
       );
       break;
     case "mail":
+      if (start.user && linkNotice?.for === start.user) {
+        screen = (
+          <PasswordLinkNoticePage
+            notice={linkNotice.notice}
+            dismiss={() => clients.passwordLinks.dismissNotice()}
+            onContinue={() => {
+              setLinkNotice(null);
+            }}
+            onReviewKeys={() => {
+              setLinkNotice(null);
+              openAccountPage("security");
+            }}
+          />
+        );
+        break;
+      }
       if (start.user && linkRequestId) {
         screen = (
           <LinkDevicePage
@@ -536,22 +592,29 @@ export function App({
               <PeoplePage
                 toast={showToast}
                 onOpenMailcow={openMailcowPage}
+                onOpenTwoStep={() => {
+                  setAdminPage("two-step");
+                }}
+                onOpenSecurity={() => {
+                  openAccountPage("security");
+                }}
                 openAddress={peopleAddress}
                 onOpenedAddress={openedPeopleAddress}
+                recovery={user.recovery}
               />
             ) : page === "admin" && user.administrator && adminPage === "devices" ? (
               <DevicesPage toast={showToast} />
             ) : page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
-              <SingleSignOnPage toast={showToast} you={user.email} />
+              <SingleSignOnPage toast={showToast} you={user.email} recovery={user.recovery} />
             ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
               <MailcowPage toast={showToast} onOpenPeople={openInPeople} />
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}
-                recovery={user.recovery}
                 onOpenSecurity={() => {
                   openAccountPage("security");
                 }}
+                recovery={user.recovery}
               />
             ) : ownPage === "mail-accounts" ? (
               <MailAccountsPage toast={showToast} />

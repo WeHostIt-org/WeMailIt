@@ -37,6 +37,11 @@ export interface Section {
   connection: MailcowConnection;
   /** Why changes are not possible now, or "". */
   why: string;
+  /**
+   * As `why`, for Reset Password: not greyed out by the recovery sign-in, since an
+   * administrator can always recover another person's account.
+   */
+  recoverWhy: string;
   /** Bumped by Refresh: sections read again. */
   revision: number;
   nowMs: number;

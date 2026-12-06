@@ -362,7 +362,9 @@ async fn every_change_passes_the_gate_in_order() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let mut other = admin(&s).await;
     every_change_refused(&mut other, &fake, StatusCode::FORBIDDEN, "confirm_required").await;
-    // The recovery sign-in changes nothing.
+    // The recovery sign-in changes nothing, except Reset Password for another
+    // person ("admins can recover everything", 2026-12-05; see
+    // `the_recovery_sign_in_can_make_a_reset_link_for_another_person`).
     let mut rec = s.client();
     let r = rec
         .post(
@@ -373,7 +375,20 @@ async fn every_change_passes_the_gate_in_order() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
     rec.confirm_password(ADMIN_PASSWORD).await;
-    every_change_refused(&mut rec, &fake, StatusCode::FORBIDDEN, "forbidden").await;
+    fake.clear_seen();
+    for (method, path, body) in change_requests()
+        .into_iter()
+        .filter(|(_, p, _)| !p.ends_with("/password-link"))
+    {
+        let r = rec.send(method.clone(), &path, body.as_ref(), &[]).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{method} {path}: {}",
+            r.body
+        );
+    }
+    assert!(fake.seen().is_empty(), "{:?}", fake.seen());
     let r = rec
         .post(&format!("{BASE}/test"), &connection(&fake, RW_KEY, false))
         .await;
@@ -797,6 +812,284 @@ async fn reset_link_blocks_sign_in_until_the_new_password_is_set() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_nothing_deleted(&fake);
+}
+
+/// "Admins can recover everything" (owner's decision, 2026-12-05): an
+/// administrator on the recovery sign-in can make a Reset Password link for
+/// another person's mailbox. A fresh proof every time (the session's Mailcow
+/// confirmation is not enough), never their own mailbox, the rest of the gate
+/// as always, and audited with `fromRecoverySignIn`. Only for the mailbox of a
+/// person who is not an administrator (security review M1). Withdraw Link works
+/// on the same terms (L2); every other change stays refused; not for someone
+/// who is not an administrator.
+#[tokio::test]
+async fn the_recovery_sign_in_can_make_a_reset_link_for_another_person() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, false).await;
+    let lee = format!("{BASE}/mailboxes/lee.chen@example.com/password-link");
+    // Lee is a person; Priya is another administrator.
+    s.add_user(LEE, USER_PASSWORD).await;
+    s.add_user(PRIYA, USER_PASSWORD).await;
+    s.dir.sql(|c| {
+        c.execute(
+            "UPDATE users SET role = 'administrator' WHERE email = ?1",
+            wemailit_sql::params![PRIYA],
+        )
+        .unwrap();
+    });
+
+    // Someone who is not an administrator.
+    s.add_user("user@example.com", USER_PASSWORD).await;
+    let mut user = s.client();
+    user.login("user@example.com", USER_PASSWORD).await;
+    user.confirm_password(USER_PASSWORD).await;
+    let r = user.post(&lee, &json!({ "blockSignIn": true })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+
+    let mut rec = s.client();
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    fake.clear_seen();
+    // A fresh proof first, before anything else.
+    let r = rec.post(&lee, &json!({ "blockSignIn": true })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    rec.confirm_password(ADMIN_PASSWORD).await;
+    // The rest of the gate still applies: changes are off.
+    let r = rec.post(&lee, &json!({ "blockSignIn": true })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "mailcow_changes_off"),
+        "{}",
+        r.body
+    );
+    // Never the administrator's own mailbox (in any letter case), another
+    // administrator's, or one without a WeMailIt person (a shared one); for
+    // Make Link and Withdraw Link alike, and before Mailcow is asked anything.
+    for (address, why) in [
+        ("Dana@Example.com", "own"),
+        (PRIYA, "not an administrator"),
+        (INTERN, "not an administrator"),
+        (NOBODY, "not an administrator"),
+    ] {
+        for route in ["password-link", "password-link/withdraw"] {
+            let r = rec
+                .post(
+                    &format!("{BASE}/mailboxes/{address}/{route}"),
+                    &json!({ "blockSignIn": true }),
+                )
+                .await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (StatusCode::CONFLICT, "conflict"),
+                "{address} {route}: {}",
+                r.body
+            );
+            assert!(r.body.contains(why), "{address} {route}: {}", r.body);
+        }
+    }
+    assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+
+    c.confirm_password(ADMIN_PASSWORD).await;
+    let r = c
+        .put(
+            &format!("{BASE}/changes-allowed"),
+            &json!({ "allowed": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The link itself.
+    let r = rec.post(&lee, &json!({ "blockSignIn": true })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["blockedSignIn"], true);
+    assert_eq!(fake.active("lee.chen@example.com"), 2);
+    let token = r.json()["linkToken"].as_str().unwrap().to_owned();
+    let mut p = s.client();
+    let r = p
+        .post("/api/v1/mailbox-password/check", &json!({ "token": token }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Audited with who made it and that the recovery sign-in was used.
+    let rows: Vec<(String, String)> = s.dir.sql(|c| {
+        c.query_map(
+            "SELECT actor, details FROM audit_log \
+             WHERE action IN ('mailcow.mailbox.password_link', 'mailcow.mailbox.sign_in_blocked') \
+             ORDER BY id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (actor, details) in &rows {
+        assert_eq!(actor, ADMIN_EMAIL);
+        let d: Value = serde_json::from_str(details).unwrap();
+        assert_eq!(d["fromRecoverySignIn"], true, "{d}");
+    }
+    // The session's Mailcow confirmation is not enough from the recovery
+    // sign-in: once the proof is old, it is asked again.
+    s.clock.advance(600);
+    let r = rec.post(&lee, &json!({ "blockSignIn": false })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    // Withdraw Link works, with a fresh proof, and is audited as such.
+    let r = rec.post(&format!("{lee}/withdraw"), &json!({})).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    rec.confirm_password(ADMIN_PASSWORD).await;
+    fake.clear_seen();
+    let r = rec.post(&format!("{lee}/withdraw"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["result"], "done", "{}", r.body);
+    assert_eq!(r.json()["linksWithdrawn"], 1, "{}", r.body);
+    assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+    let r = p
+        .post("/api/v1/mailbox-password/check", &json!({ "token": token }))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    let (actor, details): (String, String) = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT actor, details FROM audit_log \
+             WHERE action = 'mailcow.mailbox.password_link_withdrawn' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    });
+    assert_eq!(actor, ADMIN_EMAIL);
+    let d: Value = serde_json::from_str(&details).unwrap();
+    assert_eq!(d["fromRecoverySignIn"], true, "{d}");
+    // The other changes stay refused, even with a proof.
+    let r = rec
+        .post(
+            &format!("{BASE}/mailboxes/lee.chen@example.com/state"),
+            &json!({ "state": "allowed" }),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    // A normal session's link records false.
+    c.confirm_password(ADMIN_PASSWORD).await;
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/priya.nair@example.com/password-link"),
+            &json!({ "blockSignIn": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let last: String = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT details FROM audit_log WHERE action = 'mailcow.mailbox.password_link' \
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let last: Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(last["fromRecoverySignIn"], false);
+    assert_nothing_deleted(&fake);
+}
+
+/// Security review M2: from the recovery sign-in "own mailbox" is also a mail
+/// account linked to the administrator's own person (linked or unlinked), and
+/// a domain matches in its Unicode and its ASCII (punycode) form.
+#[tokio::test]
+async fn the_recovery_sign_in_never_resets_the_administrators_own_mailbox_in_any_form() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    // Mailboxes the administrator linked: one still linked (a person also has
+    // that address, so only the link makes it the administrator's), one
+    // unlinked, one with a Unicode domain.
+    s.add_user(LEE, USER_PASSWORD).await;
+    s.dir.sql(|c| {
+        c.batch(
+            "INSERT INTO mail_account_links (owner, account_id, user_id, email, state, linked_at, changed_at)
+             SELECT 'user:' || public_id, 901, id, 'Lee.Chen@example.com', 'linked', 1, 1
+               FROM users WHERE email = 'dana@example.com';
+             INSERT INTO mail_account_links (owner, account_id, user_id, email, state, linked_at, changed_at)
+             SELECT 'user:' || public_id, 902, id, 'old.box@example.com', 'unlinked', 1, 1
+               FROM users WHERE email = 'dana@example.com';
+             INSERT INTO mail_account_links (owner, account_id, user_id, email, state, linked_at, changed_at)
+             SELECT 'user:' || public_id, 903, id, 'dana@bücher.example', 'linked', 1, 1
+               FROM users WHERE email = 'dana@example.com';",
+        )
+        .unwrap();
+    });
+    let mut rec = s.client();
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    rec.confirm_password(ADMIN_PASSWORD).await;
+    // Their WeMailIt address with a Unicode domain, asked in punycode.
+    s.dir.sql(|c| {
+        c.execute(
+            "UPDATE users SET email = 'dana@exämple.com' WHERE email = 'dana@example.com'",
+            [],
+        )
+        .unwrap();
+    });
+    fake.clear_seen();
+    for address in [
+        "lee.chen@example.com",
+        "old.box@example.com",
+        "dana@xn--bcher-kva.example",
+        "dana@xn--exmple-cua.com",
+    ] {
+        for route in ["password-link", "password-link/withdraw"] {
+            let r = rec
+                .post(
+                    &format!("{BASE}/mailboxes/{address}/{route}"),
+                    &json!({ "blockSignIn": true }),
+                )
+                .await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (StatusCode::CONFLICT, "conflict"),
+                "{address} {route}: {}",
+                r.body
+            );
+            assert!(r.body.contains("your own"), "{address} {route}: {}", r.body);
+        }
+    }
+    assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+    assert_eq!(fake.active(LEE), 1);
 }
 
 #[tokio::test]

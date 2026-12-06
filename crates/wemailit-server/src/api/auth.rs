@@ -1319,6 +1319,9 @@ pub async fn change_password(
             };
             let method = origin.method.as_str();
             store::set_password(&tx, user.id, &phc, now)?;
+            // Reset WeMailIt Password D12: the person's own change stops an
+            // open password link (a link-set password is the link's own route).
+            super::password_links::withdraw_for_own_change(&tx, &user, &ip_text, now)?;
             store::delete_user_sessions(&tx, user.id)?;
             let forgotten = store::delete_user_trusted_browsers(&tx, user.id)?;
             // The new session opens exactly the mail the old one could.

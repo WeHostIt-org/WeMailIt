@@ -18,6 +18,7 @@ import type {
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { usePasswordReset } from "../admin/usePasswordReset.tsx";
 import { PasskeyAdminCard } from "./PasskeyAdminCard.tsx";
 import { ErrorLine } from "./parts.tsx";
 import { useProof } from "./useProof.tsx";
@@ -28,9 +29,8 @@ interface TwoStepAdminPageProps {
   /** "Account Security" on your own row. */
   onOpenSecurity: () => void;
   /**
-   * Signed in with the recovery sign-in. Reset is still offered: an administrator can
-   * always recover another person's account (owner's decision, 2026-12-05). The key
-   * names are not read first, because the recovery sign-in cannot read a person's keys.
+   * Signed in with the recovery sign-in: Reset WeMailIt Password is not offered for an
+   * administrator there (security review H1; the server refuses it too).
    */
   recovery?: boolean;
 }
@@ -109,6 +109,15 @@ export function TwoStepAdminPage({
   const [resetting, setResetting] = useState<TwoStepPerson | null>(null);
   const [keyNames, setKeyNames] = useState<string[]>([]);
   const proof = useProof(account);
+  // Reset WeMailIt Password (admin-password-reset D1): here too, because this is the one
+  // Administration page the recovery sign-in can open.
+  const passwordReset = usePasswordReset({
+    run: proof.run,
+    proofOpen: proof.asking,
+    toast,
+    nowMs: Date.now,
+    onChanged: () => undefined,
+  });
   const titleRef = useRef<HTMLHeadingElement>(null);
   const peopleRef = useRef<HTMLHeadingElement>(null);
   const focusNext = useRef<"page" | "people" | null>("page");
@@ -228,10 +237,10 @@ export function TwoStepAdminPage({
         Promise.resolve(true),
       );
       if (!ok) return;
-      // The dialog names the keys the reset removes (D20). The recovery sign-in cannot
-      // read a person's keys, so there the dialog gives only their number.
+      // The dialog names the keys the reset removes (D20), on the recovery sign-in too
+      // (it may read another person's keys since 2026-12-05).
       let names: string[] = [];
-      if (person.passkeys > 0 && !recovery) {
+      if (person.passkeys > 0) {
         const keys = await passkeys.personKeys(person.id).catch(() => null);
         names = (keys ?? []).filter((k) => k.state !== "removed").map((k) => k.name);
       }
@@ -440,18 +449,57 @@ export function TwoStepAdminPage({
                           Account Security
                         </button>
                       ) : (
-                        p.enabled && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            aria-label={`Reset Two-Step Verification For ${p.name}`}
-                            onClick={() => {
-                              void startReset(p);
-                            }}
-                          >
-                            Reset
-                          </button>
-                        )
+                        <span className="row-acts">
+                          {p.enabled && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              aria-label={`Reset Two-Step Verification For ${p.name}`}
+                              onClick={() => {
+                                void startReset(p);
+                              }}
+                            >
+                              Reset Two-Step
+                            </button>
+                          )}
+                          {p.signsInWith === "local_accounts" && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              data-password-reset={p.id}
+                              aria-label={`Reset WeMailIt Password For ${p.name}`}
+                              // Security review H1: never for an administrator from the
+                              // recovery sign-in (the server refuses it too).
+                              aria-disabled={(recovery && p.role === "administrator") || undefined}
+                              aria-describedby={
+                                recovery && p.role === "administrator"
+                                  ? `${p.id}-pw-not-recovery`
+                                  : undefined
+                              }
+                              onClick={() => {
+                                if (recovery && p.role === "administrator") return;
+                                setActionError(null);
+                                void passwordReset
+                                  .start({ id: p.id, name: p.name })
+                                  .then((message) => {
+                                    if (message) setActionError(message);
+                                  })
+                                  .catch((err: unknown) => {
+                                    setActionError(failureMessage(err));
+                                  });
+                              }}
+                            >
+                              Reset WeMailIt Password
+                            </button>
+                          )}
+                          {p.signsInWith === "local_accounts" &&
+                            recovery &&
+                            p.role === "administrator" && (
+                              <span className="why" id={`${p.id}-pw-not-recovery`}>
+                                Not from the recovery sign-in.
+                              </span>
+                            )}
+                        </span>
                       )}
                     </td>
                   </tr>
@@ -483,6 +531,7 @@ export function TwoStepAdminPage({
           }}
         />
       )}
+      {passwordReset.dialogs}
       {proof.dialog}
     </>
   );

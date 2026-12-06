@@ -261,7 +261,10 @@ describe("administration: two-step verification", () => {
     ]);
     await waitFor(() => {
       const row = within(screen.getByRole("table")).getByText(FAKE_USER.email).closest("tr");
-      expect(row && within(row).getByText(/^Reset /)).toBeInTheDocument();
+      // The status line ("Reset <when> by <name>"), not the two Reset buttons.
+      expect(
+        row && within(row).getByText(/^Reset (?!Two-Step$|WeMailIt Password$)/),
+      ).toBeInTheDocument();
     });
   });
 

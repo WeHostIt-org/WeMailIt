@@ -682,8 +682,9 @@ For a provider set to "Only People An Administrator Has Added", **Add Person** a
 After an issuer or client id change, the people whose link was removed are **Not
 Linked**. An administrator can choose **Allow Re-Link** for one person, or **Allow
 Re-Link For All Not Linked** for everyone it can apply to. Both ask "Confirm It Is
-You" first, then a dialog that says exactly what will happen. Neither works from the
-recovery sign-in (`403 forbidden`).
+You" first, then a dialog that says exactly what will happen. From the recovery
+sign-in, Allow Re-Link For All is refused (`403 forbidden`) and Allow Re-Link works
+only for a person who is not an administrator (`409 conflict`).
 
 What it does: the **next time** that person signs in through the provider, and the
 provider says their email address is **verified** and it matches the email address of
@@ -811,6 +812,78 @@ recorded.
   older parameters are upgraded at the next successful sign-in.
 - Changing your password signs out all your other sessions, ends pending sign-ins and
   forgets trusted browsers.
+
+### Resetting Someone's WeMailIt Password
+
+When someone forgot their WeMailIt password, an administrator makes a **one-time
+password link** for them, and they choose the new password themselves. Nobody else
+sees it, the administrator and WeMailIt included. WeMailIt cannot send mail itself, so
+the administrator passes the link on (by a channel they trust, not to the person's
+WeMailIt mailbox, which they cannot open).
+
+Where: **Reset WeMailIt Password** in the person's panel on **Administration · People**
+(the WeMailIt Password item), or in their row on **Administration · Two-Step
+Verification** (next to **Reset Two-Step**). API: `POST
+/api/v1/admin/people/{userId}/password-link` with `stopCurrentPassword` (default
+`true`) and an optional `reason`.
+
+- It needs a fresh "Confirm It Is You" (5 minutes).
+- Only for people **with a WeMailIt password who are not blocked**. People who sign in
+  with their mailbox password or single sign-on have no WeMailIt password to reset.
+  Never for your own account (change it in Account Security); another administrator is
+  allowed.
+- The link is `https://<server>/set-password#<link>`. It works **once, for 24 hours**.
+  The part after `#` is never sent to the server in the address or a Referer; the page
+  reads it, removes it from the address bar and sends it in the request body. The server
+  keeps only a SHA-256 fingerprint of it, and the link is shown **once**: it cannot be
+  shown again (make a new one instead).
+- One open link per person: making a new one stops the old one. **Withdraw Link**
+  stops it at once (no "Confirm It Is You" in a normal session: it only takes access
+  away; a recovery session must confirm). **Block Person**
+  and the person changing their own password in Account Security stop it too.
+- **Stop The Current Password Now** (on by default): the current password stops working
+  at once, and the person is signed out of every browser (sessions, pending sign-ins and
+  trusted browsers end). Off: the current password keeps working until the new one is
+  set.
+- Setting the new password on the page signs the person out everywhere again and
+  forgets their trusted browsers. **It does not sign them in**: they sign in with the new
+  password, then their second step.
+- **Linked desktop apps stay linked.** Lock one on People if it may be in the wrong
+  hands. **Two-step verification, passkeys and security keys are unchanged**: someone
+  who lost their second step too needs [Reset Two-Step](#resetting-someones-two-step-verification)
+  first. **The Mailcow mailbox password is a separate password** and does not change
+  (Reset Password on Administration · Mailcow does that).
+- Limits: 10 links per administrator per hour, 3 per person per day (`429
+  rate_limited` with `retryAfterSeconds`). The page's two requests (`POST
+  /api/v1/set-password/check` and `/set`) use the sign-in limits per client address; a
+  link that does not work counts as a failed sign-in, and every reason (used, expired,
+  withdrawn, never existed, the person blocked meanwhile) gives the same `404`.
+- At the person's next sign-in, a one-time notice says who made the link, when, and
+  when and from where the password was set, with "Was this not you? Tell your
+  administrator now." If they have passkeys, it says how many and offers **Review My
+  Passkeys**.
+- Audit log: `account.password_link_made` (who, whom, the reason or "No reason given",
+  whether the password was stopped, and how many sessions ended),
+  `account.password_link_withdrawn` (with why: withdrawn, a new link, blocked, or their
+  own password change), `account.password_set_by_link` (the person, with the client
+  address) and `account.password_link_refused` (anonymous, a link that did not work).
+  Entries made from the recovery sign-in have `fromRecoverySignIn: true`. The link and
+  the password are never recorded or logged.
+
+It works from the [recovery sign-in](#recovery-sign-in) too, but there only for people
+who are not administrators, and Withdraw Link then needs a fresh "Confirm It Is You"
+(the button is greyed with "Not from the recovery sign-in." for an administrator). A
+normal session may make a link for another administrator. If the only administrator
+forgot their own password, run on the server (it works on the database while the
+server is running):
+
+```sh
+docker compose exec wemailit wemailit-server make-password-link dana@example.com --reason "forgot password"
+```
+
+It prints the link once (with `WEMAILIT_PUBLIC_URL` in front when it is set), with the
+actor `server command` in the audit log and no rate limit. `--keep-current-password`
+leaves the current password working until the new one is set.
 
 ## Sessions
 
@@ -956,23 +1029,86 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
 - **It cannot change whose mail can be read.** From a recovery session the server
   refuses (`403 forbidden`) changing the Mail Server (including removing it) and
   changing Mailbox Login, except turning Mailbox Login off. It can still repair Local
-  Accounts and Single Sign-On, which is what it is for. To change the Mail Server or
-  Mailbox Login, sign in normally afterwards. Why refuse rather than ask for the
+  Accounts, which is what it is for. To change the Mail Server or Mailbox Login, sign in
+  normally afterwards.
+- **It cannot change who signs in as whom through single sign-on.** From a recovery
+  session the server refuses (`403 forbidden`) every change to single sign-on: turning
+  it on or off, adding, changing or removing a provider (issuer, client id, client
+  secret, scopes, email claim, administrators group, who gets in, verified email,
+  private network, button name), "Allow Administrators", Remove Link for a person,
+  Allow Re-Link For All Not Linked and Add Person. Reading the page, the provider check
+  (a dry run that saves nothing) and Cancel Re-Link or Cancel of an added person (both
+  only take access away) still work. A recovery session that could point the provider
+  somewhere else, or let administrators in by single sign-on, could make itself a way
+  in as any person. Why refuse rather than ask for the
   password again: the recovery session was opened with that same password moments
   ago, so asking again would prove nothing; a stolen administrator password would
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
-- **It can recover another person's account.** An administrator can always do this:
-  [Reset](#resetting-someones-two-step-verification) of another person's two-step
-  verification works from a recovery session, with a fresh "Confirm It Is You", never
-  on yourself, and is recorded in the audit log with `fromRecoverySignIn: true`.
+- **It can recover another person's account.** An administrator can always do this.
+  From a recovery session these eight actions work for **another person**, each with a
+  fresh "Confirm It Is You" (asked every time, even where a normal session would not
+  ask), never on yourself (`409 conflict`), and each recorded in the audit log with
+  `fromRecoverySignIn: true`. The server checks again, inside the change, that you are
+  still an administrator.
+  - [Reset Two-Step](#resetting-someones-two-step-verification) of their two-step
+    verification (`POST /admin/two-step/people/{userId}/reset`, audit `two_step.reset`);
+  - [Reset WeMailIt Password](#resetting-someones-wemailit-password) of a person who is
+    **not an administrator** (`POST /admin/people/{userId}/password-link`, audit
+    `account.password_link_made`; `409 conflict` for an administrator). The panel shows
+    only how many desktop apps they have linked, not their names. A link made from a
+    recovery session stops working if the person becomes an administrator before it is
+    used;
+  - **Withdraw Link** of such a person's password link
+    (`POST /admin/people/{userId}/password-link/withdraw`, audit
+    `account.password_link_withdrawn`), on the same terms: a fresh "Confirm It Is You"
+    and never for an administrator;
+  - **Remove** one of their passkeys or security keys on Administration → People
+    (`POST /admin/people/{userId}/passkeys/{keyId}/remove`, audit
+    `passkey.removed_by_administrator`);
+  - **Unblock** them on Administration → People (`POST /admin/people/{userId}/unblock`,
+    audit `person.unblocked`);
+  - **Reset Password** for their mailbox on Administration → Mailcow
+    (`POST /admin/mailcow/mailboxes/{address}/password-link`, audit
+    `mailcow.mailbox.password_link`, and `mailcow.mailbox.sign_in_blocked` when it
+    blocks sign-in). Every other Mailcow check still applies (a saved read-write key,
+    Allow Changes From WeMailIt on). Only for the mailbox of a WeMailIt person who is
+    **not an administrator** (`409 conflict` for another administrator's mailbox, a
+    shared mailbox, or a mailbox with no WeMailIt person). Never your own mailbox: your
+    own address, any mail account linked to you, and any mail account you have added,
+    compared in every form of the domain (`xn--` and non-ASCII are the same mailbox);
+  - **Withdraw Link** for such a mailbox
+    (`POST /admin/mailcow/mailboxes/{address}/password-link/withdraw`, audit
+    `mailcow.mailbox.password_link_withdrawn`), on the same terms as Reset Password. It
+    never contacts Mailcow, so it does not need the key or Allow Changes From WeMailIt;
+  - **Allow Re-Link** of one person who is **not an administrator** to a single sign-on
+    provider
+    (`POST /admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink`,
+    audit `sso.relink_allowed`; `409 conflict` for an administrator, even with "Allow
+    Administrators" on). **Allow All** stays refused.
+
+  To find the person and the key, a recovery session can also read People, a person's
+  panel and a person's keys (`GET /admin/people`, `GET /admin/people/{userId}`,
+  `GET /admin/people/{userId}/passkeys`). Everything else about people stays refused:
+  Add Person, Block Person, the Mailcow block and allow on People, Devices (reading and
+  changing), every other Mailcow change, and your own keys, second
+  step and settings as described elsewhere on this page.
+
+  For another administrator, a recovery session cannot make or withdraw a WeMailIt
+  password link: sign in normally, or use `wemailit-server make-password-link` on the
+  server. Otherwise a recovery session could reset an administrator's second step, set
+  their password with a link and sign in as them with none of the recovery limits.
+
   Know what that proof is worth: when the administrator has no second step, "Confirm It
   Is You" on a recovery session asks for the same WeMailIt password that opened the
-  session, so **the administrator's password alone is enough to reset other people**.
-  With a second step, it takes the password and two separate second-step answers (one
-  to sign in, one to confirm). One "Confirm It Is You" allows resets for **5 minutes**,
-  for as many people as are reset in that time. Turn two-step verification on for
-  every administrator to make this path need more than a password.
+  session, so **the administrator's password alone is enough to recover other
+  people**. With a second step, it takes the password and two separate second-step
+  answers (one to sign in, one to confirm). One "Confirm It Is You" lasts **5 minutes**,
+  for as many actions as are done in that time. And note that **Reset Password makes a
+  link that sets a new mailbox password**: whoever holds the link can then sign in to
+  that mailbox and read its mail. So the recovery sign-in is no longer only a way back
+  in for the administrator; it is a way to recover everyone. Turn two-step verification
+  on for every administrator to make this path need more than a password.
 
 ## Two-Step Verification
 
@@ -1008,14 +1144,14 @@ required, and the last reset.
 ### Resetting Someone's Two-Step Verification
 
 When someone lost both their phone and their recovery codes, any administrator can
-reset them, including another administrator, but not themselves. **Reset** (or `POST
+reset them, including another administrator, but not themselves. **Reset Two-Step** (or `POST
 /api/v1/admin/two-step/people/{userId}/reset` with an optional `reason`) turns it off,
 deletes their authenticator secret, recovery codes and trusted browsers, and signs
 them out everywhere. If the policy requires it, they set it up again at their next
 sign-in. It needs a fresh "Confirm It Is You" and is recorded in the audit log
 (`two_step.reset`: who, whom, the reason, and `fromRecoverySignIn`).
 
-An administrator can always recover another person's account, so Reset also works
+An administrator can always recover another person's account, so Reset Two-Step also works
 from the [recovery sign-in](#recovery-sign-in). The audit entry then has
 `fromRecoverySignIn: true`.
 
@@ -1220,14 +1356,15 @@ WeMailIt requires that check for every key.
   them too and ends their sessions.
 - The recovery sign-in can read this card but not change it. From it, these are refused
   with `403 forbidden`, before anything else is checked: adding, renaming or removing
-  your own keys; reading or removing another person's keys; the review after a password
-  change; and **Also Remove My Passkeys** when turning two-step verification off. The
-  web hides the review and the tick box there.
-- **Reset** of another person's two-step verification is allowed from the recovery
-  sign-in: an administrator can always recover another person's account. It still needs
-  an administrator, a fresh Confirm It Is You, and never works on yourself. It removes
-  that person's keys as any reset does. The Reset dialog there gives only how many keys
-  go, not their names, because the recovery sign-in cannot read a person's keys.
+  your own keys; the review after a password change; and **Also Remove My Passkeys**
+  when turning two-step verification off. The web hides the review and the tick box
+  there.
+- **Reset** of another person's two-step verification, reading another person's keys
+  and **Remove** of one of them are allowed from the recovery sign-in: an administrator
+  can always recover another person's account. They still need an administrator, Reset
+  and Remove a fresh Confirm It Is You, and they never work on yourself (`409
+  conflict`). The audit entry has `fromRecoverySignIn`. On People, the recovery sign-in
+  does not offer Remove on your own keys.
 - What the recovery sign-in can still do: change your password (no review is offered;
   your keys stay and can be checked after a normal sign-in), set up a second step, and
   turn your own two-step verification off where the policy allows it. Turning it off removes your second-step-only
@@ -1304,11 +1441,12 @@ recovery sessions, and the session of the administrator making the change, excep
 removing a provider ends the administrator's own session from that provider. The
 number of sessions ended is in the audit entry (`sessionsRevoked`).
 
-**Recovery sessions may change providers.** A recovery session can change and remove
-providers (with "Confirm It Is You", as any session): the recovery sign-in is meant for
-when the single sign-on provider is down or misconfigured, and repairing or removing
-that provider is what it is for. It still cannot add people, allow re-links or change
-Mailbox Login (except turning it off).
+**Recovery sessions cannot change providers.** A recovery session cannot add, change
+or remove a provider, turn single sign-on on or off, change "Allow Administrators",
+remove a link, add people or allow everyone to re-link (`403 forbidden`); it can allow
+one person who is not an administrator to re-link. Sign in normally (with Local
+Accounts, or with a provider that still works) to repair a provider. See
+[Recovery Sign-In](#recovery-sign-in).
 
 The audit log records: setup code accepted or replaced, setup completed, sign-ins,
 recovery sign-ins and failures, lockouts, account budget refusals, password changes,

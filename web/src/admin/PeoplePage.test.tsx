@@ -343,6 +343,63 @@ const idOf = (fake: FakeServer, name: string) => {
 const statuses = (fake: FakeServer, path: string) =>
   fake.exchanges.filter((e) => e.path === path).map((e) => e.status);
 
+describe("administration: people, recovery sign-in", () => {
+  /** Test Person blocked by the administrator, then the session counts as a recovery one. */
+  const blockedThenRecovery = (f: FakeServer) => {
+    const people = f.peopleState.hostPeople();
+    const admin = people.find((p) => p.name === FAKE_ADMIN.name);
+    const user = people.find((p) => p.name === FAKE_USER.name);
+    if (!admin || !user) throw new Error("no seeded people");
+    const answer = f.peopleState.adminRoute(
+      "POST",
+      `/admin/people/${user.id}/block`,
+      { blockSignIn: true, blockMailcow: false },
+      { person: admin, recovery: false, proofFresh: true, sessionId: "setup" },
+    );
+    expect(answer.status).toBe(200);
+    f.sessionsFromRecovery();
+  };
+
+  it("reads People and offers only Unblock of someone else, after Confirm It Is You", async () => {
+    const { fake } = await openPeople(blockedThenRecovery);
+    expect(within(row(FAKE_USER.name)).getByText("Blocked")).toBeVisible();
+    const p = await openPerson(FAKE_USER.name);
+    // An administrator can always recover another person's account (2026-12-05).
+    expect(within(p).getByRole("button", { name: "Unblock" })).toBeVisible();
+    // Nothing else that changes people or devices is offered there.
+    for (const name of [
+      "Block Person",
+      "Allow Sign-In In Mailcow Again",
+      "Try Again: Block In Mailcow",
+      "Lock Device",
+      "Unlock Device",
+      "Unlink Device",
+    ])
+      expect(within(p).queryByRole("button", { name })).toBeNull();
+    click("Unblock", p);
+    const dialog = await screen.findByRole("dialog", { name: `Unblock ${FAKE_USER.name}?` });
+    click("Unblock", dialog);
+    // From the recovery sign-in a fresh proof is always asked.
+    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    fireEvent.change(within(confirm).getByLabelText("Password"), {
+      target: { value: FAKE_ADMIN.password },
+    });
+    click("Continue", confirm);
+    expect(await screen.findByText(/^Test Person Is Unblocked\./)).toBeVisible();
+    expect(within(panel()).getByText("Active")).toBeVisible();
+    expect(within(panel()).queryByRole("button", { name: "Block Person" })).toBeNull();
+    const path = `/admin/people/${idOf(fake, FAKE_USER.name)}/unblock`;
+    expect(statuses(fake, path)).toEqual([403, 200]);
+  });
+
+  it("offers nothing on your own panel", async () => {
+    await openPeople(blockedThenRecovery);
+    const p = await openPerson(FAKE_ADMIN.name);
+    for (const name of ["Block Person", "Unblock"])
+      expect(within(p).queryByRole("button", { name })).toBeNull();
+  });
+});
+
 /** Holds `person(id)` answers for `slow` until `release()`. */
 function slowPerson(fake: FakeServer, slow: string) {
   const real = fake.people.person.bind(fake.people);

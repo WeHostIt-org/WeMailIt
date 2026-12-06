@@ -112,7 +112,10 @@ export type ActivityAction =
   | "auth.signed_in"
   | "two_step.turned_on"
   | "two_step.turned_off"
-  | "two_step.reset";
+  | "two_step.reset"
+  | "account.password_link_made"
+  | "account.password_link_withdrawn"
+  | "account.password_set_by_link";
 
 export interface PersonActivity {
   at: number;

@@ -30,8 +30,9 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
     };
     let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
     assert_eq!(
-        migrations, 6,
-        "the baseline, People And Devices, Mailcow control, Link Mailbox, Tags, and passkeys"
+        migrations, 7,
+        "the baseline, People And Devices, Mailcow control, Link Mailbox, Tags, passkeys, and \
+         administrator password links"
     );
     assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(
@@ -43,9 +44,10 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
     assert_eq!(
-        tables, 36,
+        tables, 37,
         "24 baseline tables, 3 of People And Devices, 4 of Mailcow control, 1 of Link Mailbox, \
-         1 of Tags, 2 of passkeys (passkeys, passkey_people), and schema_version"
+         1 of Tags, 2 of passkeys (passkeys, passkey_people), 1 of password links \
+         (account_password_links), and schema_version"
     );
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);
@@ -1077,4 +1079,51 @@ fn every_value_the_code_stores_is_allowed_by_its_check_list() {
         c.execute("UPDATE mail_tags SET color = ?1", [v.as_str()])
             .unwrap_or_else(|e| panic!("tag color {}: {e}", v.as_str()));
     }
+}
+
+/// Reset WeMailIt Password (migration 7): every reason the code stores for a
+/// withdrawn link is allowed, only a 32-byte hash is, and a stopped password
+/// is stored with who stopped it.
+#[test]
+fn every_password_link_value_the_code_stores_is_allowed() {
+    let Some((_t, _db, c)) = migrated("pglinkchecks") else {
+        return;
+    };
+    let user = person(&c, "u1", "u1@example.com", false);
+    c.execute(
+        "INSERT INTO account_password_links (token_hash, user_id, created_by, created_at,
+                                             expires_at, stopped_password, from_recovery)
+         VALUES (?1, ?2, 'admin', 1, 99, TRUE, FALSE)",
+        wemailit_sql::params![vec![7u8; 32], user],
+    )
+    .unwrap();
+    for v in wemailit_server::store::password_links::Withdrawal::ALL {
+        c.execute(
+            "UPDATE account_password_links SET withdrawn_at = 1, withdrawn_by = 'admin',
+                                               withdrawn_reason = ?1",
+            [v.as_str()],
+        )
+        .unwrap_or_else(|e| panic!("password link withdrawn_reason {}: {e}", v.as_str()));
+    }
+    assert!(c
+        .execute(
+            "INSERT INTO account_password_links (token_hash, user_id, created_by, created_at,
+                                                 expires_at, stopped_password, from_recovery)
+             VALUES (?1, ?2, 'admin', 1, 99, TRUE, FALSE)",
+            wemailit_sql::params![vec![8u8; 16], user],
+        )
+        .is_err());
+    c.execute(
+        "INSERT INTO password_credentials (user_id, phc, changed_at, stopped_at, stopped_by)
+         VALUES (?1, 'x', 1, 1, 'admin')",
+        [user],
+    )
+    .unwrap();
+    // Stopped without saying who (or the other way round) is refused.
+    assert!(c
+        .execute(
+            "UPDATE password_credentials SET stopped_by = NULL WHERE user_id = ?1",
+            [user],
+        )
+        .is_err());
 }

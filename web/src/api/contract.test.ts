@@ -335,6 +335,12 @@ describe("contract with api/openapi.json", () => {
       "/admin/people/{userId}",
       "/admin/people/{userId}/block",
       "/admin/people/{userId}/unblock",
+      "/admin/people/{userId}/password-link",
+      "/admin/people/{userId}/password-link/withdraw",
+      "/set-password/check",
+      "/set-password/set",
+      "/account/password-link-notice",
+      "/account/password-link-notice/dismiss",
       "/admin/people/{userId}/mailcow/block",
       "/admin/people/{userId}/mailcow/allow",
       "/admin/devices",
@@ -1979,6 +1985,67 @@ describe("contract with api/openapi.json", () => {
       required: true,
       resetBy: FAKE_ADMIN.name,
     });
+    expectContract(fake);
+  });
+
+  it("reset wemailit password: links, the page, refusals, limits and the notice match", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const { passwordLinks: links, account } = fake;
+    await fake.auth.getSession();
+    const status = await links.status("u2");
+    expect(status).toMatchObject({
+      kind: "ok",
+      value: { id: "u2", refused: null, openLink: null, recovery: false },
+    });
+    expect(await links.status("u1")).toMatchObject({ value: { refused: "yourself" } });
+    expect(await links.make("u2", true, null)).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await links.make("u1", true, null)).toMatchObject({
+      kind: "failed",
+      failure: { status: 409, code: "conflict" },
+    });
+    expect(await links.make("u2", true, "x".repeat(201))).toMatchObject({
+      kind: "failed",
+      failure: { status: 422, fields: [{ field: "reason" }] },
+    });
+    expect(await links.withdraw("u2")).toMatchObject({ failure: { status: 409 } });
+    const made = await links.make("u2", true, "forgot password");
+    if (made.kind !== "ok") throw new Error("no link");
+    expect(made.value).toMatchObject({ passwordStopped: true, linkBase: null });
+    expect(await links.status("u2")).toMatchObject({
+      value: { openLink: { madeBy: FAKE_ADMIN.name, stoppedPassword: true } },
+    });
+    expect(await links.withdraw("u2")).toEqual({ kind: "ok", value: null });
+    expect(await links.checkLink(made.value.linkToken)).toMatchObject({
+      failure: { status: 404, code: "not_found" },
+    });
+    const second = await links.make("u2", false, null);
+    if (second.kind !== "ok") throw new Error("no link");
+    const token = second.value.linkToken;
+    expect(await links.checkLink(token)).toMatchObject({
+      kind: "ok",
+      value: { email: FAKE_USER.email },
+    });
+    expect(await links.setPassword(token, "short")).toMatchObject({
+      failure: { status: 422, fields: [{ field: "password" }] },
+    });
+    // 3 per person per day (D15): the third is made, the fourth refused.
+    const third = await links.make("u2", false, null);
+    if (third.kind !== "ok") throw new Error("no link");
+    expect(await links.make("u2", false, null)).toMatchObject({
+      failure: { status: 429, code: "rate_limited" },
+    });
+    expect(await links.setPassword(third.value.linkToken, "a brand new fake password")).toEqual({
+      kind: "ok",
+      value: null,
+    });
+    await fake.auth.login("local", FAKE_USER.email, "a brand new fake password");
+    expect(await links.notice()).toMatchObject({
+      kind: "ok",
+      value: { madeBy: FAKE_ADMIN.name, passkeys: 0 },
+    });
+    expect(await links.dismissNotice()).toEqual({ kind: "ok", value: null });
+    expect(await links.notice()).toEqual({ kind: "ok", value: null });
     expectContract(fake);
   });
 
