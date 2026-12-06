@@ -20,10 +20,12 @@
 //!   for the session (`mailcow_confirmed_sessions`, cleared when the key is
 //!   replaced or removed or changes are turned off). The one exception to "not
 //!   the recovery sign-in" is Reset Password for another person's mailbox
-//!   ([`password_link`]): an administrator can always recover another person's
-//!   account (owner's decision, 2026-12-05). From the recovery sign-in it needs
-//!   a fresh proof every time and never works on the administrator's own
-//!   mailbox. Withdraw Link and every other change stay refused there.
+//!   ([`password_link`], and [`withdraw_password_link`]): an administrator can
+//!   always recover another person's account (owner's decision, 2026-12-05).
+//!   From the recovery sign-in they need a fresh proof every time and work only
+//!   for the mailbox of a WeMailIt person who is not an administrator (never
+//!   the administrator's own, another administrator's, a shared one or one
+//!   without a person). Every other change stays refused there.
 //! - Turning changes off and removing the key need no proof (they only take
 //!   power away).
 //!
@@ -1000,11 +1002,14 @@ fn already() -> Json<ChangeDone> {
 
 /// Withdraws a mailbox's open Reset Password links in one write transaction
 /// with their audit entry (the rows are kept). Returns how many.
+/// `from_recovery` is recorded as `fromRecoverySignIn` when given (Withdraw
+/// Link, which a recovery sign-in may use).
 async fn withdraw_mailbox_links(
     state: &AppState,
     who: Actor,
     mailbox: &str,
     why: mstore::Withdrawal,
+    from_recovery: Option<bool>,
 ) -> ApiResult<u32> {
     let now = state.clock().now();
     let mailbox = mailbox.to_owned();
@@ -1014,11 +1019,17 @@ async fn withdraw_mailbox_links(
             let tx = store::write_tx(c)?;
             let n = mstore::withdraw_links(&tx, &mailbox, why, now)?;
             if n > 0 {
+                let mut details = json!({
+                    "target": mailbox, "result": "done", "count": n, "why": why.as_str()
+                });
+                if let Some(r) = from_recovery {
+                    details["fromRecoverySignIn"] = r.into();
+                }
                 audit_detail(
                     &tx,
                     &who,
                     "mailcow.mailbox.password_link_withdrawn",
-                    json!({ "target": mailbox, "result": "done", "count": n, "why": why.as_str() }),
+                    details,
                     now,
                 )?;
             }
@@ -1231,7 +1242,7 @@ pub async fn get_overview(State(state): State<AppState>) -> ApiResult<Json<Overv
                 .is_some_and(|(_, d)| domain_names.contains(d))
                 && !addresses.contains(*email)
         })
-        .map(|(_, (_, name))| name.clone())
+        .map(|(_, (_, name, _))| name.clone())
         .collect();
     missing.sort();
     if !missing.is_empty() {
@@ -1274,6 +1285,9 @@ pub struct PersonRef {
     pub id: String,
     /// Name.
     pub name: String,
+    /// The person is an administrator (from the recovery sign-in, Reset
+    /// Password and Withdraw Link refuse their mailbox).
+    pub administrator: bool,
 }
 
 /// A last sign-in.
@@ -1400,12 +1414,13 @@ pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<Mail
                 .collect();
             last.sort_by_key(|s| std::cmp::Reverse(s.at));
             MailboxView {
-                person: people
-                    .get(&m.address.to_ascii_lowercase())
-                    .map(|(id, name)| PersonRef {
+                person: people.get(&m.address.to_ascii_lowercase()).map(
+                    |(id, name, administrator)| PersonRef {
                         id: id.clone(),
                         name: name.clone(),
-                    }),
+                        administrator: *administrator,
+                    },
+                ),
                 reset_link_expires_at: links.get(&m.address).copied(),
                 blocked_for_link: m.state == MailboxState::SignInBlocked
                     && link_blocks.contains(&m.address),
@@ -2427,7 +2442,7 @@ pub async fn set_mailbox_state(
     // Mailcow answers (also when it is already so): a link made earlier must
     // not undo the administrator's block.
     let links_withdrawn = if let Some(why) = withdraw {
-        withdraw_mailbox_links(&state, actor(&current, ip), &mailbox, why).await?
+        withdraw_mailbox_links(&state, actor(&current, ip), &mailbox, why, None).await?
     } else {
         // Allowing sign-in is the administrator's decision too: a block
         // set later is never taken for a link's.
@@ -2475,6 +2490,11 @@ pub async fn set_mailbox_state(
 /// also with changes switched off. A sign-in block the link made stays: a new
 /// link carries it (using that link allows sign-in), or an administrator
 /// allows sign-in. `already` when no link was open.
+///
+/// Works from the recovery sign-in too, on the terms of Make Link there: a
+/// fresh "Confirm It Is You", only the mailbox of a person who is not an
+/// administrator (409 otherwise, the administrator's own included), and the
+/// audit entry has `fromRecoverySignIn: true`.
 #[utoipa::path(
     post,
     path = "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
@@ -2484,8 +2504,9 @@ pub async fn set_mailbox_state(
     responses(
         (status = 200, description = "Withdrawn, or no link was open (`already`)", body = ChangeDone),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also the recovery sign-in) or `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required` (the recovery sign-in)", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
+        (status = 409, description = "`conflict`: from the recovery sign-in, not the mailbox of a person who is not an administrator (your own included)", body = ApiError),
     )
 )]
 pub async fn withdraw_password_link(
@@ -2494,14 +2515,30 @@ pub async fn withdraw_password_link(
     ClientIp(ip): ClientIp,
     Path(address): Path<String>,
 ) -> ApiResult<Json<ChangeDone>> {
-    refuse_from_recovery(&current, "Mailcow control")?;
-    let mailbox = mailbox_param(&address)?;
+    // Allowed from the recovery sign-in on the terms of Make Link there (a
+    // fresh proof, never the administrator's own mailbox), so a link made by
+    // mistake can be withdrawn at once. Withdrawing only takes power away and
+    // never contacts Mailcow, so, as from a normal sign-in, the Mailcow gate
+    // does not apply.
+    let from_recovery = current.session.kind == store::SessionKind::Recovery;
+    let mailbox = if from_recovery {
+        recovery_mailbox(
+            &state,
+            &current,
+            &address,
+            "You cannot withdraw your own mailbox's link from the recovery sign-in.",
+        )
+        .await?
+    } else {
+        mailbox_param(&address)?
+    };
     let _lock = state.mailcow().lock_mailbox(&mailbox).await;
     let n = withdraw_mailbox_links(
         &state,
         actor(&current, ip),
         &mailbox,
         mstore::Withdrawal::Withdrawn,
+        Some(from_recovery),
     )
     .await?;
     Ok(Json(ChangeDone {
@@ -2718,11 +2755,87 @@ pub struct PasswordLinkCreated {
     pub link_base: Option<String>,
 }
 
+/// The first checks of a Reset Password link change from the recovery sign-in
+/// (Make Link and Withdraw Link): a fresh "Confirm It Is You", a valid address,
+/// and never the administrator's own mailbox (409 with `own_message`). Own
+/// means the administrator's WeMailIt address, or any mail account linked to
+/// their own person (Link Mailbox or Mailbox Login, linked or unlinked, kept in
+/// the mail engine or only in the link record), each compared with the domain
+/// in every IDNA form ([`client::same_mailbox_any_form`]). If the mail engine
+/// cannot list the accounts the change is refused (fails closed). Then the
+/// mailbox must be a WeMailIt person's who is not an administrator (409
+/// otherwise: another administrator's, a shared one, one without a person).
+async fn recovery_mailbox(
+    state: &AppState,
+    current: &CurrentSession,
+    address: &str,
+    own_message: &str,
+) -> ApiResult<String> {
+    super::account::require_proof(current, state.clock().now())?;
+    let mailbox = mailbox_param(address)?;
+    let own = || AppError::new(StatusCode::CONFLICT, ErrorCode::Conflict, own_message);
+    let user = &current.session.user;
+    if client::same_mailbox_any_form(&mailbox, &user.email) {
+        return Err(own());
+    }
+    let user_id = user.id;
+    let linked: Vec<String> = state
+        .db()
+        .call(move |c| store::links::emails_of_person(c, user_id))
+        .await?;
+    if linked
+        .iter()
+        .any(|e| client::same_mailbox_any_form(&mailbox, e))
+    {
+        return Err(own());
+    }
+    let owner = crate::mail::owner_of(&user.public_id)?;
+    let accounts = state
+        .engine()
+        .for_owner(owner)
+        .accounts()
+        .await
+        .map_err(|e| anyhow::anyhow!("listing accounts: {}", e.code.as_str()))?;
+    if accounts
+        .iter()
+        .any(|a| client::same_mailbox_any_form(&mailbox, &a.config.email))
+    {
+        return Err(own());
+    }
+    // Only the mailbox of a person who is not an administrator (owner's
+    // decision, security review M1): not another administrator's, not a shared
+    // mailbox, not one without a WeMailIt person. A person's mailbox is their
+    // WeMailIt address or one in their link records; any administrator having
+    // it is enough to refuse.
+    let people = state
+        .db()
+        .call(|c| store::links::addresses_with_role(c))
+        .await?;
+    let owners: Vec<bool> = people
+        .into_iter()
+        .filter(|(address, _)| client::same_mailbox_any_form(&mailbox, address))
+        .map(|(_, admin)| admin)
+        .collect();
+    if owners.is_empty() || owners.iter().any(|admin| *admin) {
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            NOT_A_PERSONS_MAILBOX,
+        ));
+    }
+    Ok(mailbox)
+}
+
+/// The `409` of a Reset Password link change from the recovery sign-in for a
+/// mailbox that is not a non-administrator person's.
+const NOT_A_PERSONS_MAILBOX: &str = "From the recovery sign-in this works only for the mailbox \
+     of a person who is not an administrator. Sign in normally to do this.";
+
 /// The gate of Reset Password. Allowed from the recovery sign-in (owner's
 /// decision, 2026-12-05: an administrator can always recover another person's
-/// account). From there: a fresh proof first, as for Reset of two-step
-/// verification; never the administrator's own mailbox; then every other check
-/// of the gate. From a normal sign-in: the usual gate.
+/// account). From there: [`recovery_mailbox`] (a fresh proof, as for Reset of
+/// two-step verification, and only a non-administrator person's mailbox); then
+/// every other check of the gate. From a normal sign-in: the usual gate.
 async fn password_link_gate(
     state: &AppState,
     current: &CurrentSession,
@@ -2730,17 +2843,17 @@ async fn password_link_gate(
     address: &str,
 ) -> ApiResult<(String, Loaded)> {
     let from_recovery = current.session.kind == store::SessionKind::Recovery;
-    if from_recovery {
-        super::account::require_proof(current, state.clock().now())?;
-    }
-    let mailbox = mailbox_param(address)?;
-    if from_recovery && client::same_mailbox(&mailbox, &current.session.user.email) {
-        return Err(AppError::new(
-            StatusCode::CONFLICT,
-            ErrorCode::Conflict,
+    let mailbox = if from_recovery {
+        recovery_mailbox(
+            state,
+            current,
+            address,
             "You cannot reset your own mailbox password from the recovery sign-in.",
-        ));
-    }
+        )
+        .await?
+    } else {
+        mailbox_param(address)?
+    };
     let loaded = if from_recovery {
         require_change_checks(state, current, ip).await?
     } else {
@@ -2759,9 +2872,12 @@ async fn password_link_gate(
 ///
 /// Works from the recovery sign-in too (an administrator can always recover
 /// another person's account): there it needs a fresh "Confirm It Is You" every
-/// time (the session's Mailcow confirmation is not enough), never works on the
-/// administrator's own mailbox (409), and the audit entry has
-/// `fromRecoverySignIn: true`. Every other Mailcow change stays refused there.
+/// time (the session's Mailcow confirmation is not enough), works only for the
+/// mailbox of a WeMailIt person who is not an administrator (409 for the
+/// administrator's own mailbox, another administrator's, a shared one or one
+/// without a person), and the audit entry has `fromRecoverySignIn: true`.
+/// Withdraw Link works there on the same terms; every other Mailcow change
+/// stays refused.
 #[utoipa::path(
     post,
     path = "/admin/mailcow/mailboxes/{address}/password-link",
@@ -2775,7 +2891,7 @@ async fn password_link_gate(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict` (the mailbox is turned off, or it is your own from the recovery sign-in), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
+        (status = 409, description = "`conflict` (the mailbox is turned off; or, from the recovery sign-in, it is not the mailbox of a person who is not an administrator, your own included), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`", body = ApiError),
         (status = 422, description = "`mailcow_refused`", body = ApiError),
         (status = 429, description = "`mailcow_paused`", body = ApiError),
         (status = 502, description = "`mailcow_unreachable` or `mailcow_outcome_unknown`", body = ApiError),

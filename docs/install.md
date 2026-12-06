@@ -215,10 +215,11 @@ page, linked under **More In Mailcow**.
   mail is kept.
 - The first change in a session asks **Confirm It Is You**. Every change and every
   failed attempt is listed under **Changes** and in the audit log (`mailcow.*`), never
-  with a password or key. A recovery sign-in can look but change only one thing:
-  **Reset Password** for another person's mailbox (an administrator can always recover
-  another person's account), with a fresh Confirm It Is You every time and never for
-  your own mailbox. See [Recovery Sign-In](sign-in.md#recovery-sign-in).
+  with a password or key. A recovery sign-in can look but change only two things:
+  **Reset Password** and **Withdraw Link**, only for the mailbox of a WeMailIt person
+  who is not an administrator (an administrator can always recover another person's
+  account), with a fresh Confirm It Is You every time and never for your own mailbox
+  or a mail account linked to you. See [Recovery Sign-In](sign-in.md#recovery-sign-in).
 - **Block Sign-In** stops new sign-ins (mail keeps arriving). Mailcow applies it within
   about 5 minutes; an app already signed in may keep working until then.
 - **Reset Password** makes a one-time link, valid for 24 hours, that you copy and pass on

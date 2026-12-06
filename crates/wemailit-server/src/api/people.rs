@@ -917,12 +917,16 @@ fn require_proof_if_two_step(current: &CurrentSession, now: i64) -> ApiResult<()
 /// The actor, read again inside the write transaction: still an
 /// administrator who can sign in (another administrator may have blocked or
 /// demoted them a moment ago).
-fn actor_still_administrator(conn: &Conn, current: &CurrentSession) -> anyhow::Result<bool> {
+pub(super) fn actor_still_administrator(
+    conn: &Conn,
+    current: &CurrentSession,
+) -> anyhow::Result<bool> {
     Ok(pp::usable_person(conn, current.session.user.id)?
         .is_some_and(|u| pp::is_active_administrator(&u)))
 }
 
-fn no_longer_administrator() -> AppError {
+/// 403 for an actor who stopped being an administrator who can sign in.
+pub(super) fn no_longer_administrator() -> AppError {
     AppError::new(
         StatusCode::FORBIDDEN,
         ErrorCode::Forbidden,

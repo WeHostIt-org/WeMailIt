@@ -740,10 +740,15 @@ change route against the fake Mailcow and checks that it never saw a delete.
   connection, a key Mailcow did not refuse, a read-write key, the switch on, and
   Confirm It Is You for Mailcow in this session (the first change asks for a fresh
   proof; the session is then remembered in `mailcow_confirmed_sessions`, cleared when
-  the key is replaced or removed or changes are turned off). The one route that skips
-  "not the recovery sign-in" is `password_link` (Reset Password): from a recovery
-  session it first needs a fresh proof (`require_proof`, every time), refuses the
-  administrator's own mailbox (`409`), then runs the rest of the gate
+  the key is replaced or removed or changes are turned off). The one change route that
+  skips "not the recovery sign-in" is `password_link` (Reset Password; Withdraw Link,
+  which is not a change, is below): from a recovery
+  session `recovery_mailbox` first needs a fresh proof (`require_proof`, every time),
+  refuses the administrator's own mailbox (`409`: their address, every
+  `mail_account_links` row of their person, every mail engine account they own, all
+  compared with `same_mailbox_any_form`, which also matches the IDNA form of the
+  domain), then refuses any mailbox that is not a WeMailIt person's who is not an
+  administrator (`409`, from `links::addresses_with_role`), then runs the rest of the gate
   (`require_change_checks`) and audits `fromRecoverySignIn`. Saving a new key and
   turning changes on need a fresh proof every time. Turning changes off and removing
   the key need none (they only take power away).
@@ -871,9 +876,12 @@ Try Again: Block In Mailcow withdraws them in the transaction that marks the cha
 asked. **Withdraw Link**
 (`POST /admin/mailcow/mailboxes/{address}/password-link/withdraw`) needs the
 administrator role but not the change switch or Confirm It Is You, since it only takes
-power away and never contacts Mailcow; a recovery sign-in is refused. `ChangeDone`
+power away and never contacts Mailcow. From a recovery sign-in it passes
+`recovery_mailbox` like Reset Password (fresh proof, not your own mailbox, only a
+person who is not an administrator) and audits `fromRecoverySignIn`. `ChangeDone`
 carries `linksWithdrawn`. Withdraw Link leaves the mailbox blocked (the page says
-so) and is disabled in a recovery session. Making any link also deletes rows, of every
+so); in a recovery session it is disabled for a mailbox without a person or of an
+administrator. Making any link also deletes rows, of every
 mailbox, that expired, were used or were withdrawn more than a day ago.
 
 **Using a link.** `POST /mailbox-password/set` takes the per-mailbox lock (also taken by

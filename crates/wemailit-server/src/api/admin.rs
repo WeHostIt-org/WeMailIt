@@ -658,7 +658,7 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
         (status = 200, description = "Saved", body = SignInMethodsView),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in when anything of single sign-on or Mailbox Login other than turning it off would change), `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)", body = ApiError),
         (status = 409, description = "`conflict`: a provider sent with a `version` was changed since (nothing was saved), or the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
@@ -728,6 +728,16 @@ pub async fn put_sign_in(
                     return Ok(Err(refused));
                 }
             }
+            // Single sign-on decides who can sign in as whom: from a recovery
+            // session nothing of it may change (owner's decision, 2026-12-05,
+            // security review H1): not single sign-on on or off, "Allow
+            // Administrators", a provider added, removed or changed, nor a
+            // client secret. Checked again after saving, below.
+            if recovery_changes_single_sign_on(&before, &cfg, &checks) {
+                if let Err(refused) = refuse_from_recovery(&current, "single sign-on") {
+                    return Ok(Err(refused));
+                }
+            }
             // Who must use two-step verification, letting administrators in through
             // single sign-on, which providers exist, how a provider recognises
             // people, whom it lets in and where it may connect, and whose mail a
@@ -750,6 +760,14 @@ pub async fn put_sign_in(
                 &before,
                 &checks,
             )?;
+            // The backstop of the check above: from a recovery session the
+            // saved single sign-on must be exactly what it was, or nothing is
+            // saved (the transaction is not committed).
+            if after.single_sign_on != before.single_sign_on {
+                if let Err(refused) = refuse_from_recovery(&current, "single sign-on") {
+                    return Ok(Err(refused));
+                }
+            }
             tx.commit()?;
             Ok(Ok((after, changes.forget)))
         })
@@ -757,6 +775,40 @@ pub async fn put_sign_in(
     let (result, forget) = result?;
     after_sign_in_saved(&state, &forget).await?;
     Ok(Json(result))
+}
+
+/// Whether saving `cfg` would change anything of single sign-on: on or off,
+/// "Allow Administrators", a provider added or removed, any stored setting of
+/// a provider, or a new client secret. A recovery session may change none of
+/// it.
+fn recovery_changes_single_sign_on(
+    before: &SignInMethodsView,
+    cfg: &SignInConfig,
+    checks: &SaveChecks,
+) -> bool {
+    let sso = &before.single_sign_on;
+    let provider_changed = cfg.providers.iter().any(|p| {
+        p.client_secret.is_some()
+            || !sso.providers.iter().any(|old| {
+                p.existing_id.as_deref() == Some(old.id.as_str())
+                    && p.provider_type == old.provider_type
+                    && p.button_name == old.button_name
+                    && p.issuer == old.issuer
+                    && p.client_id == old.client_id
+                    && p.scopes == old.scopes
+                    && p.email_claim == old.email_claim
+                    && p.admin_group == old.admin_group
+                    && p.new_people == old.new_people
+                    && p.require_verified_email == old.require_verified_email
+                    && p.private_network == old.private_network
+            })
+    });
+    cfg.sso_enabled != sso.enabled
+        || cfg.sso_allow_administrators != sso.allow_administrators
+        || cfg.providers.len() != sso.providers.len()
+        || checks.provider_added
+        || checks.provider_removed
+        || provider_changed
 }
 
 /// After sign-in settings were saved: drops what was cached for changed or

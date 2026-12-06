@@ -3141,10 +3141,16 @@ pub async fn admin_remove(
     }
     let admin = current.session.user.clone();
     let ip_text = ip.to_string();
+    let cur = current.clone();
     let target = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Read again here: another administrator may have blocked or
+            // demoted this one a moment ago.
+            if !super::people::actor_still_administrator(&tx, &cur)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(user) = person_by_public_id(&tx, &user_id)? else {
                 return Ok(Ok(None));
             };

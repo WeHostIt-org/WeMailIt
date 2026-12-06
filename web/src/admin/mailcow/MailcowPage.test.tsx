@@ -245,41 +245,71 @@ describe("administration: mailcow, connected", () => {
     );
   });
 
+  it("the recovery banner says what can still be done there", async () => {
+    await openMailcow("readWrite", (fake) => {
+      fake.sessionsFromRecovery();
+    });
+    expect(
+      await screen.findByText(/reset the password of a person who is not an administrator/),
+    ).toBeVisible();
+    expect(screen.queryByText(/viewed but not changed/)).toBeNull();
+  });
+
   it("a recovery session can still make a Reset Password link for another person", async () => {
     const { fake } = await openMailcow("readWrite", (f) => {
       f.sessionsFromRecovery();
     });
     expect(await screen.findByText("Recovery session.")).toBeVisible();
-    await openMailbox("Lee Chen");
+    await openMailbox("Test Person");
     // An administrator can always recover another person's account (2026-12-05).
     const reset = screen.getByRole("button", { name: "Reset Password" });
     expect(reset).toBeEnabled();
     expect(reset).not.toHaveAccessibleDescription(/recovery sign-in/);
     fireEvent.click(reset);
-    const dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    const dialog = await screen.findByRole("dialog", { name: "Reset Password For Test Person?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
     await confirmWithPassword();
     const once = await screen.findByRole("dialog", {
-      name: "Password Link For lee.chen@example.test",
+      name: "Password Link For person@example.test",
     });
     expect(within(once).getByLabelText("Reset link").textContent).toMatch(
       /\/mailbox-password#[A-Za-z0-9_-]{20,}$/,
     );
-    const box = fake.mailcowServer.mailboxes.find((b) => b.address === "lee.chen@example.test");
+    const box = fake.mailcowServer.mailboxes.find((b) => b.address === "person@example.test");
     expect(box?.state).toBe("sign_in_blocked");
-    // Never the administrator's own mailbox from there, and nothing else changes.
+    // Withdraw Link works there too (security review L2), with a fresh proof.
     expect(
       fake.mailcowServer.adminRoute(
         "POST",
-        `/admin/mailcow/mailboxes/${encodeURIComponent(RECOVERY_CALLER.email)}/password-link`,
-        RECOVERY_CALLER,
-        { blockSignIn: false },
+        "/admin/mailcow/mailboxes/person%40example.test/password-link/withdraw",
+        { ...RECOVERY_CALLER, proofOk: false },
+        {},
       ).status,
-    ).toBe(409);
+    ).toBe(403);
     expect(
       fake.mailcowServer.adminRoute(
         "POST",
-        "/admin/mailcow/mailboxes/lee.chen%40example.test/password-link",
+        "/admin/mailcow/mailboxes/person%40example.test/password-link/withdraw",
+        RECOVERY_CALLER,
+        {},
+      ).status,
+    ).toBe(200);
+    // Never the administrator's own mailbox, a shared one or one without a person
+    // (security review M1), and nothing else changes.
+    for (const address of [RECOVERY_CALLER.email, "info@example.test", "lee.chen@example.test"])
+      for (const route of ["password-link", "password-link/withdraw"])
+        expect(
+          fake.mailcowServer.adminRoute(
+            "POST",
+            `/admin/mailcow/mailboxes/${encodeURIComponent(address)}/${route}`,
+            RECOVERY_CALLER,
+            { blockSignIn: false },
+          ).status,
+        ).toBe(409);
+    expect(
+      fake.mailcowServer.adminRoute(
+        "POST",
+        "/admin/mailcow/mailboxes/person%40example.test/password-link",
         { ...RECOVERY_CALLER, proofOk: false },
         { blockSignIn: false },
       ).status,
@@ -287,11 +317,23 @@ describe("administration: mailcow, connected", () => {
     expect(
       fake.mailcowServer.adminRoute(
         "POST",
-        "/admin/mailcow/mailboxes/lee.chen%40example.test/state",
+        "/admin/mailcow/mailboxes/person%40example.test/state",
         RECOVERY_CALLER,
         { state: "allowed" },
       ).status,
     ).toBe(403);
+  });
+
+  it("from a recovery session Reset Password is greyed for a mailbox without a person or of an administrator", async () => {
+    await openMailcow("readWrite", (f) => {
+      f.sessionsFromRecovery();
+    });
+    for (const name of ["Lee Chen", "Mailbox Person", "Test Administrator"]) {
+      await openMailbox(name);
+      const reset = screen.getByRole("button", { name: "Reset Password" });
+      expect(reset).toBeDisabled();
+      expect(reset).toHaveAccessibleDescription(/only for a person who is not an administrator/);
+    }
   });
 });
 

@@ -148,6 +148,39 @@ pub fn mark_unlinked(
     Ok(true)
 }
 
+/// Every mailbox address in the link records of the person `user_id`, linked
+/// or unlinked.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn emails_of_person(conn: &Conn, user_id: i64) -> Result<Vec<String>> {
+    Ok(conn.query_map(
+        "SELECT email FROM mail_account_links WHERE user_id = ?1 ORDER BY email",
+        params![user_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Every address a person has, with whether that person is an administrator:
+/// each person's WeMailIt address, and each mailbox address in the link records
+/// of each person (linked or unlinked). For deciding whose mailbox a Mailcow
+/// address is.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn addresses_with_role(conn: &Conn) -> Result<Vec<(String, bool)>> {
+    Ok(conn.query_map(
+        "SELECT email, role = 'administrator' FROM users WHERE NOT provisional
+         UNION ALL
+         SELECT l.email, u.role = 'administrator'
+           FROM mail_account_links l JOIN users u ON u.id = l.user_id",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
 /// Whether a person other than `user_id` has the WeMailIt address `email`
 /// (compared without case). Asked only after the mail server accepted the
 /// mailbox's password, so the answer tells nothing to someone who does not

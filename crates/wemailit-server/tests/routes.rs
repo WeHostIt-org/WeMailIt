@@ -718,6 +718,13 @@ const RECOVER_ANOTHER_PERSON_ROUTES: &[(&str, &str, &str)] = &[
         "/admin/mailcow/mailboxes/{address}/password-link",
         r#"{"blockSignIn":true}"#,
     ),
+    // Security review L2: a link made by mistake can be withdrawn at once.
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+        "{}",
+    ),
+    // Never for an administrator from the recovery sign-in (H1).
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
@@ -789,7 +796,8 @@ async fn recovery_sessions_get_403_on_passkey_changes() {
 /// recovery sign-in as a whole (`refuse_recovery` / `refuse_from_recovery` /
 /// Mailcow `require_change`): changing people and devices, Mailcow control,
 /// the mail server, and who may sign in or re-link with single sign-on (all at
-/// once). The recover-another-person routes above are the only exceptions.
+/// once; and, since security review H1, every change of a provider and Remove
+/// Link). The recover-another-person routes above are the only exceptions.
 const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ("PUT", "/admin/settings/mail-server"),
     ("DELETE", "/admin/settings/mail-server"),
@@ -801,6 +809,15 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
         "POST",
         "/admin/single-sign-on/providers/{providerId}/invitations",
     ),
+    ("PUT", "/admin/single-sign-on/providers/{providerId}"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/remove",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
+    ),
     ("POST", "/admin/mailcow/test"),
     ("PUT", "/admin/mailcow/connection"),
     ("PUT", "/admin/mailcow/changes-allowed"),
@@ -809,10 +826,6 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
     ("PUT", "/admin/mailcow/mailboxes/{address}"),
     ("POST", "/admin/mailcow/mailboxes/{address}/state"),
     ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
-    (
-        "POST",
-        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
-    ),
     ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
     (
         "POST",
@@ -834,9 +847,10 @@ const ADMIN_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str)] = &[
 ];
 
 /// Administrator routes a recovery session may use, each reviewed: reads, the
-/// settings the recovery sign-in exists to repair (Local Accounts and single
-/// sign-on providers; Mailbox Login only off, checked inside `put_sign_in`),
-/// the two-step policy, and taking single sign-on access away. The People
+/// settings the recovery sign-in exists to repair (Local Accounts; Mailbox
+/// Login only off and single sign-on not at all, both checked inside
+/// `put_sign_in`), the two-step policy, cancelling a permission to re-link or
+/// an invitation, and checking a provider change without saving it. The People
 /// reads (the list, a person's panel and a person's keys) were added with
 /// "admins can recover everything" (2026-12-05): Unblock and Remove For A
 /// Person need them to find the person and the key.
@@ -847,7 +861,8 @@ const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
     ("GET", "/admin/settings/general"),
     ("PUT", "/admin/settings/general"),
     ("GET", "/admin/settings/sign-in"),
-    // Partly refused inside: Mailbox Login changes except turning it off.
+    // Partly refused inside: Mailbox Login changes except turning it off, and
+    // every change of single sign-on.
     ("PUT", "/admin/settings/sign-in"),
     ("GET", "/admin/settings/mail-server"),
     ("GET", "/admin/two-step"),
@@ -859,16 +874,7 @@ const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
         "POST",
         "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
     ),
-    ("PUT", "/admin/single-sign-on/providers/{providerId}"),
     ("POST", "/admin/single-sign-on/providers/{providerId}/check"),
-    (
-        "POST",
-        "/admin/single-sign-on/providers/{providerId}/remove",
-    ),
-    (
-        "POST",
-        "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
-    ),
     (
         "POST",
         "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
@@ -990,6 +996,15 @@ fn refused_body(m: &str, p: &str) -> Option<serde_json::Value> {
         }
         ("POST", "/admin/single-sign-on/providers/{providerId}/invitations") => {
             json!({ "name": "Lee Park", "email": "lee@example.com" })
+        }
+        ("PUT", "/admin/single-sign-on/providers/{providerId}") => json!({
+            "type": "generic", "buttonName": "Other SSO", "issuer": "https://idp.example.com",
+            "clientId": "c", "scopes": ["openid", "email"], "emailClaim": "email",
+            "newPeople": "create_automatically", "requireVerifiedEmail": true,
+            "privateNetwork": false, "allowAdministrators": true, "removeIdentityLinks": true
+        }),
+        ("POST", "/admin/single-sign-on/providers/{providerId}/remove") => {
+            json!({ "removeIdentityLinks": true })
         }
         ("POST", "/admin/mailcow/test") | ("PUT", "/admin/mailcow/connection") => json!({
             "address": "https://mail.example.com",

@@ -1811,7 +1811,13 @@ export class FakeServer implements ApiClients {
     this.passkeyState.secondStep = pk.secondStep ?? true;
     this.mailcowServer = new FakeMailcow({
       now: () => this.now,
-      people: () => this.accounts.map((a) => ({ id: a.id, name: a.name, email: a.email })),
+      people: () =>
+        this.accounts.map((a) => ({
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          administrator: a.role === "administrator",
+        })),
       addPerson: (name, email) => {
         if (this.accounts.some((a) => a.email === email)) return "exists";
         this.accounts.push({
@@ -4470,6 +4476,20 @@ export class FakeServer implements ApiClients {
     const parts = path.split("/").slice(3).map(decodeURIComponent);
     if (parts[0] !== "providers") return err(404, "not_found", "No such API endpoint");
     const known = this.ssoFirstPresent && parts[1] === FAKE_SSO_PROVIDER_ID;
+    // As on the server (security review H1): from the recovery sign-in nothing that
+    // decides who signs in as whom may change.
+    const recoveryRefused =
+      session.kind === "recovery" &&
+      ((method === "PUT" && parts.length === 2) ||
+        (method === "POST" &&
+          ((parts.length === 3 && (parts[2] === "remove" || parts[2] === "allow-relink-all")) ||
+            (parts.length === 5 && parts[2] === "people" && parts[4] === "remove-link"))));
+    if (recoveryRefused)
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot change single sign-on. Sign in normally with your WeMailIt password to change it.",
+      );
     if (method === "PUT" && parts.length === 2) {
       if (!known) return err(404, "not_found", "No such provider.");
       return this.ssoChangeProvider(session, body, false);
@@ -4561,6 +4581,12 @@ export class FakeServer implements ApiClients {
       });
       return ok(this.ssoBody());
     }
+    if (session.kind === "recovery" && target.role === "administrator")
+      return err(
+        409,
+        "conflict",
+        "You cannot allow an administrator to re-link from the recovery sign-in. Sign in normally to do this.",
+      );
     const refusal = this.relinkRefusal(target);
     if (refusal !== null) return err(409, "conflict", refusal);
     this.allowRelinkFor(target, you);

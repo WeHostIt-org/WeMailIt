@@ -84,7 +84,7 @@ export function modeOf(c: MailcowConnection): Mode {
 export function blockedWhy(status: MailcowStatus, down: boolean, recover = false): string {
   const c = status.connection;
   if (status.recoverySession && !recover)
-    return "This is the recovery sign-in: nothing in Mailcow can be changed from it. Sign in normally to make changes.";
+    return "Not from the recovery sign-in. Sign in normally to make this change.";
   if (!c) return "";
   if (c.keyRefused)
     return "Mailcow refused the saved API key. Test it again or replace it under Connection.";

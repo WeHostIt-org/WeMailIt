@@ -682,8 +682,9 @@ For a provider set to "Only People An Administrator Has Added", **Add Person** a
 After an issuer or client id change, the people whose link was removed are **Not
 Linked**. An administrator can choose **Allow Re-Link** for one person, or **Allow
 Re-Link For All Not Linked** for everyone it can apply to. Both ask "Confirm It Is
-You" first, then a dialog that says exactly what will happen. Neither works from the
-recovery sign-in (`403 forbidden`).
+You" first, then a dialog that says exactly what will happen. From the recovery
+sign-in, Allow Re-Link For All is refused (`403 forbidden`) and Allow Re-Link works
+only for a person who is not an administrator (`409 conflict`).
 
 What it does: the **next time** that person signs in through the provider, and the
 provider says their email address is **verified** and it matches the email address of
@@ -956,17 +957,28 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
 - **It cannot change whose mail can be read.** From a recovery session the server
   refuses (`403 forbidden`) changing the Mail Server (including removing it) and
   changing Mailbox Login, except turning Mailbox Login off. It can still repair Local
-  Accounts and Single Sign-On, which is what it is for. To change the Mail Server or
-  Mailbox Login, sign in normally afterwards. Why refuse rather than ask for the
+  Accounts, which is what it is for. To change the Mail Server or Mailbox Login, sign in
+  normally afterwards.
+- **It cannot change who signs in as whom through single sign-on.** From a recovery
+  session the server refuses (`403 forbidden`) every change to single sign-on: turning
+  it on or off, adding, changing or removing a provider (issuer, client id, client
+  secret, scopes, email claim, administrators group, who gets in, verified email,
+  private network, button name), "Allow Administrators", Remove Link for a person,
+  Allow Re-Link For All Not Linked and Add Person. Reading the page, the provider check
+  (a dry run that saves nothing) and Cancel Re-Link or Cancel of an added person (both
+  only take access away) still work. A recovery session that could point the provider
+  somewhere else, or let administrators in by single sign-on, could make itself a way
+  in as any person. Why refuse rather than ask for the
   password again: the recovery session was opened with that same password moments
   ago, so asking again would prove nothing; a stolen administrator password would
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
 - **It can recover another person's account.** An administrator can always do this.
-  From a recovery session these five actions work for **another person**, each with a
+  From a recovery session these six actions work for **another person**, each with a
   fresh "Confirm It Is You" (asked every time, even where a normal session would not
   ask), never on yourself (`409 conflict`), and each recorded in the audit log with
-  `fromRecoverySignIn: true`:
+  `fromRecoverySignIn: true`. The server checks again, inside the change, that you are
+  still an administrator.
   - [Reset](#resetting-someones-two-step-verification) of their two-step verification
     (`POST /admin/two-step/people/{userId}/reset`, audit `two_step.reset`);
   - **Remove** one of their passkeys or security keys on Administration → People
@@ -978,16 +990,26 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
     (`POST /admin/mailcow/mailboxes/{address}/password-link`, audit
     `mailcow.mailbox.password_link`, and `mailcow.mailbox.sign_in_blocked` when it
     blocks sign-in). Every other Mailcow check still applies (a saved read-write key,
-    Allow Changes From WeMailIt on); not your own mailbox;
-  - **Allow Re-Link** of one person to a single sign-on provider
+    Allow Changes From WeMailIt on). Only for the mailbox of a WeMailIt person who is
+    **not an administrator** (`409 conflict` for another administrator's mailbox, a
+    shared mailbox, or a mailbox with no WeMailIt person). Never your own mailbox: your
+    own address, any mail account linked to you, and any mail account you have added,
+    compared in every form of the domain (`xn--` and non-ASCII are the same mailbox);
+  - **Withdraw Link** for such a mailbox
+    (`POST /admin/mailcow/mailboxes/{address}/password-link/withdraw`, audit
+    `mailcow.mailbox.password_link_withdrawn`), on the same terms as Reset Password. It
+    never contacts Mailcow, so it does not need the key or Allow Changes From WeMailIt;
+  - **Allow Re-Link** of one person who is **not an administrator** to a single sign-on
+    provider
     (`POST /admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink`,
-    audit `sso.relink_allowed`). **Allow All** stays refused.
+    audit `sso.relink_allowed`; `409 conflict` for an administrator, even with "Allow
+    Administrators" on). **Allow All** stays refused.
 
   To find the person and the key, a recovery session can also read People, a person's
   panel and a person's keys (`GET /admin/people`, `GET /admin/people/{userId}`,
   `GET /admin/people/{userId}/passkeys`). Everything else about people stays refused:
   Add Person, Block Person, the Mailcow block and allow on People, Devices (reading and
-  changing), Withdraw Link and every other Mailcow change, and your own keys, second
+  changing), every other Mailcow change, and your own keys, second
   step and settings as described elsewhere on this page.
 
   Know what that proof is worth: when the administrator has no second step, "Confirm It
@@ -1332,11 +1354,12 @@ recovery sessions, and the session of the administrator making the change, excep
 removing a provider ends the administrator's own session from that provider. The
 number of sessions ended is in the audit entry (`sessionsRevoked`).
 
-**Recovery sessions may change providers.** A recovery session can change and remove
-providers (with "Confirm It Is You", as any session): the recovery sign-in is meant for
-when the single sign-on provider is down or misconfigured, and repairing or removing
-that provider is what it is for. It still cannot add people, allow re-links or change
-Mailbox Login (except turning it off).
+**Recovery sessions cannot change providers.** A recovery session cannot add, change
+or remove a provider, turn single sign-on on or off, change "Allow Administrators",
+remove a link, add people or allow everyone to re-link (`403 forbidden`); it can allow
+one person who is not an administrator to re-link. Sign in normally (with Local
+Accounts, or with a provider that still works) to repair a provider. See
+[Recovery Sign-In](#recovery-sign-in).
 
 The audit log records: setup code accepted or replaced, setup completed, sign-ins,
 recovery sign-ins and failures, lockouts, account budget refusals, password changes,

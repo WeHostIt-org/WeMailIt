@@ -615,6 +615,12 @@ function MailboxDetail({
     });
   };
   const recovery = section.status.recoverySession;
+  // From the recovery sign-in, Reset Password and Withdraw Link only for the mailbox of a
+  // person who is not an administrator (your own is an administrator's), as on the server.
+  const recoveryRefusal =
+    recovery && (box.person === null || box.person.administrator)
+      ? "Not from the recovery sign-in: only for a person who is not an administrator."
+      : "";
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   /** Add Person (as on People): role User, no password; they link the mailbox at sign-in. */
@@ -884,9 +890,11 @@ function MailboxDetail({
             label="Reset Password"
             icon="key"
             why={
-              box.state === "turned_off" && section.recoverWhy === ""
-                ? "Turn the mailbox on first."
-                : section.recoverWhy
+              recoveryRefusal !== ""
+                ? recoveryRefusal
+                : box.state === "turned_off" && section.recoverWhy === ""
+                  ? "Turn the mailbox on first."
+                  : section.recoverWhy
             }
             onClick={() => {
               onDialog({ kind: "reset" });
@@ -898,11 +906,7 @@ function MailboxDetail({
               kind="btn-ghost"
               icon="x"
               busy={busy}
-              why={
-                recovery
-                  ? "This is the recovery sign-in: nothing in Mailcow can be changed from it. Sign in normally to withdraw the link."
-                  : ""
-              }
+              why={recoveryRefusal}
               onClick={() => {
                 void withdrawLink();
               }}

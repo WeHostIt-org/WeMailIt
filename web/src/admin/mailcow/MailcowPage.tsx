@@ -430,8 +430,9 @@ function Banner({
         <Icon name="lock" />
         <div>
           <p>
-            <strong>Recovery session.</strong> Mailcow can be viewed but not changed from the
-            recovery sign-in. Sign in normally to make changes.
+            <strong>Recovery session.</strong> From the recovery sign-in you can view Mailcow and
+            reset the password of a person who is not an administrator. Sign in normally to make
+            other changes.
           </p>
         </div>
       </div>
