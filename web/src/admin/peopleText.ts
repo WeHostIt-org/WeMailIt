@@ -212,6 +212,18 @@ const ACTIVITY: Record<
     byThem: (t) => `Reset two-step verification for ${t}`,
     toThem: (by) => `Two-step verification reset${by}`,
   },
+  "account.password_link_made": {
+    byThem: (t) => `Made a password link for ${t}`,
+    toThem: (by) => `Password link made${by}`,
+  },
+  "account.password_link_withdrawn": {
+    byThem: (t) => `Withdrew the password link of ${t}`,
+    toThem: (by) => `Password link withdrawn${by}`,
+  },
+  "account.password_set_by_link": {
+    byThem: () => "Set a new WeMailIt password with a link",
+    toThem: () => "New WeMailIt password set with a link",
+  },
 };
 
 /** Actions whose "by them" wording names the other person. */
@@ -231,6 +243,8 @@ const TARGETED = new Set<ActivityAction>([
   "device.unlocked",
   "device.unlinked",
   "two_step.reset",
+  "account.password_link_made",
+  "account.password_link_withdrawn",
 ]);
 
 /** A Recent Activity entry as a short line, from the panel person's side. */

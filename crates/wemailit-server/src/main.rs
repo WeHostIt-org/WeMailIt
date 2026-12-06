@@ -7,6 +7,8 @@
 //! wemailit-server --version       print the version and exit
 //! wemailit-server reset-two-step <email> [--reason <text>]
 //!                                 turn off two-step verification for one person
+//! wemailit-server make-password-link <email> [--reason <text>] [--keep-current-password]
+//!                                 print a one-time link to choose a new WeMailIt password
 //! ```
 //!
 //! Internal, not in the help: `wemailit-server html-worker` is the HTML mail
@@ -33,11 +35,20 @@ use wemailit_server::{
 const USAGE: &str = "\
 Usage: wemailit-server [--print-openapi | --healthcheck | --version | --help]
        wemailit-server reset-two-step <email> [--reason <text>]
+       wemailit-server make-password-link <email> [--reason <text>] [--keep-current-password]
 
 reset-two-step turns off two-step verification for one person who lost both the
 authenticator app and the recovery codes, signs them out everywhere and forgets
 their trusted browsers. It works on the database in WEMAILIT_DATA_DIR and can run
 while the server is running. It is recorded in the audit log.
+
+make-password-link prints, once, a link with which one person (for example the
+only administrator, who forgot their WeMailIt password) chooses a new WeMailIt
+password. It works once, for 24 hours; WeMailIt keeps only a fingerprint of it.
+Their current password stops working and they are signed out everywhere, unless
+--keep-current-password is given. Two-step verification, keys, linked desktop
+apps and the Mailcow mailbox password do not change. It is recorded in the audit
+log (never the link).
 
 Configuration is read from environment variables:
   WEMAILIT_BIND                  listen address           (default 127.0.0.1:8080)
@@ -103,6 +114,16 @@ fn main() -> ExitCode {
             }
             Err(ResetError::Failed(e)) => Err(e),
         },
+        Some("make-password-link") => {
+            match make_password_link(std::env::args().skip(2).collect()) {
+                Ok(()) => Ok(()),
+                Err(ResetError::Usage(msg)) => {
+                    eprintln!("{msg}\n\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+                Err(ResetError::Failed(e)) => Err(e),
+            }
+        }
         Some("--version" | "-V") => {
             println!("wemailit-server {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -212,6 +233,69 @@ fn reset_two_step(args: Vec<String>) -> std::result::Result<(), ResetError> {
             "was already off"
         },
         report.email
+    );
+    Ok(())
+}
+
+/// `make-password-link <email> [--reason <text>] [--keep-current-password]`
+/// (Reset WeMailIt Password, D11). Prints the link once on standard output.
+fn make_password_link(args: Vec<String>) -> std::result::Result<(), ResetError> {
+    let mut email = None;
+    let mut reason = None;
+    let mut stop = true;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--reason" => {
+                reason = Some(
+                    it.next()
+                        .ok_or_else(|| ResetError::Usage("--reason needs a text".to_owned()))?,
+                );
+            }
+            "--keep-current-password" => stop = false,
+            _ if a.starts_with("--") => {
+                return Err(ResetError::Usage(format!("unknown option: {a}")));
+            }
+            _ if email.is_none() => email = Some(a),
+            _ => return Err(ResetError::Usage(format!("unexpected argument: {a}"))),
+        }
+    }
+    let email = email
+        .ok_or_else(|| ResetError::Usage("make-password-link needs an email address".to_owned()))?;
+    let config = Config::from_env().map_err(ResetError::Failed)?;
+    let database = config
+        .database(|k| std::env::var(k).ok())
+        .map_err(ResetError::Failed)?;
+    for warning in wemailit_server::config::database_warnings(&database) {
+        eprintln!("warning: {warning}");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let made =
+        api::password_links::make_from_command(&database, &email, reason.as_deref(), stop, now)
+            .map_err(ResetError::Failed)?;
+    let hours = (made.expires_at - now) / 3600;
+    if let Some(origin) = config.public_origin.as_deref() {
+        println!("{}", api::password_links::link_url(origin, &made.token));
+    } else {
+        println!("{}", api::password_links::link_url("", &made.token));
+        eprintln!(
+            "WEMAILIT_PUBLIC_URL is not set: put this server's address (for example \
+             https://webmail.example.com) in front of the link."
+        );
+    }
+    eprintln!(
+        "This password link for {} is shown once and works once, for {hours} hours. Pass it \
+         on by a channel you trust. {}Their Mailcow mailbox password has not changed. \
+         Recorded in the audit log.",
+        made.email,
+        if made.password_stopped {
+            "Their current WeMailIt password has stopped working and they are signed out \
+             everywhere. "
+        } else {
+            "Their current WeMailIt password keeps working until the new one is set. "
+        }
     );
     Ok(())
 }

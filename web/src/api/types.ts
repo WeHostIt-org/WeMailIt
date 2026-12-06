@@ -16,6 +16,7 @@
 
 import type { MailcowClient } from "./mailcow.ts";
 import type { PasskeysClient } from "./passkeyTypes.ts";
+import type { PasswordLinksClient } from "./passwordLinks.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 
 /**
@@ -3981,4 +3982,6 @@ export interface ApiClients {
   people: PeopleClient;
   /** Passkeys and security keys (passkeyTypes.ts). */
   passkeys: PasskeysClient;
+  /** Reset WeMailIt Password, the person's set-password page and its notice (passwordLinks.ts). */
+  passwordLinks: PasswordLinksClient;
 }

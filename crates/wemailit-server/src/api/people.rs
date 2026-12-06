@@ -368,12 +368,20 @@ pub enum ActivityAction {
     TwoStepTurnedOff,
     #[serde(rename = "two_step.reset")]
     TwoStepReset,
+    /// Reset WeMailIt Password: an administrator made a password link.
+    #[serde(rename = "account.password_link_made")]
+    PasswordLinkMade,
+    #[serde(rename = "account.password_link_withdrawn")]
+    PasswordLinkWithdrawn,
+    /// The person set their password with a link (they are the actor).
+    #[serde(rename = "account.password_set_by_link")]
+    PasswordSetByLink,
 }
 
 impl ActivityAction {
     /// Every action the panel shows, in the order of
     /// `store_pg_schema::PANEL_ACTIONS_SQL`.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 29] = [
         Self::PersonAdded,
         Self::PersonBlocked,
         Self::PersonUnblocked,
@@ -400,6 +408,9 @@ impl ActivityAction {
         Self::TwoStepTurnedOn,
         Self::TwoStepTurnedOff,
         Self::TwoStepReset,
+        Self::PasswordLinkMade,
+        Self::PasswordLinkWithdrawn,
+        Self::PasswordSetByLink,
     ];
 
     /// The audit action (the serialised name).
@@ -432,6 +443,9 @@ impl ActivityAction {
             Self::TwoStepTurnedOn => "two_step.turned_on",
             Self::TwoStepTurnedOff => "two_step.turned_off",
             Self::TwoStepReset => "two_step.reset",
+            Self::PasswordLinkMade => "account.password_link_made",
+            Self::PasswordLinkWithdrawn => "account.password_link_withdrawn",
+            Self::PasswordSetByLink => "account.password_set_by_link",
         }
     }
 
@@ -1501,6 +1515,11 @@ fn block_in_tx(
         Withdrawal::PersonBlocked
     };
     withdraw_reset_links(&tx, cur, ip, &target.email, why, now)?;
+    // Reset WeMailIt Password D9: blocking WeMailIt sign-in withdraws the
+    // open WeMailIt password link too.
+    if body.block_sign_in {
+        super::password_links::withdraw_for_block(&tx, cur, ip, &target, now)?;
+    }
     // `person.blocked` only when WeMailIt sign-in was blocked now; a Mailcow
     // block alone is its own action, so Recent Activity never says "blocked"
     // for something that did not block WeMailIt sign-in.

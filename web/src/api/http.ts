@@ -26,6 +26,7 @@
 
 import { parseMailSettingsLookup } from "./lookup.ts";
 import { HttpMailcowClient } from "./mailcow.ts";
+import { HttpPasswordLinksClient } from "./passwordLinks.ts";
 import {
   ApiError,
   type ImportAddedWire,
@@ -7623,5 +7624,8 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
     ),
     people: new HttpPeopleClient(transport),
     passkeys: new HttpPasskeysClient(transport),
+    passwordLinks: new HttpPasswordLinksClient((method, path, csrf, body) =>
+      transport.request(method, path, csrf, body),
+    ),
   };
 }

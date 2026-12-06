@@ -1351,6 +1351,13 @@ linked desktop apps lock at their next check-in. People are never deleted;
 administrator who blocks always remains one. The recovery sign-in cannot see or change People and
 Devices: sign in normally.
 
+A person's panel shows their **WeMailIt Password**. **Reset WeMailIt Password** makes a
+one-time link with which they choose a new one (also on **Administration · Two-Step
+Verification**, which the recovery sign-in can use); **Withdraw Link** stops an open
+link. Blocking a person withdraws their open password link too, and a blocked person
+gets none until unblocked. See
+[Resetting Someone's WeMailIt Password](sign-in.md#resetting-someones-wemailit-password).
+
 Block Person can also block sign-in in Mailcow (Mailcow's `active: 2`: mail is
 still delivered). That is not instant: open Mailcow sessions stay, and Mailcow
 may accept a cached sign-in for about 5 minutes. It needs

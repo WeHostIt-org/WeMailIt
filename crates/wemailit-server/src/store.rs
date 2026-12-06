@@ -10,7 +10,8 @@
 //! | `setup_state` | One row: hash of the current setup code, wrong attempts, when setup completed |
 //! | `setup_sessions` | Hashes of setup-session tokens and their expiry |
 //! | `users` | People: public id, email, name, role, disabled, two-step set-up asked, last two-step reset, provisional (an added person whose first single sign-on waits for its second step: not a person yet, deleted if that sign-in is abandoned) |
-//! | `password_credentials` | Argon2id PHC strings, one per user with a local password |
+//! | `password_credentials` | Argon2id PHC strings, one per user with a local password; `stopped_at` / `stopped_by` while an administrator's password link stopped it (the hash is kept, it does not work) |
+//! | `account_password_links` | Reset WeMailIt Password links: SHA-256 of the token (never the token), person, who made it, 24-hour expiry, used (when, address, browser label), withdrawn (when, by whom, why), notice seen; one open per person (see [`password_links`]) |
 //! | `sessions` | Hashes of session tokens, opaque id, kind, sign-in method, second step, browser label, created / last seen / absolute expiry, "Confirm It Is You" until |
 //! | `server_settings` | One row: default language and theme |
 //! | `mail_server` | One row when a mail server is configured |
@@ -68,6 +69,7 @@ use crate::store_pg_schema::PG_MIGRATIONS;
 
 pub mod links;
 pub mod passkeys;
+pub mod password_links;
 pub mod people;
 pub mod tags;
 
@@ -1000,7 +1002,9 @@ pub fn find_or_create_mailbox_user(
     Ok(found)
 }
 
-/// Stores or replaces a user's password hash.
+/// Stores or replaces a user's password hash. A password an administrator
+/// stopped with a password link ([`password_links::stop_password`]) works again
+/// only through a new one: this clears the stop.
 ///
 /// # Errors
 ///
@@ -1008,7 +1012,8 @@ pub fn find_or_create_mailbox_user(
 pub fn set_password(conn: &Conn, user_id: i64, phc: &str, now: i64) -> Result<()> {
     conn.execute(
         "INSERT INTO password_credentials (user_id, phc, changed_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT (user_id) DO UPDATE SET phc = excluded.phc, changed_at = excluded.changed_at",
+         ON CONFLICT (user_id) DO UPDATE SET phc = excluded.phc, changed_at = excluded.changed_at,
+             stopped_at = NULL, stopped_by = NULL",
         params![user_id, phc, now],
     )?;
     Ok(())
@@ -1028,7 +1033,8 @@ pub fn rehash_password(conn: &Conn, user_id: i64, phc: &str) -> Result<()> {
     Ok(())
 }
 
-/// A user and their password hash, by normalised email.
+/// A user and their password hash, by normalised email. A password stopped
+/// by a password link reads as none (sign-in fails like a wrong password).
 ///
 /// # Errors
 ///
@@ -1037,7 +1043,7 @@ pub fn user_with_password(conn: &Conn, email: &str) -> Result<Option<(User, Opti
     let row = conn
         .query_row(
             &format!(
-                "SELECT {USER_COLS}, p.phc FROM users u
+                "SELECT {USER_COLS}, CASE WHEN p.stopped_at IS NULL THEN p.phc END FROM users u
                  LEFT JOIN password_credentials p ON p.user_id = u.id WHERE u.email = ?1"
             ),
             params![email],
@@ -1047,7 +1053,8 @@ pub fn user_with_password(conn: &Conn, email: &str) -> Result<Option<(User, Opti
     row.map(|(u, p)| Ok((build_user(u)?, p))).transpose()
 }
 
-/// A user's password hash by internal id.
+/// A user's password hash by internal id (none while a password link stopped
+/// it).
 ///
 /// # Errors
 ///
@@ -1055,7 +1062,7 @@ pub fn user_with_password(conn: &Conn, email: &str) -> Result<Option<(User, Opti
 pub fn password_of(conn: &Conn, user_id: i64) -> Result<Option<String>> {
     Ok(conn
         .query_row(
-            "SELECT phc FROM password_credentials WHERE user_id = ?1",
+            "SELECT phc FROM password_credentials WHERE user_id = ?1 AND stopped_at IS NULL",
             params![user_id],
             |r| r.get(0),
         )

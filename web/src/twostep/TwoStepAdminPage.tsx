@@ -18,6 +18,7 @@ import type {
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { usePasswordReset } from "../admin/usePasswordReset.tsx";
 import { PasskeyAdminCard } from "./PasskeyAdminCard.tsx";
 import { ErrorLine } from "./parts.tsx";
 import { useProof } from "./useProof.tsx";
@@ -109,6 +110,15 @@ export function TwoStepAdminPage({
   const [resetting, setResetting] = useState<TwoStepPerson | null>(null);
   const [keyNames, setKeyNames] = useState<string[]>([]);
   const proof = useProof(account);
+  // Reset WeMailIt Password (admin-password-reset D1): here too, because this is the one
+  // Administration page the recovery sign-in can open.
+  const passwordReset = usePasswordReset({
+    run: proof.run,
+    proofOpen: proof.asking,
+    toast,
+    nowMs: Date.now,
+    onChanged: () => undefined,
+  });
   const titleRef = useRef<HTMLHeadingElement>(null);
   const peopleRef = useRef<HTMLHeadingElement>(null);
   const focusNext = useRef<"page" | "people" | null>("page");
@@ -252,6 +262,16 @@ export function TwoStepAdminPage({
         </p>
       )}
       <div className="page-sections">
+        {recovery && (
+          <div className="callout warn">
+            <Icon name="lock" />
+            <p>
+              <b>Recovery Sign-In.</b> You are signed in with the recovery sign-in. People, Devices
+              and Mailcow cannot be opened from it. You can still recover another person here: Reset
+              Two-Step and Reset WeMailIt Password.
+            </p>
+          </div>
+        )}
         <section className="set-card" aria-labelledby="ad-req-h">
           <header className="set-head">
             <span className="set-icon on">
@@ -440,18 +460,41 @@ export function TwoStepAdminPage({
                           Account Security
                         </button>
                       ) : (
-                        p.enabled && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            aria-label={`Reset Two-Step Verification For ${p.name}`}
-                            onClick={() => {
-                              void startReset(p);
-                            }}
-                          >
-                            Reset
-                          </button>
-                        )
+                        <span className="row-acts">
+                          {p.enabled && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              aria-label={`Reset Two-Step Verification For ${p.name}`}
+                              onClick={() => {
+                                void startReset(p);
+                              }}
+                            >
+                              Reset Two-Step
+                            </button>
+                          )}
+                          {p.signsInWith === "local_accounts" && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              data-password-reset={p.id}
+                              aria-label={`Reset WeMailIt Password For ${p.name}`}
+                              onClick={() => {
+                                setActionError(null);
+                                void passwordReset
+                                  .start({ id: p.id, name: p.name })
+                                  .then((message) => {
+                                    if (message) setActionError(message);
+                                  })
+                                  .catch((err: unknown) => {
+                                    setActionError(failureMessage(err));
+                                  });
+                              }}
+                            >
+                              Reset WeMailIt Password
+                            </button>
+                          )}
+                        </span>
                       )}
                     </td>
                   </tr>
@@ -483,6 +526,7 @@ export function TwoStepAdminPage({
           }}
         />
       )}
+      {passwordReset.dialogs}
       {proof.dialog}
     </>
   );

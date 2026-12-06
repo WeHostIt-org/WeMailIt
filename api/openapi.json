@@ -1125,6 +1125,82 @@
         ]
       }
     },
+    "/account/password-link-notice": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The one-time notice after a password was set with a link: who made the\nlink, when it was used and from where. Shown until dismissed.",
+        "operationId": "notice",
+        "responses": {
+          "200": {
+            "description": "The notice, if any",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordLinkNoticeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/password-link-notice/dismiss": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The person saw the notice (Continue To Mail): it is not shown again.",
+        "operationId": "dismiss_notice",
+        "responses": {
+          "204": {
+            "description": "Dismissed"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/account/security": {
       "get": {
         "tags": [
@@ -5758,6 +5834,261 @@
           },
           "422": {
             "description": "`validation_failed`: `reason`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/password-link": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "What the panel and the dialog show about one person's WeMailIt password.",
+        "operationId": "status",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The person's password link state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordLinkStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (not an administrator)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Make a one-time link with which another person chooses a new WeMailIt\npassword (Reset WeMailIt Password).",
+        "description": "Needs a fresh \"Confirm It Is You\". Not for yourself, people without a\nWeMailIt password or blocked people (`409`). At most 10 links per\nadministrator per hour and 3 per person per day (`429` with\n`retryAfterSeconds`). Makes the person's open link stop. With\n`stopCurrentPassword` (the default) their current password stops working\nnow, and every session and pending sign-in ends and trusted browsers are\nforgotten. Linked desktop apps, two-step verification, keys and the Mailcow\nmailbox password are not changed. Works from the recovery sign-in too (the\naudit entry then has `fromRecoverySignIn: true`). The token is returned\nonce and never stored, logged or recorded.",
+        "operationId": "make",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MakePasswordLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Made; the token is shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordLinkMade"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: yourself, no WeMailIt password, or blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `reason`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: 10 links per administrator per hour or 3 per person per day",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/password-link/withdraw": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Withdraw the person's open password link (no confirmation: it only takes\naccess away). A password it stopped stays stopped; a new link sets one.",
+        "operationId": "withdraw",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Withdrawn"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (not an administrator) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: no open link",
             "content": {
               "application/json": {
                 "schema": {
@@ -22001,6 +22332,152 @@
         }
       }
     },
+    "/set-password/check": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Checks a WeMailIt password link (public; the sign-in limits per client\naddress). Every link that does not work gets the same `404`.",
+        "operationId": "check",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordLinkToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The link works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordLinkInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the link cannot be used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/set-password/set": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sets the person's WeMailIt password with a link (public; the sign-in limits\nper client address; the link works once).",
+        "description": "Does not sign in: every session and pending sign-in of the person ends and\ntheir trusted browsers are forgotten; they sign in with the new password\n(and their second step). A password a link stopped works again only as the\nnew one. The Mailcow mailbox password does not change.",
+        "operationId": "set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPasswordWithLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The password is set; nobody is signed in"
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the link cannot be used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `password` breaks the policy (the link still works)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (also when the server is busy checking passwords)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/setup/complete": {
       "post": {
         "tags": [
@@ -22818,7 +23295,10 @@
           "auth.signed_in",
           "two_step.turned_on",
           "two_step.turned_off",
-          "two_step.reset"
+          "two_step.reset",
+          "account.password_link_made",
+          "account.password_link_withdrawn",
+          "account.password_set_by_link"
         ]
       },
       "ActivityRole": {
@@ -32380,6 +32860,24 @@
           }
         }
       },
+      "MakePasswordLinkRequest": {
+        "type": "object",
+        "description": "Make a password link.",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional reason for the audit log, at most 200 characters on one line."
+          },
+          "stopCurrentPassword": {
+            "type": "boolean",
+            "description": "Stop The Current Password Now (on by default, D4): the current password\nstops working and every session ends now, not only when the new one is set."
+          }
+        },
+        "additionalProperties": false
+      },
       "MatchReasonName": {
         "type": "string",
         "description": "Why contacts are grouped.",
@@ -33148,6 +33646,36 @@
           "pending"
         ]
       },
+      "OpenPasswordLink": {
+        "type": "object",
+        "description": "The person's open link.",
+        "required": [
+          "createdAt",
+          "expiresAt",
+          "madeBy",
+          "stoppedPassword"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was made."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it stops working (24 hours after)."
+          },
+          "madeBy": {
+            "type": "string",
+            "description": "Who made it: the administrator's name, or \"server command\"."
+          },
+          "stoppedPassword": {
+            "type": "boolean",
+            "description": "Making it stopped the current password."
+          }
+        }
+      },
       "OpenTransferView": {
         "type": "object",
         "description": "A move between calendars that ended half done, whose outcome is not\nknown, or that stopped between its steps.",
@@ -33840,6 +34368,25 @@
           }
         }
       },
+      "PasswordLinkInfo": {
+        "type": "object",
+        "description": "What a working link is for.",
+        "required": [
+          "email",
+          "expiresAt"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The person's WeMailIt address."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the link stops working."
+          }
+        }
+      },
       "PasswordLinkInput": {
         "type": "object",
         "description": "A Reset Password link.",
@@ -33850,6 +34397,218 @@
           "blockSignIn": {
             "type": "boolean",
             "description": "Block sign-in until the new password is set (on by default in the page)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasswordLinkMade": {
+        "type": "object",
+        "description": "A password link was made.",
+        "required": [
+          "linkToken",
+          "expiresAt",
+          "passwordStopped"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it stops working (24 hours)."
+          },
+          "linkBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server's configured public address (`WEMAILIT_PUBLIC_URL`) to build\nthe link on; `null` when none is configured."
+          },
+          "linkToken": {
+            "type": "string",
+            "description": "The link's token, **shown once**: the person opens\n`/set-password#<token>`. Only its SHA-256 is kept."
+          },
+          "passwordStopped": {
+            "type": "boolean",
+            "description": "The current password was stopped and the person signed out."
+          }
+        }
+      },
+      "PasswordLinkNotice": {
+        "type": "object",
+        "description": "The notice at the next sign-in after a password was set with a link (D17).",
+        "required": [
+          "madeBy",
+          "madeAt",
+          "setAt",
+          "passkeys"
+        ],
+        "properties": {
+          "fromIp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client address it was set from."
+          },
+          "fromLabel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The browser it was set from (for example \"Firefox on Windows\")."
+          },
+          "madeAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the link was made."
+          },
+          "madeBy": {
+            "type": "string",
+            "description": "Who made the link: the administrator's name, or \"server command\"."
+          },
+          "passkeys": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The person's passkeys and security keys (then the notice offers to\nreview them)."
+          },
+          "setAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the password was set with it."
+          }
+        }
+      },
+      "PasswordLinkNoticeResponse": {
+        "type": "object",
+        "description": "The signed-in person's pending notice.",
+        "properties": {
+          "notice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PasswordLinkNotice",
+                "description": "The notice, or `null` when there is none to show."
+              }
+            ]
+          }
+        }
+      },
+      "PasswordLinkRefusal": {
+        "type": "string",
+        "description": "Why no link can be made for this person.",
+        "enum": [
+          "yourself",
+          "no_password",
+          "blocked"
+        ]
+      },
+      "PasswordLinkStatus": {
+        "type": "object",
+        "description": "What the panel and the Reset WeMailIt Password dialog show.",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "administrator",
+          "twoStepOn",
+          "linkedDesktopApps",
+          "passkeys",
+          "mailcowConnected",
+          "recovery"
+        ],
+        "properties": {
+          "administrator": {
+            "type": "boolean",
+            "description": "They are an administrator."
+          },
+          "email": {
+            "type": "string",
+            "description": "Their address."
+          },
+          "id": {
+            "type": "string",
+            "description": "The person's id."
+          },
+          "linkedDesktopAppNames": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Their names; `null` from the recovery sign-in, which reads only the number."
+          },
+          "linkedDesktopApps": {
+            "type": "integer",
+            "description": "How many desktop apps they have linked (they stay linked, D6).",
+            "minimum": 0
+          },
+          "mailcowConnected": {
+            "type": "boolean",
+            "description": "Mailcow control is set up (the dialog then offers Open Mailcow Mailboxes)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their name."
+          },
+          "openLink": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OpenPasswordLink",
+                "description": "Their open link."
+              }
+            ]
+          },
+          "passkeys": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Their passkeys and security keys (unchanged, D7)."
+          },
+          "passwordStoppedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When their current password was stopped by a link, while it is."
+          },
+          "recovery": {
+            "type": "boolean",
+            "description": "The request came from the recovery sign-in."
+          },
+          "refused": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PasswordLinkRefusal",
+                "description": "Why no link can be made, or `null` when one can."
+              }
+            ]
+          },
+          "twoStepOn": {
+            "type": "boolean",
+            "description": "Two-step verification is on for them (the dialog then offers Reset\nTwo-Step Verification first)."
+          }
+        }
+      },
+      "PasswordLinkToken": {
+        "type": "object",
+        "description": "A password link's token (from the page address after `#`).",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token.",
+            "writeOnly": true
           }
         },
         "additionalProperties": false
@@ -37100,6 +37859,28 @@
             "type": "string",
             "format": "password",
             "description": "The new password. Sent to Mailcow; never stored, logged or shown.",
+            "writeOnly": true
+          },
+          "token": {
+            "type": "string",
+            "description": "The link's token.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetPasswordWithLink": {
+        "type": "object",
+        "description": "A new WeMailIt password, set with a link.",
+        "required": [
+          "token",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The new password: at least 12 characters, at most 256, not the email\naddress. Never stored in the clear, logged or shown.",
             "writeOnly": true
           },
           "token": {

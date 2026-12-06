@@ -26,6 +26,11 @@ const PUBLIC: &[(&str, &str)] = &[
     // address; the link itself is the only credential.
     ("POST", "/mailbox-password/check"),
     ("POST", "/mailbox-password/set"),
+    // The one-time WeMailIt password link (Reset WeMailIt Password): the person
+    // has no session; the sign-in limits per address apply, a link that does not
+    // work counts as a failed sign-in, and the link is the only credential.
+    ("POST", "/set-password/check"),
+    ("POST", "/set-password/set"),
     // A desktop app asks to be linked and polls for the answer: limited per
     // address; nothing is linked until a signed-in person approves in the
     // browser, and the poll needs the secret poll token.
@@ -706,8 +711,11 @@ const PASSKEY_ROUTES_REFUSED_TO_RECOVERY: &[(&str, &str, &str)] = &[
 /// from the recovery sign-in (owner's decision, 2026-12-05: "An admin should
 /// always be able to recover a user account"). They still need a fresh proof,
 /// so without one they answer `confirm_required`, not `forbidden`.
-const RECOVER_ANOTHER_PERSON_ROUTES: &[(&str, &str, &str)] =
-    &[("POST", "/admin/two-step/people/{userId}/reset", "{}")];
+const RECOVER_ANOTHER_PERSON_ROUTES: &[(&str, &str, &str)] = &[
+    ("POST", "/admin/two-step/people/{userId}/reset", "{}"),
+    // Reset WeMailIt Password (admin-password-reset D1).
+    ("POST", "/admin/people/{userId}/password-link", "{}"),
+];
 
 #[tokio::test]
 async fn recovery_sessions_get_403_on_passkey_changes() {
@@ -868,6 +876,10 @@ const ADMIN_ROUTES_ALLOWED_FOR_RECOVERY: &[(&str, &str)] = &[
     ("GET", "/admin/mailcow/queue"),
     ("GET", "/admin/mailcow/logs/{kind}"),
     ("GET", "/admin/mailcow/changes"),
+    // Reset WeMailIt Password: the state (from the recovery sign-in without the
+    // names of linked desktop apps) and Withdraw Link, which only takes access away.
+    ("GET", "/admin/people/{userId}/password-link"),
+    ("POST", "/admin/people/{userId}/password-link/withdraw"),
 ];
 
 /// adminrecover-sec L2 (c): every administrator route has been reviewed for the

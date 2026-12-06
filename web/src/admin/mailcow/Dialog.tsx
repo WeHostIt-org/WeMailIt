@@ -60,6 +60,7 @@ export function ShownOnceDialog({
   warning,
   help,
   onDone,
+  label,
 }: {
   title: string;
   value: string;
@@ -67,6 +68,8 @@ export function ShownOnceDialog({
   warning: ReactNode;
   help: ReactNode;
   onDone: () => void;
+  /** The secret's accessible name, when not the default ("Reset link" / "App password"). */
+  label?: string;
 }) {
   const [status, setStatus] = useState("");
   const [copied, setCopied] = useState(false);
@@ -125,7 +128,7 @@ export function ShownOnceDialog({
       <div className="mc-secret-once">
         <code
           className={kind === "link" ? "link" : undefined}
-          aria-label={kind === "link" ? "Reset link" : "App password"}
+          aria-label={label ?? (kind === "link" ? "Reset link" : "App password")}
         >
           {value}
         </code>

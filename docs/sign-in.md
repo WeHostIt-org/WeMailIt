@@ -812,6 +812,74 @@ recorded.
 - Changing your password signs out all your other sessions, ends pending sign-ins and
   forgets trusted browsers.
 
+### Resetting Someone's WeMailIt Password
+
+When someone forgot their WeMailIt password, an administrator makes a **one-time
+password link** for them, and they choose the new password themselves. Nobody else
+sees it, the administrator and WeMailIt included. WeMailIt cannot send mail itself, so
+the administrator passes the link on (by a channel they trust, not to the person's
+WeMailIt mailbox, which they cannot open).
+
+Where: **Reset WeMailIt Password** in the person's panel on **Administration · People**
+(the WeMailIt Password item), or in their row on **Administration · Two-Step
+Verification** (next to **Reset Two-Step**). API: `POST
+/api/v1/admin/people/{userId}/password-link` with `stopCurrentPassword` (default
+`true`) and an optional `reason`.
+
+- It needs a fresh "Confirm It Is You" (5 minutes).
+- Only for people **with a WeMailIt password who are not blocked**. People who sign in
+  with their mailbox password or single sign-on have no WeMailIt password to reset.
+  Never for your own account (change it in Account Security); another administrator is
+  allowed.
+- The link is `https://<server>/set-password#<link>`. It works **once, for 24 hours**.
+  The part after `#` is never sent to the server in the address or a Referer; the page
+  reads it, removes it from the address bar and sends it in the request body. The server
+  keeps only a SHA-256 fingerprint of it, and the link is shown **once**: it cannot be
+  shown again (make a new one instead).
+- One open link per person: making a new one stops the old one. **Withdraw Link**
+  stops it at once (no "Confirm It Is You": it only takes access away). **Block Person**
+  and the person changing their own password in Account Security stop it too.
+- **Stop The Current Password Now** (on by default): the current password stops working
+  at once, and the person is signed out of every browser (sessions, pending sign-ins and
+  trusted browsers end). Off: the current password keeps working until the new one is
+  set.
+- Setting the new password on the page signs the person out everywhere again and
+  forgets their trusted browsers. **It does not sign them in**: they sign in with the new
+  password, then their second step.
+- **Linked desktop apps stay linked.** Lock one on People if it may be in the wrong
+  hands. **Two-step verification, passkeys and security keys are unchanged**: someone
+  who lost their second step too needs [Reset Two-Step](#resetting-someones-two-step-verification)
+  first. **The Mailcow mailbox password is a separate password** and does not change
+  (Reset Password on Administration · Mailcow does that).
+- Limits: 10 links per administrator per hour, 3 per person per day (`429
+  rate_limited` with `retryAfterSeconds`). The page's two requests (`POST
+  /api/v1/set-password/check` and `/set`) use the sign-in limits per client address; a
+  link that does not work counts as a failed sign-in, and every reason (used, expired,
+  withdrawn, never existed, the person blocked meanwhile) gives the same `404`.
+- At the person's next sign-in, a one-time notice says who made the link, when, and
+  when and from where the password was set, with "Was this not you? Tell your
+  administrator now." If they have passkeys, it says how many and offers **Review My
+  Passkeys**.
+- Audit log: `account.password_link_made` (who, whom, the reason or "No reason given",
+  whether the password was stopped, and how many sessions ended),
+  `account.password_link_withdrawn` (with why: withdrawn, a new link, blocked, or their
+  own password change), `account.password_set_by_link` (the person, with the client
+  address) and `account.password_link_refused` (anonymous, a link that did not work).
+  Entries made from the recovery sign-in have `fromRecoverySignIn: true`. The link and
+  the password are never recorded or logged.
+
+It works from the [recovery sign-in](#recovery-sign-in) too. If the only administrator
+forgot their own password, run on the server (it works on the database while the
+server is running):
+
+```sh
+docker compose exec wemailit wemailit-server make-password-link dana@example.com --reason "forgot password"
+```
+
+It prints the link once (with `WEMAILIT_PUBLIC_URL` in front when it is set), with the
+actor `server command` in the audit log and no rate limit. `--keep-current-password`
+leaves the current password working until the new one is set.
+
 ## Sessions
 
 Signing in sets a session cookie (`__Host-wemailit_session`; `HttpOnly`, `Secure`,
@@ -963,9 +1031,12 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
 - **It can recover another person's account.** An administrator can always do this:
-  [Reset](#resetting-someones-two-step-verification) of another person's two-step
-  verification works from a recovery session, with a fresh "Confirm It Is You", never
-  on yourself, and is recorded in the audit log with `fromRecoverySignIn: true`.
+  [Reset Two-Step](#resetting-someones-two-step-verification) and
+  [Reset WeMailIt Password](#resetting-someones-wemailit-password) of another person
+  work from a recovery session, with a fresh "Confirm It Is You", never on yourself, and
+  are recorded in the audit log with `fromRecoverySignIn: true`. From a recovery session
+  the password-link panel shows only how many desktop apps a person has linked, not
+  their names.
   Know what that proof is worth: when the administrator has no second step, "Confirm It
   Is You" on a recovery session asks for the same WeMailIt password that opened the
   session, so **the administrator's password alone is enough to reset other people**.
@@ -1008,14 +1079,14 @@ required, and the last reset.
 ### Resetting Someone's Two-Step Verification
 
 When someone lost both their phone and their recovery codes, any administrator can
-reset them, including another administrator, but not themselves. **Reset** (or `POST
+reset them, including another administrator, but not themselves. **Reset Two-Step** (or `POST
 /api/v1/admin/two-step/people/{userId}/reset` with an optional `reason`) turns it off,
 deletes their authenticator secret, recovery codes and trusted browsers, and signs
 them out everywhere. If the policy requires it, they set it up again at their next
 sign-in. It needs a fresh "Confirm It Is You" and is recorded in the audit log
 (`two_step.reset`: who, whom, the reason, and `fromRecoverySignIn`).
 
-An administrator can always recover another person's account, so Reset also works
+An administrator can always recover another person's account, so Reset Two-Step also works
 from the [recovery sign-in](#recovery-sign-in). The audit entry then has
 `fromRecoverySignIn: true`.
 

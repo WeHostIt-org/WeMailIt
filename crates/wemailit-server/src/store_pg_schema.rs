@@ -535,9 +535,21 @@ macro_rules! panel_actions_sql {
     };
 }
 
+/// The panel's actions from migration 7 ([`ADMIN_PASSWORD_LINKS`]) on: the list of
+/// migration 2 and Reset WeMailIt Password's three entries about a person.
+macro_rules! panel_actions_sql_7 {
+    () => {
+        concat!(
+            panel_actions_sql!(),
+            ", 'account.password_link_made', 'account.password_link_withdrawn', \
+             'account.password_set_by_link'"
+        )
+    };
+}
+
 /// The audit actions a person's Recent Activity shows, as an SQL list (the
-/// list of the partial index `audit_log_panel_target`).
-pub const PANEL_ACTIONS_SQL: &str = panel_actions_sql!();
+/// list of the partial index `audit_log_panel_target`, as migration 7 made it).
+pub const PANEL_ACTIONS_SQL: &str = panel_actions_sql_7!();
 
 /// Migration 2: People And Devices (design/mockups/people-and-devices.html): Block Person,
 /// the Mailcow sign-in state the server last set for a person, and desktop
@@ -800,6 +812,66 @@ ALTER TABLE two_step_settings ADD COLUMN passkey_sign_in BOOLEAN NOT NULL DEFAUL
 ALTER TABLE two_step_settings ADD COLUMN security_keys_second_step BOOLEAN NOT NULL DEFAULT TRUE;
 ";
 
+/// Migration 7 (after `PASSKEYS`): Reset WeMailIt Password
+/// (design/mockups/admin-password-reset.html, D2, D4, D12, D16, D17).
+///
+/// - `password_credentials.stopped_at` / `stopped_by`: Stop The Current Password
+///   Now. The hash is kept but does not work (sign-in reads it as none) until a
+///   new password is set, which clears both.
+/// - `account_password_links`: one row per link. `token_hash` is SHA-256 of the
+///   256-bit token, which is shown once and never stored. One open link per
+///   person (`account_password_links_one_open`: not used and not withdrawn;
+///   making a new one first withdraws the old, expired ones too). `used_*`
+///   say when, from which address and browser the password was set (for the
+///   person's one-time notice, `notice_seen_at`). `withdrawn_reason` says why
+///   it stopped early. `created_by_user_id` is the administrator (NULL for the
+///   server command), for the rate limits. Rows of links that ended more than
+///   30 days ago are deleted when a new link is made: protocol state, not data.
+/// - `audit_log_panel_target` is made again with the three new entries a
+///   person's Recent Activity shows.
+pub const ADMIN_PASSWORD_LINKS: &str = concat!(
+    r"
+ALTER TABLE password_credentials ADD COLUMN stopped_at BIGINT;
+ALTER TABLE password_credentials ADD COLUMN stopped_by TEXT;
+ALTER TABLE password_credentials ADD CONSTRAINT password_credentials_stopped_check
+    CHECK ((stopped_at IS NULL) = (stopped_by IS NULL));
+
+CREATE TABLE account_password_links (
+    token_hash BYTEA PRIMARY KEY CHECK (octet_length(token_hash) = 32),
+    user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_by TEXT NOT NULL,
+    created_by_user_id BIGINT REFERENCES users (id) ON DELETE SET NULL,
+    created_at BIGINT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    stopped_password BOOLEAN NOT NULL,
+    from_recovery BOOLEAN NOT NULL DEFAULT FALSE,
+    used_at BIGINT,
+    used_ip TEXT,
+    used_label TEXT,
+    notice_seen_at BIGINT,
+    withdrawn_at BIGINT,
+    withdrawn_by TEXT,
+    withdrawn_reason TEXT
+        CHECK (withdrawn_reason IN ('withdrawn', 'new_link', 'blocked', 'password_changed')),
+    CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL)),
+    CHECK (used_at IS NULL OR withdrawn_at IS NULL),
+    CHECK (notice_seen_at IS NULL OR used_at IS NOT NULL)
+);
+CREATE INDEX account_password_links_by_user ON account_password_links (user_id, created_at);
+CREATE INDEX account_password_links_by_creator
+    ON account_password_links (created_by_user_id, created_at);
+CREATE INDEX account_password_links_by_expiry ON account_password_links (expires_at);
+CREATE UNIQUE INDEX account_password_links_one_open ON account_password_links (user_id)
+    WHERE used_at IS NULL AND withdrawn_at IS NULL;
+
+DROP INDEX audit_log_panel_target;
+CREATE INDEX audit_log_panel_target ON audit_log ((details::jsonb ->> 'target'), id)
+    WHERE action IN (",
+    panel_actions_sql_7!(),
+    r");
+"
+);
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -810,4 +882,5 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[LINK_MAILBOX],
     &[MAIL_TAGS],
     &[PASSKEYS],
+    &[ADMIN_PASSWORD_LINKS],
 ];

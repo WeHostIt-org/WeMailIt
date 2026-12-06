@@ -22,6 +22,8 @@ import { FakeContacts } from "./fakeContacts.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
 import type { MailcowClient } from "./mailcow.ts";
 import { FakeLinks } from "./fakeLinks.ts";
+import { FakePasswordLinks, type PasswordLinkCaller } from "./fakePasswordLinks.ts";
+import type { PasswordLinksClient } from "./passwordLinks.ts";
 import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 import { FAKE_MAX_KEYS, FakePasskeys, type FakeKey } from "./fakePasskeys.ts";
@@ -608,6 +610,8 @@ interface Account {
   twoStep: TwoStepState;
   /** Blocked by an administrator (Block Person): every sign-in is refused. */
   blocked?: boolean;
+  /** Stopped by a password link (Reset WeMailIt Password): the password signs nobody in. */
+  passwordStoppedAt?: number | null;
 }
 
 interface Session {
@@ -1073,6 +1077,9 @@ export class FakeServer implements ApiClients {
   readonly peopleState: FakePeople;
   /** Your own links: Link Mailbox and the single sign-on self-link (tests change it). */
   readonly linksState: FakeLinks = new FakeLinks(() => this.now);
+  readonly passwordLinks: PasswordLinksClient;
+  /** Reset WeMailIt Password's links (tests read and change them directly). */
+  readonly passwordLinkState: FakePasswordLinks;
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -1805,6 +1812,46 @@ export class FakeServer implements ApiClients {
     this.mailcow = clients.mailcow;
     this.people = clients.people;
     this.passkeys = clients.passkeys;
+    this.passwordLinks = clients.passwordLinks;
+    this.passwordLinkState = new FakePasswordLinks({
+      now: () => this.now,
+      person: (id) => {
+        const a = this.accounts.find((x) => x.id === id);
+        if (!a) return null;
+        return {
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          administrator: a.role === "administrator",
+          hasPassword: a.password !== "" && a.signsInWith === "local_accounts",
+          blocked: a.blocked === true,
+          twoStepOn: isOn(a),
+          passkeys: this.passkeyState.keysOf(a.id).length,
+          linkedApps: this.peopleState.devices
+            .filter((d) => d.personId === a.id && d.unlinkRequestedAt === null)
+            .map((d) => d.name),
+          stoppedAt: a.passwordStoppedAt ?? null,
+        };
+      },
+      mailcowConnected: () => this.peopleState.mailcow !== "not_set_up",
+      stopPassword: (id) => {
+        const a = this.accounts.find((x) => x.id === id);
+        if (!a) return 0;
+        a.passwordStoppedAt = this.now;
+        return this.endSessionsOf(a.email);
+      },
+      setPassword: (id, password) => {
+        const a = this.accounts.find((x) => x.id === id);
+        if (!a) return 0;
+        a.password = password;
+        a.passwordStoppedAt = null;
+        a.passwordChangedAt = this.now;
+        return this.endSessionsOf(a.email);
+      },
+      audit: (actor, action, target) => {
+        this.peopleState.audit.push({ at: this.now, actor, action, target });
+      },
+    });
     const pk = options.passkeys ?? {};
     this.passkeyState.available = pk.available ?? true;
     this.passkeyState.signIn = pk.signIn ?? true;
@@ -2219,6 +2266,23 @@ export class FakeServer implements ApiClients {
       default:
         if (path === "/auth/two-step" || path.startsWith("/auth/two-step/"))
           return this.pendingRoute(method, path, csrf, body);
+        if (/^\/admin\/people\/[^/]+\/password-link(\/withdraw)?$/.test(path))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.passwordLinkState.adminRoute(method, path, body, this.passwordLinkCaller(session)),
+          );
+        if (path === "/set-password/check" || path === "/set-password/set")
+          return this.passwordLinkState.publicRoute(method, path, body);
+        if (
+          path === "/account/password-link-notice" ||
+          path === "/account/password-link-notice/dismiss"
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.passwordLinkState.noticeRoute(
+              method,
+              path,
+              this.accounts.find((a) => a.email === session.email)?.id ?? "",
+            ),
+          );
         if (path === "/admin/passkeys" || /^\/admin\/people\/[^/]+\/passkeys(\/|$)/.test(path))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.passkeyAdminRoute(method, path, session, body),
@@ -2952,6 +3016,7 @@ export class FakeServer implements ApiClients {
         a.email === email &&
         a.password !== "" &&
         a.password === body.password &&
+        (a.passwordStoppedAt ?? null) === null &&
         (kind === "standard" || a.role === "administrator"),
     );
     if (!account) {
@@ -3057,6 +3122,9 @@ export class FakeServer implements ApiClients {
       return err(422, "validation_failed", "Some values need attention.", { fields });
     account.password = next;
     account.passwordChangedAt = this.now;
+    account.passwordStoppedAt = null;
+    // Reset WeMailIt Password D12: the person's own change stops an open link.
+    this.passwordLinkState.withdrawFor(account.id, account.email, "password_changed");
     for (const [t, s] of this.sessions) if (s.email === account.email) this.sessions.delete(t);
     for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
     const fresh = this.newSession(account.email, session.kind, session.method, session.secondStep);
@@ -3085,6 +3153,32 @@ export class FakeServer implements ApiClients {
     };
   }
 
+  /** Ends every session and trusted browser of the person; how many sessions ended. */
+  private endSessionsOf(email: string): number {
+    let ended = 0;
+    for (const [t, s] of this.sessions)
+      if (s.email === email) {
+        this.sessions.delete(t);
+        ended += 1;
+      }
+    for (const [t, b] of this.trusted) if (b.email === email) this.trusted.delete(t);
+    if (this.jar.session && !this.sessions.has(this.jar.session)) this.jar.session = null;
+    return ended;
+  }
+
+  /** The caller of a Reset WeMailIt Password route, from the session. */
+  private passwordLinkCaller(session: Session): PasswordLinkCaller {
+    const a = this.accounts.find((x) => x.email === session.email);
+    return {
+      id: a?.id ?? "",
+      name: a?.name ?? session.email,
+      email: session.email,
+      administrator: a?.role === "administrator" && a.blocked !== true,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+    };
+  }
+
   private peopleHost(): PeopleHost {
     return {
       now: () => this.now,
@@ -3110,14 +3204,10 @@ export class FakeServer implements ApiClients {
         if (!account) return 0;
         account.blocked = blocked;
         if (!blocked) return 0;
-        let ended = 0;
-        for (const [t, s] of this.sessions)
-          if (s.email === account.email) {
-            this.sessions.delete(t);
-            ended += 1;
-          }
-        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
-        return ended;
+        // Reset WeMailIt Password D9: Block Person withdraws an open password link.
+        const by = this.jar.session ? this.sessions.get(this.jar.session)?.email : undefined;
+        this.passwordLinkState.withdrawFor(account.id, by ?? "system", "blocked");
+        return this.endSessionsOf(account.email);
       },
       sessionsOf: (email) =>
         [...this.sessions.values()]

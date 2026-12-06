@@ -71,6 +71,7 @@ pub mod mailbox_login;
 pub mod mailcow;
 pub mod oidc;
 pub mod passkeys;
+pub mod password_links;
 pub mod people;
 pub mod send;
 pub mod setup;
@@ -913,6 +914,51 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mailbox-password/set",
             Public,
             mailcow::set_password,
+        )
+        // Reset WeMailIt Password (see `password_links`): the administrator's
+        // routes, the person's page (a one-time link; the sign-in limits per
+        // client address) and the notice at their next sign-in.
+        .add(
+            Method::GET,
+            "/admin/people/{userId}/password-link",
+            Administrator,
+            password_links::status,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/password-link",
+            Administrator,
+            password_links::make,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/password-link/withdraw",
+            Administrator,
+            password_links::withdraw,
+        )
+        .add(
+            Method::POST,
+            "/set-password/check",
+            Public,
+            password_links::check,
+        )
+        .add(
+            Method::POST,
+            "/set-password/set",
+            Public,
+            password_links::set,
+        )
+        .add(
+            Method::GET,
+            "/account/password-link-notice",
+            SignedIn,
+            password_links::notice,
+        )
+        .add(
+            Method::POST,
+            "/account/password-link-notice/dismiss",
+            SignedIn,
+            password_links::dismiss_notice,
         )
         // People and devices (see `people` and `devices`).
         .add(Method::GET, "/admin/people", Administrator, people::people)
@@ -1959,6 +2005,13 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mailcow::retry_queue,
         mailcow::check_link,
         mailcow::set_password,
+        password_links::status,
+        password_links::make,
+        password_links::withdraw,
+        password_links::check,
+        password_links::set,
+        password_links::notice,
+        password_links::dismiss_notice,
         people::people,
         people::add_person,
         people::person,

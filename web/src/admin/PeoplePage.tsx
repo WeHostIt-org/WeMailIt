@@ -49,6 +49,9 @@ import {
   type TagText,
 } from "./peopleText.ts";
 import { capitalise, count, failureMessage } from "./ssoText.ts";
+import type { PasswordLinkStatus } from "../api/passwordLinks.ts";
+import { PasswordItem } from "./PasswordReset.tsx";
+import { usePasswordReset } from "./usePasswordReset.tsx";
 
 type Filter = "" | "admin" | "blocked" | "notlinked";
 
@@ -101,6 +104,10 @@ interface PeoplePageProps {
   openAddress?: string | null;
   /** Called when `openAddress` was used (or nobody has it). */
   onOpenedAddress?: () => void;
+  /** Administration · Two-Step Verification (Reset WeMailIt Password's dialog). */
+  onOpenTwoStep?: () => void;
+  /** Account Security (your own WeMailIt Password item). */
+  onOpenSecurity?: () => void;
 }
 
 /** Block Person whose Mailcow part failed: the panel says so, with Try Again. */
@@ -187,8 +194,10 @@ export function PeoplePage({
   onOpenMailcow,
   openAddress = null,
   onOpenedAddress,
+  onOpenTwoStep,
+  onOpenSecurity,
 }: PeoplePageProps) {
-  const { people: client, account, passkeys } = useClients();
+  const { people: client, account, passkeys, passwordLinks } = useClients();
   /** Bumped to read the open person's keys again. */
   const [keysRevision, setKeysRevision] = useState(0);
   const loadKeys = useCallback((userId: string) => passkeys.personKeys(userId), [passkeys]);
@@ -208,6 +217,22 @@ export function PeoplePage({
   const [revision, setRevision] = useState(0);
   const proof = useProof(account);
   const lazy = useLazyProof(proof.run);
+  /** The open person's WeMailIt password state (Reset WeMailIt Password), when read. */
+  const [pwStatus, setPwStatus] = useState<PasswordLinkStatus | null>(null);
+  const [pwRevision, setPwRevision] = useState(0);
+  const passwordReset = usePasswordReset({
+    run: proof.run,
+    proofOpen: proof.asking,
+    toast,
+    nowMs: now,
+    onChanged: (personId) => {
+      setPwRevision((n) => n + 1);
+      if (selectedRef.current === personId) void open(personId, false);
+      askFocus({ attr: "data-password-reset", value: personId, unless: undefined });
+    },
+    onOpenTwoStep,
+    onOpenMailcow,
+  });
   const titleRef = useRef<HTMLHeadingElement>(null);
   const panelTitleRef = useRef<HTMLHeadingElement>(null);
   const focusPanel = useRef(false);
@@ -254,6 +279,26 @@ export function PeoplePage({
   useEffect(() => {
     titleRef.current?.focus();
   }, []);
+
+  // The open person's WeMailIt Password item: read when the panel opens or changes.
+  const pwPersonId =
+    panel && !panel.detail.isYou && panel.detail.person.signsInWith.includes("wemailit_password")
+      ? panel.detail.person.id
+      : null;
+  useEffect(() => {
+    // A previous person's answer is never shown: the item checks the id.
+    if (!pwPersonId) return;
+    let cancelled = false;
+    passwordLinks.status(pwPersonId).then(
+      (r) => {
+        if (!cancelled && r.kind === "ok") setPwStatus(r.value);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [passwordLinks, pwPersonId, pwRevision, panel]);
 
   useLayoutEffect(() => {
     if (focusPanel.current && panel) {
@@ -529,6 +574,30 @@ export function PeoplePage({
     }
   };
 
+  /** Withdraw Link: no confirmation, it only takes access away (D13). */
+  const withdrawLink = async (personId: string, name: string) => {
+    if (pending) return;
+    setActionError(null);
+    setPending(true);
+    try {
+      const r = await passwordLinks.withdraw(personId);
+      if (r.kind === "ok") {
+        toast(`Password link for ${name} withdrawn. It no longer works.`);
+      } else if (r.kind === "failed") {
+        setActionError(
+          r.failure.code === "network"
+            ? "The WeMailIt server could not be reached. Nothing changed. Try again."
+            : r.failure.message,
+        );
+      }
+      setPwRevision((n) => n + 1);
+      askFocus({ attr: "data-password-reset", value: personId, unless: undefined });
+      if (selectedRef.current === personId) await open(personId, false);
+    } finally {
+      setPending(false);
+    }
+  };
+
   const blockTarget = dialog?.kind === "block" ? dialog.panel : null;
   const unblockTarget = dialog?.kind === "unblock" ? dialog.panel : null;
 
@@ -722,27 +791,55 @@ export function PeoplePage({
             <div className="panel-sec">
               <h3>Sign-In Methods</h3>
               {person.signsInWith.length === 0 && <p className="help">None yet.</p>}
-              {person.signsInWith.map((m) => (
-                <div className="item" key={m}>
-                  <Icon
-                    name={m === "single_sign_on" ? "globe" : m === "mail_account" ? "mail" : "key"}
-                    size="sm"
+              {person.signsInWith.map((m) =>
+                m === "wemailit_password" ? (
+                  <PasswordItem
+                    key={m}
+                    status={pwStatus?.id === person.id ? pwStatus : null}
+                    blockedNow={person.status === "blocked"}
+                    isYou={detail.isYou}
+                    twoStepOn={person.twoStepEnabled}
+                    nowMs={nowMs}
+                    busy={pending}
+                    onReset={() => {
+                      setActionError(null);
+                      void passwordReset
+                        .start({ id: person.id, name: person.name })
+                        .then((message) => {
+                          if (message) setActionError(message);
+                        });
+                    }}
+                    onWithdraw={() => {
+                      void withdrawLink(person.id, person.name);
+                    }}
+                    onOpenSecurity={onOpenSecurity}
                   />
-                  <div>
-                    <b>{METHOD_TEXT[m]}</b>{" "}
-                    {person.status === "blocked" && (
-                      <span className="tag tag-bad">Refused While Blocked</span>
-                    )}
-                    <div className="sub">
-                      {m === "wemailit_password"
-                        ? `Set · two-step verification ${person.twoStepEnabled ? "on" : "off"}`
-                        : m === "mail_account"
-                          ? "Checked by Mailcow"
-                          : "Single sign-on provider"}
+                ) : (
+                  <div className="item" key={m}>
+                    <Icon name={m === "single_sign_on" ? "globe" : "mail"} size="sm" />
+                    <div>
+                      <b>{METHOD_TEXT[m]}</b>{" "}
+                      {person.status === "blocked" && (
+                        <span className="tag tag-bad">Refused While Blocked</span>
+                      )}
+                      <div className="sub">
+                        {m === "mail_account" ? "Checked by Mailcow" : "Single sign-on provider"}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                ),
+              )}
+              {person.signsInWith.length > 0 &&
+                !person.signsInWith.includes("wemailit_password") && (
+                  <p className="help">
+                    No WeMailIt password, so there is none to reset here. {firstName(person.name)}{" "}
+                    signs in with{" "}
+                    {person.signsInWith.includes("single_sign_on")
+                      ? "single sign-on: a forgotten password there is reset at the identity provider."
+                      : "their mailbox password."}{" "}
+                    A mailbox password is reset on Administration · Mailcow.
+                  </p>
+                )}
             </div>
             <PersonKeys
               person={person}
@@ -988,6 +1085,7 @@ export function PeoplePage({
           }}
         />
       )}
+      {passwordReset.dialogs}
       {proof.dialog}
     </>
   );
