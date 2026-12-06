@@ -247,8 +247,9 @@ pub const TABLES: &[Table] = &[
             // Migration 28 (PostgreSQL 7): 0, or a subscription (1 shown,
             // 2 removed).
             c("subscribed", Int),
-            // Migration 32 (PostgreSQL 11): when an address book no longer
-            // listed went (kept 30 days, hidden), NULL while listed.
+            // Migration 32 (PostgreSQL 11): when an address book or a
+            // calendar no longer listed went (kept 30 days, hidden), NULL
+            // while listed.
             c("gone_at", Int),
         ],
         key: &["id"],

@@ -438,7 +438,7 @@ impl Scope {
         let owner = self.owner.clone();
         match self
             .db()
-            .call(move |s| s.forget_gone_books(&owner, now))
+            .call(move |s| s.forget_gone_collections(&owner, DavKind::Contacts, now))
             .await
         {
             Ok(0) => {}

@@ -537,6 +537,21 @@ impl Scope {
                 error: scope.client_error(err),
             }
         };
+        // Upkeep: this owner's calendars gone from the server more than 30
+        // days ago are forgotten now, even when discovery then fails.
+        let owner = self.owner.clone();
+        let now = unix_now();
+        match self
+            .db()
+            .call(move |s| s.forget_gone_collections(&owner, DavKind::Calendar, now))
+            .await
+        {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(owner = %self.owner, calendars = n, "forgot gone calendars"),
+            Err(e) => {
+                tracing::info!(owner = %self.owner, error = %e, "gone calendars upkeep failed");
+            }
+        }
         let host = match self.account(id).await {
             Ok(a) => host_key(&a.config.imap.host),
             Err(e) => return (failed(self, &e), Vec::new()),

@@ -6687,31 +6687,47 @@ crate-private and unused).
   kind (known ones keep their id, `shown`, items and sync state; new ones are shown);
   the other outcomes, and a discovery that fails part way (a home's listing that
   fails or is cut off ends the whole discovery with an error), keep what was stored.
-  A calendar no longer listed is dropped with its items. An address book no longer
-  listed (gone from the server, or now past `MAX_COLLECTIONS`, `MAX_HOMES` or outside
-  its home) is kept for 30 days with its contacts (`GONE_BOOK_KEEP_SECS`, the owner's
-  decision of 2026-12-05; migration 32 / PostgreSQL 11, `dav_collections.gone_at`):
-  see **Gone address books** below.
-- **Gone address books** (`store/dav.rs`). While `gone_at` is set the book and its
-  contacts are hidden from every read (address books, contacts, search, completion,
-  the sender check, recipients, lists, Find Duplicates, export, `dav_collections`,
-  `dav_items`), it is not offered as a place to save or move contacts (it is "not
-  found"), never synced or written to (`collection_current` refuses it), and its
-  items are not counted toward any storage cap. Nothing is deleted in Mailcow.
-  Listed again, the mark is cleared at once and the book is back with the same id and
-  its contacts; its sync token, ctag and its cards' ETags are dropped, so its next
-  sync lists and fetches every card again (a book made again at the same path may
-  reuse old ETags, as SOGo numbers them from the start; until then a card without an
-  ETag cannot be edited or deleted, never blindly). A book gone **more than** 30 days
-  is deleted with its contacts (a book gone exactly 30 days ago is kept), by
-  `Store::forget_gone_books` at the start of every contacts sync of the owner (also
-  when discovery then fails) and by every discovery of address books, before any book
-  is brought back; never by a read. So a server cannot make the kept copies grow
-  without end, an account keeps at most `MAX_GONE_BOOKS` (200) gone books, holding
+  An address book or a calendar no longer listed (gone from the server, or now past
+  `MAX_COLLECTIONS`, `MAX_HOMES` or outside its home) is kept for 30 days with its
+  contacts or events (`GONE_KEEP_SECS`, the owner's decisions of 2026-12-05;
+  migration 32 / PostgreSQL 11, `dav_collections.gone_at`, no further migration for
+  calendars): see **Gone address books and calendars** below.
+- **Gone address books and calendars** (`store/dav.rs`). While `gone_at` is set the
+  collection and its items are hidden from every read, it is not offered as a place to
+  save or move contacts or events (it is "not found"), never synced or written to
+  (`collection_current` refuses it), and its items are not counted toward any storage
+  cap. Nothing is deleted in Mailcow. For an address book that is: address books,
+  contacts, search, completion, the sender check, recipients, lists, Find Duplicates,
+  export, `dav_collections`, `dav_items`. For a calendar the condition is in
+  `EVENT_CALENDAR` (`store/calendar.rs`), which every calendar reader uses: the
+  calendar list and its totals, ranges (the views), one event, search, reminders,
+  export (`export_calendar_of`; its pages also skip a calendar gone meanwhile), the
+  writable calendar and event (new, changed, deleted, moved, split and imported
+  events, Put Back from Recently Deleted, which answers `CalendarGone`, busy times),
+  showing and hiding, and the meeting lookups (`own_event_calendars`,
+  `calendar_events_with_key`); `calendar_event_by_key`, `calendar_events_of_item` and
+  the import's `calendar_event_keys` check it too. A gone calendar's reminder states
+  stay with its events. Copies under Recently Deleted Events are separate copies
+  (their own 30 days) and stay listed, as when a calendar was removed before.
+  Listed again, the mark is cleared at once and the collection is back with the same
+  id and its items (event ids and reminder states kept); its sync token, ctag and its
+  items' ETags are dropped, so its next sync lists and fetches every item again (one
+  made again at the same path may reuse old ETags, as SOGo numbers them from the start;
+  until then an item without an ETag cannot be edited or deleted, never blindly). One
+  gone **more than** 30 days is deleted with its items (one gone exactly 30 days ago is
+  kept; events take their reminder states with them, `ON DELETE CASCADE`), by
+  `Store::forget_gone_collections(owner, kind, at)` at the start of every contacts or
+  calendar sync of the owner (also when discovery then fails) and by every discovery
+  of that kind, before any is brought back; never by a read. So a server cannot make
+  the kept copies grow without end, an account keeps at most `MAX_GONE_COLLECTIONS`
+  (200) gone address books and, apart from them, 200 gone calendars, each kind holding
   together at most the account's caps (`max_dav_items_per_account`,
-  `max_dav_bytes_per_account`); past that the books that went first are deleted
-  sooner. Removing the account, or pointing it at another host, deletes gone books
-  with everything else.
+  `max_dav_bytes_per_account`); past that the ones that went first are deleted sooner.
+  Removing the account, or pointing it at another host, deletes gone ones with
+  everything else. Calendars subscribed by address (`subscribed` 1 or 2) are never on
+  the mail server: discovery never marks, keeps or forgets them, and their own rule
+  (`forget_expired_removed_subscriptions`, 30 days after removal) never touches a
+  gone calendar.
 - **Sync** (`OwnerHandle::sync_dav_collection(collection)`, `dav/sync.rs`).
   `sync-collection` from the stored token when the collection offers it (a
   `sync-token`, or the report in `supported-report-set`); `403`/`409` with

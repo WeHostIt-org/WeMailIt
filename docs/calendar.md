@@ -94,6 +94,18 @@ of one repeating event), shared fairly between the calendars; when more would be
 the view, the window says some are left out. When many views are loaded at once, the
 window waits a moment and asks again.
 
+When your mail server no longer lists a calendar (it was deleted or unshared there, or
+it falls past the 200 calendars WeMailIt takes from one account), WeMailIt keeps its copy
+for 30 days but hides it: the calendar and its events are not shown, searched,
+reminded of, exported or used for meetings, and nothing can be added or moved into it.
+If the calendar is listed again within those 30 days, it comes back with its events and
+is then synced afresh from the server. After 30 days the copy is forgotten (sooner if
+too many calendars of one account go, or they hold more than the account's storage
+limits; the ones that went first are forgotten first). WeMailIt never deletes anything
+in Mailcow. A sync that fails, or finds no calendar service, never hides a calendar.
+Calendars you subscribed to by address are not on your mail server and keep their own
+rule (see **Subscribed Calendars And Calendar Files**).
+
 | What you see | What it means |
 |---|---|
 | **Find Your Calendars** | Calendars were not looked for yet. **Find Calendars** looks. |

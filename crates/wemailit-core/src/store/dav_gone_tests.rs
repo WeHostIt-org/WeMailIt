@@ -1,16 +1,17 @@
 //! Address books that discovery no longer lists (`gone_at`, migration 32,
-//! [`crate::dav::GONE_BOOK_KEEP_SECS`]) on both back ends: kept with their
+//! [`crate::dav::GONE_KEEP_SECS`]) on both back ends: kept with their
 //! contacts for 30 days but hidden from every read, never synced, written to
 //! or counted; listed again they come back with their id and contacts (and
 //! are fetched afresh); gone more than 30 days they are forgotten. Calendars
-//! are not kept. Removing the account removes them as everything else.
+//! get the same treatment (`dav_gone_calendar_tests`). Removing the account
+//! removes them as everything else.
 
 use super::dav::{Cap, DavCaps, ItemIndex, NewItem, SyncEnd, SyncState};
 use super::test_support::{on_postgres, test_store};
 use super::*;
 use crate::contacts::{ContactShow, ContactSort, SenderQuery};
 use crate::dav::discover::FoundCollection;
-use crate::dav::{host_key, DavKind, GONE_BOOK_KEEP_SECS, MAX_GONE_BOOKS};
+use crate::dav::{host_key, DavKind, GONE_KEEP_SECS, MAX_GONE_COLLECTIONS};
 use crate::model::{DavCollectionId, DavItemId, Paging};
 
 on_postgres!(
@@ -20,7 +21,6 @@ on_postgres!(
     discovery_forgets_books_gone_more_than_30_days_before_it_brings_any_back,
     a_gone_book_is_never_counted_toward_the_caps,
     gone_books_are_kept_within_their_own_limits_newest_first,
-    a_calendar_no_longer_listed_is_still_dropped_at_once,
     removing_or_re_pointing_the_account_removes_gone_books_too,
     another_owners_upkeep_never_forgets_my_gone_books,
 );
@@ -483,7 +483,7 @@ fn the_30_day_cut_is_strict() {
     // Exactly 30 days later: still kept.
     assert_eq!(
         store
-            .forget_gone_books(&owner, went + GONE_BOOK_KEEP_SECS)
+            .forget_gone_collections(&owner, DavKind::Contacts, went + GONE_KEEP_SECS)
             .unwrap(),
         0
     );
@@ -492,7 +492,7 @@ fn the_30_day_cut_is_strict() {
     // One second more: forgotten with its contacts and their index.
     assert_eq!(
         store
-            .forget_gone_books(&owner, went + GONE_BOOK_KEEP_SECS + 1)
+            .forget_gone_collections(&owner, DavKind::Contacts, went + GONE_KEEP_SECS + 1)
             .unwrap(),
         1
     );
@@ -527,7 +527,7 @@ fn discovery_forgets_books_gone_more_than_30_days_before_it_brings_any_back() {
     let (_, team, carol) = two_books(&mut store, &owner, id);
     discover(&mut store, &owner, id, &["personal"], BIG);
     store
-        .set_gone_at(team, super::now() - GONE_BOOK_KEEP_SECS - DAY)
+        .set_gone_at(team, super::now() - GONE_KEEP_SECS - DAY)
         .unwrap();
     // Listed again after 31 days: a new, empty book; the old copy is gone.
     let books = discover(&mut store, &owner, id, &["personal", "team"], BIG);
@@ -625,57 +625,22 @@ fn gone_books_are_kept_within_their_own_limits_newest_first() {
     assert!(store.gone_at(id_of(&books, "a")).is_err());
     assert_eq!(store.dav_rows(id).unwrap(), (2, 2));
 
-    // At most MAX_GONE_BOOKS gone books, whatever their size.
+    // At most MAX_GONE_COLLECTIONS gone books, whatever their size.
     let mut store = test_store();
     let id = account(&mut store, &owner);
-    let slugs: Vec<String> = (0..=MAX_GONE_BOOKS).map(|n| format!("b{n:03}")).collect();
+    let slugs: Vec<String> = (0..=MAX_GONE_COLLECTIONS)
+        .map(|n| format!("b{n:03}"))
+        .collect();
     let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
     let books = discover(&mut store, &owner, id, &refs, BIG);
-    assert_eq!(books.len(), MAX_GONE_BOOKS + 1);
+    assert_eq!(books.len(), MAX_GONE_COLLECTIONS + 1);
     let first = books[0].id;
     discover(&mut store, &owner, id, &[], BIG);
     assert_eq!(
         store.dav_rows(id).unwrap().0,
-        i64::try_from(MAX_GONE_BOOKS).unwrap()
+        i64::try_from(MAX_GONE_COLLECTIONS).unwrap()
     );
     assert!(store.gone_at(first).is_err(), "the lowest id goes first");
-}
-
-#[test]
-fn a_calendar_no_longer_listed_is_still_dropped_at_once() {
-    let mut store = test_store();
-    let owner = alice();
-    let id = account(&mut store, &owner);
-    let found = |slug: &str| FoundCollection::for_tests("/dav/cal/", &format!("/dav/cal/{slug}/"));
-    let calendars = store
-        .replace_dav_collections(
-            &owner,
-            id,
-            DavKind::Calendar,
-            &host(),
-            &[found("work"), found("old")],
-            BIG,
-        )
-        .unwrap()
-        .unwrap();
-    let old = calendars
-        .iter()
-        .find(|c| c.href.ends_with("/old/"))
-        .unwrap()
-        .id;
-    store
-        .replace_dav_collections(
-            &owner,
-            id,
-            DavKind::Calendar,
-            &host(),
-            &[found("work")],
-            BIG,
-        )
-        .unwrap()
-        .unwrap();
-    assert!(store.gone_at(old).is_err(), "dropped, not kept");
-    assert_eq!(store.dav_rows(id).unwrap().0, 1);
 }
 
 #[test]
@@ -710,10 +675,20 @@ fn another_owners_upkeep_never_forgets_my_gone_books() {
     let id = account(&mut store, &owner);
     let (_, team, _) = two_books(&mut store, &owner, id);
     discover(&mut store, &owner, id, &["personal"], BIG);
-    let went = super::now() - GONE_BOOK_KEEP_SECS - DAY;
+    let went = super::now() - GONE_KEEP_SECS - DAY;
     store.set_gone_at(team, went).unwrap();
     let bob = OwnerId::new("bob").unwrap();
-    assert_eq!(store.forget_gone_books(&bob, super::now()).unwrap(), 0);
+    assert_eq!(
+        store
+            .forget_gone_collections(&bob, DavKind::Contacts, super::now())
+            .unwrap(),
+        0
+    );
     assert_eq!(store.gone_at(team).unwrap(), Some(went));
-    assert_eq!(store.forget_gone_books(&owner, super::now()).unwrap(), 1);
+    assert_eq!(
+        store
+            .forget_gone_collections(&owner, DavKind::Contacts, super::now())
+            .unwrap(),
+        1
+    );
 }

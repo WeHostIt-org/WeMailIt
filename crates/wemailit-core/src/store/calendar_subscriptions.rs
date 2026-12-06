@@ -753,9 +753,12 @@ impl Store {
         &self,
         id: DavCollectionId,
     ) -> Result<std::collections::HashSet<String>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT event_key FROM calendar_events WHERE collection_id = ?1")?;
+        // A gone calendar ([`crate::dav::GONE_KEEP_SECS`]) holds nothing.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT e.event_key FROM calendar_events e \
+             JOIN dav_collections c ON c.id = e.collection_id \
+             WHERE e.collection_id = ?1 AND c.gone_at IS NULL",
+        )?;
         let rows = stmt.query_map([id.0], |r| r.get::<String>(0))?;
         Ok(rows.collect::<SqlResult<_>>()?)
     }

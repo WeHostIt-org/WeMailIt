@@ -1584,7 +1584,8 @@ async fn running_totals_follow_every_change() {
     assert_totals(&db).await;
     env.dav.with(|s| s.expire_tokens = false);
 
-    // Rediscovery drops a collection with its items; then the account goes.
+    // Rediscovery marks a collection gone (kept with its items, 30 days);
+    // then the account goes, and everything with it.
     env.dav.with(|s| s.collections.retain(|c| c.path != home));
     env.discover(DavKind::Calendar).await;
     assert_totals(&db).await;
@@ -3068,7 +3069,8 @@ async fn a_calendar_removed_renamed_or_made_read_only_on_the_server() {
     assert_eq!(cals[0].name, "Work (renamed)");
     assert!(cals[0].read_only);
     assert!(cals[0].shown, "a calendar of one's own stays shown");
-    // Its events are still there, with their ids; the removed one's are not.
+    // Its events are still there, with their ids; the removed one's are not
+    // shown (kept hidden 30 days, `calendar_gone_tests`).
     let after = week_ids(&env).await;
     assert_eq!(after.len(), 5);
     assert!(after.iter().all(|o| o.0 != "Team Day"));
@@ -3250,3 +3252,6 @@ mod calendar_export;
 
 #[path = "contacts_gone_tests.rs"]
 mod contacts_gone;
+
+#[path = "calendar_gone_tests.rs"]
+mod calendar_gone;

@@ -317,8 +317,9 @@ impl Scope {
                 host,
             )) => {
                 let owner = self.owner.clone();
-                // Gone address books are kept within the account's caps,
-                // apart from (never counted with) the books still listed.
+                // Gone address books or calendars are kept within the
+                // account's caps (each kind on its own), apart from (never
+                // counted with) the ones still listed.
                 let gone_cap = self.dav_caps().account;
                 let stored = access
                     .interruptible(claim.until_cancelled(self.db().call(move |s| {

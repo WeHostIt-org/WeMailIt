@@ -281,8 +281,9 @@ impl Store {
                 "SELECT e.id FROM calendar_events e \
                  JOIN dav_items d ON d.id = e.item_id \
                  JOIN accounts a ON a.id = d.account_id \
+                 JOIN dav_collections c ON c.id = d.collection_id \
                  WHERE d.collection_id = ?1 AND d.href_key = ?2 AND e.event_key = ?3 \
-                     AND a.owner = ?4",
+                     AND a.owner = ?4 AND c.gone_at IS NULL",
             )?
             .query_row(
                 params![calendar.0, href_key, event_key, owner.as_str()],
@@ -305,7 +306,9 @@ impl Store {
             "SELECT e.id, e.event_key, e.data FROM calendar_events e \
              JOIN dav_items d ON d.id = e.item_id \
              JOIN accounts a ON a.id = d.account_id \
+             JOIN dav_collections c ON c.id = d.collection_id \
              WHERE d.collection_id = ?1 AND d.href_key = ?2 AND a.owner = ?3 \
+                 AND c.gone_at IS NULL \
              ORDER BY e.id LIMIT 1000",
         )?;
         let rows = stmt.query_map(params![calendar.0, href_key, owner.as_str()], |r| {

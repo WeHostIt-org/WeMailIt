@@ -614,9 +614,10 @@ CREATE UNIQUE INDEX tag_list_listed_name ON tag_list (owner, lower(name))
     WHERE removed_at IS NULL;
 "#;
 
-/// Migration 11: when an address book that discovery no longer lists went
-/// (SQLite migration 32, `crate::dav::GONE_BOOK_KEEP_SECS`): kept, hidden,
-/// for 30 days, then deleted with its contacts; NULL while listed.
+/// Migration 11: when an address book (and, since, a calendar) that
+/// discovery no longer lists went (SQLite migration 32,
+/// `crate::dav::GONE_KEEP_SECS`): kept, hidden, for 30 days, then deleted
+/// with its contacts or events; NULL while listed.
 pub(super) const GONE_BOOKS: &str = r"
 ALTER TABLE dav_collections ADD COLUMN gone_at BIGINT;
 ";
