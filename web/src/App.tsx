@@ -74,7 +74,7 @@ import {
   type Runtime,
   type StartState,
 } from "./start/resolveStart.ts";
-import { StartChecking, StartUnreachable } from "./start/StartMessage.tsx";
+import { StartBusy, StartChecking, StartUnreachable } from "./start/StartMessage.tsx";
 import { AccountSecurityPage } from "./twostep/AccountSecurityPage.tsx";
 import { SettingsShell } from "./twostep/SettingsShell.tsx";
 import { TwoStepAdminPage } from "./twostep/TwoStepAdminPage.tsx";
@@ -122,7 +122,7 @@ export interface AppProps {
 
 /**
  * Decides what to show (see start/resolveStart.ts): First Time Setup, the sign-in page,
- * "Cannot Reach The Server", or the mail window.
+ * "Cannot Reach The Server", "The Server Is Busy", or the mail window.
  */
 export function App({
   loadEngineInfo = getEngineInfo,
@@ -445,6 +445,9 @@ export function App({
       break;
     case "unreachable":
       screen = <StartUnreachable detail={start.detail} onRetry={recheck} />;
+      break;
+    case "busy":
+      screen = <StartBusy onRetry={recheck} />;
       break;
     case "desktopError":
       screen = (

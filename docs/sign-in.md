@@ -962,6 +962,10 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   ago, so asking again would prove nothing; a stolen administrator password would
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
+- **It can recover another person's account.** An administrator can always do this:
+  [Reset](#resetting-someones-two-step-verification) of another person's two-step
+  verification works from a recovery session, with a fresh "Confirm It Is You", never
+  on yourself, and is recorded in the audit log with `fromRecoverySignIn: true`.
 
 ## Two-Step Verification
 
@@ -1002,7 +1006,11 @@ reset them, including another administrator, but not themselves. **Reset** (or `
 deletes their authenticator secret, recovery codes and trusted browsers, and signs
 them out everywhere. If the policy requires it, they set it up again at their next
 sign-in. It needs a fresh "Confirm It Is You" and is recorded in the audit log
-(`two_step.reset`: who, whom, the reason).
+(`two_step.reset`: who, whom, the reason, and `fromRecoverySignIn`).
+
+An administrator can always recover another person's account, so Reset also works
+from the [recovery sign-in](#recovery-sign-in). The audit entry then has
+`fromRecoverySignIn: true`.
 
 If the only administrator is locked out, run on the server (it works on the data
 directory while the server is running):
@@ -1206,9 +1214,13 @@ WeMailIt requires that check for every key.
 - The recovery sign-in can read this card but not change it. From it, these are refused
   with `403 forbidden`, before anything else is checked: adding, renaming or removing
   your own keys; reading or removing another person's keys; the review after a password
-  change; **Also Remove My Passkeys** when turning two-step verification off; and
-  **Reset** of another person's two-step verification (which would remove their keys).
-  The web hides the review, the tick box and Reset there.
+  change; and **Also Remove My Passkeys** when turning two-step verification off. The
+  web hides the review and the tick box there.
+- **Reset** of another person's two-step verification is allowed from the recovery
+  sign-in: an administrator can always recover another person's account. It still needs
+  an administrator, a fresh Confirm It Is You, and never works on yourself. It removes
+  that person's keys as any reset does. The Reset dialog there gives only how many keys
+  go, not their names, because the recovery sign-in cannot read a person's keys.
 - What the recovery sign-in can still do: change your password (no review is offered;
   your keys stay and can be checked after a normal sign-in), set up a second step, and
   turn your own two-step verification off where the policy allows it. Turning it off removes your second-step-only
@@ -1222,9 +1234,8 @@ reset or turning two-step verification off).
 characters) ends every session where the key was the first or second step. A blank
 reason is recorded as "No reason given". **Reset** on the Two-Step Verification page now
 also removes all of the person's passkeys and security keys and lists them first; so
-does `wemailit-server reset-two-step`. Reset is not available on the recovery sign-in
-(`403 forbidden`; the page says to set up your own second step first and sign in
-normally); the command line is unchanged.
+does `wemailit-server reset-two-step`. Reset works on the recovery sign-in too (see
+above); the command line is unchanged.
 
 The API: `/api/v1/auth/passkey/begin` and `/finish` (sign-in),
 `/api/v1/auth/two-step/security-key/begin` and `/finish` (second step),

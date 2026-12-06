@@ -28,8 +28,9 @@ interface TwoStepAdminPageProps {
   /** "Account Security" on your own row. */
   onOpenSecurity: () => void;
   /**
-   * Signed in with the recovery sign-in: Reset is not offered (the server answers 403,
-   * because a reset removes the person's keys too).
+   * Signed in with the recovery sign-in. Reset is still offered: an administrator can
+   * always recover another person's account (owner's decision, 2026-12-05). The key
+   * names are not read first, because the recovery sign-in cannot read a person's keys.
    */
   recovery?: boolean;
 }
@@ -227,9 +228,10 @@ export function TwoStepAdminPage({
         Promise.resolve(true),
       );
       if (!ok) return;
-      // The dialog names the keys the reset removes (D20).
+      // The dialog names the keys the reset removes (D20). The recovery sign-in cannot
+      // read a person's keys, so there the dialog gives only their number.
       let names: string[] = [];
-      if (person.passkeys > 0) {
+      if (person.passkeys > 0 && !recovery) {
         const keys = await passkeys.personKeys(person.id).catch(() => null);
         names = (keys ?? []).filter((k) => k.state !== "removed").map((k) => k.name);
       }
@@ -396,12 +398,6 @@ export function TwoStepAdminPage({
                   ` · ${String(pendingCount)} will set it up at their next sign-in`}
                 .
               </p>
-              {recovery && (
-                <p className="set-desc">
-                  Reset is not available on the recovery sign-in. Set up your own second step first,
-                  then sign in normally.
-                </p>
-              )}
             </div>
             <span />
           </header>
@@ -444,8 +440,7 @@ export function TwoStepAdminPage({
                           Account Security
                         </button>
                       ) : (
-                        p.enabled &&
-                        !recovery && (
+                        p.enabled && (
                           <button
                             type="button"
                             className="btn btn-secondary"

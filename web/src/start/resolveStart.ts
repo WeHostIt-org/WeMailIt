@@ -12,12 +12,12 @@
  *
  * Fails safe: if the web server cannot be reached, or answers the setup status with
  * anything unexpected (including 404 from a server that has no such endpoint yet), the
- * app shows "Cannot Reach The Server", never the mail window.
+ * app shows "Cannot Reach The Server", never the mail window. A `503` answer (the server
+ * is busy for a moment) shows "The Server Is Busy" instead, also with Try Again.
  */
 
 import {
   ApiError,
-  SERVER_BUSY,
   type ApiClients,
   type PendingSignIn,
   type SessionUser,
@@ -31,6 +31,11 @@ export type Runtime = "desktop" | "web";
 export type StartState =
   | { kind: "checking" }
   | { kind: "unreachable"; detail: string }
+  /**
+   * The server answered `503` (`server_busy`, or a proxy's own 503): it is there but busy
+   * for a moment, so the screen says that ("The Server Is Busy"), not "Cannot Reach".
+   */
+  | { kind: "busy" }
   /** The desktop app's engine did not start; `message` is its fixed text. */
   | { kind: "desktopError"; message: string }
   | { kind: "webSetup" }
@@ -50,7 +55,6 @@ function describe(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 0) return "The server did not answer.";
     if (err.status === 404) return "The server does not offer First Time Setup (HTTP 404).";
-    if (err.status === 503) return SERVER_BUSY;
     return `The server answered with HTTP ${String(err.status)}.`;
   }
   return "The server sent an answer WeMailIt does not understand.";
@@ -95,6 +99,9 @@ export async function resolveStart(
     if (path === RECOVERY_PATH) return { kind: "recovery" };
     return { kind: "signIn", methods: await clients.auth.getMethods() };
   } catch (err: unknown) {
+    // Any 503, with or without the `server_busy` code (a proxy's own 503 page has none),
+    // is the busy answer, the same rule as the busy text everywhere else.
+    if (err instanceof ApiError && err.status === 503) return { kind: "busy" };
     return { kind: "unreachable", detail: describe(err) };
   }
 }

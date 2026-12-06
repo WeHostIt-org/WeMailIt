@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 
+import { SERVER_BUSY } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 
 /** "Connecting…" while the app asks the server what to show. */
@@ -28,7 +29,8 @@ const SERVER_TEXT =
 
 /**
  * The server could not be asked; never fall through to the mail window. The desktop app
- * uses the same card when its engine did not start (`title` and `text` are then its own).
+ * uses the same card when its engine did not start (`title` and `text` are then its own),
+ * and so does the busy answer (`StartBusy`).
  */
 export function StartUnreachable({
   detail,
@@ -58,4 +60,12 @@ export function StartUnreachable({
       </section>
     </main>
   );
+}
+
+/**
+ * The server answered that it is busy for a moment (`503`): the same card and Try Again,
+ * with its own title and the calm busy line.
+ */
+export function StartBusy({ onRetry }: { onRetry: () => void }) {
+  return <StartUnreachable title="The Server Is Busy" text={SERVER_BUSY} onRetry={onRetry} />;
 }
