@@ -207,6 +207,90 @@ async fn a_folder_opened_read_only_is_refused_before_anything_is_sent() {
     );
 }
 
+/// The Read-Only Folder state: a folder the server opens read-only is
+/// remembered as such after a refused change (a tag or any other) and after a
+/// sync, so the tag menu can show it before the click; a sync that finds the
+/// folder writable again forgets it.
+#[tokio::test]
+async fn a_read_only_folder_is_remembered_after_a_refused_change_and_a_sync() {
+    let f = setup(FakeConfig::default()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    assert_eq!(f.engine.keyword_rules(inbox.id).await.unwrap(), None);
+
+    // A refused tag change: nothing sent, and the folder known read-only.
+    f.server.with(|s| s.read_only.push("INBOX".into()));
+    f.clear_commands();
+    let err = f
+        .engine
+        .set_keyword(messages(inbox.id, &[plan.id]), tag("finance", false))
+        .await
+        .unwrap_err();
+    assert_eq!(client(&err).code, ErrorCode::Refused);
+    assert_eq!(changing(&f.commands()), Vec::<String>::new());
+    let rules = f.engine.keyword_rules(inbox.id).await.unwrap().unwrap();
+    assert!(rules.read_only && rules.limits_tags());
+
+    // Writable again: the next sync forgets it (it allows every tag).
+    f.server.with(|s| s.read_only.clear());
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.engine.keyword_rules(inbox.id).await.unwrap(), None);
+
+    // A sync alone finds it read-only, before any change is tried.
+    f.server.with(|s| s.read_only.push("INBOX".into()));
+    f.clear_commands();
+    f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(changing(&f.commands()), Vec::<String>::new());
+    let rules = f.engine.keyword_rules(inbox.id).await.unwrap().unwrap();
+    assert!(rules.read_only);
+
+    // Any refused change notes it too (here: Flag).
+    f.server.with(|s| s.read_only.clear());
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.engine.keyword_rules(inbox.id).await.unwrap(), None);
+    f.server.with(|s| s.read_only.push("INBOX".into()));
+    let err = f
+        .engine
+        .set_flags(
+            messages(inbox.id, &[plan.id]),
+            FlagChange {
+                seen: None,
+                flagged: Some(true),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(client(&err).code, ErrorCode::Refused);
+    assert!(
+        f.engine
+            .keyword_rules(inbox.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .read_only
+    );
+    f.assert_no_drift().await;
+}
+
+/// D8 known from a sync: a folder that keeps no new keywords is remembered
+/// after a sync, writable but limited; one without a limit is not.
+#[tokio::test]
+async fn a_sync_remembers_a_folder_that_keeps_no_new_keywords() {
+    let f = setup(FakeConfig::default()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    f.server.set_flags("INBOX", plan.uid, &["finance"]);
+    f.server
+        .with(|s| s.permanent_flags = PermanentFlags::KeywordsListed);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let rules = f.engine.keyword_rules(inbox.id).await.unwrap().unwrap();
+    assert!(!rules.read_only && !rules.any_new);
+    assert!(rules.accepts("finance") && !rules.accepts("legal"));
+    let sent = f.folder("Sent").await;
+    let sent_rules = f.engine.keyword_rules(sent.id).await.unwrap().unwrap();
+    assert!(!sent_rules.read_only);
+}
+
 /// Security review L3: a `STORE` answered without the new flags is judged
 /// from the flags read again, never recorded as done on trust.
 #[tokio::test]

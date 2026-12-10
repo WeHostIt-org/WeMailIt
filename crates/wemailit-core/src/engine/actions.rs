@@ -350,6 +350,11 @@ impl Scope {
             });
         }
         if selected.read_only {
+            // Remembered, so the tag menu shows the folder's Read-Only Folder
+            // state from now on.
+            self.inner()
+                .keyword_rules
+                .note_read_only(source.folder.id, session.keyword_rules());
             session.logout().await;
             return Err(Error::Refused(
                 "This folder is read-only on the mail server.".into(),

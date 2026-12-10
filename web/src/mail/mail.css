@@ -1366,6 +1366,12 @@ p.save-status > .icon {
   padding-top: var(--space-1);
 }
 
+/* The tag list's Read-Only Folder state (design/mockups/tags.html): the same strip, muted,
+   with a lock instead of a warning and nothing to dismiss. */
+.reader-error.action-error.is-muted {
+  color: var(--color-text-muted);
+}
+
 .action-error p {
   margin: var(--space-0);
 }

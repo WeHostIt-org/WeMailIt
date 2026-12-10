@@ -974,6 +974,7 @@ impl Session {
         let mut permanent_flags = false;
         self.keyword_rules = None;
         let mut keyword_rules = crate::tags::KeywordRules {
+            read_only: false,
             any_new: true,
             keywords: Vec::new(),
         };
@@ -1022,7 +1023,12 @@ impl Session {
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
         self.selected = true;
-        self.keyword_rules = Some(keyword_rules);
+        // Only a read-write open says what the folder allows: `EXAMINE` is
+        // always read-only and its `PERMANENTFLAGS` is empty by definition.
+        if verb == "SELECT" {
+            keyword_rules.read_only = selected.read_only;
+            self.keyword_rules = Some(keyword_rules);
+        }
         if selected.nomodseq {
             selected.highestmodseq = None;
         }
@@ -2147,6 +2153,7 @@ fn unescape_quoted(text: &str) -> String {
 /// [`crate::tags::Keyword::new`], so at most 50 bytes), at most 200.
 fn permanent_keyword_rules<S: AsRef<str>>(flags: &[S]) -> crate::tags::KeywordRules {
     crate::tags::KeywordRules {
+        read_only: false,
         any_new: flags.iter().any(|f| f.as_ref() == "\\*"),
         keywords: flags
             .iter()
