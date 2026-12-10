@@ -3,6 +3,7 @@
 
 use super::test_support::{on_postgres, test_store, testing_postgres};
 use super::*;
+use crate::model::{KeywordFilter, SearchFilters, SearchSort};
 use crate::search::{fts_query, search_terms};
 
 // Every test but the SQLite migrations and the FTS5 query check runs again on
@@ -31,7 +32,18 @@ on_postgres!(
     postgres_keeps_the_first_256_places_of_a_word,
     postgres_prefix_and_phrases_follow_the_tokens,
     postgres_accents_are_removed_from_latin_letters_only,
-    attachment_names_are_not_searched,
+    attachment_names_are_searched_not_their_contents,
+    filters_apply_to_every_match_before_the_page_is_cut,
+    from_and_sent_to_match_names_and_addresses_as_plain_text,
+    subject_dates_attachment_and_flag_filters,
+    keyword_filters_ignore_ascii_case,
+    folder_filters_and_junk_and_trash,
+    filters_without_words_find_every_match,
+    oldest_first_and_counts_per_conversation,
+    searched_accounts_say_how_fresh_the_copy_is,
+    pages_reach_the_thousandth_result,
+    filters_never_reach_another_owners_mail,
+    saved_searches_are_kept_per_owner_and_removal_is_undone,
     a_message_with_huge_headers_is_stored_and_found,
     postgres_a_refused_search_document_never_fails_the_write,
     words_with_combining_marks_are_searched,
@@ -118,6 +130,20 @@ fn fixture() -> Fixture {
     }
 }
 
+/// No filters.
+pub(super) static NO_FILTERS: SearchFilters = SearchFilters {
+    from: None,
+    sent_to: None,
+    subject: None,
+    after: None,
+    before: None,
+    has_attachment: false,
+    unread: false,
+    flagged: false,
+    keywords: None,
+    folders: Vec::new(),
+};
+
 /// A search over `accounts`, in `folder` or every folder of the regular scope.
 fn search_in(
     store: &Store,
@@ -132,15 +158,18 @@ fn search_in(
             items: Vec::new(),
             total: 0,
             paging,
+            accounts: Vec::new(),
         });
     };
     store.search(
         owner,
         &StoreSearch {
-            terms: &terms,
+            terms: Some(&terms),
             accounts,
             folder: folder.map(|f| f.0),
-            scope: folder.map_or(ThreadScope::Regular, |f| f.1),
+            scope: Some(folder.map_or(ThreadScope::Regular, |f| f.1)),
+            filters: &NO_FILTERS,
+            sort: SearchSort::Newest,
             paging,
             timeout: Duration::from_secs(10),
             cancel: None,
@@ -717,10 +746,12 @@ fn a_slow_search_is_stopped() {
         .search(
             &l(),
             &StoreSearch {
-                terms: &terms,
+                terms: Some(&terms),
                 accounts: &[f.account],
                 folder: None,
-                scope: ThreadScope::Regular,
+                scope: Some(ThreadScope::Regular),
+                filters: &NO_FILTERS,
+                sort: SearchSort::Newest,
                 paging: Paging::first(100),
                 timeout: Duration::from_nanos(1),
                 cancel: None,
@@ -749,10 +780,12 @@ fn a_cancelled_search_is_stopped() {
     let terms = search_terms("common", 200, 10).unwrap().unwrap();
     let accounts = [f.account];
     let search = |cancel: Arc<AtomicBool>| StoreSearch {
-        terms: &terms,
+        terms: Some(&terms),
         accounts: &accounts,
         folder: None,
-        scope: ThreadScope::Regular,
+        scope: Some(ThreadScope::Regular),
+        filters: &NO_FILTERS,
+        sort: SearchSort::Newest,
         paging: Paging::first(100),
         timeout: Duration::from_secs(60),
         cancel: Some(cancel),
@@ -1040,20 +1073,38 @@ fn migration_5_rebuilds_the_index_with_the_account() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An attachment's file name is not searched on either back end: the index
-/// holds the subject, the people, the preview and the body's text only.
+/// Attachment file names are searched on both back ends (search.html D29),
+/// never the files' contents: from `BODYSTRUCTURE` at sync, or recorded
+/// once when a message stored without them is opened.
 #[test]
-fn attachment_names_are_not_searched() {
+fn attachment_names_are_searched_not_their_contents() {
     let mut f = fixture();
     f.store
-        .insert_messages(f.inbox, &[mail(1, "Plans", 100)])
+        .insert_messages(
+            f.inbox,
+            &[
+                mail(1, "Plans", 100),
+                NewMessage {
+                    attachment_names: Some(vec![
+                        "Contract-2026.pdf".into(),
+                        "harbour map.png".into(),
+                    ]),
+                    has_attachments: true,
+                    ..mail(2, "Paperwork", 200)
+                },
+            ],
+        )
         .unwrap();
+    assert_eq!(f.find("contract"), ["Paperwork"]);
+    assert_eq!(f.find("harbour map"), ["Paperwork"]);
+    // A message stored without its names (before migration 34): its cached
+    // body's text is searched, the names only once they are recorded.
     let raw = b"From: a@example.org\r\nSubject: Plans\r\nMIME-Version: 1.0\r\n\
         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
         --b\r\nContent-Type: text/plain\r\n\r\nSee the attached drawing.\r\n\
-        --b\r\nContent-Type: application/pdf\r\n\
-        Content-Disposition: attachment; filename=\"lighthouse-blueprint.pdf\"\r\n\
-        Content-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n";
+        --b\r\nContent-Type: text/plain\r\n\
+        Content-Disposition: attachment; filename=\"lighthouse-blueprint.txt\"\r\n\r\n\
+        secretcontents inside the file\r\n--b--\r\n";
     let id = f.id_of(f.inbox, 1);
     let parsed = crate::mime::parse_message(id, raw).unwrap();
     let text = crate::search::body_text(&parsed.body);
@@ -1064,7 +1115,22 @@ fn attachment_names_are_not_searched() {
         .unwrap());
     assert_eq!(f.find("drawing"), ["Plans"]);
     assert_eq!(f.find("lighthouse"), Vec::<String>::new());
-    assert_eq!(f.find("blueprint"), Vec::<String>::new());
+    let names: Vec<String> = parsed
+        .body
+        .attachments
+        .iter()
+        .filter_map(|a| a.filename.clone())
+        .collect();
+    assert_eq!(names, ["lighthouse-blueprint.txt"]);
+    f.store.fill_attachment_names(id, &names).unwrap();
+    assert_eq!(f.find("lighthouse"), ["Plans"]);
+    assert_eq!(f.find("blueprint"), ["Plans"]);
+    // Recorded once: a second call changes nothing.
+    f.store
+        .fill_attachment_names(id, &["other.pdf".into()])
+        .unwrap();
+    assert_eq!(f.find("other"), Vec::<String>::new());
+    assert_eq!(f.find("lighthouse"), ["Plans"]);
 }
 
 // ------------------------------------------------ PostgreSQL's index only
@@ -1200,10 +1266,12 @@ fn postgres_does_not_index_words_over_2047_bytes() {
             .search(
                 &l(),
                 &StoreSearch {
-                    terms: &terms,
+                    terms: Some(&terms),
                     accounts: &[f.account],
                     folder: None,
-                    scope: ThreadScope::Regular,
+                    scope: Some(ThreadScope::Regular),
+                    filters: &NO_FILTERS,
+                    sort: SearchSort::Newest,
                     paging: Paging::first(10),
                     timeout: Duration::from_secs(10),
                     cancel: None,
@@ -1562,4 +1630,684 @@ fn words_with_combining_marks_are_searched() {
     for text in ["าว", "दी", "न्दी", "ح"] {
         assert_eq!(f.find(text).len(), after_mark, "{text}");
     }
+}
+
+// ------------------------------------------- filters (search.html D7–D11)
+
+/// A store search of `accounts` of `owner` with `filters`: `text` may be
+/// blank (then only the filters).
+#[allow(clippy::too_many_arguments)]
+fn filtered_in(
+    store: &Store,
+    owner: &OwnerId,
+    accounts: &[AccountId],
+    text: &str,
+    filters: &SearchFilters,
+    scope: Option<ThreadScope>,
+    sort: SearchSort,
+    paging: Paging,
+) -> SearchPage {
+    assert_index_current(store);
+    let terms = search_terms(text, 200, 10).unwrap();
+    store
+        .search(
+            owner,
+            &StoreSearch {
+                terms: terms.as_ref(),
+                accounts,
+                folder: None,
+                scope,
+                filters,
+                sort,
+                paging,
+                timeout: Duration::from_secs(30),
+                cancel: None,
+            },
+        )
+        .unwrap()
+}
+
+impl Fixture {
+    /// The page of a search of the fixture's account, regular folders,
+    /// newest first.
+    fn filtered(&self, text: &str, filters: &SearchFilters) -> SearchPage {
+        self.filtered_scope(text, filters, Some(ThreadScope::Regular))
+    }
+
+    fn filtered_scope(
+        &self,
+        text: &str,
+        filters: &SearchFilters,
+        scope: Option<ThreadScope>,
+    ) -> SearchPage {
+        filtered_in(
+            &self.store,
+            &l(),
+            &[self.account],
+            text,
+            filters,
+            scope,
+            SearchSort::Newest,
+            Paging::first(100),
+        )
+    }
+
+    /// Subjects found, newest first.
+    fn found(&self, text: &str, filters: &SearchFilters) -> Vec<String> {
+        subjects(&self.filtered(text, filters))
+    }
+}
+
+fn subjects(page: &SearchPage) -> Vec<String> {
+    page.items
+        .iter()
+        .map(|r| r.conversation.subject.clone().unwrap_or_default())
+        .collect()
+}
+
+fn seen(mut m: NewMessage, seen: bool) -> NewMessage {
+    m.flags.seen = seen;
+    m
+}
+
+/// A filter is applied by the store over every match, before the page is
+/// cut: the unread ones among 250 matches are all counted and the first
+/// page holds 100 of them (D7: never only the 100 returned).
+#[test]
+fn filters_apply_to_every_match_before_the_page_is_cut() {
+    let mut f = fixture();
+    let messages: Vec<_> = (1..=250)
+        .map(|i| seen(mail(i, &format!("Report {i}"), i64::from(i)), i % 2 == 0))
+        .collect();
+    f.store.insert_messages(f.inbox, &messages).unwrap();
+    let unread = SearchFilters {
+        unread: true,
+        ..SearchFilters::default()
+    };
+    let page = f.filtered("report", &unread);
+    assert_eq!(page.total, 125);
+    assert_eq!(page.items.len(), 100);
+    assert_eq!(
+        page.items[0].conversation.subject.as_deref(),
+        Some("Report 249")
+    );
+    assert!(page.items.iter().all(|r| r.conversation.unread_count == 1));
+    assert_eq!(f.filtered("report", &SearchFilters::default()).total, 250);
+}
+
+/// From matches a sender's name or address, Sent To a `To` or `Cc`
+/// recipient's (D11), ASCII letters without regard to case; `%`, `_` and
+/// `\` are plain characters, never wildcards.
+#[test]
+fn from_and_sent_to_match_names_and_addresses_as_plain_text() {
+    let mut f = fixture();
+    let with = |uid, subject: &str, from: EmailAddress, to: Vec<EmailAddress>, cc| NewMessage {
+        from: vec![from],
+        to,
+        cc,
+        ..mail(uid, subject, i64::from(uid) * 10)
+    };
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                with(
+                    1,
+                    "One",
+                    person(Some("Ada Lovelace"), "ada@example.org"),
+                    vec![person(None, "bob@example.net")],
+                    Vec::new(),
+                ),
+                with(
+                    2,
+                    "Two",
+                    person(None, "cy@example.org"),
+                    Vec::new(),
+                    vec![person(Some("Bob Builder"), "builder@site.example")],
+                ),
+                with(
+                    3,
+                    "Three",
+                    person(None, "100%_sure@x.example"),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                with(
+                    4,
+                    "Four",
+                    person(None, "100xysure@x.example"),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                with(
+                    5,
+                    "Five",
+                    person(Some("Back\\slash"), "b@x.example"),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            ],
+        )
+        .unwrap();
+    let from = |t: &str| SearchFilters {
+        from: Some(t.into()),
+        ..SearchFilters::default()
+    };
+    let sent_to = |t: &str| SearchFilters {
+        sent_to: Some(t.into()),
+        ..SearchFilters::default()
+    };
+    assert_eq!(f.found("", &from("LOVELACE")), ["One"]);
+    assert_eq!(f.found("", &from("ada@example")), ["One"]);
+    assert_eq!(f.found("", &from("100%_")), ["Three"]);
+    assert_eq!(f.found("", &from("%")), ["Three"]);
+    assert_eq!(f.found("", &from("_")), ["Three"]);
+    assert_eq!(f.found("", &from("\\")), ["Five"]);
+    assert_eq!(f.found("", &from("bob")), Vec::<String>::new());
+    assert_eq!(f.found("", &sent_to("bob")), ["Two", "One"]);
+    assert_eq!(f.found("", &sent_to("Builder")), ["Two"]);
+    assert_eq!(f.found("", &sent_to("lovelace")), Vec::<String>::new());
+    // With words: both must hold.
+    assert_eq!(f.found("one", &sent_to("bob")), ["One"]);
+    assert_eq!(f.found("two", &from("ada")), Vec::<String>::new());
+}
+
+/// Subject words, the date range (the message's date, else when it was
+/// received; `before` excluded), the attachment marker and the flags.
+#[test]
+fn subject_dates_attachment_and_flag_filters() {
+    let mut f = fixture();
+    let mut lunch = mail(2, "Budget lunch", 2000);
+    lunch.flags.flagged = true;
+    let mut undated = mail(4, "Budget memo", 0);
+    undated.date = None;
+    undated.internal_date = Some(2500);
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                NewMessage {
+                    has_attachments: true,
+                    ..mail(1, "Quarterly budget review", 1000)
+                },
+                lunch,
+                mail(3, "Holiday plans", 3000),
+                undated,
+            ],
+        )
+        .unwrap();
+    let subject = |t: &str| SearchFilters {
+        subject: Some(t.into()),
+        ..SearchFilters::default()
+    };
+    let range = |after: Option<i64>, before: Option<i64>| SearchFilters {
+        after,
+        before,
+        ..SearchFilters::default()
+    };
+    assert_eq!(
+        f.found("", &subject("BUDGET")),
+        ["Budget memo", "Budget lunch", "Quarterly budget review"]
+    );
+    assert_eq!(
+        f.found("", &subject("review budget")),
+        ["Quarterly budget review"]
+    );
+    assert_eq!(f.found("", &subject("_")), Vec::<String>::new());
+    assert_eq!(
+        f.found("", &range(Some(1500), None)),
+        ["Holiday plans", "Budget memo", "Budget lunch"]
+    );
+    assert_eq!(
+        f.found("", &range(None, Some(2000))),
+        ["Quarterly budget review"]
+    );
+    assert_eq!(
+        f.found("", &range(Some(2000), Some(3000))),
+        ["Budget memo", "Budget lunch"]
+    );
+    let attachment = SearchFilters {
+        has_attachment: true,
+        ..SearchFilters::default()
+    };
+    assert_eq!(f.found("", &attachment), ["Quarterly budget review"]);
+    let flagged = SearchFilters {
+        flagged: true,
+        ..SearchFilters::default()
+    };
+    assert_eq!(f.found("", &flagged), ["Budget lunch"]);
+    assert_eq!(f.found("budget", &flagged), ["Budget lunch"]);
+    assert_eq!(f.found("holiday", &flagged), Vec::<String>::new());
+}
+
+/// The tag filter: any of the keywords, or none of them, ASCII case
+/// ignored as everywhere tags are compared.
+#[test]
+fn keyword_filters_ignore_ascii_case() {
+    let mut f = fixture();
+    let tagged = |uid, subject: &str, keywords: &[&str]| {
+        let mut m = mail(uid, subject, i64::from(uid) * 10);
+        m.flags.keywords = keywords.iter().map(|k| (*k).to_owned()).collect();
+        m
+    };
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                tagged(1, "Labelled", &["$Label1"]),
+                tagged(2, "Work item", &["Work", "$Forwarded"]),
+                tagged(3, "Plain", &[]),
+            ],
+        )
+        .unwrap();
+    let any = |k: &[&str]| SearchFilters {
+        keywords: Some(KeywordFilter::AnyOf(
+            k.iter().map(|s| (*s).to_owned()).collect(),
+        )),
+        ..SearchFilters::default()
+    };
+    let none = |k: &[&str]| SearchFilters {
+        keywords: Some(KeywordFilter::NoneOf(
+            k.iter().map(|s| (*s).to_owned()).collect(),
+        )),
+        ..SearchFilters::default()
+    };
+    assert_eq!(f.found("", &any(&["$label1"])), ["Labelled"]);
+    assert_eq!(
+        f.found("", &any(&["WORK", "$LABEL1"])),
+        ["Work item", "Labelled"]
+    );
+    assert_eq!(f.found("", &any(&["%"])), Vec::<String>::new());
+    assert_eq!(f.found("", &none(&["work"])), ["Plain", "Labelled"]);
+}
+
+/// Junk and Trash are left out unless the scope includes them (D2); the
+/// folder filter searches exactly the folders it names, whatever their
+/// role; each result names the folder of its newest match.
+#[test]
+fn folder_filters_and_junk_and_trash() {
+    let mut f = fixture();
+    f.store
+        .insert_messages(f.inbox, &[mail(1, "Alpha one", 10)])
+        .unwrap();
+    f.store
+        .insert_messages(f.sent, &[mail(2, "Alpha two", 20)])
+        .unwrap();
+    f.store
+        .insert_messages(f.junk, &[mail(3, "Alpha spam", 30)])
+        .unwrap();
+    f.store
+        .insert_messages(f.trash, &[mail(4, "Alpha bin", 40)])
+        .unwrap();
+    let none = SearchFilters::default();
+    assert_eq!(f.found("alpha", &none), ["Alpha two", "Alpha one"]);
+    let all = f.filtered_scope("alpha", &none, None);
+    assert_eq!(
+        subjects(&all),
+        ["Alpha bin", "Alpha spam", "Alpha two", "Alpha one"]
+    );
+    assert_eq!(all.items[0].folder_id, f.trash);
+    assert_eq!(all.items[1].folder_id, f.junk);
+    let folders = |list: Vec<FolderId>| SearchFilters {
+        folders: list,
+        ..SearchFilters::default()
+    };
+    assert_eq!(f.found("alpha", &folders(vec![f.junk])), ["Alpha spam"]);
+    assert_eq!(
+        f.found("alpha", &folders(vec![f.inbox, f.trash])),
+        ["Alpha bin", "Alpha one"]
+    );
+    assert_eq!(f.found("", &folders(vec![f.sent])), ["Alpha two"]);
+}
+
+/// With filters and no words, the search is every message matching the
+/// filters (D7), in the same scope rules.
+#[test]
+fn filters_without_words_find_every_match() {
+    let mut f = fixture();
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                seen(mail(1, "Read one", 10), true),
+                seen(mail(2, "Unread one", 20), false),
+            ],
+        )
+        .unwrap();
+    f.store
+        .insert_messages(f.trash, &[seen(mail(3, "Unread binned", 30), false)])
+        .unwrap();
+    let unread = SearchFilters {
+        unread: true,
+        ..SearchFilters::default()
+    };
+    assert_eq!(f.found("", &unread), ["Unread one"]);
+    assert_eq!(
+        subjects(&f.filtered_scope("", &unread, None)),
+        ["Unread binned", "Unread one"]
+    );
+}
+
+/// Oldest First orders by the conversation's newest match ascending; each
+/// result says how many of its messages match ("2 of 3 match") and in how
+/// many folders the conversation is.
+#[test]
+fn oldest_first_and_counts_per_conversation() {
+    let mut f = fixture();
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                NewMessage {
+                    snippet: Some("train tickets".into()),
+                    ..mail(1, "Trip", 100)
+                },
+                NewMessage {
+                    snippet: Some("hotel booking".into()),
+                    in_reply_to: vec!["<m1-100@x>".into()],
+                    ..mail(2, "Re: Trip", 200)
+                },
+                NewMessage {
+                    snippet: Some("a train museum".into()),
+                    ..mail(4, "Museum", 50)
+                },
+            ],
+        )
+        .unwrap();
+    f.store
+        .insert_messages(
+            f.sent,
+            &[NewMessage {
+                snippet: Some("train times".into()),
+                in_reply_to: vec!["<m2-200@x>".into()],
+                ..mail(3, "Re: Trip", 300)
+            }],
+        )
+        .unwrap();
+    let newest = f.filtered("train", &SearchFilters::default());
+    // The conversation is named by its first message, as in a folder.
+    assert_eq!(subjects(&newest), ["Trip", "Museum"]);
+    let trip = &newest.items[0];
+    assert_eq!(trip.conversation.message_count, 3);
+    assert_eq!(trip.matched_messages, 2);
+    assert_eq!(trip.folder_count, 2);
+    assert_eq!(trip.folder_id, f.sent);
+    assert_eq!(newest.items[1].matched_messages, 1);
+    assert_eq!(newest.items[1].folder_count, 1);
+    let oldest = filtered_in(
+        &f.store,
+        &l(),
+        &[f.account],
+        "train",
+        &SearchFilters::default(),
+        Some(ThreadScope::Regular),
+        SearchSort::Oldest,
+        Paging::first(100),
+    );
+    assert_eq!(subjects(&oldest), ["Museum", "Trip"]);
+}
+
+/// Each searched account says how many of its searched folders never
+/// synced, how fresh the others are, and its last sync outcome (D19, D20).
+#[test]
+fn searched_accounts_say_how_fresh_the_copy_is() {
+    let mut f = fixture();
+    f.store
+        .insert_messages(f.inbox, &[mail(1, "Hello", 10)])
+        .unwrap();
+    let none = SearchFilters::default();
+    let page = f.filtered("hello", &none);
+    assert_eq!(page.accounts.len(), 1);
+    let a = page.accounts[0];
+    assert_eq!(a.account_id, f.account);
+    assert_eq!((a.folders, a.unsynced_folders), (2, 2));
+    assert_eq!(
+        (a.synced_up_to, a.last_synced, a.outcome),
+        (None, None, None)
+    );
+    for (folder, at) in [(f.inbox, 500_i64), (f.sent, 700)] {
+        f.store
+            .conn
+            .execute(
+                "UPDATE folders SET last_synced_at = ?1 WHERE id = ?2",
+                params![at, folder.0],
+            )
+            .unwrap();
+    }
+    f.store
+        .set_sync_outcome(&l(), f.account, SyncOutcome::PasswordNeeded)
+        .unwrap();
+    let a = f.filtered("hello", &none).accounts[0];
+    assert_eq!((a.folders, a.unsynced_folders), (2, 0));
+    assert_eq!((a.synced_up_to, a.last_synced), (Some(500), Some(700)));
+    assert_eq!(
+        a.outcome.map(|o| o.outcome),
+        Some(SyncOutcome::PasswordNeeded)
+    );
+    // Junk and Trash too: four folders, two never synced. Nothing found
+    // still says so.
+    let all = f.filtered_scope("nothinghere", &none, None);
+    assert_eq!(all.total, 0);
+    assert_eq!(
+        (all.accounts[0].folders, all.accounts[0].unsynced_folders),
+        (4, 2)
+    );
+}
+
+/// Pages reach the thousandth result (Show 100 More, D17); the total counts
+/// every match.
+#[test]
+fn pages_reach_the_thousandth_result() {
+    let mut f = fixture();
+    let messages: Vec<_> = (1..=1005)
+        .map(|i| mail(i, &format!("Ticket {i}"), i64::from(i)))
+        .collect();
+    f.store.insert_messages(f.inbox, &messages).unwrap();
+    let page = filtered_in(
+        &f.store,
+        &l(),
+        &[f.account],
+        "ticket",
+        &SearchFilters::default(),
+        Some(ThreadScope::Regular),
+        SearchSort::Newest,
+        Paging {
+            offset: 900,
+            limit: 100,
+        },
+    );
+    assert_eq!(page.total, 1005);
+    assert_eq!(page.items.len(), 100);
+    assert_eq!(
+        page.items[0].conversation.subject.as_deref(),
+        Some("Ticket 105")
+    );
+    assert_eq!(
+        page.items[99].conversation.subject.as_deref(),
+        Some("Ticket 6")
+    );
+}
+
+/// The store checks the owner in every filtered query too: another owner's
+/// account or folder, named in the account list or the folder filter,
+/// finds nothing (the engine refuses them before as "not found").
+#[test]
+fn filters_never_reach_another_owners_mail() {
+    let mut f = fixture();
+    let bob = OwnerId::new("user:bob").unwrap();
+    let (bobs, folders) = add_account(&mut f.store, &bob, "bob@example.org");
+    let bobs_inbox = folders
+        .iter()
+        .find(|x| x.role == Some(FolderRole::Inbox))
+        .unwrap()
+        .id;
+    f.store
+        .insert_messages(bobs_inbox, &[seen(mail(1, "Secret plan", 10), false)])
+        .unwrap();
+    f.store
+        .insert_messages(f.inbox, &[seen(mail(1, "Open plan", 10), false)])
+        .unwrap();
+    let unread = SearchFilters {
+        unread: true,
+        ..SearchFilters::default()
+    };
+    let run = |accounts: &[AccountId], text: &str, filters: &SearchFilters| {
+        subjects(&filtered_in(
+            &f.store,
+            &l(),
+            accounts,
+            text,
+            filters,
+            None,
+            SearchSort::Newest,
+            Paging::first(100),
+        ))
+    };
+    assert_eq!(run(&[f.account, bobs], "", &unread), ["Open plan"]);
+    assert_eq!(run(&[bobs], "plan", &unread), Vec::<String>::new());
+    let theirs = SearchFilters {
+        folders: vec![bobs_inbox],
+        ..SearchFilters::default()
+    };
+    assert_eq!(run(&[f.account], "", &theirs), Vec::<String>::new());
+    assert_eq!(
+        run(&[f.account, bobs], "plan", &theirs),
+        Vec::<String>::new()
+    );
+    // Bob finds his own.
+    let bobs_page = filtered_in(
+        &f.store,
+        &bob,
+        &[bobs],
+        "",
+        &unread,
+        None,
+        SearchSort::Newest,
+        Paging::first(100),
+    );
+    assert_eq!(subjects(&bobs_page), ["Secret plan"]);
+}
+
+/// Saved searches are each owner's own, at most 20 listed; removing one
+/// keeps it for Undo and it is never deleted (D24).
+#[test]
+#[allow(clippy::too_many_lines)]
+fn saved_searches_are_kept_per_owner_and_removal_is_undone() {
+    use crate::model::{SavedSearchQuery, SavedSearchRefusal, MAX_SAVED_SEARCHES};
+    let mut f = fixture();
+    let bob = OwnerId::new("user:bob").unwrap();
+    let query = SavedSearchQuery {
+        text: "invoice".into(),
+        has_attachment: true,
+        date_preset: Some("last30Days".into()),
+        ..SavedSearchQuery::default()
+    };
+    let now = 1_000_000;
+    let first = f
+        .store
+        .create_saved_search(&l(), "Bank", &query, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.query, query);
+    assert_eq!(f.store.saved_searches(&bob, now).unwrap(), Vec::new());
+    // Another owner cannot change, remove or restore it.
+    assert_eq!(
+        f.store.remove_saved_search(&bob, first.id, now).unwrap(),
+        Err(SavedSearchRefusal::NotFound)
+    );
+    assert_eq!(
+        f.store
+            .change_saved_search(&bob, first.id, Some("Mine"), None, now)
+            .unwrap(),
+        Err(SavedSearchRefusal::NotFound)
+    );
+    let renamed = f
+        .store
+        .change_saved_search(&l(), first.id, Some("Bank Mail"), None, now + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (renamed.name.as_str(), &renamed.query),
+        ("Bank Mail", &query)
+    );
+    for i in 1..MAX_SAVED_SEARCHES {
+        f.store
+            .create_saved_search(&l(), &format!("S{i}"), &query, now)
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(
+        f.store
+            .create_saved_search(&l(), "One Too Many", &query, now)
+            .unwrap(),
+        Err(SavedSearchRefusal::Full)
+    );
+    let removed = f
+        .store
+        .remove_saved_search(&l(), first.id, now + 10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(removed.removed_at, Some(now + 10));
+    let list = f.store.saved_searches(&l(), now + 20).unwrap();
+    assert_eq!(list.len(), MAX_SAVED_SEARCHES);
+    assert_eq!(list.last().unwrap().id, first.id);
+    // Undo while 20 are listed again is refused; after removing another it
+    // works.
+    f.store
+        .create_saved_search(&l(), "Fills The Gap", &query, now + 30)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        f.store
+            .restore_saved_search(&l(), first.id, now + 40)
+            .unwrap(),
+        Err(SavedSearchRefusal::Full)
+    );
+    let other = list[0].id;
+    f.store
+        .remove_saved_search(&l(), other, now + 50)
+        .unwrap()
+        .unwrap();
+    let back = f
+        .store
+        .restore_saved_search(&l(), first.id, now + 60)
+        .unwrap()
+        .unwrap();
+    assert_eq!(back.removed_at, None);
+    // Removal stays recoverable: a year later the removed one is still
+    // listed as removed, and nothing was deleted (no rule in the mockup
+    // allows a permanent delete).
+    let later = now + 365 * 24 * 60 * 60;
+    let rows = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM saved_searches", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(rows(&f.store), 21);
+    let kept = f.store.saved_searches(&l(), later).unwrap();
+    assert!(kept
+        .iter()
+        .any(|s| s.id == other && s.removed_at == Some(now + 50)));
+    f.store
+        .remove_saved_search(&l(), back.id, later)
+        .unwrap()
+        .unwrap();
+    let after = f
+        .store
+        .create_saved_search(&l(), "After", &query, later)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows(&f.store), 22);
+    // 20 listed again: make room, then the year-old removal is undone.
+    f.store
+        .remove_saved_search(&l(), after.id, later)
+        .unwrap()
+        .unwrap();
+    let restored = f
+        .store
+        .restore_saved_search(&l(), other, later + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.removed_at, None);
 }

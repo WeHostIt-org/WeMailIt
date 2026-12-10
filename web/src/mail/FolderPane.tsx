@@ -14,6 +14,8 @@ interface FolderPaneProps {
   onManageTags?: (() => void) | undefined;
   /** Scheduled And Snoozed (send-later-snooze.html); without it the row is not shown. */
   onOpenLater?: (() => void) | undefined;
+  /** Saved Searches (design/mockups/search.html D24), after the accounts. */
+  savedSearches?: ReactNode;
 }
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
@@ -39,9 +41,11 @@ interface RowProps {
   /** A folder inside another: its level (2 for a folder inside a top-level one). */
   level?: number | undefined;
   onClick: () => void;
+  /** Beside the row's button, in the same item (a saved search's Remove). */
+  after?: ReactNode;
 }
 
-function FolderRow({
+export function FolderRow({
   label,
   icon,
   count,
@@ -52,6 +56,7 @@ function FolderRow({
   style,
   level,
   onClick,
+  after,
 }: RowProps) {
   let name = count ? `${label}, ${String(count.value)}${count.unread ? " Unread" : ""}` : label;
   if (extra) name = `${name}, ${extra.label}`;
@@ -78,11 +83,12 @@ function FolderRow({
         )}
         {extra?.node}
       </button>
+      {after}
     </li>
   );
 }
 
-function Section({
+export function Section({
   heading,
   children,
 }: {
@@ -106,6 +112,7 @@ export function FolderPane({
   onSelect,
   onManageTags,
   onOpenLater,
+  savedSearches,
 }: FolderPaneProps) {
   // Accounts that are not syncing (background-sync.html, view 3): a key or alert mark.
   const marks = useAccountMarks();
@@ -211,6 +218,8 @@ export function FolderPane({
           </Section>
         );
       })}
+
+      {savedSearches}
 
       {/* No Tags heading without tags (the server's mail has none yet). */}
       {overview.tags.length > 0 && (

@@ -34,6 +34,7 @@ mod pg;
 #[cfg(feature = "postgres")]
 mod pg_schema;
 mod pictures;
+mod saved_searches;
 mod signatures;
 mod sql;
 mod tag_list;
@@ -158,6 +159,16 @@ pub(crate) struct NewMessage {
     pub snippet: Option<String>,
     /// Holds a calendar part (from `BODYSTRUCTURE`); `None`: not known.
     pub has_invitation: Option<bool>,
+    /// The file names of its parts (from `BODYSTRUCTURE`, bounded by
+    /// [`crate::imap::session::attachment_names`]); `None`: not known.
+    pub attachment_names: Option<Vec<String>>,
+}
+
+/// The text `messages.attachment_names` keeps for `names`: one per line
+/// (a name never holds a line break: the IMAP reader makes control
+/// characters spaces).
+pub(crate) fn attachment_names_text(names: &[String]) -> String {
+    names.join("\n")
 }
 
 impl NewMessage {
@@ -172,6 +183,7 @@ impl NewMessage {
             || any(&self.in_reply_to)
             || any(&self.references)
             || any(&self.flags.keywords)
+            || self.attachment_names.as_deref().is_some_and(any)
             || addresses().any(|a| a.address.contains('\0') || opt(&a.name))
     }
 
@@ -193,6 +205,7 @@ impl NewMessage {
             .iter_mut()
             .chain(&mut self.references)
             .chain(&mut self.flags.keywords)
+            .chain(self.attachment_names.iter_mut().flatten())
         {
             crate::nul_text::clean_in_place(s);
         }
@@ -279,14 +292,23 @@ pub(crate) enum SendKeyState {
 #[derive(Debug, Clone)]
 pub(crate) struct StoreSearch<'a> {
     /// The words searched for ([`crate::search::search_terms`]); turned into
-    /// the back end's query by the store, never raw user text.
-    pub terms: &'a crate::search::SearchTerms,
+    /// the back end's query by the store, never raw user text. `None`: no
+    /// words, every message matching `filters` (then a filter is set).
+    pub terms: Option<&'a crate::search::SearchTerms>,
     /// The accounts searched (all of them the caller's own and visible).
     pub accounts: &'a [AccountId],
     /// Only this folder (of one of `accounts`).
     pub folder: Option<FolderId>,
-    /// Only folders of this scope (the folder's own when `folder` is set).
-    pub scope: ThreadScope,
+    /// Only folders of this scope (the folder's own when `folder` is set);
+    /// `None`: every scope (Include Junk And Trash). Ignored when
+    /// `filters.folders` names folders: those are searched, whatever their
+    /// scope.
+    pub scope: Option<ThreadScope>,
+    /// The conditions besides the words (checked by the engine: bounded,
+    /// folders of the owner).
+    pub filters: &'a crate::model::SearchFilters,
+    /// The order of the conversations.
+    pub sort: crate::model::SearchSort,
     pub paging: Paging,
     /// Longest time the search may run; then it fails with [`Error::Timeout`].
     pub timeout: Duration,
@@ -306,6 +328,22 @@ pub(crate) fn search_match(accounts: &[AccountId], fts: &str) -> String {
         .collect::<Vec<_>>()
         .join(" OR ");
     format!("account : ({tokens}) AND {{subject people body}} : ({fts})")
+}
+
+/// `text` as a `LIKE` pattern that matches any text containing it, ASCII
+/// letters folded to lower case: `\`, `%` and `_` are escaped (with
+/// `ESCAPE '\'`), so nothing typed is ever a wildcard.
+pub(crate) fn like_contains(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('%');
+    for c in text.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out.push('%');
+    out
 }
 
 /// The error of a search stopped by its caller ([`StoreSearch::cancel`]).
@@ -1219,6 +1257,16 @@ impl Store {
             })
     }
 
+    /// Records how many messages the mail server reported in `folder` when
+    /// a sync opened it (`EXISTS`; search.html D20).
+    pub fn set_server_messages(&mut self, folder: FolderId, exists: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET server_messages = ?2 WHERE id = ?1",
+            params![folder.0, i64::from(exists)],
+        )?;
+        Ok(())
+    }
+
     /// Records a completed sync.
     pub fn set_sync_state(&mut self, folder: FolderId, state: FolderSyncState) -> Result<()> {
         self.conn.execute(
@@ -1318,9 +1366,10 @@ impl Store {
                 "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
                    seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
                    subject, from_json, to_json, cc_json, message_id_header, in_reply_to_json, \
-                   references_json, size, has_attachments, snippet, has_invitation) \
+                   references_json, size, has_attachments, snippet, has_invitation, \
+                   attachment_names) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                   ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) RETURNING id",
+                   ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25) RETURNING id",
                 params![
                     account.0,
                     folder.0,
@@ -1346,6 +1395,7 @@ impl Store {
                     m.has_attachments,
                     m.snippet,
                     m.has_invitation,
+                    m.attachment_names.as_deref().map(attachment_names_text),
                 ],
                 |r| r.get(0),
             )?;
@@ -1710,6 +1760,99 @@ impl Store {
         Ok(())
     }
 
+    /// Records the attachment file names of message `id` from its parsed
+    /// body (search.html D29) when none are known yet (a message stored
+    /// before migration 34, or whose `BODYSTRUCTURE` was not read): a no-op
+    /// otherwise. Names only, never the files' contents; bounded as at sync.
+    pub fn fill_attachment_names(&mut self, id: MessageId, names: &[String]) -> Result<()> {
+        let mut kept = Vec::new();
+        for name in names {
+            if !crate::imap::session::push_attachment_name(&mut kept, name) {
+                break;
+            }
+        }
+        let tx = sql::write_tx(&self.conn)?;
+        let n = tx.execute(
+            "UPDATE messages SET attachment_names = ?2 \
+             WHERE id = ?1 AND attachment_names IS NULL",
+            params![id.0, attachment_names_text(&kept)],
+        )?;
+        if n > 0 {
+            sql::refresh_search(&tx, &[id.0])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Up to `limit` UIDs of `folder` whose message has attachments but no
+    /// file names known yet (stored before migration 34), newest first: what
+    /// a sync fills in (search.html D29).
+    pub fn uids_missing_attachment_names(&self, folder: FolderId, limit: u32) -> Result<Vec<u32>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT uid FROM messages WHERE folder_id = ?1 AND has_attachments = 1 \
+             AND attachment_names IS NULL ORDER BY uid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![folder.0, i64::from(limit)], |r| u32_col(r, 0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Records the file names read from the `BODYSTRUCTURE` of messages of
+    /// `folder` by UID (none known for them yet; a no-op for one that has
+    /// some). An empty list records "none" (a structure that could not be
+    /// read), so it is not asked for again.
+    pub fn fill_attachment_names_by_uid(
+        &mut self,
+        folder: FolderId,
+        found: &[(u32, Vec<String>)],
+    ) -> Result<u32> {
+        let tx = sql::write_tx(&self.conn)?;
+        let mut changed = Vec::new();
+        for (uid, names) in found {
+            let mut kept = Vec::new();
+            for name in names {
+                if !crate::imap::session::push_attachment_name(&mut kept, name) {
+                    break;
+                }
+            }
+            let id: Option<i64> = tx
+                .query_row(
+                    "UPDATE messages SET attachment_names = ?3 \
+                     WHERE folder_id = ?1 AND uid = ?2 AND attachment_names IS NULL \
+                     RETURNING id",
+                    params![folder.0, i64::from(*uid), attachment_names_text(&kept)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            changed.extend(id);
+        }
+        if !changed.is_empty() {
+            sql::refresh_search(&tx, &changed)?;
+        }
+        tx.commit()?;
+        Ok(u32::try_from(changed.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Forgets the attachment names of `folder`'s messages, as for mail stored
+    /// before migration 34 (tests).
+    #[cfg(test)]
+    pub fn forget_attachment_names(&mut self, folder: FolderId) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET attachment_names = NULL WHERE folder_id = ?1",
+            [folder.0],
+        )?;
+        Ok(())
+    }
+
+    /// The server's message count kept for `folder` (tests).
+    #[cfg(test)]
+    pub fn server_messages(&self, folder: FolderId) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT server_messages FROM folders WHERE id = ?1",
+            [folder.0],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Total bytes of cached bodies of an account.
     #[cfg(test)]
     pub fn cached_body_bytes(&self, account: AccountId) -> Result<u64> {
@@ -1857,55 +2000,276 @@ impl Store {
         }
     }
 
-    /// The index query of `search` (parameter `?1`) and the `FROM ... WHERE`
-    /// of its matching messages (`?2` owner, `?3` account list, `?4` folder
-    /// or NULL), or `None` when nothing can match.
+    /// The `FROM ... WHERE` of the messages `search` matches, with its
+    /// parameters (bare `?`, in order), or `None` when nothing can match.
     ///
     /// The owner is checked in the query too, beside the engine's own check of
     /// the account list; the index query itself is narrowed to those accounts
     /// (SQLite: `search_match`; PostgreSQL: the account lexemes of
     /// `SearchTerms::tsquery`), so other accounts' rows never reach the join.
-    fn search_source(
+    /// Every typed text is a bound parameter: the words only as the index
+    /// query built from normalised tokens, the filters only as escaped `LIKE`
+    /// patterns ([`like_contains`]) or a JSON list.
+    // One condition per filter, each with its bound parameter beside it: kept
+    // together so the order of `?` and parameters can be checked at a glance.
+    #[allow(clippy::too_many_lines)]
+    fn search_hits(
         &self,
+        owner: &OwnerId,
         search: &StoreSearch<'_>,
         accounts: &[i64],
-    ) -> Option<(String, &'static str)> {
-        match self.conn.dialect() {
-            wemailit_sql::Dialect::Sqlite => Some((
-                search_match(search.accounts, &search.terms.fts5()),
-                "FROM message_search \
-                 JOIN messages m ON m.id = message_search.rowid \
-                 JOIN folders f ON f.id = m.folder_id \
-                 JOIN accounts a ON a.id = m.account_id \
-                 WHERE message_search MATCH ?1 AND a.owner = ?2 \
-                   AND m.account_id IN (SELECT value FROM json_each(?3)) \
-                   AND (CAST(?4 AS BIGINT) IS NULL OR m.folder_id = ?4)",
-            )),
+    ) -> Option<(String, Vec<wemailit_sql::Value>)> {
+        use std::fmt::Write as _;
+        use wemailit_sql::Value;
+        let pg = self.conn.dialect() == wemailit_sql::Dialect::Postgres;
+        let pick =
+            |sqlite: &'static str, postgres: &'static str| sql::pick(&self.conn, sqlite, postgres);
+        let mut sql = String::new();
+        let mut params: Vec<Value> = Vec::new();
+        match search.terms {
+            Some(terms) if !pg => {
+                sql.push_str(
+                    "FROM message_search \
+                     JOIN messages m ON m.id = message_search.rowid \
+                     JOIN folders f ON f.id = m.folder_id \
+                     JOIN accounts a ON a.id = m.account_id \
+                     WHERE message_search MATCH ? AND ",
+                );
+                params.push(Value::Text(search_match(search.accounts, &terms.fts5())));
+            }
             // Built from normalised tokens only, bound as a parameter:
             // nothing typed is ever read as `tsquery` syntax.
-            wemailit_sql::Dialect::Postgres => search.terms.tsquery(accounts).map(|query| {
-                (
-                    query,
+            Some(terms) => {
+                let query = terms.tsquery(accounts)?;
+                sql.push_str(
                     "FROM message_search s \
                      JOIN messages m ON m.id = s.message_id \
                      JOIN folders f ON f.id = m.folder_id \
                      JOIN accounts a ON a.id = m.account_id \
-                     WHERE s.doc @@ CAST(CAST(?1 AS TEXT) AS TSQUERY) AND a.owner = ?2 \
-                       AND m.account_id = ANY(?3) \
-                       AND (CAST(?4 AS BIGINT) IS NULL OR m.folder_id = ?4)",
-                )
-            }),
+                     WHERE s.doc @@ CAST(CAST(? AS TEXT) AS TSQUERY) AND ",
+                );
+                params.push(Value::Text(query));
+            }
+            None => sql.push_str(
+                "FROM messages m \
+                 JOIN folders f ON f.id = m.folder_id \
+                 JOIN accounts a ON a.id = m.account_id \
+                 WHERE ",
+            ),
         }
+        sql.push_str("a.owner = ? AND ");
+        params.push(Value::Text(owner.as_str().to_owned()));
+        sql.push_str(pick(
+            "m.account_id IN (SELECT value FROM json_each(?))",
+            "m.account_id = ANY(?)",
+        ));
+        params.push(Value::IntList(accounts.to_vec()));
+        let filters = search.filters;
+        if let Some(folder) = search.folder {
+            sql.push_str(" AND m.folder_id = ?");
+            params.push(Value::Integer(folder.0));
+        }
+        if !filters.folders.is_empty() {
+            sql.push_str(pick(
+                " AND m.folder_id IN (SELECT value FROM json_each(?))",
+                " AND m.folder_id = ANY(?)",
+            ));
+            params.push(Value::IntList(
+                filters.folders.iter().map(|f| f.0).collect(),
+            ));
+        } else if search.folder.is_none() {
+            if let Some(scope) = search.scope {
+                let _ = write!(sql, " AND {FOLDER_SCOPE_SQL} = ?");
+                params.push(Value::Integer(scope.sql_value()));
+            }
+        }
+        // ASCII letters folded on both back ends (PostgreSQL: the "C"
+        // collation's `lower`).
+        let lower = |expr: &str| {
+            if pg {
+                format!("lower(({expr}) COLLATE \"C\")")
+            } else {
+                format!("lower({expr})")
+            }
+        };
+        let (name, address) = if pg {
+            ("p.value->>'name'", "p.value->>'address'")
+        } else {
+            (
+                "json_extract(p.value, '$.name')",
+                "json_extract(p.value, '$.address')",
+            )
+        };
+        let person = format!(
+            "({} LIKE ? ESCAPE '\\' OR {} LIKE ? ESCAPE '\\')",
+            lower(&format!("COALESCE({name}, '')")),
+            lower(&format!("COALESCE({address}, '')")),
+        );
+        if let Some(from) = &filters.from {
+            let _ = write!(
+                sql,
+                " AND EXISTS (SELECT 1 FROM {} WHERE {person})",
+                pick(
+                    "json_each(m.from_json) p",
+                    "jsonb_array_elements(m.from_json::jsonb) AS p(value)",
+                )
+            );
+            let pattern = like_contains(from);
+            params.push(Value::Text(pattern.clone()));
+            params.push(Value::Text(pattern));
+        }
+        if let Some(to) = &filters.sent_to {
+            let _ = write!(
+                sql,
+                " AND EXISTS (SELECT 1 FROM {} WHERE {person})",
+                pick(
+                    "(SELECT value FROM json_each(m.to_json) \
+                      UNION ALL SELECT value FROM json_each(m.cc_json)) p",
+                    "(SELECT jsonb_array_elements(m.to_json::jsonb) AS value \
+                      UNION ALL SELECT jsonb_array_elements(m.cc_json::jsonb)) p",
+                )
+            );
+            let pattern = like_contains(to);
+            params.push(Value::Text(pattern.clone()));
+            params.push(Value::Text(pattern));
+        }
+        if let Some(subject) = &filters.subject {
+            for word in subject.split_whitespace() {
+                let _ = write!(
+                    sql,
+                    " AND {} LIKE ? ESCAPE '\\'",
+                    lower("COALESCE(m.subject, '')")
+                );
+                params.push(Value::Text(like_contains(word)));
+            }
+        }
+        if let Some(after) = filters.after {
+            sql.push_str(" AND COALESCE(m.date, m.internal_date) >= ?");
+            params.push(Value::Integer(after));
+        }
+        if let Some(before) = filters.before {
+            sql.push_str(" AND COALESCE(m.date, m.internal_date) < ?");
+            params.push(Value::Integer(before));
+        }
+        if filters.has_attachment {
+            sql.push_str(" AND m.has_attachments = 1");
+        }
+        if filters.unread {
+            sql.push_str(" AND m.seen = 0");
+        }
+        if filters.flagged {
+            sql.push_str(" AND m.flagged = 1");
+        }
+        if let Some(keywords) = &filters.keywords {
+            let (not, list) = match keywords {
+                crate::model::KeywordFilter::AnyOf(list) => ("", list),
+                crate::model::KeywordFilter::NoneOf(list) => ("NOT ", list),
+            };
+            let _ = write!(
+                sql,
+                " AND {not}EXISTS (SELECT 1 FROM {})",
+                pick(
+                    "json_each(m.keywords_json) k \
+                     WHERE lower(k.value) IN (SELECT value FROM json_each(?))",
+                    "jsonb_array_elements_text(m.keywords_json::jsonb) AS k(value) \
+                     WHERE lower(k.value COLLATE \"C\") IN \
+                       (SELECT jsonb_array_elements_text(CAST(CAST(? AS TEXT) AS JSONB)))",
+                )
+            );
+            let lowered: Vec<String> = list.iter().map(|k| k.to_ascii_lowercase()).collect();
+            params.push(Value::Text(
+                serde_json::to_string(&lowered).unwrap_or_else(|_| "[]".into()),
+            ));
+        }
+        Some((sql, params))
+    }
+
+    /// How complete and fresh each account `search` covers is: its searched
+    /// folders, those never synced, their oldest and newest last sync, and
+    /// the host's last recorded sync outcome.
+    fn searched_accounts(
+        &self,
+        owner: &OwnerId,
+        search: &StoreSearch<'_>,
+    ) -> Result<Vec<crate::model::SearchedAccount>> {
+        use wemailit_sql::Value;
+        /// Folders, never synced, oldest and newest sync, messages stored,
+        /// messages on the server (as last selected).
+        type Counts = (i64, i64, Option<i64>, Option<i64>, i64, Option<i64>);
+        let mut condition = String::new();
+        let mut extra: Vec<Value> = Vec::new();
+        if let Some(folder) = search.folder {
+            condition.push_str(" AND f.id = ?");
+            extra.push(Value::Integer(folder.0));
+        }
+        if !search.filters.folders.is_empty() {
+            condition.push_str(sql::pick(
+                &self.conn,
+                " AND f.id IN (SELECT value FROM json_each(?))",
+                " AND f.id = ANY(?)",
+            ));
+            extra.push(Value::IntList(
+                search.filters.folders.iter().map(|f| f.0).collect(),
+            ));
+        } else if search.folder.is_none() {
+            if let Some(scope) = search.scope {
+                condition.push_str(" AND ");
+                condition.push_str(FOLDER_SCOPE_SQL);
+                condition.push_str(" = ?");
+                extra.push(Value::Integer(scope.sql_value()));
+            }
+        }
+        let query = format!(
+            "SELECT COUNT(*), \
+               COALESCE(SUM(CASE WHEN f.last_synced_at IS NULL THEN 1 ELSE 0 END), 0), \
+               MIN(f.last_synced_at), MAX(f.last_synced_at), \
+               CAST(COALESCE(SUM((SELECT COUNT(*) FROM messages m \
+                                  WHERE m.folder_id = f.id)), 0) AS BIGINT), \
+               CAST(SUM(f.server_messages) AS BIGINT) \
+             FROM folders f JOIN accounts a ON a.id = f.account_id \
+             WHERE f.account_id = ? AND a.owner = ? AND f.selectable = 1{condition}"
+        );
+        let mut out = Vec::with_capacity(search.accounts.len());
+        for &account in search.accounts {
+            let mut params = vec![
+                Value::Integer(account.0),
+                Value::Text(owner.as_str().to_owned()),
+            ];
+            params.extend(extra.iter().cloned());
+            let (folders, unsynced, oldest, newest, stored, on_server): Counts =
+                self.conn.prepare_cached(&query)?.query_row(params, |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?;
+            out.push(crate::model::SearchedAccount {
+                account_id: account,
+                folders: u32::try_from(folders).unwrap_or(u32::MAX),
+                unsynced_folders: u32::try_from(unsynced).unwrap_or(u32::MAX),
+                synced_up_to: oldest,
+                last_synced: newest,
+                stored_messages: u64::try_from(stored).unwrap_or(0),
+                server_messages: on_server.and_then(|n| u64::try_from(n).ok()),
+                outcome: self.sync_outcome(owner, account)?,
+            });
+        }
+        Ok(out)
     }
 
     fn search_now(&self, owner: &OwnerId, search: &StoreSearch<'_>) -> Result<SearchPage> {
-        let empty = || SearchPage {
+        let empty = |accounts| SearchPage {
             items: Vec::new(),
             total: 0,
             paging: search.paging,
+            accounts,
         };
         if search.accounts.is_empty() {
-            return Ok(empty());
+            return Ok(empty(Vec::new()));
         }
         // PostgreSQL's watch thread polls; a statement that ends before it
         // looks is not stopped, so the deadline and the flag are also checked
@@ -1924,75 +2288,84 @@ impl Store {
             }
         };
         stop()?;
+        let searched = self.searched_accounts(owner, search)?;
+        stop()?;
         // An integer list: a JSON array for `json_each` on SQLite, a
         // `bigint[]` for `= ANY` on PostgreSQL.
         let accounts: Vec<i64> = search.accounts.iter().map(|a| a.0).collect();
-        let Some((query, hits)) = self.search_source(search, &accounts) else {
-            return Ok(empty());
+        let Some((hits, params)) = self.search_hits(owner, search, &accounts) else {
+            return Ok(empty(searched));
         };
-        let folder = search.folder.map(|f| f.0);
-        let scope = search.scope.sql_value();
         let total: i64 = self
             .conn
-            .prepare_cached(&format!(
-                "SELECT COUNT(DISTINCT m.conversation_id) {hits} AND {FOLDER_SCOPE_SQL} = ?5"
-            ))?
-            .query_row(
-                params![query, owner.as_str(), accounts, folder, scope],
-                |r| r.get(0),
-            )?;
+            .prepare_cached(&format!("SELECT COUNT(DISTINCT m.conversation_id) {hits}"))?
+            .query_row(params.clone(), |r| r.get(0))?;
         stop()?;
         // Each conversation once, with the account and folder of its newest
-        // matching message (then the highest id), newest first.
+        // matching message (then the highest id), and how many of its
+        // messages in that folder's scope match; newest (or oldest) first.
+        let order = match search.sort {
+            crate::model::SearchSort::Newest => "latest DESC NULLS LAST, conversation_id DESC",
+            crate::model::SearchSort::Oldest => "latest ASC NULLS LAST, conversation_id ASC",
+        };
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT conversation_id, account_id, folder_id FROM ( \
+            "SELECT conversation_id, account_id, folder_id, scope, matched FROM ( \
                SELECT m.conversation_id, m.account_id, m.folder_id, \
+                 {FOLDER_SCOPE_SQL} AS scope, \
                  ROW_NUMBER() OVER (PARTITION BY m.conversation_id \
                    ORDER BY COALESCE(m.date, m.internal_date) DESC NULLS LAST, m.id DESC) AS n, \
+                 COUNT(*) OVER (PARTITION BY m.conversation_id, {FOLDER_SCOPE_SQL}) AS matched, \
                  MAX(COALESCE(m.date, m.internal_date)) \
                    OVER (PARTITION BY m.conversation_id) AS latest \
-               {hits} AND {FOLDER_SCOPE_SQL} = ?5) hit \
+               {hits}) hit \
              WHERE n = 1 \
-             ORDER BY latest DESC NULLS LAST, conversation_id DESC \
-             LIMIT ?6 OFFSET ?7"
+             ORDER BY {order} \
+             LIMIT ? OFFSET ?"
         ))?;
-        let rows = stmt.query_map(
-            params![
-                query,
-                owner.as_str(),
-                accounts,
-                folder,
-                scope,
-                search.paging.limit,
-                search.paging.offset
-            ],
-            |r| {
-                Ok((
-                    ConversationId(r.get(0)?),
-                    AccountId(r.get(1)?),
-                    FolderId(r.get(2)?),
-                ))
-            },
-        )?;
+        let mut page_params = params;
+        page_params.push(wemailit_sql::Value::Integer(i64::from(search.paging.limit)));
+        page_params.push(wemailit_sql::Value::Integer(i64::from(
+            search.paging.offset,
+        )));
+        let rows = stmt.query_map(page_params, |r| {
+            Ok((
+                ConversationId(r.get(0)?),
+                AccountId(r.get(1)?),
+                FolderId(r.get(2)?),
+                r.get::<i64>(3)?,
+                r.get::<i64>(4)?,
+            ))
+        })?;
         let rows: Vec<_> = rows.collect::<SqlResult<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
-        for (id, account_id, folder_id) in rows {
+        for (id, account_id, folder_id, scope, matched) in rows {
             stop()?;
             let mut conversation = self.conversation_summary(id, scope)?;
             conversation.keywords = self
                 .folder_keywords(folder_id, &[id])?
                 .remove(&id)
                 .unwrap_or_default();
+            let folder_count: i64 = self
+                .conn
+                .prepare_cached(&format!(
+                    "SELECT COUNT(DISTINCT m.folder_id) FROM messages m \
+                     JOIN folders f ON f.id = m.folder_id \
+                     WHERE m.conversation_id = ?1 AND {FOLDER_SCOPE_SQL} = ?2"
+                ))?
+                .query_row(params![id.0, scope], |r| r.get(0))?;
             items.push(SearchResult {
                 account_id,
                 folder_id,
                 conversation,
+                matched_messages: u32::try_from(matched).unwrap_or(u32::MAX),
+                folder_count: u32::try_from(folder_count).unwrap_or(u32::MAX),
             });
         }
         Ok(SearchPage {
             items,
             total: u32::try_from(total).unwrap_or(u32::MAX),
             paging: search.paging,
+            accounts: searched,
         })
     }
 

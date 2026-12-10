@@ -1,4 +1,4 @@
-//! Send Later and Snooze (SQLite migration 34, PostgreSQL 13; design/
+//! Send Later and Snooze (SQLite migration 36, PostgreSQL 15; design/
 //! mockups/send-later-snooze.html D4 and D20): the app's own record of
 //! scheduled drafts and snoozed conversations.
 //!

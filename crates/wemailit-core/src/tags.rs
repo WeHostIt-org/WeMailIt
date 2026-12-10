@@ -45,6 +45,11 @@ pub const MAX_TAG_NAME_CHARS: usize = 40;
 /// owner's decision); the mail keeps the keyword.
 pub const RECENTLY_REMOVED_SECONDS: i64 = 30 * 24 * 60 * 60;
 
+/// The reason a tag change is refused in a folder the mail server opens
+/// read-only: the approved wording of the tag menu's Read-Only Folder state
+/// (design/mockups/tags.html), word for word the web client's.
+pub const READ_ONLY_FOLDER: &str = "This folder is read-only, so tags cannot be changed here.";
+
 /// One of the six tag colours (D6): design tokens `--tag-<name>-bg/fg`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -452,9 +457,14 @@ pub struct KeywordChange {
 }
 
 /// What a folder's mail server said about keeping keywords (D8), as last
-/// seen when WeMailIt opened the folder to change tags.
+/// seen when WeMailIt opened the folder read-write (`SELECT`): to change
+/// tags or other mail, or to sync it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeywordRules {
+    /// The server opened the folder read-only (`[READ-ONLY]` on `SELECT`):
+    /// no tag can be put on or taken off there (the tag list's Read-Only
+    /// Folder state).
+    pub read_only: bool,
     /// New keywords are kept (`PERMANENTFLAGS` has `\*`, or the server sent
     /// no `PERMANENTFLAGS` at all).
     pub any_new: bool,
@@ -464,13 +474,20 @@ pub struct KeywordRules {
 }
 
 impl KeywordRules {
-    /// Whether the folder keeps `keyword`.
+    /// Whether the folder keeps `keyword` (what `PERMANENTFLAGS` says; a
+    /// read-only folder is refused as a whole, see [`Self::read_only`]).
     pub fn accepts(&self, keyword: &str) -> bool {
         self.any_new
             || self
                 .keywords
                 .iter()
                 .any(|k| k.eq_ignore_ascii_case(keyword))
+    }
+
+    /// Whether the folder limits tags at all: read-only, or keeping no new
+    /// keywords.
+    pub fn limits_tags(&self) -> bool {
+        self.read_only || !self.any_new
     }
 }
 
@@ -706,11 +723,24 @@ mod tests {
             assert!(check_tag_name(c.name).is_ok());
         }
         let rules = KeywordRules {
+            read_only: false,
             any_new: false,
             keywords: vec!["Finance".into()],
         };
         assert!(rules.accepts("finance"));
         assert!(!rules.accepts("legal"));
+        assert!(rules.limits_tags());
+        let open = KeywordRules {
+            read_only: false,
+            any_new: true,
+            keywords: Vec::new(),
+        };
+        assert!(!open.limits_tags());
+        assert!(KeywordRules {
+            read_only: true,
+            ..open
+        }
+        .limits_tags());
     }
 
     #[test]

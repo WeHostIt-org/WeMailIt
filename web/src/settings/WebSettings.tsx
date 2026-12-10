@@ -218,7 +218,12 @@ export function WebSettings({
                 }
               />
             ) : (
-              <MailSettingsPage client={client} app="web" onSaved={onSaved} />
+              <MailSettingsPage
+                client={client}
+                app="web"
+                onSaved={onSaved}
+                searchPerson={account?.user.email}
+              />
             )}
           </div>
         </div>

@@ -38,6 +38,7 @@ use super::drafts as drf;
 use super::error::{CommandError, FieldError};
 use super::filters as flt;
 use super::mail::MAIL_COMMANDS;
+use super::search as sr;
 use super::vacation as vac;
 use super::wire::*;
 
@@ -562,6 +563,38 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     ("mail_tag_places", "get", "/mail/tags/{tagId}/places", 200),
+    ("mail_search_server", "post", "/mail/search/server", 200),
+    (
+        "mail_search_server_open",
+        "post",
+        "/mail/search/server/open",
+        200,
+    ),
+    ("mail_saved_searches", "get", "/mail/saved-searches", 200),
+    (
+        "mail_saved_search_create",
+        "post",
+        "/mail/saved-searches",
+        200,
+    ),
+    (
+        "mail_saved_search_change",
+        "put",
+        "/mail/saved-searches/{savedSearchId}",
+        200,
+    ),
+    (
+        "mail_saved_search_remove",
+        "post",
+        "/mail/saved-searches/{savedSearchId}/remove",
+        200,
+    ),
+    (
+        "mail_saved_search_restore",
+        "post",
+        "/mail/saved-searches/{savedSearchId}/restore",
+        200,
+    ),
     ("mail_signatures", "get", "/mail/signatures", 200),
     (
         "mail_signature",
@@ -1111,10 +1144,101 @@ fn search_page(full: bool) -> SearchPageView {
             } else {
                 Vec::new()
             },
+            matched_messages: 1,
+            folder_count: 1,
         }],
         total: 1,
         offset: 0,
         limit: 50,
+        accounts: if full {
+            vec![SearchedAccountView {
+                account_id: "1".into(),
+                folders: 4,
+                unsynced_folders: 1,
+                synced_up_to: Some(1_700_000_000),
+                last_synced: Some(1_700_000_100),
+                stored_messages: 12_400,
+                server_messages: Some(30_000),
+                sync_state: Some("connected".into()),
+                sync_state_at: Some(1_700_000_100),
+            }]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn saved_search(full: bool) -> sr::SavedSearchView {
+    sr::SavedSearchView {
+        id: "7".into(),
+        name: "Invoices".into(),
+        query: sr::SavedSearchQueryView {
+            text: "invoice".into(),
+            scope: if full {
+                sr::SavedSearchScopeView::Folder
+            } else {
+                sr::SavedSearchScopeView::AllAccounts
+            },
+            account_id: full.then(|| sr::IdText::Text("1".into())),
+            folder_id: full.then(|| sr::IdText::Text("3".into())),
+            include_junk_and_trash: full,
+            from: full.then(|| "ada".into()),
+            sent_to: full.then(|| "bob".into()),
+            subject: full.then(|| "plan".into()),
+            date_preset: full.then(|| "last7Days".into()),
+            after: full.then(|| "2026-01-01".into()),
+            before: full.then(|| "2026-02-01".into()),
+            has_attachment: full,
+            unread: full,
+            flagged: full,
+            tags: if full {
+                vec!["finance".into()]
+            } else {
+                Vec::new()
+            },
+            folders: if full {
+                vec![sr::IdText::Text("3".into())]
+            } else {
+                Vec::new()
+            },
+        },
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000,
+        removed_at: full.then_some(1_700_000_100),
+    }
+}
+
+fn server_search(full: bool) -> sr::ServerSearchView {
+    sr::ServerSearchView {
+        hits: vec![sr::ServerSearchHitView {
+            account_id: "1".into(),
+            folder_id: "3".into(),
+            uidvalidity: 1000,
+            uid: 7,
+            message_id: full.then(|| "11".into()),
+            conversation_id: full.then(|| "9".into()),
+            received: full.then_some(1_700_000_000),
+            date: full.then_some(1_700_000_000),
+            subject: full.then(|| "Hello".into()),
+            from: vec![address(full.then_some("Ada"))],
+            to: if full {
+                vec![address(None)]
+            } else {
+                Vec::new()
+            },
+            unread: full,
+            flagged: full,
+            has_attachments: full,
+            snippet: full.then(|| "Hi".into()),
+        }],
+        matched: 1,
+        more: full,
+        complete: !full,
+        folders: vec![sr::ServerSearchFolderView {
+            folder_id: "3".into(),
+            outcome: "searched".into(),
+            matched: full.then_some(1),
+        }],
     }
 }
 
@@ -3838,6 +3962,7 @@ fn tags_results() -> Vec<(&'static str, u16, Value, bool)> {
                 200,
                 to_value(tg::FolderTagRulesView {
                     known: full,
+                    read_only: full,
                     any_new: !full,
                     not_accepted_tag_ids: if full { vec!["4".into()] } else { Vec::new() },
                 }),
@@ -3866,6 +3991,61 @@ fn tags_results() -> Vec<(&'static str, u16, Value, bool)> {
                     message_count: u32::from(full),
                     more: false,
                 }),
+                full,
+            ),
+        ]);
+        all.extend([
+            (
+                "mail_search_server",
+                200,
+                to_value(server_search(full)),
+                full,
+            ),
+            (
+                "mail_search_server_open",
+                200,
+                to_value(sr::OpenedServerHitView {
+                    message_id: "11".into(),
+                    conversation_id: "9".into(),
+                }),
+                full,
+            ),
+            (
+                "mail_saved_searches",
+                200,
+                to_value(sr::SavedSearchListView {
+                    items: vec![saved_search(false)],
+                    removed: if full {
+                        vec![saved_search(true)]
+                    } else {
+                        Vec::new()
+                    },
+                    max: 20,
+                }),
+                full,
+            ),
+            (
+                "mail_saved_search_create",
+                200,
+                to_value(saved_search(full)),
+                full,
+            ),
+            (
+                "mail_saved_search_change",
+                200,
+                to_value(saved_search(full)),
+                full,
+            ),
+            (
+                "mail_saved_search_remove",
+                200,
+                to_value(saved_search(full)),
+                full,
+            ),
+            (
+                "mail_saved_search_restore",
+                200,
+                to_value(saved_search(full)),
                 full,
             ),
         ]);
@@ -4002,6 +4182,18 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                     q: Some("invoice".into()),
                     account_id: Some(1),
                     folder_id: Some(3),
+                    include_junk_and_trash: Some(true),
+                    from: Some("ada".into()),
+                    sent_to: Some("bob".into()),
+                    subject: Some("plan".into()),
+                    after: Some(1_700_000_000),
+                    before: Some(1_700_100_000),
+                    has_attachment: Some(true),
+                    unread: Some(true),
+                    flagged: Some(true),
+                    keywords: Some(vec!["finance".into()]),
+                    folder_ids: Some(vec![3]),
+                    sort: Some(SearchSortWire::Oldest),
                     offset: Some(0),
                     limit: Some(20),
                 },
@@ -4167,6 +4359,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
 }
 
 /// The tag commands' arguments with every field given.
+#[allow(clippy::too_many_lines)]
 fn tags_arguments() -> Vec<(&'static str, Value)> {
     use super::tags as tg;
     vec![
@@ -4227,6 +4420,63 @@ fn tags_arguments() -> Vec<(&'static str, Value)> {
             }),
         ),
         ("mail_tag_places", to_value(tg::TagArgs { tag_id: 4 })),
+        (
+            "mail_search_server",
+            to_value(ServerSearchArgs {
+                request: ServerSearchRequest {
+                    account_id: Some(1),
+                    folder_id: Some(3),
+                    include_junk_and_trash: Some(false),
+                    q: Some("invoice".into()),
+                    from: Some("ada".into()),
+                    sent_to: Some("bob".into()),
+                    subject: Some("plan".into()),
+                    since: Some("2026-01-01".into()),
+                    before: Some("2026-02-01".into()),
+                    unread: Some(true),
+                    flagged: Some(false),
+                    limit: Some(50),
+                },
+            }),
+        ),
+        (
+            "mail_search_server_open",
+            to_value(sr::OpenServerHitArgs {
+                request: sr::OpenServerHitRequest {
+                    folder_id: 3,
+                    uidvalidity: 1000,
+                    uid: 7,
+                },
+            }),
+        ),
+        ("mail_saved_searches", to_value(NoArgs {})),
+        (
+            "mail_saved_search_create",
+            to_value(sr::CreateArgs {
+                request: sr::NewSavedSearchRequest {
+                    name: "Invoices".into(),
+                    query: saved_search(true).query,
+                },
+            }),
+        ),
+        (
+            "mail_saved_search_change",
+            to_value(sr::ChangeArgs {
+                saved_search_id: 7,
+                request: sr::ChangeSavedSearchRequest {
+                    name: Some("Bills".into()),
+                    query: Some(saved_search(true).query),
+                },
+            }),
+        ),
+        (
+            "mail_saved_search_remove",
+            to_value(sr::SavedSearchArgs { saved_search_id: 7 }),
+        ),
+        (
+            "mail_saved_search_restore",
+            to_value(sr::SavedSearchArgs { saved_search_id: 7 }),
+        ),
     ]
 }
 
@@ -4915,6 +5165,7 @@ fn errors() -> Vec<CommandError> {
         ] {
             all.push(tg::refusal(refusal));
         }
+        all.push(tg::folder_read_only());
     }
     for code in [
         C::NotFound,
@@ -5178,6 +5429,7 @@ fn every_argument_matches_the_request_with_ids_as_strings() {
 }
 
 /// The desktop's own parse of one of [`the_smallest_arguments_match_too`]'s arguments.
+#[allow(clippy::too_many_lines)]
 fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
     match command {
         "mail_conversations" => serde_json::from_value::<ConversationsArgs>(args.clone()).map(drop),
@@ -5272,6 +5524,16 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         }
         "mail_tag_conversations" => {
             serde_json::from_value::<super::tags::TagConversationsArgs>(args.clone()).map(drop)
+        }
+        "mail_search_server" => serde_json::from_value::<ServerSearchArgs>(args.clone()).map(drop),
+        "mail_search_server_open" => {
+            serde_json::from_value::<sr::OpenServerHitArgs>(args.clone()).map(drop)
+        }
+        "mail_saved_search_create" => {
+            serde_json::from_value::<sr::CreateArgs>(args.clone()).map(drop)
+        }
+        "mail_saved_search_change" => {
+            serde_json::from_value::<sr::ChangeArgs>(args.clone()).map(drop)
         }
         _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
     }
@@ -5409,6 +5671,23 @@ fn the_smallest_arguments_match_too() {
             json!({ "folderId": 3, "request": { "tagId": 4, "add": false } }),
         ),
         ("mail_tag_conversations", json!({ "tagId": 4 })),
+        ("mail_search", json!({ "request": { "unread": true } })),
+        (
+            "mail_search_server",
+            json!({ "request": { "accountId": 1, "q": "x" } }),
+        ),
+        (
+            "mail_search_server_open",
+            json!({ "request": { "folderId": 3, "uidvalidity": 1, "uid": 1 } }),
+        ),
+        (
+            "mail_saved_search_create",
+            json!({ "request": { "name": "A", "query": {} } }),
+        ),
+        (
+            "mail_saved_search_change",
+            json!({ "savedSearchId": 7, "request": {} }),
+        ),
     ];
     for (command, args) in minimal {
         // The desktop accepts them...

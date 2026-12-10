@@ -24,6 +24,8 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 - [The Mail Window](mail-window.md): layout, reading and searching your mail, Sync,
   archiving, deleting, moving and flagging, writing and sending messages, theme and
   density, keyboard shortcuts.
+- [Searching Your Mail](search.md): where a search looks, filters and typed shortcuts,
+  results, saved and recent searches, Search On The Mail Server.
 - [Install](install.md): run the web client with Docker and PostgreSQL, upgrade an
   older install, Mailcow Control, People and linked desktop apps, or build the desktop
   app.

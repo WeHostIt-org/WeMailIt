@@ -910,6 +910,30 @@ export interface SearchResultWire extends ConversationSummaryWire {
   accountId: string;
   /** Folder of the newest matching message. */
   folderId: string;
+  /** How many of its messages match (absent from older servers). */
+  matchedMessages?: number;
+  /** How many folders it is in (absent from older servers). */
+  folderCount?: number;
+}
+
+/** Wire: `SearchedAccountView`: how fresh one searched account's copy is. */
+export interface SearchedAccountWire {
+  accountId: string;
+  /** Folders searched. */
+  folders: number;
+  /** Of those, never synced (a first sync still running). */
+  unsyncedFolders: number;
+  /** The oldest last sync of the searched folders (Unix seconds). */
+  syncedUpTo?: number | null;
+  /** The newest last sync. */
+  lastSynced?: number | null;
+  /** The account's last sync outcome: `connected`, `password_needed`, `cannot_connect`. */
+  syncState?: string | null;
+  syncStateAt?: number | null;
+  /** Messages stored in the searched folders (absent from older servers). */
+  storedMessages?: number;
+  /** About how many the mail server holds in them; null while unknown (D20). */
+  serverMessages?: number | null;
 }
 
 /** Wire: `SearchPageView`, the newest matching conversation first. */
@@ -919,17 +943,163 @@ export interface SearchPageWire {
   total: number;
   offset: number;
   limit: number;
+  /** Each searched account's copy (absent from older servers; empty for a tag). */
+  accounts?: SearchedAccountWire[];
 }
 
-/** Wire: `SearchRequest`, the JSON body of `POST /mail/search`. */
+/** Wire: `SearchSortView`. */
+export type SearchSortWire = "newest" | "oldest";
+
+/**
+ * Wire: `SearchRequest`, the JSON body of `POST /mail/search`. Words, or at least one
+ * filter (design/mockups/search.html D7): filters run in the index over every match.
+ */
 export interface SearchParamsWire {
   /** Plain words, at most 200 characters and 10 words. */
-  q: string;
+  q?: string;
   accountId?: string;
   /** Only this folder; without one, every folder except Junk and Trash. */
   folderId?: string;
+  /** Junk and Trash too (D2). */
+  includeJunkAndTrash?: boolean;
+  /** A sender's name or address holds this text. */
+  from?: string;
+  /** A `To` or `Cc` recipient's name or address holds this text (D11). */
+  sentTo?: string;
+  /** The subject holds each of these words. */
+  subject?: string;
+  /** The message's date is at or after this time (Unix seconds). */
+  after?: number;
+  /** The message's date is before this time. */
+  before?: number;
+  hasAttachment?: boolean;
+  unread?: boolean;
+  flagged?: boolean;
+  /** Carries one of these keywords (tags), at most 100. */
+  keywords?: string[];
+  /** In one of these folders, at most 50. */
+  folderIds?: string[];
+  sort?: SearchSortWire;
+  /** Conversations to skip, below 1,000 (D17). */
   offset: number;
   limit: number;
+}
+
+/** Wire: `ServerSearchRequest`, the JSON body of `POST /mail/search/server` (D22). */
+export interface ServerSearchParamsWire {
+  accountId: string;
+  folderId?: string;
+  includeJunkAndTrash?: boolean;
+  q?: string;
+  from?: string;
+  sentTo?: string;
+  subject?: string;
+  /** Received on or after this day (`YYYY-MM-DD`). */
+  since?: string;
+  /** Received before this day. */
+  before?: string;
+  unread?: boolean;
+  flagged?: boolean;
+  /** 1 to 100. */
+  limit?: number;
+}
+
+/** Wire: `ServerSearchHitView`: one message the mail server found. */
+export interface ServerSearchHitWire {
+  accountId: string;
+  folderId: string;
+  /** The folder's UIDVALIDITY when searched (with `uid`, what Open fetches). */
+  uidvalidity: number;
+  uid: number;
+  /** The stored message, when it is downloaded already. */
+  messageId?: string | null;
+  conversationId?: string | null;
+  received?: number | null;
+  date?: number | null;
+  subject?: string | null;
+  from: MailAddressWire[];
+  to: MailAddressWire[];
+  unread: boolean;
+  flagged: boolean;
+  hasAttachments: boolean;
+  snippet?: string | null;
+}
+
+/** Wire: `OpenServerHitRequest`, the body of `POST /mail/search/server/open` (D22). */
+export interface OpenServerHitParamsWire {
+  folderId: string;
+  uidvalidity: number;
+  uid: number;
+}
+
+/** Wire: `OpenedServerHitView`: the stored message and its conversation. */
+export interface OpenedServerHitWire {
+  messageId: string;
+  conversationId: string;
+}
+
+/** Wire: `ServerSearchFolderView`. */
+export interface ServerSearchFolderWire {
+  folderId: string;
+  /** `searched`, `timed_out`, `refused`, `not_supported`, `failed`, `not_searched`. */
+  outcome: string;
+  matched?: number | null;
+}
+
+/** Wire: `ServerSearchView`. */
+export interface ServerSearchWire {
+  hits: ServerSearchHitWire[];
+  matched: number;
+  /** More matched than are listed. */
+  more: boolean;
+  /** Every folder was searched. */
+  complete: boolean;
+  folders: ServerSearchFolderWire[];
+}
+
+/** Wire: `SavedSearchScopeView`. */
+export type SavedSearchScopeWire = "allAccounts" | "account" | "folder";
+
+/** Wire: `SavedSearchQueryView`: words, filters and scope, never results (D24). */
+export interface SavedSearchQueryWire {
+  text?: string;
+  scope?: SavedSearchScopeWire;
+  accountId?: string | null;
+  folderId?: string | null;
+  includeJunkAndTrash?: boolean;
+  from?: string | null;
+  sentTo?: string | null;
+  subject?: string | null;
+  /** `last7Days`, `last30Days`, `last12Months`. */
+  datePreset?: string | null;
+  /** Between: first day (`YYYY-MM-DD`). */
+  after?: string | null;
+  /** Between: last day. */
+  before?: string | null;
+  hasAttachment?: boolean;
+  unread?: boolean;
+  flagged?: boolean;
+  /** Tag keywords. */
+  tags?: string[];
+  folders?: string[];
+}
+
+/** Wire: `SavedSearchView`. */
+export interface SavedSearchWire {
+  id: string;
+  name: string;
+  query: SavedSearchQueryWire;
+  createdAt: number;
+  updatedAt: number;
+  /** When it was removed (kept for Undo); null while listed. */
+  removedAt?: number | null;
+}
+
+/** Wire: `SavedSearchListView`. */
+export interface SavedSearchListWire {
+  items: SavedSearchWire[];
+  removed: SavedSearchWire[];
+  max: number;
 }
 
 /** Wire: `MailMessageView` (metadata only). */
@@ -1305,9 +1475,11 @@ export interface TagMailRequestWire {
   add: boolean;
 }
 
-/** Wire: `FolderTagRulesView` (D8). */
+/** Wire: `FolderTagRulesView` (D8, Read-Only Folder). */
 export interface FolderTagRulesWire {
   known: boolean;
+  /** The mail server opens the folder read-only: no tag can change there. */
+  readOnly: boolean;
   anyNew: boolean;
   notAcceptedTagIds: string[];
 }
@@ -2096,6 +2268,19 @@ export interface MailClient
    * (too many words, too broad, too many searches…).
    */
   search(params: SearchParamsWire): Promise<SearchPageWire>;
+  /** Search On The Mail Server (design/mockups/search.html D22). */
+  searchServer?(params: ServerSearchParamsWire): Promise<ServerSearchWire>;
+  /** Opens a mail-server hit that is not downloaded: fetched and stored (D22). */
+  openServerHit?(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire>;
+  /** Saved searches (D24). */
+  savedSearches?(): Promise<SavedSearchListWire>;
+  createSavedSearch?(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire>;
+  changeSavedSearch?(
+    savedSearchId: string,
+    change: { name?: string; query?: SavedSearchQueryWire },
+  ): Promise<SavedSearchWire>;
+  removeSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
+  restoreSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
   body(messageId: string): Promise<MessageBodyWire>;
   /**
    * The address of the message's frame document (sanitised HTML, or its text), to be used

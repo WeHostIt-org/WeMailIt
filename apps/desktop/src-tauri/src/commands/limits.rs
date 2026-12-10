@@ -33,6 +33,9 @@ pub struct Policy {
     pub send_recipients: WindowLimit,
     /// Searches. Server: 120 per minute.
     pub searches: WindowLimit,
+    /// Searches on the mail server (`mail_search_server`). Server: 20 per
+    /// 10 minutes.
+    pub server_searches: WindowLimit,
     /// Flag changes, moves, tags put on or taken off mail and changes of the
     /// tag list, counted before anything is looked at. Server: 120 per minute.
     pub actions: WindowLimit,
@@ -178,6 +181,10 @@ impl Policy {
             searches: WindowLimit {
                 max: 120,
                 window: Duration::from_secs(60),
+            },
+            server_searches: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(10),
             },
             actions: WindowLimit {
                 max: 120,

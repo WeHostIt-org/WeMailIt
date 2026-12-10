@@ -161,6 +161,8 @@ function rowLabel(
     : [senders.text, c.subject, time];
   if (senders.warning) parts.unshift(`Warning, ${lookAlikeText(senders.warning)}`);
   if (c.messageCount > 1) parts.push(`${String(c.messageCount)} Messages`);
+  if (c.matchedMessages !== undefined && c.matchedMessages < c.messageCount)
+    parts.push(`${String(c.matchedMessages)} of ${String(c.messageCount)} match`);
   if (c.unread) parts.push("Unread");
   if (c.flagged) parts.push("Flagged");
   if (c.answered) parts.push("Replied");
@@ -726,7 +728,16 @@ export function MessageList({
                     <span className="msg-line line-snippet">
                       <span className="snippet">
                         {folderNames?.has(c.folderId) && (
-                          <span className="where">{folderNames.get(c.folderId)} · </span>
+                          <span className="where">
+                            {folderNames.get(c.folderId)}
+                            {/* Search results: "+1 folder" and "2 of 5 match" (search D12, D14). */}
+                            {(c.folderCount ?? 1) > 1 &&
+                              ` +${String((c.folderCount ?? 1) - 1)} ${(c.folderCount ?? 1) - 1 === 1 ? "folder" : "folders"}`}
+                            {c.matchedMessages !== undefined &&
+                              c.matchedMessages < c.messageCount &&
+                              ` · ${String(c.matchedMessages)} of ${String(c.messageCount)} match`}
+                            {" · "}
+                          </span>
                         )}
                         <Marked text={c.snippet} terms={highlight} />
                       </span>

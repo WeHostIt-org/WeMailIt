@@ -108,7 +108,12 @@ describe("tags in the desktop app (D5)", () => {
       mail_tag_adopt: change,
       mail_tags_common: { added: 5, list },
       mail_tag_mail: report,
-      mail_folder_tag_rules: { known: true, anyNew: false, notAcceptedTagIds: ["4"] },
+      mail_folder_tag_rules: {
+        known: true,
+        readOnly: false,
+        anyNew: false,
+        notAcceptedTagIds: ["4"],
+      },
       mail_tag_places: { folders: [], conversationCount: 0, messageCount: 0, more: false },
     });
     const mail = new TauriMailClient(invoke);
@@ -168,6 +173,27 @@ describe("tags in the desktop app (D5)", () => {
     ).rejects.toMatchObject({ status: 404 });
     await expect(mail.tagPlaces("0")).rejects.toMatchObject({ status: 404 });
     expect(calls).toEqual([]);
+  });
+
+  it("reads the desktop's Read-Only Folder state and refusal like the server's", async () => {
+    const { invoke } = fakeInvoke({
+      mail_folder_tag_rules: {
+        known: true,
+        readOnly: true,
+        anyNew: true,
+        notAcceptedTagIds: [],
+      },
+      mail_tag_mail: reject(commandError(422, "folder_read_only")),
+    });
+    const mail = new TauriMailClient(invoke);
+    expect((await mail.folderTagRules("3")).readOnly).toBe(true);
+    await expect(
+      mail.tagMail("3", { conversationIds: ["21"], tagId: "4", add: true }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "folder_read_only",
+      message: "This folder is read-only, so tags cannot be changed here.",
+    });
   });
 
   it("shows the app's refusal of a name like the server's", async () => {

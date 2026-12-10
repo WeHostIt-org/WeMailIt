@@ -1824,6 +1824,17 @@ button.tg-dh:hover {
   padding: var(--space-2) var(--gutter-touch) var(--space-10);
 }
 
+/* Export on a phone (calendar-export-save-all.html, view 5, D11): the editor's page and bar.
+   A long calendar name ends in "…" so Cancel and Export stay in view, and the form scrolls
+   clear of the phone's home bar. */
+.export-bar-title {
+  min-width: var(--space-0);
+}
+
+.export-scroll {
+  padding-bottom: calc(var(--space-10) + env(safe-area-inset-bottom, var(--space-0)));
+}
+
 .ev-page .ev-row {
   grid-template-columns: minmax(0, 1fr);
 }

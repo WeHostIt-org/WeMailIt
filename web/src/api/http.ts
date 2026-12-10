@@ -221,6 +221,13 @@ import {
   type ReplyState,
   type SearchPageWire,
   type SearchParamsWire,
+  type ServerSearchParamsWire,
+  type ServerSearchWire,
+  type OpenServerHitParamsWire,
+  type OpenedServerHitWire,
+  type SavedSearchListWire,
+  type SavedSearchQueryWire,
+  type SavedSearchWire,
   type MethodAvailability,
   type MoveRequestWire,
   type SendRequestWire,
@@ -294,6 +301,12 @@ export const FILE_NAME_HEADER = "X-File-Name";
  * server then does not count them as the person being active.
  */
 export const PASSIVE_HEADER = "X-Passive-Request";
+
+/**
+ * The tag menu's Read-Only Folder state (design/mockups/tags.html), word for word the
+ * server's `folder_read_only` text: Tag greyed with this as its reason, and the strip.
+ */
+export const FOLDER_READ_ONLY = "This folder is read-only, so tags cannot be changed here.";
 
 /**
  * Which CSRF token a request needs: the setup session's, the session's, the pending
@@ -2663,6 +2676,17 @@ export interface MailExchange {
     options?: ReadOptions,
   ): Promise<Reply>;
   search(request: SearchParamsWire): Promise<Reply>;
+  /** Search On The Mail Server and saved searches; exchanges without them answer `501`. */
+  searchServer?(request: ServerSearchParamsWire): Promise<Reply>;
+  openServerHit?(request: OpenServerHitParamsWire): Promise<Reply>;
+  savedSearches?(): Promise<Reply>;
+  createSavedSearch?(request: { name: string; query: SavedSearchQueryWire }): Promise<Reply>;
+  changeSavedSearch?(
+    savedSearchId: string,
+    request: { name?: string; query?: SavedSearchQueryWire },
+  ): Promise<Reply>;
+  removeSavedSearch?(savedSearchId: string): Promise<Reply>;
+  restoreSavedSearch?(savedSearchId: string): Promise<Reply>;
   conversation(conversationId: string, options?: ReadOptions): Promise<Reply>;
   body(messageId: string): Promise<Reply>;
   loadImages(messageId: string): Promise<Reply>;
@@ -2844,6 +2868,50 @@ class HttpMailExchange implements MailExchange {
 
   search(request: SearchParamsWire): Promise<Reply> {
     return this.http.request("POST", "/mail/search", "session", request);
+  }
+
+  searchServer(request: ServerSearchParamsWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/search/server", "session", request);
+  }
+
+  openServerHit(request: OpenServerHitParamsWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/search/server/open", "session", request);
+  }
+
+  savedSearches(): Promise<Reply> {
+    return this.http.request("GET", "/mail/saved-searches", "session");
+  }
+
+  createSavedSearch(request: { name: string; query: SavedSearchQueryWire }): Promise<Reply> {
+    return this.http.request("POST", "/mail/saved-searches", "session", request);
+  }
+
+  changeSavedSearch(
+    savedSearchId: string,
+    request: { name?: string; query?: SavedSearchQueryWire },
+  ): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/saved-searches/${encodeURIComponent(savedSearchId)}`,
+      "session",
+      request,
+    );
+  }
+
+  removeSavedSearch(savedSearchId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/saved-searches/${encodeURIComponent(savedSearchId)}/remove`,
+      "session",
+    );
+  }
+
+  restoreSavedSearch(savedSearchId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/saved-searches/${encodeURIComponent(savedSearchId)}/restore`,
+      "session",
+    );
   }
 
   conversation(conversationId: string, options?: ReadOptions): Promise<Reply> {
@@ -3739,12 +3807,34 @@ export class ReplyMailClient implements MailClient {
    * body, never the URL, so they stay out of proxy logs and browser history.
    */
   async search(params: SearchParamsWire): Promise<SearchPageWire> {
-    const request: SearchParamsWire = { q: params.q, offset: params.offset, limit: params.limit };
-    if (params.accountId !== undefined) request.accountId = params.accountId;
-    if (params.folderId !== undefined) request.folderId = params.folderId;
+    // Only the known fields, and only those set: nothing else reaches the server.
+    const request: SearchParamsWire = { offset: params.offset, limit: params.limit };
+    const keys = [
+      "q",
+      "accountId",
+      "folderId",
+      "includeJunkAndTrash",
+      "from",
+      "sentTo",
+      "subject",
+      "after",
+      "before",
+      "hasAttachment",
+      "unread",
+      "flagged",
+      "keywords",
+      "folderIds",
+      "sort",
+    ] as const;
+    for (const key of keys) {
+      const value = params[key];
+      if (value !== undefined && value !== false)
+        (request as unknown as Record<string, unknown>)[key] = value;
+    }
     const reply = await this.exchange.search(request);
     if (reply.status === 422) {
-      const code = errorFields(reply.body)[0]?.code;
+      const problem = errorFields(reply.body)[0];
+      const code = problem?.code;
       const text =
         code === "too_long"
           ? "Use at most 200 characters and 10 words."
@@ -3752,7 +3842,13 @@ export class ReplyMailClient implements MailClient {
             ? "This search takes too long. Add more words, or longer ones."
             : code === "required"
               ? "Enter something to search for."
-              : "Searching failed: the server refused the request.";
+              : code === "too_far"
+                ? "Only the first 1,000 results can be shown. Add words or filters."
+                : code === "too_many"
+                  ? "This filter names too many things."
+                  : problem?.field === "after"
+                    ? "The first day must come before the last day."
+                    : "Searching failed: the server refused the request.";
       throw new ApiError(text, 422, errorCode(reply.body));
     }
     // Busy is either this person's own searches or the whole server's; the server
@@ -3777,6 +3873,151 @@ export class ReplyMailClient implements MailClient {
     if (!isObject(body) || objects(body.items) === null || typeof body.total !== "number")
       throw new ApiError("Unexpected search results from the server", 200);
     return body as unknown as SearchPageWire;
+  }
+
+  /**
+   * POST /mail/search/server `ServerSearchRequest` → 200 `ServerSearchView`: one account
+   * searched on its mail server (design/mockups/search.html D22). Only when the person
+   * presses the button; read-only on the mail server.
+   */
+  async searchServer(params: ServerSearchParamsWire): Promise<ServerSearchWire> {
+    const reply = await (this.exchange.searchServer?.(params) ?? notAvailable());
+    if (reply.status === 422) {
+      const problem = errorFields(reply.body)[0];
+      throw new ApiError(
+        problem?.code === "required" && problem.field === "q"
+          ? "Enter something to search for."
+          : problem?.field === "since" || problem?.field === "before"
+            ? "Use a day as YYYY-MM-DD."
+            : problem?.code === "too_long"
+              ? "Use at most 200 characters and 10 words."
+              : (problem?.message ?? "The mail server search was refused."),
+        422,
+        errorCode(reply.body),
+      );
+    }
+    if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
+      throw new ApiError(
+        "Another search on the mail server of yours is running. Wait for it to finish.",
+        429,
+        "mail_busy",
+      );
+    if (reply.status === 404)
+      throw new ApiError(
+        "This account or folder is no longer available. Sync to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200 || reply.body === null)
+      throw mailFailure(reply, "Searching on the mail server", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      objects(body.hits) === null ||
+      objects(body.folders) === null ||
+      typeof body.matched !== "number"
+    )
+      throw new ApiError("Unexpected answer from the mail server search", 200);
+    return body as unknown as ServerSearchWire;
+  }
+
+  /**
+   * POST /mail/search/server/open `OpenServerHitRequest` → 200 `OpenedServerHitView`: a hit
+   * that is not downloaded is fetched from the mail server and stored, so it opens (D22).
+   */
+  async openServerHit(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire> {
+    const reply = await (this.exchange.openServerHit?.(params) ?? notAvailable());
+    if (reply.status === 404)
+      throw new ApiError(
+        "This folder is no longer available. Sync to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200 || reply.body === null)
+      throw mailFailure(reply, "Opening this message from the mail server", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.messageId !== "string" ||
+      typeof body.conversationId !== "string"
+    )
+      throw new ApiError("Unexpected answer from the mail server", 200);
+    return { messageId: body.messageId, conversationId: body.conversationId };
+  }
+
+  /** GET /mail/saved-searches → 200 `SavedSearchListView`. */
+  async savedSearches(): Promise<SavedSearchListWire> {
+    const body = await this.get(
+      this.exchange.savedSearches?.() ?? notAvailable(),
+      "Loading your saved searches",
+    );
+    if (!isObject(body) || objects(body.items) === null || objects(body.removed) === null)
+      throw new ApiError("Unexpected saved searches from the server", 200);
+    return body as unknown as SavedSearchListWire;
+  }
+
+  /** POST /mail/saved-searches → 200 `SavedSearchView`; 422 is a `FieldsError`. */
+  async createSavedSearch(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire> {
+    return this.savedChange(
+      this.exchange.createSavedSearch?.({ name, query }),
+      "Saving the search",
+    );
+  }
+
+  /** PUT /mail/saved-searches/{id} → 200; 404 not (or no longer) listed. */
+  async changeSavedSearch(
+    savedSearchId: string,
+    change: { name?: string; query?: SavedSearchQueryWire },
+  ): Promise<SavedSearchWire> {
+    return this.savedChange(
+      this.exchange.changeSavedSearch?.(savedSearchId, change),
+      "Changing the saved search",
+    );
+  }
+
+  /** POST /mail/saved-searches/{id}/remove → 200 (kept for Undo, never deleted). */
+  async removeSavedSearch(savedSearchId: string): Promise<SavedSearchWire> {
+    return this.savedChange(
+      this.exchange.removeSavedSearch?.(savedSearchId),
+      "Removing the saved search",
+    );
+  }
+
+  /** POST /mail/saved-searches/{id}/restore → 200 (Undo). */
+  async restoreSavedSearch(savedSearchId: string): Promise<SavedSearchWire> {
+    return this.savedChange(
+      this.exchange.restoreSavedSearch?.(savedSearchId),
+      "Putting the saved search back",
+    );
+  }
+
+  private async savedChange(
+    request: Promise<Reply> | undefined,
+    what: string,
+  ): Promise<SavedSearchWire> {
+    const reply = await (request ?? notAvailable());
+    if (reply.status === 200) {
+      const body = reply.body;
+      if (!isObject(body) || typeof body.id !== "string" || !isObject(body.query))
+        throw new ApiError("Unexpected answer from the server", 200);
+      return body as unknown as SavedSearchWire;
+    }
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed") {
+      const fields = errorFields(reply.body);
+      throw new FieldsError(
+        fields[0]?.message ?? `${what} failed: the server refused the request.`,
+        422,
+        "validation_failed",
+        fields,
+      );
+    }
+    if (reply.status === 404)
+      throw new ApiError(
+        "This saved search, or an account or folder it names, is no longer available.",
+        404,
+        errorCode(reply.body),
+      );
+    throw mailFailure(reply, what, this.texts);
   }
 
   /** GET /mail/conversations/{id} → 200 `ConversationView`. */
@@ -4116,7 +4357,9 @@ export class ReplyMailClient implements MailClient {
 
   /**
    * POST /mail/folders/{id}/tags `TagMailRequest` → 200 `ActionReportView`, read like a
-   * flag change. A folder that keeps no new tags is `422 mail_action_refused`.
+   * flag change. A folder that keeps no new tags is `422 mail_action_refused`; one the
+   * mail server opens read-only is `422 folder_read_only` (its error says
+   * `FOLDER_READ_ONLY`).
    */
   async tagMail(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire> {
     return this.action(
@@ -4134,12 +4377,14 @@ export class ReplyMailClient implements MailClient {
     if (
       !isObject(body) ||
       typeof body.known !== "boolean" ||
+      typeof body.readOnly !== "boolean" ||
       typeof body.anyNew !== "boolean" ||
       !Array.isArray(body.notAcceptedTagIds)
     )
       throw new ApiError("Unexpected answer from the server", 200);
     return {
       known: body.known,
+      readOnly: body.readOnly,
       anyNew: body.anyNew,
       notAcceptedTagIds: body.notAcceptedTagIds.filter((s): s is string => typeof s === "string"),
     };
@@ -4234,6 +4479,9 @@ export class ReplyMailClient implements MailClient {
       );
     if (reply.status === 422 && code === "mail_action_refused")
       throw new ApiError(errorMessage(reply.body) || `${what} was refused.`, 422, code);
+    // Tags in a folder the mail server opens read-only (the Read-Only Folder state).
+    if (reply.status === 422 && code === "folder_read_only")
+      throw new ApiError(FOLDER_READ_ONLY, 422, code);
     if (reply.status === 422 && code === "validation_failed")
       throw new ApiError(
         errorFields(reply.body)[0]?.message ?? `${what} failed: the server refused the request.`,

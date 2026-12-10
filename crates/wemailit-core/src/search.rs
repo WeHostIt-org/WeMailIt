@@ -77,6 +77,102 @@ pub(crate) fn search_terms(
 /// # Errors
 ///
 /// As [`search_terms`].
+/// A day written `YYYY-MM-DD` (white space around it ignored), as the
+/// search screens send one (a mail server search's `since` and `before`, a
+/// saved search's days); `None` for anything else.
+pub fn parse_search_day(text: &str) -> Option<jiff::civil::Date> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// `filters` checked and tidied for the store (design/mockups/search.html
+/// D7): each text trimmed (blank: no condition), at most `max_chars`
+/// characters, without control characters, the subject at most `max_words`
+/// words; `after` before `before`; at most [`SEARCH_MAX_KEYWORDS`] keywords
+/// of 1 to 255 bytes without control characters (an empty list is no
+/// condition); at most [`SEARCH_MAX_FILTER_FOLDERS`] folders, each once.
+/// The folders' owner is checked by the caller.
+///
+/// [`SEARCH_MAX_KEYWORDS`]: crate::model::SEARCH_MAX_KEYWORDS
+/// [`SEARCH_MAX_FILTER_FOLDERS`]: crate::model::SEARCH_MAX_FILTER_FOLDERS
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] naming the filter (`search.from`, …).
+pub(crate) fn check_search_filters(
+    mut filters: crate::model::SearchFilters,
+    max_chars: usize,
+    max_words: usize,
+) -> Result<crate::model::SearchFilters> {
+    use crate::model::{KeywordFilter, SEARCH_MAX_FILTER_FOLDERS, SEARCH_MAX_KEYWORDS};
+    for (value, field) in [
+        (&mut filters.from, "search.from"),
+        (&mut filters.sent_to, "search.sent_to"),
+        (&mut filters.subject, "search.subject"),
+    ] {
+        let Some(text) = value.take() else { continue };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if text.chars().count() > max_chars
+            || text.chars().any(char::is_control)
+            || (field == "search.subject" && text.split_whitespace().count() > max_words)
+        {
+            return Err(Error::invalid_config(
+                field,
+                format!(
+                    "must be at most {max_chars} characters and {max_words} words, \
+                     without control characters"
+                ),
+            ));
+        }
+        *value = Some(text.to_owned());
+    }
+    if let (Some(after), Some(before)) = (filters.after, filters.before) {
+        if after >= before {
+            return Err(Error::invalid_config(
+                "search.after",
+                "must be before `before`",
+            ));
+        }
+    }
+    if let Some(keywords) = filters.keywords.take() {
+        let list = match &keywords {
+            KeywordFilter::AnyOf(list) | KeywordFilter::NoneOf(list) => list,
+        };
+        if list.len() > SEARCH_MAX_KEYWORDS
+            || list
+                .iter()
+                .any(|k| k.is_empty() || k.len() > 255 || k.chars().any(char::is_control))
+        {
+            return Err(Error::invalid_config(
+                "search.keywords",
+                format!(
+                    "must be at most {SEARCH_MAX_KEYWORDS} keywords of 1 to 255 bytes, \
+                     without control characters"
+                ),
+            ));
+        }
+        if !list.is_empty() {
+            filters.keywords = Some(keywords);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    filters.folders.retain(|f| seen.insert(*f));
+    if filters.folders.len() > SEARCH_MAX_FILTER_FOLDERS {
+        return Err(Error::invalid_config(
+            "search.folders",
+            format!("must name at most {SEARCH_MAX_FILTER_FOLDERS} folders"),
+        ));
+    }
+    Ok(filters)
+}
+
 #[cfg(test)]
 pub(crate) fn fts_query(text: &str, max_chars: usize, max_terms: usize) -> Result<Option<String>> {
     Ok(search_terms(text, max_chars, max_terms)?.map(|t| t.fts5()))

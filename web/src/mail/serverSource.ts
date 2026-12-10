@@ -9,10 +9,18 @@ import type {
   MailLimits,
   PictureListWire,
   ReadOptions,
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
   SaveAgain,
   SaveAllOutcome,
   SaveAttachmentsProgressWire,
   SaveOutcome,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
+  SearchPageWire,
+  ServerSearchParamsWire,
+  ServerSearchWire,
   SessionUser,
   SyncResult,
   TagListWire,
@@ -504,27 +512,99 @@ export class ServerMailSource implements MailSource {
     );
   }
 
-  /** The server searches the mail it stores; the newest `SEARCH_PAGE_SIZE` are shown. */
+  /**
+   * The server searches the mail it stores, filters applied over every match (D7); the
+   * newest `SEARCH_PAGE_SIZE` per page asked for are shown, up to 1,000 (D17).
+   */
   async search(query: SearchQuery): Promise<SearchResults> {
     // Refused here with the server's limits, without a request.
     const problem = searchProblem(query.text);
     if (problem) throw new Error(problem);
     const [{ accounts }] = await Promise.all([this.loadAccounts(), this.loadTags()]);
     const own = new Set(accounts.map((a) => a.address.toLowerCase()));
-    const page = await this.client.search({
-      q: query.text,
+    const pages = Math.min(10, Math.max(1, query.pages ?? 1));
+    const base = {
+      ...(query.params ?? {}),
+      ...(query.text.trim() === "" ? {} : { q: query.text }),
       ...(query.folderId === undefined ? {} : { folderId: query.folderId }),
-      offset: 0,
-      limit: SEARCH_PAGE_SIZE,
+      ...(query.accountId === undefined ? {} : { accountId: query.accountId }),
+      ...(query.params === undefined ? {} : { sort: query.sort }),
+    };
+    const items: SearchPageWire["items"] = [];
+    let total = 0;
+    let searched: SearchPageWire["accounts"];
+    // One page after another (the server's most per page), never past 1,000.
+    for (let n = 0; n < pages; n += 1) {
+      const page = await this.client.search({
+        ...base,
+        offset: n * SEARCH_PAGE_SIZE,
+        limit: SEARCH_PAGE_SIZE,
+      });
+      items.push(...page.items);
+      total = page.total;
+      searched ??= page.accounts;
+      if (page.items.length < SEARCH_PAGE_SIZE || items.length >= total) break;
+    }
+    const found = items.map((item) => {
+      const c = this.conversation(item, { id: item.folderId, accountId: item.accountId }, own);
+      if (typeof item.matchedMessages === "number") c.matchedMessages = item.matchedMessages;
+      if (typeof item.folderCount === "number") c.folderCount = item.folderCount;
+      return c;
     });
-    const found = page.items.map((item) =>
-      this.conversation(item, { id: item.folderId, accountId: item.accountId }, own),
-    );
-    return {
-      conversations: filterAndSort(found, query.filter, query.sort),
-      total: page.total,
+    const results: SearchResults = {
+      // With filters the server sorts; the list filter stays "all" while searching.
+      conversations:
+        query.params === undefined ? filterAndSort(found, query.filter, query.sort) : found,
+      total,
       returned: found.length,
     };
+    if (Array.isArray(searched))
+      results.accounts = searched.map((a) => ({
+        accountId: a.accountId,
+        folders: a.folders,
+        unsyncedFolders: a.unsyncedFolders,
+        syncedUpTo: a.syncedUpTo ? fromSeconds(a.syncedUpTo) : null,
+        lastSynced: a.lastSynced ? fromSeconds(a.lastSynced) : null,
+        syncState: a.syncState ?? null,
+        ...(a.storedMessages !== undefined ? { storedMessages: a.storedMessages } : {}),
+        ...(a.serverMessages !== undefined ? { serverMessages: a.serverMessages } : {}),
+      }));
+    return results;
+  }
+
+  async searchServer(params: ServerSearchParamsWire): Promise<ServerSearchWire> {
+    if (!this.client.searchServer) throw new Error("This is not available here yet.");
+    return this.client.searchServer(params);
+  }
+
+  async openServerHit(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire> {
+    if (!this.client.openServerHit) throw new Error("This is not available here yet.");
+    return this.client.openServerHit(params);
+  }
+
+  async savedSearches(): Promise<SavedSearchListWire> {
+    if (!this.client.savedSearches) throw new Error("This is not available here yet.");
+    return this.client.savedSearches();
+  }
+
+  async createSavedSearch(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire> {
+    if (!this.client.createSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.createSavedSearch(name, query);
+  }
+
+  async renameSavedSearch(savedSearchId: string, name: string): Promise<SavedSearchWire> {
+    if (!this.client.changeSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.changeSavedSearch(savedSearchId, { name });
+  }
+
+  async removeSavedSearch(savedSearchId: string): Promise<SavedSearchWire> {
+    if (!this.client.removeSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.removeSavedSearch(savedSearchId);
+  }
+
+  async restoreSavedSearch(savedSearchId: string): Promise<SavedSearchWire> {
+    if (!this.client.restoreSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.restoreSavedSearch(savedSearchId);
   }
 
   private conversation(
@@ -771,9 +851,15 @@ export class ServerMailSource implements MailSource {
   }
 
   private async rulesOf(folderId: string): Promise<FolderTagRules> {
-    if (!this.client.folderTagRules) return { known: false, anyNew: true, notAccepted: [] };
+    if (!this.client.folderTagRules)
+      return { known: false, readOnly: false, anyNew: true, notAccepted: [] };
     const rules = await this.client.folderTagRules(folderId);
-    return { known: rules.known, anyNew: rules.anyNew, notAccepted: rules.notAcceptedTagIds };
+    return {
+      known: rules.known,
+      readOnly: rules.readOnly,
+      anyNew: rules.anyNew,
+      notAccepted: rules.notAcceptedTagIds,
+    };
   }
 
   private async newTag(name: string): Promise<Tag> {

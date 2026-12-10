@@ -177,6 +177,13 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_folder_tag_rules",
     "mail_tag_conversations",
     "mail_tag_places",
+    "mail_search_server",
+    "mail_search_server_open",
+    "mail_saved_searches",
+    "mail_saved_search_create",
+    "mail_saved_search_change",
+    "mail_saved_search_remove",
+    "mail_saved_search_restore",
     "mail_signatures",
     "mail_signature",
     "mail_signature_create",
@@ -271,6 +278,7 @@ struct State {
     sends: Window,
     send_recipients: Window,
     searches: Window,
+    server_searches: Window,
     actions: Window,
     checks: Window,
     downloads: Window,
@@ -595,6 +603,11 @@ impl MailHost {
             .get()
             .cloned()
             .ok_or_else(CommandError::internal)
+    }
+
+    /// Counts one Search On The Mail Server, before anything is looked at.
+    pub(super) fn hit_server_search(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.server_searches, |p| p.server_searches)
     }
 
     /// Counts one attachment save, before anything is looked at.
@@ -1029,6 +1042,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         name if super::tags::TAG_COMMANDS.contains(&name) => {
             super::tags::dispatch(host, name, args).await
         }
+        name if super::search::SEARCH_COMMANDS.contains(&name) => {
+            super::search::dispatch(host, name, args).await
+        }
         name if super::signatures::SIGNATURE_COMMANDS.contains(&name) => {
             super::signatures::dispatch(host, name, args).await
         }
@@ -1169,6 +1185,8 @@ fn search_problem(code: &str, message: &str) -> CommandError {
     CommandError::problem("q", code, message)
 }
 
+// Each request field checked in the server's order, then the page mapped.
+#[allow(clippy::too_many_lines)]
 async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, CommandError> {
     host.hit(|s| &mut s.searches, |p| p.searches)?;
     let mail = host.mail()?;
@@ -1199,8 +1217,66 @@ async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, Com
         "limit",
         &format!("Use a whole number (limit: 1 to {max_page})."),
     )?;
+    if query.paging.offset >= wemailit_core::SEARCH_MAX_RESULTS {
+        return Err(CommandError::problem(
+            "offset",
+            "too_far",
+            &format!(
+                "Only the first {} results can be shown. Add words or filters.",
+                wemailit_core::SEARCH_MAX_RESULTS
+            ),
+        ));
+    }
+    query.include_junk_and_trash = request.include_junk_and_trash.unwrap_or(false);
+    query.sort = match request.sort.unwrap_or_default() {
+        super::wire::SearchSortWire::Newest => wemailit_core::SearchSort::Newest,
+        super::wire::SearchSortWire::Oldest => wemailit_core::SearchSort::Oldest,
+    };
+    let filters = &mut query.filters;
+    filters.from = request.from;
+    filters.sent_to = request.sent_to;
+    filters.subject = request.subject;
+    filters.after = request.after;
+    filters.before = request.before;
+    filters.has_attachment = request.has_attachment.unwrap_or(false);
+    filters.unread = request.unread.unwrap_or(false);
+    filters.flagged = request.flagged.unwrap_or(false);
+    if let Some(keywords) = request.keywords.filter(|k| !k.is_empty()) {
+        if keywords.len() > wemailit_core::SEARCH_MAX_KEYWORDS {
+            return Err(CommandError::problem(
+                "keywords",
+                "too_many",
+                "This filter names too many things.",
+            ));
+        }
+        filters.keywords = Some(wemailit_core::KeywordFilter::AnyOf(keywords));
+    }
+    if let Some(folders) = request.folder_ids {
+        if folders.len() > wemailit_core::SEARCH_MAX_FILTER_FOLDERS {
+            return Err(CommandError::problem(
+                "folderIds",
+                "too_many",
+                "This filter names too many things.",
+            ));
+        }
+        for folder in folders {
+            filters.folders.push(FolderId(id(folder)?));
+        }
+    }
+    let blank = |t: &Option<String>| t.as_deref().is_none_or(|t| t.trim().is_empty());
+    let any_filter = !blank(&filters.from)
+        || !blank(&filters.sent_to)
+        || !blank(&filters.subject)
+        || filters.after.is_some()
+        || filters.before.is_some()
+        || filters.has_attachment
+        || filters.unread
+        || filters.flagged
+        || filters.keywords.is_some()
+        || !filters.folders.is_empty();
     match request.q {
         Some(text) if !text.trim().is_empty() => query.text = text,
+        _ if any_filter => {}
         _ => return Err(search_problem("required", "Enter something to search for.")),
     }
     // The slot moves into the engine's store work and counts until that work
@@ -1210,13 +1286,45 @@ async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, Com
     let _cancel = CancelOnDrop(query.control.clone());
     match mail.search(query).await {
         Ok(page) => Ok(page.into()),
-        Err(e) if e.code == MailCode::InvalidInput => Err(search_problem(
-            "too_long",
-            &format!(
-                "Use at most {} characters and {} words.",
-                limits.max_search_chars, limits.max_search_words
-            ),
-        )),
+        Err(e) if e.code == MailCode::InvalidInput => {
+            // The server's answers, field by field.
+            let (field, code, message) = match e.field {
+                Some("search.from") => ("from", "too_long", None),
+                Some("search.sent_to") => ("sentTo", "too_long", None),
+                Some("search.subject") => ("subject", "too_long", None),
+                Some("search.after") => (
+                    "after",
+                    "invalid",
+                    Some("The first day must come before the last day.".to_owned()),
+                ),
+                Some("search.keywords") => (
+                    "keywords",
+                    "too_many",
+                    Some("This filter names too many things.".to_owned()),
+                ),
+                Some("search.folders") => (
+                    "folderIds",
+                    "too_many",
+                    Some("This filter names too many things.".to_owned()),
+                ),
+                Some("search.offset") => (
+                    "offset",
+                    "too_far",
+                    Some(format!(
+                        "Only the first {} results can be shown. Add words or filters.",
+                        wemailit_core::SEARCH_MAX_RESULTS
+                    )),
+                ),
+                _ => ("q", "too_long", None),
+            };
+            let message = message.unwrap_or_else(|| {
+                format!(
+                    "Use at most {} characters and {} words.",
+                    limits.max_search_chars, limits.max_search_words
+                )
+            });
+            Err(CommandError::problem(field, code, &message))
+        }
         Err(e) if e.code == MailCode::Timeout => Err(search_problem(
             "too_broad",
             "This search takes too long. Add more words, or longer ones.",

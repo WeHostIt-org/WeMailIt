@@ -1167,6 +1167,40 @@ export class FakeServer implements ApiClients {
   conversationHold: Promise<void> | null = null;
   /** Tests: every search answers `429 mail_busy` (the error state of the search results). */
   failingSearch = false;
+  /** Tests: the bodies of the searches asked (`POST /mail/search`). */
+  readonly searchRequests: Record<string, unknown>[] = [];
+  /** Tests: the account's last sync outcome in search answers (D19). */
+  searchSyncState: string | null = "connected";
+  /** Tests: what Search On The Mail Server finds. */
+  serverSearchHits: Record<string, unknown>[] = [];
+  /** Tests: whether every folder was searched on the mail server. */
+  serverSearchComplete = true;
+  /** Tests: Search On The Mail Server answers this error status (null: it works). */
+  serverSearchFails: number | null = null;
+  /** Tests: the bodies of the mail server searches asked. */
+  readonly serverSearchRequests: Record<string, unknown>[] = [];
+  /** Tests: how many messages the mail server holds in search answers (D20; null: unknown). */
+  searchServerMessages: number | null = null;
+  /**
+   * Tests: what opening a mail-server hit answers (D22): the stored message and its
+   * conversation; a string is the refusal's message (422 `refused`).
+   */
+  serverHitOpens: { messageId: string; conversationId: string } | string | null = null;
+  /** Tests: the bodies of the mail-server hits opened. */
+  readonly serverHitOpenRequests: Record<string, unknown>[] = [];
+  /** Saved searches, per signed-in person's email (D24). */
+  private readonly savedSearches = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      query: Record<string, unknown>;
+      createdAt: number;
+      updatedAt: number;
+      removedAt: number | null;
+    }[]
+  >();
+  private nextSavedSearch = 0;
   /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
   readonly failingBodies = new Set<string>();
   /**
@@ -1235,6 +1269,12 @@ export class FakeServer implements ApiClients {
    * keywords is full, D8): putting on a tag not used there yet is refused.
    */
   readonly fullKeywordFolders = new Set<string>();
+  /**
+   * Tests: folders the mail server opens read-only, known as such at once (as after a
+   * sync): `tag-rules` says `readOnly`, a tag change is refused with `folder_read_only`
+   * and every other change with `mail_action_refused`.
+   */
+  readonly readOnlyFolders = new Set<string>();
   /** Folders opened to change tags, whose keyword rules are known (`tag-rules`). */
   private readonly tagRulesKnown = new Set<string>();
   /** Each person's tag list, by email (`mail_tags`). */
@@ -1563,10 +1603,14 @@ export class FakeServer implements ApiClients {
           ...wireSummary(c),
           accountId: box?.account.id ?? "",
           folderId: c.folderId,
+          matchedMessages: carrying(c).length,
+          folderCount: 1,
         })),
         total: found.length,
         offset,
         limit,
+        // As the server: the tag's list names no searched accounts.
+        accounts: [],
       });
     }
     if (method === "GET" && sub === "places" && parts.length === 3) {
@@ -6565,7 +6609,25 @@ export class FakeServer implements ApiClients {
       "The request body is not valid JSON or is missing fields.",
     );
     if (!isObject(body)) return invalid;
-    const known = ["q", "accountId", "folderId", "offset", "limit"];
+    const known = [
+      "q",
+      "accountId",
+      "folderId",
+      "offset",
+      "limit",
+      "includeJunkAndTrash",
+      "from",
+      "sentTo",
+      "subject",
+      "after",
+      "before",
+      "hasAttachment",
+      "unread",
+      "flagged",
+      "keywords",
+      "folderIds",
+      "sort",
+    ];
     if (Object.keys(body).some((k) => !known.includes(k))) return invalid;
     const text = (v: unknown) =>
       v === undefined || v === null ? null : typeof v === "string" ? v : undefined;
@@ -6575,73 +6637,197 @@ export class FakeServer implements ApiClients {
         : typeof v === "number" && Number.isInteger(v) && v >= 0
           ? v
           : undefined;
+    const flag = (v: unknown) =>
+      v === undefined || v === null ? false : typeof v === "boolean" ? v : undefined;
+    const time = (v: unknown) =>
+      v === undefined || v === null ? null : typeof v === "number" ? v : undefined;
+    const strings = (v: unknown) =>
+      v === undefined || v === null
+        ? []
+        : Array.isArray(v) && v.every((s) => typeof s === "string")
+          ? v
+          : undefined;
     const q = text(body.q) ?? "";
     const accountId = text(body.accountId);
     const folderId = text(body.folderId);
     const offset = whole(body.offset, 0);
     const limit = whole(body.limit, 50);
+    const from = text(body.from);
+    const sentTo = text(body.sentTo);
+    const subject = text(body.subject);
+    const after = time(body.after);
+    const before = time(body.before);
+    const withJunk = flag(body.includeJunkAndTrash);
+    const hasAttachment = flag(body.hasAttachment);
+    const unread = flag(body.unread);
+    const flagged = flag(body.flagged);
+    const keywords = strings(body.keywords);
+    const folderIds = strings(body.folderIds);
+    const sort = body.sort ?? "newest";
     if (
       text(body.q) === undefined ||
       accountId === undefined ||
       folderId === undefined ||
       offset === undefined ||
-      limit === undefined
+      limit === undefined ||
+      from === undefined ||
+      sentTo === undefined ||
+      subject === undefined ||
+      after === undefined ||
+      before === undefined ||
+      withJunk === undefined ||
+      hasAttachment === undefined ||
+      unread === undefined ||
+      flagged === undefined ||
+      keywords === undefined ||
+      folderIds === undefined ||
+      (sort !== "newest" && sort !== "oldest")
     )
       return invalid;
     if (this.failingSearch)
       return err(429, "mail_busy", "Other searches of yours are still running.");
+    this.searchRequests.push({ ...body });
     const problem = (field: string, code: string, message: string) =>
       err(422, "validation_failed", "Some values need attention.", {
         fields: [{ field, code, message }],
       });
     if (limit < 1 || limit > 100)
       return problem("limit", "invalid", "Use a whole number (limit: 1 to 100).");
-    if (q.trim() === "") return problem("q", "required", "Enter something to search for.");
+    if (offset >= 1000)
+      return problem(
+        "offset",
+        "too_far",
+        "Only the first 1,000 results can be shown. Add words or filters.",
+      );
+    const anyFilter =
+      [from, sentTo, subject].some((t) => (t ?? "").trim() !== "") ||
+      after !== null ||
+      before !== null ||
+      hasAttachment ||
+      unread ||
+      flagged ||
+      keywords.length > 0 ||
+      folderIds.length > 0;
+    if (q.trim() === "" && !anyFilter)
+      return problem("q", "required", "Enter something to search for.");
+    if (keywords.length > 100)
+      return problem("keywords", "too_many", "This filter names too many things.");
+    if (folderIds.length > 50)
+      return problem("folderIds", "too_many", "This filter names too many things.");
+    for (const [field, value] of [
+      ["from", from],
+      ["sentTo", sentTo],
+      ["subject", subject],
+    ] as const) {
+      const long = value ? searchProblem(value) : null;
+      if (long) return problem(field, "too_long", long);
+    }
+    if (after !== null && before !== null && after >= before)
+      return problem("after", "invalid", "The first day must come before the last day.");
     const notFound = err(404, "not_found", "Not found.");
     if (accountId !== null && accountId !== box?.account.id) return notFound;
     const folder = folderId === null ? undefined : box?.folders.find((f) => f.id === folderId);
     if (folderId !== null && !folder) return notFound;
-    const tooLong = searchProblem(q);
+    if (folderIds.some((id) => !box?.folders.some((f) => f.id === id))) return notFound;
+    const tooLong = q.trim() === "" ? null : searchProblem(q);
     if (tooLong) return problem("q", "too_long", tooLong);
-    const terms = parseSearch(q);
+    const terms = q.trim() === "" ? null : parseSearch(q);
     const role = (id: string) => box?.folders.find((f) => f.id === id)?.role ?? null;
+    type Person = { name?: string | null; address: string };
+    type Meta = {
+      date?: number | null;
+      subject?: string | null;
+      snippet?: string | null;
+      from: Person[];
+      to: Person[];
+      cc: Person[];
+      hasAttachments?: boolean;
+      flags?: { seen?: boolean; flagged?: boolean; keywords?: string[] };
+    };
+    const holds = (people: Person[], value: string) =>
+      people.some((p) =>
+        `${p.name ?? ""} ${p.address}`.toLowerCase().includes(value.trim().toLowerCase()),
+      );
+    const messageMatches = (m: FakeMailbox["conversations"][number]["messages"][number]) => {
+      const meta = m.meta as unknown as Meta;
+      const body = m.body as { text?: string | null };
+      if (
+        terms &&
+        !matches(
+          [
+            meta.subject ?? "",
+            ...[...meta.from, ...meta.to, ...meta.cc].flatMap((p) => [p.name ?? "", p.address]),
+            meta.snippet ?? "",
+            body.text ?? "",
+          ],
+          terms,
+        )
+      )
+        return false;
+      if (from && from.trim() !== "" && !holds(meta.from, from)) return false;
+      if (sentTo && sentTo.trim() !== "" && !holds([...meta.to, ...meta.cc], sentTo)) return false;
+      if (subject && subject.trim() !== "") {
+        const words = subject.toLowerCase().split(/\s+/).filter(Boolean);
+        const s = (meta.subject ?? "").toLowerCase();
+        if (!words.every((w) => s.includes(w))) return false;
+      }
+      const date = meta.date ?? 0;
+      if (after !== null && date < after) return false;
+      if (before !== null && date >= before) return false;
+      if (hasAttachment && !meta.hasAttachments) return false;
+      if (unread && meta.flags?.seen !== false) return false;
+      if (flagged && meta.flags?.flagged !== true) return false;
+      if (
+        keywords.length > 0 &&
+        !(meta.flags?.keywords ?? []).some((k) =>
+          keywords.some((w) => w.toLowerCase() === k.toLowerCase()),
+        )
+      )
+        return false;
+      return true;
+    };
     const found = (box?.synced ? box.conversations : [])
       .filter((c) =>
-        folder
-          ? c.folderId === folder.id
-          : role(c.folderId) !== "junk" && role(c.folderId) !== "trash",
+        folderIds.length > 0
+          ? folderIds.includes(c.folderId)
+          : folder
+            ? c.folderId === folder.id
+            : withJunk || (role(c.folderId) !== "junk" && role(c.folderId) !== "trash"),
       )
-      .filter((c) =>
-        c.messages.some((m) => {
-          const meta = m.meta as unknown as {
-            subject?: string | null;
-            snippet?: string | null;
-            from: { name?: string | null; address: string }[];
-            to: { name?: string | null; address: string }[];
-            cc: { name?: string | null; address: string }[];
-          };
-          const body = m.body as { text?: string | null };
-          return matches(
-            [
-              meta.subject ?? "",
-              ...[...meta.from, ...meta.to, ...meta.cc].flatMap((p) => [p.name ?? "", p.address]),
-              meta.snippet ?? "",
-              body.text ?? "",
-            ],
-            terms,
-          );
-        }),
-      )
-      .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
+      .map((c) => ({ c, matched: c.messages.filter(messageMatches).length }))
+      .filter((x) => x.matched > 0)
+      .sort((a, b) => {
+        const d = Number(b.c.summary.latestDate ?? 0) - Number(a.c.summary.latestDate ?? 0);
+        return sort === "oldest" ? -d : d;
+      });
+    const synced = box?.folders.filter((f) => f.selectable) ?? [];
+    const times = synced.flatMap((f) => (f.lastSyncedAt === null ? [] : [f.lastSyncedAt]));
     return ok({
-      items: found.slice(offset, offset + limit).map((c) => ({
+      items: found.slice(offset, offset + limit).map(({ c, matched }) => ({
         ...wireSummary(c),
         accountId: box?.account.id ?? "",
         folderId: c.folderId,
+        matchedMessages: matched,
+        folderCount: 1,
       })),
       total: found.length,
       offset,
       limit,
+      accounts: box
+        ? [
+            {
+              accountId: box.account.id,
+              folders: synced.length,
+              unsyncedFolders: synced.filter((f) => f.lastSyncedAt === null).length,
+              syncedUpTo: times.length ? Math.min(...times) : null,
+              lastSynced: times.length ? Math.max(...times) : null,
+              syncState: this.searchSyncState,
+              syncStateAt: null,
+              storedMessages: box.conversations.reduce((n, c) => n + c.messages.length, 0),
+              serverMessages: this.searchServerMessages,
+            },
+          ]
+        : [],
     });
   }
 
@@ -6987,6 +7173,161 @@ export class FakeServer implements ApiClients {
   }
 
   /**
+   * POST /mail/search/server like the server's: the account is required and must be the
+   * person's; the words or a condition; what it finds is `serverSearchHits` (tests).
+   */
+  private searchServer(box: FakeMailbox | undefined, body: unknown): Answer {
+    if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+    this.serverSearchRequests.push(body);
+    if (this.serverSearchFails !== null)
+      return err(
+        this.serverSearchFails,
+        "mail_unavailable",
+        "The mail server could not be reached.",
+      );
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    if (typeof body.accountId !== "string")
+      return problem("accountId", "required", "Choose an account.");
+    if (!box || body.accountId !== box.account.id) return err(404, "not_found", "Not found.");
+    const words = ["q", "from", "sentTo", "subject"].some((k) => {
+      const v = body[k];
+      return typeof v === "string" && v.trim() !== "";
+    });
+    if (!words && body.unread !== true && body.flagged !== true && !body.since && !body.before)
+      return problem("q", "required", "Enter something to search for.");
+    const hits = this.serverSearchHits;
+    return ok({
+      hits,
+      matched: hits.length,
+      more: false,
+      complete: this.serverSearchComplete,
+      folders: box.folders
+        .filter((f) => f.selectable)
+        .map((f, i) => ({
+          folderId: f.id,
+          outcome: this.serverSearchComplete || i === 0 ? "searched" : "timed_out",
+          matched: i === 0 ? hits.length : null,
+        })),
+    });
+  }
+
+  /**
+   * POST /mail/search/server/open like the server's: the folder must be the person's
+   * (404 otherwise); answers `serverHitOpens` (tests).
+   */
+  private openServerHit(box: FakeMailbox | undefined, body: unknown): Answer {
+    if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+    this.serverHitOpenRequests.push(body);
+    if (!box?.folders.some((f) => f.id === body.folderId))
+      return err(404, "not_found", "Not found.");
+    const opens = this.serverHitOpens;
+    if (typeof opens === "string") return err(422, "refused", opens);
+    if (opens === null) return err(422, "refused", "This message is no longer on the mail server.");
+    return ok(opens);
+  }
+
+  /** The saved searches routes, like the server's (kept per signed-in person). */
+  private savedSearchRoute(
+    email: string,
+    box: FakeMailbox | undefined,
+    method: string,
+    parts: string[],
+    body: unknown,
+  ): Answer | null {
+    const list = this.savedSearches.get(email) ?? [];
+    this.savedSearches.set(email, list);
+    const now = this.now;
+    const view = (s: (typeof list)[number]) => ({ ...s, query: { ...s.query } });
+    const route = parts.length === 1 ? `${method} saved-searches/` : "";
+    if (route === "GET saved-searches/")
+      return ok({
+        items: list.filter((s) => s.removedAt === null).map(view),
+        removed: list.filter((s) => s.removedAt !== null).map(view),
+        max: 20,
+      });
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    const checkName = (name: unknown) =>
+      typeof name !== "string" || name.trim() === "" || name.trim().length > 60
+        ? problem("name", "invalid", "Give the search a name of 1 to 60 characters.")
+        : null;
+    const checkQuery = (query: unknown) => {
+      if (!isObject(query)) return err(400, "invalid_body", "The request body is not valid JSON.");
+      const own = (id: unknown) =>
+        id === undefined || id === null || box?.folders.some((f) => f.id === id);
+      if (
+        query.accountId !== undefined &&
+        query.accountId !== null &&
+        query.accountId !== box?.account.id
+      )
+        return err(404, "not_found", "Not found.");
+      if (!own(query.folderId)) return err(404, "not_found", "Not found.");
+      if (Array.isArray(query.folders) && !query.folders.every(own))
+        return err(404, "not_found", "Not found.");
+      return null;
+    };
+    if (route === "POST saved-searches/") {
+      if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+      const refused = checkName(body.name) ?? checkQuery(body.query);
+      if (refused) return refused;
+      if (list.filter((s) => s.removedAt === null).length >= 20)
+        return problem(
+          "name",
+          "too_many",
+          "You have 20 saved searches, the most there can be. Remove one first.",
+        );
+      this.nextSavedSearch += 1;
+      const saved = {
+        id: String(this.nextSavedSearch),
+        name: (body.name as string).trim(),
+        query: body.query as Record<string, unknown>,
+        createdAt: now,
+        updatedAt: now,
+        removedAt: null as number | null,
+      };
+      list.push(saved);
+      return ok(view(saved));
+    }
+    if (parts.length < 2 || parts.length > 3) return null;
+    const saved = list.find((s) => s.id === parts[1]);
+    const action = parts[2];
+    if (method === "PUT" && action === undefined) {
+      if (!saved || saved.removedAt !== null) return err(404, "not_found", "Not found.");
+      if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+      const refused =
+        (body.name === undefined ? null : checkName(body.name)) ??
+        (body.query === undefined ? null : checkQuery(body.query));
+      if (refused) return refused;
+      if (typeof body.name === "string") saved.name = body.name.trim();
+      if (isObject(body.query)) saved.query = body.query;
+      saved.updatedAt = now;
+      return ok(view(saved));
+    }
+    if (method === "POST" && action === "remove") {
+      if (!saved || saved.removedAt !== null) return err(404, "not_found", "Not found.");
+      saved.removedAt = now;
+      return ok(view(saved));
+    }
+    if (method === "POST" && action === "restore") {
+      if (!saved || saved.removedAt === null) return err(404, "not_found", "Not found.");
+      if (list.filter((s) => s.removedAt === null).length >= 20)
+        return problem(
+          "name",
+          "too_many",
+          "You have 20 saved searches, the most there can be. Remove one first.",
+        );
+      saved.removedAt = null;
+      return ok(view(saved));
+    }
+    return null;
+  }
+
+  /**
    * POST /mail/folders/{id}/flags and /move like the server's: a JSON body with no
    * unknown fields; messages and conversations must be in the folder (else `404`, the
    * same as a missing folder); a conversation stands for its messages in that folder only.
@@ -7054,6 +7395,10 @@ export class FakeServer implements ApiClients {
       for (const m of conv.messages) chosen.add(m.meta.id);
     }
 
+    // A folder the mail server opens read-only: refused before anything changes, once the
+    // request itself is in order.
+    const readOnly = this.readOnlyFolders.has(folder.id);
+
     let target: FakeMailbox["folders"][number] | undefined;
     let seen: boolean | null = null;
     let flagged: boolean | null = null;
@@ -7066,6 +7411,12 @@ export class FakeServer implements ApiClients {
       seen = s;
       flagged = f;
     } else if (kind === "tags") {
+      if (readOnly)
+        return err(
+          422,
+          "folder_read_only",
+          "This folder is read-only, so tags cannot be changed here.",
+        );
       // The folder is opened to change tags: what it keeps is known from now on (D8).
       this.tagRulesKnown.add(folder.id);
       const keyword = tag?.keyword ?? "";
@@ -7111,6 +7462,8 @@ export class FakeServer implements ApiClients {
             : "These messages are already in this folder.",
         );
     }
+    if (readOnly)
+      return err(422, "mail_action_refused", "This folder is read-only on the mail server.");
 
     const trouble = this.nextActions.shift();
     if (trouble === "refused")
@@ -7968,6 +8321,19 @@ export class FakeServer implements ApiClients {
     if (later) return later;
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
+    if (route === "POST search/{id}" && id === "server") return this.searchServer(box, body);
+    if (
+      method === "POST" &&
+      parts.length === 3 &&
+      parts[0] === "search" &&
+      parts[1] === "server" &&
+      parts[2] === "open"
+    )
+      return this.openServerHit(box, body);
+    if (parts[0] === "saved-searches") {
+      const answer = this.savedSearchRoute(session.email, box, method, parts, body);
+      if (answer) return answer;
+    }
     if (route === "GET sync-settings/") return ok(this.syncSettingsOf(session.email));
     if (route === "PUT sync-settings/" && this.partialMailAccess)
       return err(
@@ -8181,6 +8547,8 @@ export class FakeServer implements ApiClients {
         return this.mailAction(box, folder, "tags", body, session.email);
       case "GET folders/{id}/tag-rules": {
         if (!folder) return notFound;
+        if (this.readOnlyFolders.has(folder.id))
+          return ok({ known: true, readOnly: true, anyNew: true, notAcceptedTagIds: [] });
         const known = this.tagRulesKnown.has(folder.id);
         const full = known && this.fullKeywordFolders.has(folder.id);
         const used = new Set(
@@ -8191,6 +8559,7 @@ export class FakeServer implements ApiClients {
         );
         return ok({
           known,
+          readOnly: false,
           anyNew: !full,
           notAcceptedTagIds: full
             ? this.tagsOf(session.email)

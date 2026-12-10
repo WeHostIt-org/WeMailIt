@@ -452,6 +452,10 @@ describe("contract with api/openapi.json", () => {
     // Tags: the tag list is WeMailIt's own (removing one marks it, to put back for 30 days;
     // then only its list entry is deleted); tagging sets or clears one IMAP keyword on the
     // messages chosen, never anything else on them.
+    // Search (search.html): Search On The Mail Server is a POST only so its words travel
+    // in the body; it changes nothing and keeps nothing. Saved searches are WeMailIt's own
+    // list (a name and the words and filters, never mail); removing one only marks it, to
+    // put back, and it is never deleted.
     expect(mail.sort()).toEqual([
       "DELETE /mail/calendars/imports/{token}",
       "DELETE /mail/calendars/{calendarId}/subscription",
@@ -511,7 +515,12 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/messages/{messageId}/invitation/remove",
       "POST /mail/messages/{messageId}/invitation/update",
       "POST /mail/messages/{messageId}/trusted-sender",
+      "POST /mail/saved-searches",
+      "POST /mail/saved-searches/{savedSearchId}/remove",
+      "POST /mail/saved-searches/{savedSearchId}/restore",
       "POST /mail/search",
+      "POST /mail/search/server",
+      "POST /mail/search/server/open",
       "POST /mail/signatures",
       "POST /mail/signatures/{signatureId}/remove",
       "POST /mail/signatures/{signatureId}/restore",
@@ -530,6 +539,7 @@ describe("contract with api/openapi.json", () => {
       "PUT /mail/calendars/{calendarId}/subscription",
       "PUT /mail/contacts/{contactId}",
       "PUT /mail/lists/{listId}",
+      "PUT /mail/saved-searches/{savedSearchId}",
       "PUT /mail/signature-defaults",
       "PUT /mail/signature-settings",
       "PUT /mail/signatures/{signatureId}",
@@ -585,6 +595,7 @@ describe("contract with api/openapi.json", () => {
     const inbox = (await mail.folders(accountId)).find((f) => f.role === "inbox")?.id ?? "";
     expect(await mail.folderTagRules(inbox)).toEqual({
       known: false,
+      readOnly: false,
       anyNew: true,
       notAcceptedTagIds: [],
     });
@@ -616,6 +627,26 @@ describe("contract with api/openapi.json", () => {
       mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add: true }),
     ).rejects.toThrow(/does not accept new tags/);
     expect((await mail.folderTagRules(inbox)).known).toBe(true);
+    fake.fullKeywordFolders.delete(inbox);
+
+    // A folder the mail server opens read-only (the Read-Only Folder state): the rules say
+    // so, and a tag change there is `folder_read_only` with the approved wording.
+    fake.readOnlyFolders.add(inbox);
+    expect(await mail.folderTagRules(inbox)).toEqual({
+      known: true,
+      readOnly: true,
+      anyNew: true,
+      notAcceptedTagIds: [],
+    });
+    for (const add of [true, false])
+      await expect(
+        mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add }),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: "folder_read_only",
+        message: "This folder is read-only, so tags cannot be changed here.",
+      });
+    fake.readOnlyFolders.delete(inbox);
 
     // Removed (kept 30 days) and put back.
     const removed = await mail.removeTag(tagId);

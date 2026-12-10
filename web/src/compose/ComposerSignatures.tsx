@@ -635,7 +635,7 @@ export function useComposerSignatures({
             className="btn btn-ghost btn-sm"
             aria-haspopup="menu"
             aria-expanded={menu === "signature"}
-            aria-label={`Signature: ${sig ? sig.name : "None"}`}
+            aria-label={`Signature: ${sig ? sig.name || "From The Draft" : "None"}`}
             title="Choose The Signature For This Message"
             disabled={busy}
             onClick={openSignatureMenu}
@@ -690,7 +690,7 @@ export function useComposerSignatures({
         <SheetItem
           icon="pen"
           label="Signature"
-          hint={sig ? sig.name : "None"}
+          hint={sig ? sig.name || "From The Draft" : "None"}
           disabled={busy}
           onClick={() => {
             close();

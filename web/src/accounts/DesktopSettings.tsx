@@ -35,6 +35,7 @@ import { AddAccountPage } from "./AddAccountPage.tsx";
 import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
 import type { VacationClient } from "../settings/vacationModel.ts";
 import { VacationPage } from "../settings/VacationPage.tsx";
+import { THIS_DEVICE } from "../mail/recentSearches.ts";
 import type { SignatureStore } from "../api/signatures.ts";
 import { SignaturesPage } from "../settings/SignaturesPage.tsx";
 import { TemplatesPage } from "../settings/TemplatesPage.tsx";
@@ -225,7 +226,14 @@ export function DesktopSettings({
   } else if (page === "server" && link) {
     content = <ServerLinkPage client={link} />;
   } else if (page === "mail" && sync) {
-    content = <MailSettingsPage client={sync} app="desktop" onSaved={onSyncSaved} />;
+    content = (
+      <MailSettingsPage
+        client={sync}
+        app="desktop"
+        onSaved={onSyncSaved}
+        searchPerson={THIS_DEVICE}
+      />
+    );
   } else if (page === "filters" && filters) {
     content = (
       <FiltersPage

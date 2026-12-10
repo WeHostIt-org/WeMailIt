@@ -11147,154 +11147,6 @@
         ]
       }
     },
-    "/mail/accounts/{accountId}/scheduled": {
-      "post": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Send Later: saves the draft in Drafts with its time and schedules it\n(D4). This server sends it at its time while the person is signed out,\nwith the saved mailbox password (D8).",
-        "operationId": "schedule_send",
-        "parameters": [
-          {
-            "name": "accountId",
-            "in": "path",
-            "description": "Account id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ScheduleRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Saved and scheduled",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduleSavedView"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`invalid_body`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden`, `csrf_rejected`, or `method_disabled`: the administrator switched Send Later off (D31)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such account of yours",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "`payload_too_large` or `message_too_large`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "`unsupported_media_type`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "`validation_failed`: `sendAt` (`out_of_range`: less than 2 minutes or more than a year ahead; `too_many`: 100 already waiting), `accountId` `no_saved_password`, or a field of the draft as in a draft save; `mail_authentication_failed`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited` or `mail_busy`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "502": {
-            "description": "`mail_server_unavailable`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "`mail_server_timeout`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
-            "session": []
-          }
-        ]
-      }
-    },
     "/mail/accounts/{accountId}/send": {
       "post": {
         "tags": [
@@ -11519,209 +11371,6 @@
         },
         "security": [
           {
-            "session": []
-          }
-        ]
-      }
-    },
-    "/mail/accounts/{accountId}/snoozed-folder": {
-      "get": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "The account's Snoozed folder, and one named Snoozed to offer (D19).",
-        "operationId": "get_snoozed_folder",
-        "parameters": [
-          {
-            "name": "accountId",
-            "in": "path",
-            "description": "Account id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The Snoozed folder",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SnoozedFolderView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such account of yours",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
-      },
-      "put": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Create Snoozed Folder or Choose A Folder (D19): only when the person\nasks.",
-        "operationId": "set_snoozed_folder",
-        "parameters": [
-          {
-            "name": "accountId",
-            "in": "path",
-            "description": "Account id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SnoozedFolderRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "The Snoozed folder",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SnoozedFolderView"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`invalid_body`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden` or `csrf_rejected`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such account or folder of yours",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "`unsupported_media_type`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "`validation_failed`: `folderId` (`not_allowed`, `required`); `mail_action_refused`; `mail_authentication_failed`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited` or `mail_busy`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "502": {
-            "description": "`mail_server_unavailable`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "`mail_server_timeout`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
             "session": []
           }
         ]
@@ -18057,144 +17706,6 @@
         ]
       }
     },
-    "/mail/folders/{folderId}/snooze": {
-      "post": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Snooze (D19 to D27): moves the selected mail of the folder to the\naccount's Snoozed folder until `wakeAt`. Not in Drafts, Sent, Trash,\nJunk or Snoozed (D23). Nothing is deleted.",
-        "operationId": "snooze",
-        "parameters": [
-          {
-            "name": "folderId",
-            "in": "path",
-            "description": "The folder the messages are in",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SnoozeRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Snoozed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SnoozeReportView"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`invalid_body`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden`, `csrf_rejected`, or `method_disabled` (D31)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such folder of yours, or a message or conversation not in it",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "`unsupported_media_type`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "`validation_failed`: `wakeAt` `out_of_range`, `folderId` `not_allowed`, `snoozedFolder` `required` (no Snoozed folder yet: make or choose one first), `messageIds`; `mail_action_refused`; `mail_authentication_failed`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited` or `mail_busy`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "502": {
-            "description": "`mail_server_unavailable`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "`mail_server_timeout`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
-            "session": []
-          }
-        ]
-      }
-    },
     "/mail/folders/{folderId}/sync": {
       "post": {
         "tags": [
@@ -18329,7 +17840,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "What WeMailIt knows of whether a folder keeps new tags (D8), for greying\ntags \"Not Accepted Here\" in the tag list.",
+        "summary": "What WeMailIt knows of whether a folder keeps new tags (D8), for greying\ntags \"Not Accepted Here\" in the tag list, and whether it is read-only (the\nRead-Only Folder state: Tag greyed with the reason). Known after a tag\nchange in the folder, after any change refused because it is read-only,\nor after a sync that found it read-only or keeping no new keywords, since\nthe server started.",
         "operationId": "folder_tag_rules",
         "parameters": [
           {
@@ -18396,7 +17907,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "Puts a tag on messages or takes it off, on the mail server first and in\nthe stored copy after the server confirmed it. The answer gives each\nmessage's earlier state (`wasTagged`) for Undo (D15). A folder that keeps\nno new keywords is refused before anything changes (D8,\n`mail_action_refused`).",
+        "summary": "Puts a tag on messages or takes it off, on the mail server first and in\nthe stored copy after the server confirmed it. The answer gives each\nmessage's earlier state (`wasTagged`) for Undo (D15). A folder that keeps\nno new keywords is refused before anything changes (D8,\n`mail_action_refused`); so is a folder the mail server opens read-only\n(`folder_read_only`, the tag menu's Read-Only Folder state).",
         "operationId": "tag_mail",
         "parameters": [
           {
@@ -18481,7 +17992,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (no messages, too many), `mail_action_refused` (the folder takes no new tags, read-only folder, no permission) or `mail_authentication_failed`",
+            "description": "`validation_failed` (no messages, too many), `folder_read_only` (the mail server opens the folder read-only), `mail_action_refused` (the folder takes no new tags, no permission) or `mail_authentication_failed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21510,20 +21021,20 @@
         ]
       }
     },
-    "/mail/scheduled": {
+    "/mail/saved-searches": {
       "get": {
         "tags": [
           "mail"
         ],
-        "summary": "The person's scheduled messages, and what each account can do (D5, D8,\nD31).",
-        "operationId": "list_scheduled",
+        "summary": "Your saved searches (listed by name) and those removed in the last 30\ndays.",
+        "operationId": "list_saved_searches",
         "responses": {
           "200": {
-            "description": "The scheduled messages",
+            "description": "Your saved searches",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ScheduledListView"
+                  "$ref": "#/components/schemas/SavedSearchListView"
                 }
               }
             }
@@ -21554,265 +21065,18 @@
             "session": []
           }
         ]
-      }
-    },
-    "/mail/scheduled/{scheduledId}/keep-as-draft": {
+      },
       "post": {
         "tags": [
           "mail"
         ],
-        "summary": "Keep As Draft (D7): never sent; the draft stays in Drafts without its\ntime. Undo: `PUT /mail/scheduled/{scheduledId}/time`.",
-        "operationId": "keep_as_draft",
-        "parameters": [
-          {
-            "name": "scheduledId",
-            "in": "path",
-            "description": "Scheduled message id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Kept as a draft",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduledView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden` or `csrf_rejected`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such scheduled message of yours",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited`: also while it is being sent",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
-            "session": []
-          }
-        ]
-      }
-    },
-    "/mail/scheduled/{scheduledId}/pause": {
-      "post": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Pauses a scheduled message while it is edited (D6): never sent while\npaused. Saving it again with `POST /mail/accounts/{accountId}/scheduled`\n(Keep Schedule) puts it back; Keep As Draft takes it off.",
-        "operationId": "pause_scheduled",
-        "parameters": [
-          {
-            "name": "scheduledId",
-            "in": "path",
-            "description": "Scheduled message id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Paused",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduledView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden` or `csrf_rejected`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such scheduled message of yours",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited`: also while it is being sent",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
-            "session": []
-          }
-        ]
-      }
-    },
-    "/mail/scheduled/{scheduledId}/send-now": {
-      "post": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Send Now (D18): sends a scheduled message at once (claimed first, so it\ngoes out at most once), also one Not Sent or one that May Have Been Sent\n(the person's choice).",
-        "operationId": "send_now",
-        "parameters": [
-          {
-            "name": "scheduledId",
-            "in": "path",
-            "description": "Scheduled message id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Sent, or not sent with the reason in the item",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScheduledRunView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden` or `csrf_rejected`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such scheduled message of yours (also one sent)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited`: over the sending limits, or it is being sent now",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
-            "session": []
-          }
-        ]
-      }
-    },
-    "/mail/scheduled/{scheduledId}/time": {
-      "put": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Change Time (D29), or brings a message kept as a draft back on the\nschedule (Undo of Keep As Draft, D7). The copy in Drafts is saved again\nwith the new time.",
-        "operationId": "reschedule_send",
-        "parameters": [
-          {
-            "name": "scheduledId",
-            "in": "path",
-            "description": "Scheduled message id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
+        "summary": "Saves a search: a name, the words, filters and scope. At most 20.",
+        "operationId": "create_saved_search",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ScheduleTimeRequest"
+                "$ref": "#/components/schemas/NewSavedSearchRequest"
               }
             }
           },
@@ -21820,11 +21084,11 @@
         },
         "responses": {
           "200": {
-            "description": "The new time",
+            "description": "Saved",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ScheduledView"
+                  "$ref": "#/components/schemas/SavedSearchView"
                 }
               }
             }
@@ -21850,7 +21114,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected` or `method_disabled` (D31)",
+            "description": "`forbidden` or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21860,7 +21124,7 @@
             }
           },
           "404": {
-            "description": "`not_found`: no such scheduled message of yours (also one sent)",
+            "description": "`not_found`: the account or a folder it names is not yours",
             "content": {
               "application/json": {
                 "schema": {
@@ -21880,7 +21144,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: `sendAt` `out_of_range` or `too_many`; `mail_authentication_failed`",
+            "description": "`validation_failed`: `name` `invalid` (1 to 60 characters), `too_many` (20 saved already) or `too_many_kept`; `query` `invalid` or `too_many`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21890,7 +21154,65 @@
             }
           },
           "429": {
-            "description": "`rate_limited`: also while it is being sent",
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/saved-searches/{savedSearchId}": {
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Renames a saved search, or changes what it searches for.",
+        "operationId": "change_saved_search",
+        "parameters": [
+          {
+            "name": "savedSearchId",
+            "in": "path",
+            "description": "Saved search id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSavedSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21899,8 +21221,8 @@
               }
             }
           },
-          "502": {
-            "description": "`mail_server_unavailable`",
+          "401": {
+            "description": "`unauthenticated`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21909,8 +21231,214 @@
               }
             }
           },
-          "504": {
-            "description": "`mail_server_timeout`",
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such listed saved search of yours (or the account or a folder it names is not yours)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name` or `query` `invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/saved-searches/{savedSearchId}/remove": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Removes a saved search from the list. It is kept for Undo\n(`.../restore`) and never deleted. No mail is touched.",
+        "operationId": "remove_saved_search",
+        "parameters": [
+          {
+            "name": "savedSearchId",
+            "in": "path",
+            "description": "Saved search id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed (kept for Undo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such listed saved search of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/saved-searches/{savedSearchId}/restore": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Puts a removed saved search back on the list (Undo).",
+        "operationId": "restore_saved_search",
+        "parameters": [
+          {
+            "name": "savedSearchId",
+            "in": "path",
+            "description": "Saved search id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Back on the list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such saved search of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name` `too_many` (20 saved already)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21988,7 +21516,7 @@
             }
           },
           "404": {
-            "description": "`not_found`: no such account or folder of yours",
+            "description": "`not_found`: no such account or folder of yours (also one named in `folderIds`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -22008,7 +21536,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `limit`",
+            "description": "`validation_failed`: `q` is missing with no filter set (`required`), `q`, `from`, `sentTo` or `subject` too long or with too many words (`too_long`), `after` not before `before` (`invalid`), too many `keywords` or `folderIds` (`too_many`), an `offset` of 1,000 or more (`too_far`), or the search takes too long (`too_broad`); or a bad `limit`",
             "content": {
               "application/json": {
                 "schema": {
@@ -22019,6 +21547,260 @@
           },
           "429": {
             "description": "`rate_limited` (too many searches) or `mail_busy` (other searches of yours, or too many on the server, are still running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/search/server": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Searches one of your accounts **on the mail server** (IMAP `UID\nSEARCH`), for mail that is not downloaded too. Only when you press\nSearch On The Mail Server: never by itself. Read-only on the mail server;\nnothing is stored (the folder's next sync stores new mail as usual).\nTakes up to a minute. A tag or attachment filter cannot be asked of the\nmail server.",
+        "operationId": "search_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the mail server found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSearchView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account or folder of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `accountId` `required`; nothing to search for (`required` on `q`); `q`, `from`, `sentTo` or `subject` too long, with too many words or with characters the mail server cannot take (`too_long`, `invalid`); `since` or `before` not a day (`invalid`); a bad `limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`, or `mail_busy` while another search on the mail server of yours runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The mail server could not be reached, refused the sign-in or refused the search (as for a sync)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no folder could be searched in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/search/server/open": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Opens a hit of Search On The Mail Server that is not downloaded yet\n(design/mockups/search.html D22, \"opens after a short fetch\"): the one\nmessage is read from the mail server as a sync reads a new one\n(read-only: `EXAMINE`, `BODY.PEEK`) and stored, so it opens as usual. One\nalready stored is only looked up. Only your own folder; within the\naccount's message limit; counts against your mail action limit.",
+        "operationId": "open_server_hit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenServerHitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedServerHitView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such folder of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_action_refused`: the folder changed or is not synced yet, the message is gone, or the account holds as many messages as WeMailIt keeps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`, or `mail_busy` at the connection limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The mail server could not be reached or refused the sign-in (as for a sync)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`",
             "content": {
               "application/json": {
                 "schema": {
@@ -22713,278 +22495,6 @@
           },
           "429": {
             "description": "`rate_limited`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
-            "session": []
-          }
-        ]
-      }
-    },
-    "/mail/snoozed": {
-      "get": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "The person's snoozed conversations, and those back from snooze this week\n(Back From Snooze, D21).",
-        "operationId": "list_snoozed",
-        "responses": {
-          "200": {
-            "description": "Snoozed mail",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SnoozedListView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "session": []
-          }
-        ]
-      }
-    },
-    "/mail/snoozed/{snoozeId}/time": {
-      "put": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Change Time for snoozed mail (D29).",
-        "operationId": "snooze_time",
-        "parameters": [
-          {
-            "name": "snoozeId",
-            "in": "path",
-            "description": "Snooze id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SnoozeTimeRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "The new time",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SnoozedView"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "`invalid_body`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden` or `csrf_rejected`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such snoozed mail of yours (also one woken)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "415": {
-            "description": "`unsupported_media_type`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "`validation_failed`: `wakeAt` `out_of_range`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "csrf": [],
-            "session": []
-          }
-        ]
-      }
-    },
-    "/mail/snoozed/{snoozeId}/wake": {
-      "post": {
-        "tags": [
-          "mail"
-        ],
-        "summary": "Wake Now (D29): brings the snoozed mail back to its folder at once,\nunread.",
-        "operationId": "wake",
-        "parameters": [
-          {
-            "name": "snoozeId",
-            "in": "path",
-            "description": "Snooze id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Woken",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WakeReportView"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "`unauthenticated`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "`forbidden` or `csrf_rejected`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "`not_found`: no such snoozed mail of yours",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "`mail_action_refused`, `mail_authentication_failed`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "`rate_limited` or `mail_busy`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "502": {
-            "description": "`mail_server_unavailable`",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "`mail_server_timeout`",
             "content": {
               "application/json": {
                 "schema": {
@@ -27721,6 +27231,31 @@
           "already"
         ]
       },
+      "ChangeSavedSearchRequest": {
+        "type": "object",
+        "description": "The body of `PUT /mail/saved-searches/{savedSearchId}`: what changes.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name."
+          },
+          "query": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SavedSearchQueryView",
+                "description": "What it searches for now."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "ChangeTagRequest": {
         "type": "object",
         "description": "The body of `PUT /mail/tags/{tagId}`: give a name, a colour or both\n(what is left out stays).",
@@ -30529,6 +30064,7 @@
           "recipients_refused",
           "mail_busy",
           "mail_action_refused",
+          "folder_read_only",
           "send_outcome_unknown",
           "send_sign_in_rejected",
           "invalid_code",
@@ -32238,9 +31774,10 @@
       },
       "FolderTagRulesView": {
         "type": "object",
-        "description": "What WeMailIt knows of a folder's tags (D8).",
+        "description": "What WeMailIt knows of a folder's tags (D8, Read-Only Folder).",
         "required": [
           "known",
+          "readOnly",
           "anyNew",
           "notAcceptedTagIds"
         ],
@@ -32251,7 +31788,7 @@
           },
           "known": {
             "type": "boolean",
-            "description": "Whether WeMailIt has opened the folder to change tags since it\nstarted; until then the rest says nothing."
+            "description": "Whether WeMailIt knows what the folder allows: it opened the folder to\nchange tags since it started, or found it read-only or keeping no new\nkeywords (on a change or a sync); until then the rest says nothing."
           },
           "notAcceptedTagIds": {
             "type": "array",
@@ -32259,6 +31796,10 @@
               "type": "string"
             },
             "description": "Tags on the list that this folder does not keep (shown greyed, \"Not\nAccepted Here\")."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "The mail server opens the folder read-only: no tag can be put on or\ntaken off there (the tag menu's Read-Only Folder state; changing tags\nis refused with `folder_read_only`). Then `notAcceptedTagIds` is empty."
           }
         }
       },
@@ -32544,15 +32085,11 @@
       },
       "GeneralSettings": {
         "type": "object",
-        "description": "Server-wide defaults chosen on the Welcome step, and the switch for\nsending and waking mail while people are signed out.",
+        "description": "Server-wide defaults chosen on the Welcome step.",
         "properties": {
           "language": {
             "$ref": "#/components/schemas/Language",
             "description": "Default language. Default `en-US`."
-          },
-          "sendWhileAway": {
-            "type": "boolean",
-            "description": "Send And Wake Mail While People Are Signed Out\n(design/mockups/send-later-snooze.html D31): this server sends\nscheduled messages and wakes snoozed mail with the saved mailbox\npassword. Off: Send Later and Snooze are hidden in the web app and\nwhat is waiting shows \"Paused By Your Administrator\" (nothing is\nsent or woken by itself). Default on; left out means on."
           },
           "theme": {
             "$ref": "#/components/schemas/Theme",
@@ -35991,6 +35528,25 @@
           "administrator_added_only"
         ]
       },
+      "NewSavedSearchRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/saved-searches`.",
+        "required": [
+          "name",
+          "query"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name: 1 to 60 characters."
+          },
+          "query": {
+            "$ref": "#/components/schemas/SavedSearchQueryView",
+            "description": "What it searches for."
+          }
+        },
+        "additionalProperties": false
+      },
       "NewTagRequest": {
         "type": "object",
         "description": "The body of `POST /mail/tags`.",
@@ -36179,6 +35735,34 @@
             "description": "Making it stopped the current password."
           }
         }
+      },
+      "OpenServerHitRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/search/server/open`: a hit of Search On The Mail\nServer that is not downloaded yet.",
+        "required": [
+          "folderId",
+          "uidvalidity",
+          "uid"
+        ],
+        "properties": {
+          "folderId": {
+            "type": "string",
+            "description": "The hit's folder (one of yours)."
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The hit's `uid`.",
+            "minimum": 0
+          },
+          "uidvalidity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The hit's `uidvalidity`.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "OpenTransferView": {
         "type": "object",
@@ -36411,6 +35995,24 @@
               "null"
             ],
             "description": "The original, when it is stored in the draft's account: send it as\n`link.messageId`. `null`: not stored here (the draft is still sent,\nwithout the link)."
+          }
+        }
+      },
+      "OpenedServerHitView": {
+        "type": "object",
+        "description": "A hit, stored so it opens like any other message.",
+        "required": [
+          "messageId",
+          "conversationId"
+        ],
+        "properties": {
+          "conversationId": {
+            "type": "string",
+            "description": "Its conversation."
+          },
+          "messageId": {
+            "type": "string",
+            "description": "The stored message."
           }
         }
       },
@@ -39334,14 +38936,6 @@
           }
         }
       },
-      "RunOutcomeView": {
-        "type": "string",
-        "description": "What a Send Now did.",
-        "enum": [
-          "sent",
-          "not_sent"
-        ]
-      },
       "SaveDraftRequest": {
         "type": "object",
         "description": "The body of `POST /mail/accounts/{accountId}/drafts`. The same fields as\na send, with no idempotency key and no recipient required.",
@@ -39489,6 +39083,210 @@
         },
         "additionalProperties": false
       },
+      "SavedSearchListView": {
+        "type": "object",
+        "description": "The person's saved searches.",
+        "required": [
+          "items",
+          "removed",
+          "max"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedSearchView"
+            },
+            "description": "Listed, by name."
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most that can be listed (20).",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedSearchView"
+            },
+            "description": "Removed ones (each can be put back), the latest removal first."
+          }
+        }
+      },
+      "SavedSearchQueryView": {
+        "type": "object",
+        "description": "A saved search's words, filters and scope (no results, no counts).",
+        "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account of an `account` or `folder` scope.",
+            "default": null
+          },
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Between: the first day (`YYYY-MM-DD`).",
+            "default": null
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Between: the last day (`YYYY-MM-DD`).",
+            "default": null
+          },
+          "datePreset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`last7Days`, `last30Days` or `last12Months` (relative to when it\nruns).",
+            "default": null
+          },
+          "flagged": {
+            "type": "boolean",
+            "description": "Flagged.",
+            "default": false
+          },
+          "folderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder of a `folder` scope.",
+            "default": null
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Folder ids (any of them; at most 50).",
+            "default": []
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "From holds this text.",
+            "default": null
+          },
+          "hasAttachment": {
+            "type": "boolean",
+            "description": "Has an attachment.",
+            "default": false
+          },
+          "includeJunkAndTrash": {
+            "type": "boolean",
+            "description": "Junk and Trash too.",
+            "default": false
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SavedSearchScopeView",
+                "description": "Where it looks."
+              }
+            ],
+            "default": "allAccounts"
+          },
+          "sentTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "To or Cc holds this text.",
+            "default": null
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The subject holds these words.",
+            "default": null
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tag keywords (any of them; at most 100).",
+            "default": []
+          },
+          "text": {
+            "type": "string",
+            "description": "The words (at most 200 characters and 10 words).",
+            "default": ""
+          },
+          "unread": {
+            "type": "boolean",
+            "description": "Unread.",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "SavedSearchScopeView": {
+        "type": "string",
+        "description": "Where a saved search looks.",
+        "enum": [
+          "allAccounts",
+          "account",
+          "folder"
+        ]
+      },
+      "SavedSearchView": {
+        "type": "object",
+        "description": "One saved search.",
+        "required": [
+          "id",
+          "name",
+          "query",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was saved (Unix seconds)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name it is listed by."
+          },
+          "query": {
+            "$ref": "#/components/schemas/SavedSearchQueryView",
+            "description": "What it searches for."
+          },
+          "removedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was removed (kept for Undo); `null` while listed."
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was last changed."
+          }
+        }
+      },
       "SavedSenderView": {
         "type": "object",
         "description": "The contact saved with a sender's address.",
@@ -39552,277 +39350,6 @@
           }
         }
       },
-      "ScheduleAbilityView": {
-        "type": "object",
-        "description": "Whether an account can schedule (D8: greyed without a saved password).",
-        "required": [
-          "accountId",
-          "canSchedule",
-          "canSnooze"
-        ],
-        "properties": {
-          "accountId": {
-            "type": "string",
-            "description": "The account."
-          },
-          "canSchedule": {
-            "type": "boolean",
-            "description": "Send Later is offered."
-          },
-          "canSnooze": {
-            "type": "boolean",
-            "description": "Snooze is offered."
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why not: `no_saved_password` or `paused_by_administrator`."
-          }
-        }
-      },
-      "ScheduleProblemView": {
-        "type": "string",
-        "description": "Why a scheduled message was not sent.",
-        "enum": [
-          "unavailable",
-          "password_refused",
-          "no_password",
-          "changed_elsewhere",
-          "draft_gone",
-          "limits",
-          "recipients_refused",
-          "some_refused",
-          "held",
-          "paused_by_administrator",
-          "late",
-          "time_passed_while_editing"
-        ]
-      },
-      "ScheduleRequest": {
-        "type": "object",
-        "description": "The body of `POST /mail/accounts/{accountId}/scheduled`.",
-        "required": [
-          "draft",
-          "sendAt"
-        ],
-        "properties": {
-          "draft": {
-            "$ref": "#/components/schemas/SaveDraftRequest",
-            "description": "The draft, exactly as a draft save (`PUT\n/mail/accounts/{accountId}/drafts`): it is saved in Drafts with its\ntime. With the `draftId` of a draft already scheduled, its schedule\nchanges (Keep Schedule after an edit, D6)."
-          },
-          "sendAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "When to send (Unix seconds): at least 2 minutes and at most a year\nahead (D14)."
-          },
-          "timeZone": {
-            "type": "string",
-            "description": "The time zone it was chosen in, an IANA name (only shown; D3)."
-          }
-        },
-        "additionalProperties": false
-      },
-      "ScheduleSavedView": {
-        "type": "object",
-        "description": "The answer to a schedule.",
-        "required": [
-          "saved",
-          "item"
-        ],
-        "properties": {
-          "item": {
-            "$ref": "#/components/schemas/ScheduledView",
-            "description": "The scheduled message."
-          },
-          "saved": {
-            "$ref": "#/components/schemas/DraftSavedView",
-            "description": "The draft as saved."
-          }
-        }
-      },
-      "ScheduleStateView": {
-        "type": "string",
-        "description": "Where a scheduled message stands (D5, D13).",
-        "enum": [
-          "waiting",
-          "paused",
-          "sending",
-          "sent",
-          "not_sent",
-          "kept",
-          "maybe_sent"
-        ]
-      },
-      "ScheduleTimeRequest": {
-        "type": "object",
-        "description": "The body of `PUT /mail/scheduled/{scheduledId}/time`.",
-        "required": [
-          "sendAt"
-        ],
-        "properties": {
-          "sendAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The new time (Unix seconds), 2 minutes to a year ahead."
-          },
-          "timeZone": {
-            "type": "string",
-            "description": "The time zone it was chosen in."
-          }
-        },
-        "additionalProperties": false
-      },
-      "ScheduledListView": {
-        "type": "object",
-        "description": "`GET /mail/scheduled`.",
-        "required": [
-          "items",
-          "accounts",
-          "pausedByAdministrator"
-        ],
-        "properties": {
-          "accounts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ScheduleAbilityView"
-            },
-            "description": "What each account can do."
-          },
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ScheduledView"
-            },
-            "description": "Waiting, paused, being sent and Not Sent, the soonest first."
-          },
-          "pausedByAdministrator": {
-            "type": "boolean",
-            "description": "The administrator switched sending while away off (D31): Send Later\nand Snooze are hidden, waiting items are Paused By Your\nAdministrator."
-          }
-        }
-      },
-      "ScheduledRunView": {
-        "type": "object",
-        "description": "The answer to Send Now.",
-        "required": [
-          "outcome",
-          "item"
-        ],
-        "properties": {
-          "item": {
-            "$ref": "#/components/schemas/ScheduledView",
-            "description": "The item afterwards."
-          },
-          "outcome": {
-            "$ref": "#/components/schemas/RunOutcomeView",
-            "description": "What happened."
-          }
-        }
-      },
-      "ScheduledView": {
-        "type": "object",
-        "description": "A scheduled message (Scheduled view, D5).",
-        "required": [
-          "id",
-          "accountId",
-          "messageId",
-          "messageStored",
-          "draftId",
-          "sendAt",
-          "timeZone",
-          "state",
-          "attempts",
-          "nextTryAt",
-          "refused",
-          "subject",
-          "to"
-        ],
-        "properties": {
-          "accountId": {
-            "type": "string",
-            "description": "The account it is sent from."
-          },
-          "attempts": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Tries so far.",
-            "minimum": 0
-          },
-          "draftId": {
-            "type": "string",
-            "description": "The draft's id."
-          },
-          "id": {
-            "type": "string",
-            "description": "Its id."
-          },
-          "messageId": {
-            "type": "string",
-            "description": "The scheduled copy in Drafts (open it with `GET\n/mail/messages/{messageId}/draft`)."
-          },
-          "messageStored": {
-            "type": "boolean",
-            "description": "Whether that copy is stored here."
-          },
-          "nextTryAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "When it is tried next while waiting."
-          },
-          "problem": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/ScheduleProblemView",
-                "description": "Why it was not sent."
-              }
-            ]
-          },
-          "refused": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Recipients the mail server refused."
-          },
-          "sendAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "When it is sent (Unix seconds)."
-          },
-          "sentAt": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "When it went out."
-          },
-          "state": {
-            "$ref": "#/components/schemas/ScheduleStateView",
-            "description": "Where it stands."
-          },
-          "subject": {
-            "type": "string",
-            "description": "The subject."
-          },
-          "timeZone": {
-            "type": "string",
-            "description": "The time zone it was chosen in (only shown)."
-          },
-          "to": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/MailAddressView"
-            },
-            "description": "The first recipients."
-          }
-        }
-      },
       "SearchFieldName": {
         "type": "string",
         "description": "Where a search result matched.",
@@ -39840,9 +39367,17 @@
           "items",
           "total",
           "offset",
-          "limit"
+          "limit",
+          "accounts"
         ],
         "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchedAccountView"
+            },
+            "description": "For a search: each searched account's sync state (empty for a tag\nlist)."
+          },
           "items": {
             "type": "array",
             "items": {
@@ -39865,7 +39400,7 @@
           "total": {
             "type": "integer",
             "format": "int32",
-            "description": "All conversations that match.",
+            "description": "All conversations that match (counted in full, though no page reaches\npast the first 1,000).",
             "minimum": 0
           }
         }
@@ -39881,12 +39416,76 @@
             ],
             "description": "Only this account of yours. Default: all of them."
           },
+          "after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Filter: the message's date is at or after this time (Unix seconds)."
+          },
+          "before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Filter: the message's date is before this time (Unix seconds)."
+          },
+          "flagged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Filter: the message is flagged."
+          },
           "folderId": {
             "type": [
               "string",
               "null"
             ],
             "description": "Only this folder of yours (it may be Junk or Trash). Default: every\nfolder except Junk and Trash."
+          },
+          "folderIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter: the message is in one of these folders of yours (at most 50;\nJunk and Trash may be named)."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Filter: a sender's name or address contains this text (at most 200\ncharacters; ASCII letters without regard to case; never a pattern)."
+          },
+          "hasAttachment": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Filter: the message has attachments (the list's marker)."
+          },
+          "includeJunkAndTrash": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also search Junk and Trash (with no `folderId`). Default false."
+          },
+          "keywords": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter: the message carries one of these keywords (your tags'\nkeywords; at most 100)."
           },
           "limit": {
             "type": [
@@ -39903,7 +39502,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Conversations to skip. Default 0.",
+            "description": "Conversations to skip. Default 0; below 1,000 (no page reaches past\nthe first 1,000 results).",
             "minimum": 0
           },
           "q": {
@@ -39911,7 +39510,39 @@
               "string",
               "null"
             ],
-            "description": "The words to look for: at most 200 characters and 10 words. Taken as\nplain words (no operators). Every word must match; the last one also\nmatches the start of a longer word. Case and accents are ignored.\nRequired."
+            "description": "The words to look for: at most 200 characters and 10 words. Taken as\nplain words (no operators). Every word must match; the last one also\nmatches the start of a longer word. Case and accents are ignored.\nRequired unless a filter is set (then: every message matching the\nfilters)."
+          },
+          "sentTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Filter: a `To` or `Cc` recipient's name or address contains this text."
+          },
+          "sort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SearchSortView",
+                "description": "The order. Default `newest`."
+              }
+            ]
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Filter: the subject contains each of these words (at most 10)."
+          },
+          "unread": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Filter: the message is unread."
           }
         },
         "additionalProperties": false
@@ -39930,7 +39561,9 @@
           "answered",
           "forwarded",
           "hasAttachments",
-          "keywords"
+          "keywords",
+          "matchedMessages",
+          "folderCount"
         ],
         "properties": {
           "accountId": {
@@ -39944,6 +39577,12 @@
           "flagged": {
             "type": "boolean",
             "description": "Any message flagged."
+          },
+          "folderCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many folders its messages are in (Junk and Trash apart from the\nothers), for \"+1 folder\".",
+            "minimum": 0
           },
           "folderId": {
             "type": "string",
@@ -39976,6 +39615,12 @@
             "format": "int64",
             "description": "Date of the newest message (Unix seconds)."
           },
+          "matchedMessages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of its messages match (\"2 of 5 match\"; a tag list counts\nevery message).",
+            "minimum": 0
+          },
           "messageCount": {
             "type": "integer",
             "format": "int32",
@@ -40007,6 +39652,88 @@
             "type": "integer",
             "format": "int32",
             "description": "Unread messages.",
+            "minimum": 0
+          }
+        }
+      },
+      "SearchSortView": {
+        "type": "string",
+        "description": "The order of search results.",
+        "enum": [
+          "newest",
+          "oldest"
+        ]
+      },
+      "SearchedAccountView": {
+        "type": "object",
+        "description": "How complete and fresh the stored copy of one searched account is: a\nsearch finds only what was synced (design/mockups/search.html D19, D20).",
+        "required": [
+          "accountId",
+          "folders",
+          "unsyncedFolders",
+          "storedMessages"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "folders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Folders searched in it.",
+            "minimum": 0
+          },
+          "lastSynced": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the account last synced (Unix seconds)."
+          },
+          "serverMessages": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "About how many messages the mail server holds in them (as each folder\nwas last opened by a sync); `null` while not known. With\n`storedMessages`: \"12,400 of about 30,000 messages listed\" (D20).",
+            "minimum": 0
+          },
+          "storedMessages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Messages listed (stored) in the searched folders.",
+            "minimum": 0
+          },
+          "syncState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last sync found: `connected`, `password_needed` (the mail\nserver refused the saved password) or `cannot_connect`; `null` when\nnothing was recorded."
+          },
+          "syncStateAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When `syncState` was recorded (Unix seconds)."
+          },
+          "syncedUpTo": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The oldest last sync among the searched folders that synced (Unix\nseconds): the mail searched is at least this fresh."
+          },
+          "unsyncedFolders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Of those, folders never synced yet: their mail is not found.",
             "minimum": 0
           }
         }
@@ -40519,6 +40246,274 @@
                 "description": "`half_done`: the split as recorded (also listed by\n`GET /mail/calendars/transfers` until it is resolved)."
               }
             ]
+          }
+        }
+      },
+      "ServerSearchFolderView": {
+        "type": "object",
+        "description": "How one folder's search went.",
+        "required": [
+          "folderId",
+          "outcome"
+        ],
+        "properties": {
+          "folderId": {
+            "type": "string",
+            "description": "Folder id."
+          },
+          "matched": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For `searched`: how many messages matched there.",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`searched`, `timed_out`, `refused` (the server refused, or cannot\nsearch this text), `not_supported`, `failed` or `not_searched` (the\ntime or the folder limit ran out first)."
+          }
+        }
+      },
+      "ServerSearchHitView": {
+        "type": "object",
+        "description": "One message the mail server found.",
+        "required": [
+          "accountId",
+          "folderId",
+          "uidvalidity",
+          "uid",
+          "from",
+          "to",
+          "unread",
+          "flagged",
+          "hasAttachments"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its stored conversation, when downloaded."
+          },
+          "date": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The message's own date (Unix seconds)."
+          },
+          "flagged": {
+            "type": "boolean",
+            "description": "Flagged."
+          },
+          "folderId": {
+            "type": "string",
+            "description": "Folder id."
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "Sender."
+          },
+          "hasAttachments": {
+            "type": "boolean",
+            "description": "Has attachments."
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stored message, when it is downloaded already (it then opens as\nusual); `null` for a message not downloaded yet (open it with\n`POST /mail/search/server/open`, or the folder's next sync stores it)."
+          },
+          "received": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the mail server received it (Unix seconds)."
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Start of the text."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "Recipients (`To`)."
+          },
+          "uid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The message's UID in the folder (with `uidvalidity`, what\n`POST /mail/search/server/open` opens).",
+            "minimum": 0
+          },
+          "uidvalidity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The folder's `UIDVALIDITY` on the mail server when it was searched.",
+            "minimum": 0
+          },
+          "unread": {
+            "type": "boolean",
+            "description": "Not read yet."
+          }
+        }
+      },
+      "ServerSearchRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/search/server`. The words travel in the body, so\na reverse proxy's access log never sees them.",
+        "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account of yours to search. Required."
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Received before this day (`YYYY-MM-DD`)."
+          },
+          "flagged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only flagged messages."
+          },
+          "folderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this folder of the account (it may be Junk or Trash). Default:\nevery folder except Junk and Trash (at most 25)."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sender holds this text."
+          },
+          "includeJunkAndTrash": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also Junk and Trash (with no `folderId`). Default false."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hits wanted, 1–100. Default 50.",
+            "minimum": 0
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The words (at most 200 characters and 10 words), anywhere in the\nmessage. Plain text, never IMAP syntax."
+          },
+          "sentTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `To` or `Cc` recipient holds this text."
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Received on or after this day (`YYYY-MM-DD`; the mail server's\nreceived day, not the message's date)."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The subject holds each of these words."
+          },
+          "unread": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only unread messages."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ServerSearchView": {
+        "type": "object",
+        "description": "What Search On The Mail Server found in one account.",
+        "required": [
+          "hits",
+          "matched",
+          "more",
+          "complete",
+          "folders"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "Every folder was searched and the list is exactly the newest."
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerSearchFolderView"
+            },
+            "description": "Each folder's outcome."
+          },
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerSearchHitView"
+            },
+            "description": "The hits, newest received first."
+          },
+          "matched": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Messages that matched in all searched folders.",
+            "minimum": 0
+          },
+          "more": {
+            "type": "boolean",
+            "description": "More matched than are listed."
           }
         }
       },
@@ -41399,254 +41394,6 @@
               "$ref": "#/components/schemas/SsoProviderView"
             },
             "description": "Providers in button order."
-          }
-        }
-      },
-      "SnoozeReportView": {
-        "type": "object",
-        "description": "What a snooze did.",
-        "required": [
-          "snoozed",
-          "failed"
-        ],
-        "properties": {
-          "failed": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Messages not moved (left where they were)."
-          },
-          "snoozed": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SnoozedView"
-            },
-            "description": "One per conversation snoozed."
-          }
-        }
-      },
-      "SnoozeRequest": {
-        "type": "object",
-        "description": "The body of `POST /mail/folders/{folderId}/snooze`.",
-        "required": [
-          "wakeAt"
-        ],
-        "properties": {
-          "conversationIds": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Conversations with messages in the folder (only those messages move)."
-          },
-          "messageIds": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Messages in the folder."
-          },
-          "timeZone": {
-            "type": "string",
-            "description": "The time zone it was chosen in."
-          },
-          "wakeAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "When they come back (Unix seconds), at most a year ahead."
-          }
-        },
-        "additionalProperties": false
-      },
-      "SnoozeStateView": {
-        "type": "string",
-        "description": "Where a snooze stands.",
-        "enum": [
-          "snoozed",
-          "waking",
-          "woken",
-          "ended"
-        ]
-      },
-      "SnoozeTimeRequest": {
-        "type": "object",
-        "description": "The body of `PUT /mail/snoozed/{snoozeId}/time`.",
-        "required": [
-          "wakeAt"
-        ],
-        "properties": {
-          "timeZone": {
-            "type": "string",
-            "description": "The time zone it was chosen in."
-          },
-          "wakeAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The new time (Unix seconds)."
-          }
-        },
-        "additionalProperties": false
-      },
-      "SnoozedFolderRequest": {
-        "type": "object",
-        "description": "The body of `PUT /mail/accounts/{accountId}/snoozed-folder`: exactly one\nof `create` and `folderId`.",
-        "properties": {
-          "create": {
-            "type": "boolean",
-            "description": "Create Snoozed Folder: makes \"Snoozed\" on the mail server."
-          },
-          "folderId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Choose A Folder: one of the account's own folders."
-          }
-        },
-        "additionalProperties": false
-      },
-      "SnoozedFolderView": {
-        "type": "object",
-        "description": "The account's Snoozed folder (D19).",
-        "properties": {
-          "folderId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The folder used for Snooze, when one was made or chosen."
-          },
-          "suggestedFolderId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A folder named Snoozed already there, to offer."
-          }
-        }
-      },
-      "SnoozedListView": {
-        "type": "object",
-        "description": "`GET /mail/snoozed`.",
-        "required": [
-          "items",
-          "pausedByAdministrator"
-        ],
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SnoozedView"
-            },
-            "description": "Snoozed, and back from snooze this week."
-          },
-          "pausedByAdministrator": {
-            "type": "boolean",
-            "description": "The administrator switched waking while away off (D31)."
-          }
-        }
-      },
-      "SnoozedView": {
-        "type": "object",
-        "description": "A snoozed conversation.",
-        "required": [
-          "id",
-          "accountId",
-          "wakeAt",
-          "timeZone",
-          "state",
-          "originName",
-          "messageIds",
-          "subject",
-          "count"
-        ],
-        "properties": {
-          "accountId": {
-            "type": "string",
-            "description": "The account."
-          },
-          "backInFolderId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The folder it went back to."
-          },
-          "conversationId": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Their conversation where they are now."
-          },
-          "count": {
-            "type": "integer",
-            "format": "int32",
-            "description": "How many messages.",
-            "minimum": 0
-          },
-          "from": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/MailAddressView",
-                "description": "The newest message's sender."
-              }
-            ]
-          },
-          "id": {
-            "type": "string",
-            "description": "Its id."
-          },
-          "messageIds": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Its messages where they are now."
-          },
-          "originName": {
-            "type": "string",
-            "description": "The folder it came from and goes back to."
-          },
-          "state": {
-            "$ref": "#/components/schemas/SnoozeStateView",
-            "description": "Where it stands."
-          },
-          "subject": {
-            "type": "string",
-            "description": "The newest message's subject."
-          },
-          "timeZone": {
-            "type": "string",
-            "description": "The time zone it was chosen in."
-          },
-          "wakeAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "When it comes back (Unix seconds)."
-          },
-          "wokeAt": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "When it woke."
-          },
-          "wokeBecause": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/WakeReasonView",
-                "description": "Why it woke."
-              }
-            ]
           }
         }
       },
@@ -44266,33 +44013,6 @@
               "null"
             ],
             "description": "`ready`: the version to send back when saving (the filters' version:\none script); `null` otherwise."
-          }
-        }
-      },
-      "WakeReasonView": {
-        "type": "string",
-        "description": "Why it woke.",
-        "enum": [
-          "time",
-          "by_hand",
-          "new_reply"
-        ]
-      },
-      "WakeReportView": {
-        "type": "object",
-        "description": "What a wake did.",
-        "required": [
-          "item",
-          "toInboxInstead"
-        ],
-        "properties": {
-          "item": {
-            "$ref": "#/components/schemas/SnoozedView",
-            "description": "The item afterwards."
-          },
-          "toInboxInstead": {
-            "type": "boolean",
-            "description": "Its folder was gone: it went to the Inbox (D23)."
           }
         }
       }

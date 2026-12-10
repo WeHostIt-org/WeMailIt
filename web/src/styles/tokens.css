@@ -189,6 +189,12 @@
   --mail-frame-h: 480px; /* the HTML mail frame: fixed (no script measures it), resizable */
   --mail-frame-min-h: 120px;
   --search-w: 520px;
+  /* Mail search (design/mockups/search.html) */
+  --search-pop-max-h: 520px;
+  --search-adv-w: 560px;
+  --search-chip-max-w: 180px;
+  --search-menu-w: 280px;
+  --search-busy-duration: 1200ms;
   --meter-w: 96px;
   --meter-h: 5px;
   --dot-size: 8px;

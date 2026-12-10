@@ -226,7 +226,24 @@ fn a_template_keeps_files_within_its_limits() {
 
 #[test]
 fn a_declared_type_is_only_ever_a_type() {
-    assert_eq!(safe_content_type("text/html"), "text/html");
+    assert_eq!(safe_content_type("application/pdf"), "application/pdf");
+    assert_eq!(safe_content_type("Text/Plain; charset=x"), "text/plain");
+    for active in [
+        "text/html",
+        "image/svg+xml",
+        "application/xhtml+xml",
+        "text/xml",
+        "text/javascript",
+        "application/ecmascript",
+        "multipart/mixed",
+        "message/rfc822",
+    ] {
+        assert_eq!(
+            safe_content_type(active),
+            "application/octet-stream",
+            "{active}"
+        );
+    }
     assert_eq!(
         safe_content_type("text/html\r\nX: y"),
         "application/octet-stream"

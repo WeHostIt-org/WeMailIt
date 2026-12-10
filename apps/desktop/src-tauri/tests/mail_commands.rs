@@ -330,6 +330,66 @@ async fn flags_and_moves_reach_the_mail_server() {
     assert_eq!(f.mail.in_flight().count(), 0);
 }
 
+/// The tag menu's Read-Only Folder state (design/mockups/tags.html): a sync
+/// that finds the Inbox read-only makes `mail_folder_tag_rules` say so, and a
+/// tag change there is refused with the server's `folder_read_only` and the
+/// approved wording, with nothing sent; writable again, the next sync clears
+/// it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_folder_is_shown_and_refused_like_on_the_server() {
+    let f = fixture().await;
+    f.synced().await;
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let conversation = num(&page["items"][0]["id"]);
+    let made = f
+        .call("mail_tag_create", json!({ "request": { "name": "Legal" } }))
+        .await;
+    let tag = num(&made["tagId"]);
+    let rules = || f.call("mail_folder_tag_rules", json!({ "folderId": inbox }));
+
+    f.imap.set_mailbox_read_only("INBOX", true);
+    f.synced().await;
+    assert_eq!(
+        rules().await,
+        json!({ "known": true, "readOnly": true, "anyNew": true, "notAcceptedTagIds": [] })
+    );
+    let before: Vec<_> = f
+        .imap
+        .uids("INBOX")
+        .iter()
+        .map(|u| f.imap.flags("INBOX", *u))
+        .collect();
+    for add in [true, false] {
+        let err = f
+            .fail(
+                "mail_tag_mail",
+                json!({ "folderId": inbox, "request": {
+                    "conversationIds": [conversation], "tagId": tag, "add": add } }),
+            )
+            .await;
+        assert_eq!(err.status, 422, "{err:?}");
+        assert_eq!(err.code.as_str(), "folder_read_only", "{err:?}");
+        assert_eq!(
+            err.message,
+            "This folder is read-only, so tags cannot be changed here."
+        );
+    }
+    let after: Vec<_> = f
+        .imap
+        .uids("INBOX")
+        .iter()
+        .map(|u| f.imap.flags("INBOX", *u))
+        .collect();
+    assert_eq!(before, after, "nothing changed");
+
+    f.imap.set_mailbox_read_only("INBOX", false);
+    f.synced().await;
+    assert_eq!(rules().await["readOnly"], false);
+}
+
 /// Tags (design/mockups/tags.html D5): a tag from the list kept on this
 /// computer goes on real mail and off again with the Undo answer; removing
 /// the tag from the list never touches the mail; a removed tag can only be
@@ -464,6 +524,25 @@ async fn tags_go_on_mail_and_removing_one_from_the_list_leaves_the_mail() {
         assert_eq!(err.status, 404, "{err:?}");
     }
     assert_eq!(f.mail.in_flight().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sent_message_never_carries_the_signature_marker_or_its_name() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let mut args = send_args(account, "sig-1", BEA);
+    args["request"]["html"] = json!(
+        "<p>Hi Bea</p><div data-wemailit-signature=\"Private Sig Name\">\
+         <div><b>Ada</b></div></div>"
+    );
+    let sent = f.call("mail_send", args).await;
+    assert_eq!(sent["accepted"], json!([BEA]), "{sent}");
+    let messages = f.smtp.messages();
+    assert_eq!(messages.len(), 1);
+    let data = String::from_utf8_lossy(&messages[0].data);
+    assert!(data.contains("<div><div><b>Ada</b></div></div>"), "{data}");
+    assert!(!data.contains("wemailit-signature"), "{data}");
+    assert!(!data.contains("Private Sig Name"), "{data}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2295,4 +2374,282 @@ async fn draft_reads_and_saves_have_windows_of_their_own() {
         )
         .await;
     assert_eq!(code(&e), "rate_limited");
+}
+
+/// The first field problem of an error: `(field, code)`.
+fn problem(e: &CommandError) -> (String, String) {
+    let field = &e.fields.as_ref().unwrap_or_else(|| panic!("{e:?}"))[0];
+    (field.field.clone(), field.code.clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_filters_scope_and_paging() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let inbox = f.folder("inbox").await;
+
+    // A filter alone is a search (design/mockups/search.html D9).
+    let found = f
+        .call(
+            "mail_search",
+            json!({ "request": { "hasAttachment": true } }),
+        )
+        .await;
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["items"][0]["subject"], "Holiday photos");
+    assert_eq!(found["items"][0]["matchedMessages"], 1);
+    assert_eq!(found["items"][0]["folderCount"], 1);
+    // How fresh the copy is, per account (D17, D18).
+    let searched = &found["accounts"][0];
+    assert_eq!(num(&searched["accountId"]), account, "{found}");
+    assert!(searched["folders"].as_u64().unwrap() >= 1);
+    assert!(searched["lastSynced"].is_i64());
+
+    let both = f
+        .call(
+            "mail_search",
+            json!({ "request": { "folderIds": [inbox], "sort": "oldest" } }),
+        )
+        .await;
+    assert_eq!(both["total"], 2, "{both}");
+    let unread = f
+        .call(
+            "mail_search",
+            json!({ "request": { "q": "invoice", "unread": true, "from": "example" } }),
+        )
+        .await;
+    assert_eq!(unread["total"], 1, "{unread}");
+    let none = f
+        .call(
+            "mail_search",
+            json!({ "request": { "q": "invoice", "flagged": true } }),
+        )
+        .await;
+    assert_eq!(none["total"], 0);
+    // Words in an attachment's name are found (D29); its contents never.
+    let named = f
+        .call("mail_search", json!({ "request": { "q": "a.pdf" } }))
+        .await;
+    assert!(named["total"].as_u64().unwrap() <= 1, "{named}");
+
+    // The bounds (D19, D22).
+    let e = f
+        .fail(
+            "mail_search",
+            json!({ "request": { "q": "invoice", "offset": 1000 } }),
+        )
+        .await;
+    assert_eq!(problem(&e), ("offset".into(), "too_far".into()));
+    let many: Vec<i64> = (1..=51).collect();
+    let e = f
+        .fail("mail_search", json!({ "request": { "folderIds": many } }))
+        .await;
+    assert_eq!(problem(&e), ("folderIds".into(), "too_many".into()));
+    let words: Vec<String> = (0..101).map(|n| format!("k{n}")).collect();
+    let e = f
+        .fail("mail_search", json!({ "request": { "keywords": words } }))
+        .await;
+    assert_eq!(problem(&e), ("keywords".into(), "too_many".into()));
+    let e = f
+        .fail(
+            "mail_search",
+            json!({ "request": { "from": "x".repeat(300) } }),
+        )
+        .await;
+    assert_eq!(problem(&e), ("from".into(), "too_long".into()));
+    let e = f
+        .fail(
+            "mail_search",
+            json!({ "request": { "unread": true, "after": 20, "before": 10 } }),
+        )
+        .await;
+    assert_eq!(problem(&e).0, "after");
+    let e = f
+        .fail(
+            "mail_search",
+            json!({ "request": { "q": "x", "sort": "random" } }),
+        )
+        .await;
+    assert_eq!(code(&e), "invalid_body");
+    // A folder that is not the person's is "not found", never another's mail.
+    let e = f
+        .fail(
+            "mail_search",
+            json!({ "request": { "folderIds": [999_999] } }),
+        )
+        .await;
+    assert_eq!((code(&e), e.status), ("not_found", 404));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_on_the_mail_server() {
+    let mut policy = Policy::desktop();
+    policy.server_searches = WindowLimit {
+        max: 3,
+        window: Duration::from_secs(60),
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    let account = f.synced().await;
+    let found = f
+        .call(
+            "mail_search_server",
+            json!({ "request": { "accountId": account, "q": "invoice" } }),
+        )
+        .await;
+    assert_eq!(found["matched"], 1, "{found}");
+    assert_eq!(found["hits"][0]["subject"], "Quarterly invoice");
+    assert!(found["hits"][0]["messageId"].is_string(), "{found}");
+    assert!(found["folders"].as_array().is_some_and(|f| !f.is_empty()));
+
+    let e = f
+        .fail("mail_search_server", json!({ "request": { "q": "x" } }))
+        .await;
+    assert_eq!(problem(&e), ("accountId".into(), "required".into()));
+    let e = f
+        .fail(
+            "mail_search_server",
+            json!({ "request": { "accountId": account + 100, "q": "x" } }),
+        )
+        .await;
+    assert_eq!((code(&e), e.status), ("not_found", 404));
+    // Counted first: the fourth is refused whatever it asks.
+    let e = f
+        .fail(
+            "mail_search_server",
+            json!({ "request": { "accountId": account, "since": "01/02/2026", "q": "x" } }),
+        )
+        .await;
+    assert_eq!(code(&e), "rate_limited");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_server_search_refuses_bad_input() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let e = f
+        .fail(
+            "mail_search_server",
+            json!({ "request": { "accountId": account, "since": "01/02/2026", "q": "x" } }),
+        )
+        .await;
+    assert_eq!(problem(&e), ("since".into(), "invalid".into()));
+    let e = f
+        .fail(
+            "mail_search_server",
+            json!({ "request": { "accountId": account } }),
+        )
+        .await;
+    assert_eq!(problem(&e), ("q".into(), "required".into()));
+    let e = f
+        .fail(
+            "mail_search_server",
+            json!({ "request": { "accountId": account, "q": "x", "limit": 0 } }),
+        )
+        .await;
+    assert_eq!(problem(&e).0, "limit");
+    // Quotes and command words stay text inside one quoted string.
+    let found = f
+        .call(
+            "mail_search_server",
+            json!({ "request": { "accountId": account, "q": "x\" OR ALL" } }),
+        )
+        .await;
+    assert_eq!(found["matched"], 0, "{found}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_searches_are_kept_and_removal_is_undone() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let inbox = f.folder("inbox").await;
+    let made = f
+        .call(
+            "mail_saved_search_create",
+            json!({ "request": { "name": "Invoices", "query": {
+                "text": "invoice", "scope": "folder",
+                "accountId": account.to_string(), "folderId": inbox,
+                "unread": true, "datePreset": "last30Days" } } }),
+        )
+        .await;
+    assert_eq!(made["name"], "Invoices");
+    assert_eq!(made["query"]["folderId"], inbox.to_string());
+    let id = num(&made["id"]);
+
+    let changed = f
+        .call(
+            "mail_saved_search_change",
+            json!({ "savedSearchId": id, "request": { "name": "Bills" } }),
+        )
+        .await;
+    assert_eq!(changed["name"], "Bills");
+    assert_eq!(changed["query"]["text"], "invoice");
+
+    let removed = f
+        .call("mail_saved_search_remove", json!({ "savedSearchId": id }))
+        .await;
+    assert!(removed["removedAt"].is_i64());
+    let list = f.call("mail_saved_searches", json!({})).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 0, "{list}");
+    assert_eq!(list["removed"][0]["name"], "Bills");
+    assert_eq!(list["max"], 20);
+    let restored = f
+        .call("mail_saved_search_restore", json!({ "savedSearchId": id }))
+        .await;
+    assert!(restored["removedAt"].is_null());
+
+    // Only the person's own accounts, folders and saved searches.
+    for query in [
+        json!({ "scope": "account", "accountId": account + 100 }),
+        json!({ "scope": "folder", "accountId": account, "folderId": 999_999 }),
+        json!({ "folders": [999_999] }),
+    ] {
+        let e = f
+            .fail(
+                "mail_saved_search_create",
+                json!({ "request": { "name": "X", "query": query } }),
+            )
+            .await;
+        assert_eq!((code(&e), e.status), ("not_found", 404), "{query}");
+    }
+    for name in ["mail_saved_search_remove", "mail_saved_search_restore"] {
+        let e = f.fail(name, json!({ "savedSearchId": id + 100 })).await;
+        assert_eq!(code(&e), "not_found", "{name}");
+    }
+    let e = f
+        .fail(
+            "mail_saved_search_create",
+            json!({ "request": { "name": "  ", "query": {} } }),
+        )
+        .await;
+    assert_eq!(problem(&e).0, "name");
+    let e = f
+        .fail(
+            "mail_saved_search_create",
+            json!({ "request": { "name": "X", "query": { "datePreset": "forever" } } }),
+        )
+        .await;
+    assert_eq!(problem(&e).0, "query");
+    let e = f
+        .fail(
+            "mail_saved_search_create",
+            json!({ "request": { "name": "X", "query": { "sql": "1=1" } } }),
+        )
+        .await;
+    assert_eq!(code(&e), "invalid_body");
+
+    // At most 20 listed.
+    for n in 1..20 {
+        f.call(
+            "mail_saved_search_create",
+            json!({ "request": { "name": format!("S{n}"), "query": { "text": "x" } } }),
+        )
+        .await;
+    }
+    let e = f
+        .fail(
+            "mail_saved_search_create",
+            json!({ "request": { "name": "One Too Many", "query": { "text": "x" } } }),
+        )
+        .await;
+    assert_eq!(problem(&e), ("name".into(), "too_many".into()));
 }
