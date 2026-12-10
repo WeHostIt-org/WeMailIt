@@ -650,6 +650,25 @@ impl Checker {
         }
     }
 
+    /// `allOf` (a flattened struct): one object with the parts' properties.
+    fn all_of(&self, parts: &[Value]) -> Value {
+        let mut properties = Map::new();
+        let mut required = Vec::new();
+        for part in parts.iter().map(|p| self.resolve(p)) {
+            if let Some(p) = part.get("properties").and_then(Value::as_object) {
+                properties.extend(p.clone());
+            }
+            if let Some(r) = part.get("required").and_then(Value::as_array) {
+                required.extend(r.iter().cloned());
+            }
+        }
+        serde_json::json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        })
+    }
+
     fn operation(&self, method: &str, path: &str) -> &Value {
         let op = &self.spec["paths"][path][method];
         assert!(!op.is_null(), "{method} {path} is not in api/openapi.json");
@@ -661,6 +680,9 @@ impl Checker {
     /// the value leaves out.
     fn check(&self, value: &Value, schema: &Value, path: &str, complete: bool) -> Vec<String> {
         let schema = self.resolve(schema);
+        if let Some(parts) = schema.get("allOf").and_then(Value::as_array) {
+            return self.check(value, &self.all_of(parts), path, complete);
+        }
         if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
             let matching = options
                 .iter()
