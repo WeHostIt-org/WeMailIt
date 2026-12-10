@@ -133,6 +133,10 @@ pub struct Policies {
     pub mail_send_recipients: WindowLimit,
     /// `POST /mail/search`: searches per signed-in user.
     pub mail_search: WindowLimit,
+    /// `POST /mail/search/server`: searches on the mail server per
+    /// signed-in user (each asks the mail server for up to a minute; the
+    /// screens send one per account of the scope).
+    pub mail_server_search: WindowLimit,
     /// `GET /mail/messages/{messageId}/attachments/{index}`: downloads per
     /// signed-in user.
     pub mail_download: WindowLimit,
@@ -371,6 +375,10 @@ impl Default for Policies {
                 max: 120,
                 window: 60,
             },
+            mail_server_search: WindowLimit {
+                max: 20,
+                window: 10 * 60,
+            },
             mail_download: WindowLimit {
                 max: 60,
                 window: 60,
@@ -506,6 +514,8 @@ pub enum Scope {
     MailSendRecipients,
     /// Mail searches per signed-in user.
     MailSearch,
+    /// Searches on the mail server per signed-in user.
+    MailServerSearch,
     /// Attachment downloads per signed-in user.
     MailDownload,
     /// Mail actions (flags, moves) per signed-in user.

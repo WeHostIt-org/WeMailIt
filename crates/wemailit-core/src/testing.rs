@@ -159,6 +159,18 @@ impl FakeImap {
             .with(|s| s.commands.iter().filter(|c| c.starts_with(prefix)).count())
     }
 
+    /// The commands received that start with `prefix`, as received (a
+    /// literal's bytes included after its `{n}` marker).
+    pub fn commands_starting(&self, prefix: &str) -> Vec<String> {
+        self.server.with(|s| {
+            s.commands
+                .iter()
+                .filter(|c| c.starts_with(prefix))
+                .cloned()
+                .collect()
+        })
+    }
+
     /// Removes message `uid` from `mailbox`, as another program's expunge.
     ///
     /// # Panics

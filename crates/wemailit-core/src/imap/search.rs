@@ -83,6 +83,23 @@ pub(crate) enum ProgramProblem {
     Empty,
 }
 
+/// A further text condition of a [`SearchProgram`], besides its words.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Condition {
+    /// `key` holds the text.
+    Key(TextKey, String),
+    /// `OR TO … CC …`: a `To` or `Cc` recipient holds the text.
+    ToOrCc(String),
+}
+
+impl Condition {
+    fn text(&self) -> &str {
+        match self {
+            Self::Key(_, t) | Self::ToOrCc(t) => t,
+        }
+    }
+}
+
 /// What to look for in one mailbox. Always with `UNDELETED`: messages marked
 /// for deletion are not shown anywhere else either. Its `Debug` leaves the
 /// words out (it says only how many), so it can never log the search text.
@@ -90,6 +107,7 @@ pub(crate) enum ProgramProblem {
 pub(crate) struct SearchProgram {
     key: TextKey,
     words: Vec<String>,
+    conditions: Vec<Condition>,
     since: Option<ImapDate>,
     before: Option<ImapDate>,
     unseen: bool,
@@ -101,6 +119,7 @@ impl std::fmt::Debug for SearchProgram {
         f.debug_struct("SearchProgram")
             .field("key", &self.key)
             .field("words", &self.words.len())
+            .field("conditions", &self.conditions.len())
             .field("since", &self.since)
             .field("before", &self.before)
             .field("unseen", &self.unseen)
@@ -111,26 +130,43 @@ impl std::fmt::Debug for SearchProgram {
 
 impl SearchProgram {
     /// A program that matches messages holding every one of `words` in `key`,
-    /// and the other conditions. The caller bounds the number and length of
-    /// the words.
+    /// every one of `conditions`, and the other conditions. The caller bounds
+    /// the number and length of the words and conditions.
     pub(crate) fn new(
         key: TextKey,
         words: Vec<String>,
+        conditions: Vec<Condition>,
         since: Option<ImapDate>,
         before: Option<ImapDate>,
         unseen: bool,
         flagged: bool,
     ) -> Result<Self, ProgramProblem> {
-        if words.iter().any(|w| w.chars().any(char::is_control)) {
+        if words
+            .iter()
+            .map(String::as_str)
+            .chain(conditions.iter().map(Condition::text))
+            .any(|w| w.chars().any(char::is_control))
+        {
             return Err(ProgramProblem::ControlCharacter);
         }
         let words: Vec<String> = words.into_iter().filter(|w| !w.is_empty()).collect();
-        if words.is_empty() && since.is_none() && before.is_none() && !unseen && !flagged {
+        let conditions: Vec<Condition> = conditions
+            .into_iter()
+            .filter(|c| !c.text().is_empty())
+            .collect();
+        if words.is_empty()
+            && conditions.is_empty()
+            && since.is_none()
+            && before.is_none()
+            && !unseen
+            && !flagged
+        {
             return Err(ProgramProblem::Empty);
         }
         Ok(Self {
             key,
             words,
+            conditions,
             since,
             before,
             unseen,
@@ -141,7 +177,11 @@ impl SearchProgram {
     /// Whether a word is not plain ASCII (the command then names
     /// `CHARSET UTF-8`).
     pub(crate) fn needs_utf8(&self) -> bool {
-        self.words.iter().any(|w| !w.is_ascii())
+        self.words
+            .iter()
+            .map(String::as_str)
+            .chain(self.conditions.iter().map(Condition::text))
+            .any(|w| !w.is_ascii())
     }
 
     /// The `UID SEARCH` command, with `RETURN (ALL)` when `esearch`.
@@ -168,6 +208,14 @@ impl SearchProgram {
         }
         for word in &self.words {
             cmd = cmd.text(" ").text(self.key.atom()).text(" ").astring(word);
+        }
+        for condition in &self.conditions {
+            cmd = match condition {
+                Condition::Key(key, text) => cmd.text(" ").text(key.atom()).text(" ").astring(text),
+                Condition::ToOrCc(text) => {
+                    cmd.text(" OR TO ").astring(text).text(" CC ").astring(text)
+                }
+            };
         }
         cmd
     }
@@ -265,16 +313,95 @@ mod tests {
     fn control_characters_and_empty_programs_are_refused() {
         for bad in ["a\r\nb", "a\nb", "a\0b", "a\tb", "a\u{7f}b", "a\u{85}b"] {
             assert_eq!(
-                SearchProgram::new(TextKey::Text, vec![bad.into()], None, None, false, false),
+                SearchProgram::new(
+                    TextKey::Text,
+                    vec![bad.into()],
+                    Vec::new(),
+                    None,
+                    None,
+                    false,
+                    false
+                ),
+                Err(ProgramProblem::ControlCharacter),
+                "{bad:?}"
+            );
+            assert_eq!(
+                SearchProgram::new(
+                    TextKey::Text,
+                    Vec::new(),
+                    vec![Condition::ToOrCc(bad.into())],
+                    None,
+                    None,
+                    false,
+                    false
+                ),
                 Err(ProgramProblem::ControlCharacter),
                 "{bad:?}"
             );
         }
         assert_eq!(
-            SearchProgram::new(TextKey::Text, vec![String::new()], None, None, false, false),
+            SearchProgram::new(
+                TextKey::Text,
+                vec![String::new()],
+                vec![Condition::Key(TextKey::From, String::new())],
+                None,
+                None,
+                false,
+                false
+            ),
             Err(ProgramProblem::Empty)
         );
-        assert!(SearchProgram::new(TextKey::Text, Vec::new(), None, None, true, false).is_ok());
+        assert!(SearchProgram::new(
+            TextKey::Text,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            true,
+            false
+        )
+        .is_ok());
+        assert!(SearchProgram::new(
+            TextKey::Text,
+            Vec::new(),
+            vec![Condition::Key(TextKey::From, "ada".into())],
+            None,
+            None,
+            false,
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn conditions_go_out_as_fixed_keys_and_quoted_text() {
+        let program = SearchProgram::new(
+            TextKey::Text,
+            vec!["plan".into()],
+            vec![
+                Condition::Key(TextKey::From, "a\"b".into()),
+                Condition::ToOrCc("lee) OR ALL (".into()),
+                Condition::Key(TextKey::Subject, "q1".into()),
+            ],
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(!program.needs_utf8());
+        let with_utf8 = SearchProgram::new(
+            TextKey::Text,
+            Vec::new(),
+            vec![Condition::ToOrCc("müller".into())],
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(with_utf8.needs_utf8());
+        assert!(!format!("{program:?}").contains("plan"));
     }
 
     #[test]

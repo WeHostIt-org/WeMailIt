@@ -1,8 +1,11 @@
 //! Searching on the mail server
 //! ([`OwnerHandle::search_server`](crate::OwnerHandle::search_server)): one
 //! account's folder, or its folders, searched with IMAP `UID SEARCH`, for mail
-//! that is not (or not yet) downloaded. Engine only: no route or screen uses
-//! it yet.
+//! that is not (or not yet) downloaded. Reached by the server's
+//! `POST /mail/search/server` and the desktop's `mail_search_server`, only
+//! when the person presses Search On The Mail Server (never by itself).
+//! Besides the words, a sender, a `To`/`Cc` recipient and subject words can
+//! be asked for (each a quoted string or literal too).
 //!
 //! How it runs:
 //!
@@ -60,12 +63,15 @@ use tokio::time::Instant;
 use super::calendar_subscribe::Turn;
 use super::{blocking, folder_not_found, Access, Inner, Scope};
 use crate::error::{Error, Result};
-use crate::imap::search::{ImapDate, ProgramProblem, SearchAnswer, SearchProgram, TextKey};
+use crate::imap::search::{
+    Condition, ImapDate, ProgramProblem, SearchAnswer, SearchProgram, TextKey,
+};
 use crate::imap::session::{uid_batches, uid_set, Session, MAX_UID_SET_LEN};
 use crate::mime::parse_internal_date;
 use crate::model::{
-    Account, Folder, FolderRole, MessageFlags, MessageSummary, ServerFolderOutcome, ServerSearch,
-    ServerSearchField, ServerSearchFolder, ServerSearchHit, ServerSearchResults,
+    Account, Folder, FolderId, FolderRole, MessageFlags, MessageSummary, ServerFolderOutcome,
+    ServerHitOpened, ServerSearch, ServerSearchField, ServerSearchFolder, ServerSearchHit,
+    ServerSearchResults,
 };
 use crate::owner::OwnerId;
 use crate::store::NewMessage;
@@ -91,6 +97,11 @@ const LOGOUT_TIME: Duration = Duration::from_secs(2);
 const BUSY: &str = "A search on the mail server is running already. Try again in a moment";
 const CANNOT_SEARCH_TEXT: &str = "The mail server cannot search for this text. Try other words.";
 const REFUSED: &str = "The mail server refused the search.";
+const HIT_CHANGED: &str =
+    "This folder changed on the mail server, or is not synced yet. Search again after the next sync.";
+const HIT_GONE: &str = "This message is no longer on the mail server.";
+const HIT_FULL: &str =
+    "This account holds as many messages as WeMailIt keeps, so this one cannot be opened.";
 
 /// The bounds of one server search ([`Scope::search_server_within`]).
 #[derive(Debug, Clone, Copy)]
@@ -172,7 +183,50 @@ fn program(query: &ServerSearch, max_chars: usize, max_words: usize) -> Result<S
             "must not contain control characters",
         ));
     }
-    SearchProgram::new(key, words, since, before, query.unread, query.flagged).map_err(|p| {
+    // The sender, recipient and subject conditions: each within the same
+    // limits as the words, no control characters; blank ones are no
+    // condition. Each reaches IMAP only as a quoted string or a literal.
+    let mut conditions: Vec<Condition> = Vec::new();
+    for (value, field) in [
+        (&query.from, "search.from"),
+        (&query.sent_to, "search.sent_to"),
+        (&query.subject, "search.subject"),
+    ] {
+        let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        if value.chars().count() > max_chars
+            || value.split_whitespace().count() > max_words
+            || value.chars().any(char::is_control)
+        {
+            return Err(Error::invalid_config(
+                field,
+                format!(
+                    "must be at most {max_chars} characters and {max_words} words, \
+                     without control characters"
+                ),
+            ));
+        }
+        match field {
+            "search.from" => conditions.push(Condition::Key(TextKey::From, value.to_owned())),
+            "search.sent_to" => conditions.push(Condition::ToOrCc(value.to_owned())),
+            _ => conditions.extend(
+                value
+                    .split_whitespace()
+                    .map(|w| Condition::Key(TextKey::Subject, w.to_owned())),
+            ),
+        }
+    }
+    SearchProgram::new(
+        key,
+        words,
+        conditions,
+        since,
+        before,
+        query.unread,
+        query.flagged,
+    )
+    .map_err(|p| {
         Error::invalid_config(
             "search.text",
             match p {
@@ -373,6 +427,40 @@ async fn fetch_details(
     Ok(out.into_values().collect())
 }
 
+/// Message `uid` of `path` as a sync fetches a new one (not cut to the hit
+/// sizes: it is stored); `None` when the folder's `UIDVALIDITY` changed or the
+/// message is gone.
+async fn fetch_one(
+    session: &mut Session,
+    path: &str,
+    uidvalidity: u32,
+    uid: u32,
+) -> Result<Option<NewMessage>> {
+    let selected = session.examine(path).await?;
+    if selected.uidvalidity != Some(uidvalidity) {
+        return Ok(None);
+    }
+    let set = uid.to_string();
+    let (mut fetched, too_deep) = session
+        .uid_fetch_partial(&set, &new_message_items(false, true), None)
+        .await?;
+    if !too_deep.is_empty() {
+        fetched.extend(
+            session
+                .uid_fetch(&set, &new_message_items(false, false), None)
+                .await?,
+        );
+    }
+    too_many_answers(fetched.len(), 1)?;
+    let Some(found) = fetched
+        .into_iter()
+        .find(|f| f.uid == uid && f.envelope.is_some())
+    else {
+        return Ok(None);
+    };
+    blocking(move || Ok(Some(to_new_message(&found)))).await
+}
+
 /// One match before the hits are chosen.
 struct Candidate {
     folder: usize,
@@ -466,6 +554,94 @@ impl Scope {
             ),
         }
         result
+    }
+
+    /// [`OwnerHandle::open_server_hit`](crate::OwnerHandle::open_server_hit).
+    pub(crate) async fn open_server_hit(
+        &self,
+        folder: FolderId,
+        uidvalidity: u32,
+        uid: u32,
+    ) -> Result<ServerHitOpened> {
+        let owner = self.owner.clone();
+        // The owner's folder (another person's is not found), its path and
+        // whether the stored copy is of the same UIDVALIDITY.
+        let (account, path, stored_validity, stored) = self
+            .db()
+            .read(move |s| {
+                let Some(f) = s.folder(&owner, folder)? else {
+                    return Err(folder_not_found(folder));
+                };
+                let Some(path) = s.folder_path(&owner, folder)? else {
+                    return Err(folder_not_found(folder));
+                };
+                let state = s.sync_state(folder)?;
+                let stored = s.messages_by_uid(&owner, folder, &[uid])?;
+                Ok((f.account_id, path, state.uidvalidity, stored))
+            })
+            .await?;
+        // A handle restricted to some accounts does not see the others'
+        // folders: not found, like another person's.
+        if !self.accounts().await?.iter().any(|a| a.id == account) {
+            return Err(folder_not_found(folder));
+        }
+        if stored_validity != Some(uidvalidity) {
+            // Not synced yet, or the folder changed on the server: the next
+            // sync stores (or drops) what is there.
+            return Err(Error::Refused(HIT_CHANGED.into()));
+        }
+        if let Some(m) = stored.into_iter().next() {
+            return Ok(ServerHitOpened {
+                message: m.id,
+                conversation: m.conversation_id,
+            });
+        }
+        let access = self.access(account, Access::Shared).await?;
+        let max_messages = self.inner().limits.max_messages_per_account;
+        let fetched = access
+            .interruptible(async {
+                let mut session =
+                    tokio::time::timeout(SERVER_SEARCH_FOLDER_TIME, self.login(&access.account))
+                        .await
+                        .map_err(|_| Error::Timeout("opening the message on the mail server"))??;
+                let found = tokio::time::timeout(
+                    SERVER_SEARCH_FOLDER_TIME,
+                    fetch_one(&mut session, &path, uidvalidity, uid),
+                )
+                .await
+                .map_err(|_| Error::Timeout("opening the message on the mail server"));
+                logout(Some(session)).await;
+                found?
+            })
+            .await?;
+        let Some(message) = fetched else {
+            return Err(Error::Refused(HIT_GONE.into()));
+        };
+        let owner = self.owner.clone();
+        self.db()
+            .call(move |s| {
+                // A sync may have stored it meanwhile.
+                if s.messages_by_uid(&owner, folder, &[uid])?.is_empty() {
+                    let state = s.sync_state(folder)?;
+                    if state.uidvalidity != Some(uidvalidity) {
+                        return Err(Error::Refused(HIT_CHANGED.into()));
+                    }
+                    let (_, unstored) =
+                        s.insert_messages_capped(folder, &[message], max_messages)?;
+                    if unstored.is_some() {
+                        return Err(Error::Refused(HIT_FULL.into()));
+                    }
+                }
+                s.messages_by_uid(&owner, folder, &[uid])?
+                    .into_iter()
+                    .next()
+                    .map(|m| ServerHitOpened {
+                        message: m.id,
+                        conversation: m.conversation_id,
+                    })
+                    .ok_or_else(|| Error::Refused(HIT_GONE.into()))
+            })
+            .await
     }
 
     /// The folders to search, with their IMAP paths, in the store's order

@@ -95,6 +95,9 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         // A tag id no one has (other_peoples_tags_are_not_found covers real
         // tags of another person).
         ("tagId", "AAAAAAAAAAAAAAAA".to_owned()),
+        // The first saved search's id (other_peoples_saved_searches_are_not_found
+        // covers real saved searches of another person).
+        ("savedSearchId", "1".to_owned()),
         // Signatures, templates and template files: the first ids they would
         // get (tests/signatures.rs covers real ones of another person).
         ("signatureId", "1".to_owned()),
@@ -139,10 +142,14 @@ fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     out
 }
 
+/// A saved search's query made from one's own ids and another person's.
+type SavedQueryOf = fn(&HashMap<&'static str, String>, &HashMap<&'static str, String>) -> Value;
+
 /// The body a mail action route needs (its ids travel in the body): a change of
 /// `ids["messageId"]` (and its conversation) in the folder of the path; for
 /// the contacts changes, a valid one (naming `ids["bookId"]` for a copy), so
 /// that only the ids can be what is refused.
+#[allow(clippy::too_many_lines)]
 fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>) -> Option<Value> {
     if *method == Method::GET {
         return None;
@@ -238,6 +245,20 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     }
     if let Some(body) = tag_body(path) {
         return Some(body);
+    }
+    // Search On The Mail Server and saved searches: valid ones.
+    match path {
+        "/mail/search/server" => {
+            return Some(json!({ "accountId": ids["accountId"], "q": "Private" }));
+        }
+        "/mail/search/server/open" => {
+            return Some(json!({ "folderId": ids["folderId"], "uidvalidity": 1, "uid": 1 }));
+        }
+        "/mail/saved-searches" => {
+            return Some(json!({ "name": "Spy", "query": { "text": "private" } }));
+        }
+        "/mail/saved-searches/{savedSearchId}" => return Some(json!({ "name": "Spy" })),
+        _ => {}
     }
     let mut body = json!({
         "messageIds": [ids["messageId"]],
@@ -536,6 +557,57 @@ async fn search_finds_none(c: &mut Client<'_>, ids: &HashMap<&'static str, Strin
         assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
         assert_eq!(foreign.body, absent.body);
     }
+    // The folder filter, with words and without.
+    for words in [json!("Private"), Value::Null] {
+        let at = |id: &str| json!({ "q": words, "folderIds": [id], "unread": true });
+        let foreign = c.post("/api/v1/mail/search", &at(&ids["folderId"])).await;
+        let absent = c.post("/api/v1/mail/search", &at("987654321")).await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body);
+    }
+    // Search On The Mail Server: the account, or a folder with an account
+    // of one's own; never reaches that mail server.
+    let server = "/api/v1/mail/search/server";
+    let own = c.get("/api/v1/mail/accounts").await.json()[0]["id"]
+        .as_str()
+        .map(str::to_owned);
+    let mut cases = vec![
+        (
+            json!({ "accountId": ids["accountId"], "q": "Private" }),
+            json!({ "accountId": "987654321", "q": "Private" }),
+        ),
+        (
+            json!({ "accountId": ids["accountId"], "folderId": ids["folderId"], "q": "Private" }),
+            json!({ "accountId": "987654321", "folderId": "987654321", "q": "Private" }),
+        ),
+    ];
+    if let Some(own) = own {
+        cases.push((
+            json!({ "accountId": own, "folderId": ids["folderId"], "q": "Private" }),
+            json!({ "accountId": own, "folderId": "987654321", "q": "Private" }),
+        ));
+    }
+    for (foreign_body, absent_body) in cases {
+        let foreign = c.post(server, &foreign_body).await;
+        let absent = c.post(server, &absent_body).await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{foreign_body}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{foreign_body}");
+    }
+    // Opening a hit of another person's folder (any UID): not found, and
+    // never reaches that mail server.
+    let open = "/api/v1/mail/search/server/open";
+    let at = |folder: &str| json!({ "folderId": folder, "uidvalidity": 1, "uid": 1 });
+    let foreign = c.post(open, &at(&ids["folderId"])).await;
+    let absent = c.post(open, &at("987654321")).await;
+    let malformed = c.post(open, &at("abc")).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    assert_eq!(foreign.body, malformed.body);
 }
 
 /// Every mail route (reading, sending, limits, Sent-copy outcomes) answers `403
@@ -561,6 +633,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "mergeId",
         "token",
         "tagId",
+        "savedSearchId",
         "signatureId",
         "templateId",
         "fileId",
@@ -662,6 +735,12 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/tags/{tagId}/restore",
         "/mail/folders/{folderId}/tag-rules",
         "/mail/folders/{folderId}/tags",
+        "/mail/search/server",
+        "/mail/search/server/open",
+        "/mail/saved-searches",
+        "/mail/saved-searches/{savedSearchId}",
+        "/mail/saved-searches/{savedSearchId}/remove",
+        "/mail/saved-searches/{savedSearchId}/restore",
         "/mail/signatures",
         "/mail/signatures/{signatureId}",
         "/mail/signatures/{signatureId}/remove",
@@ -2341,6 +2420,123 @@ async fn other_peoples_tags_are_not_found() {
     assert_eq!(after["recentlyRemoved"], json!([]));
 }
 
+/// Saved searches (design/mockups/search.html D24): another person's saved
+/// search in the path, or their account or folder in the query of one's own,
+/// reads exactly like one that does not exist; their list is never shown
+/// and nothing of theirs changes.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn other_peoples_saved_searches_are_not_found() {
+    const SAVED: &str = "/api/v1/mail/saved-searches";
+    let (_fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let r = b
+        .post(
+            SAVED,
+            &json!({ "name": "Secret", "query": { "text": "private", "scope": "folder",
+                "accountId": b_ids["accountId"], "folderId": b_ids["folderId"] } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let b_saved = r.json()["id"].as_str().unwrap().to_owned();
+    let b_list = b.get(SAVED).await.body;
+
+    // A's list does not show it.
+    let list = a.get(SAVED).await.json();
+    assert_eq!((&list["items"], &list["removed"]), (&json!([]), &json!([])));
+
+    // B's saved search in the path.
+    let paths = [
+        (Method::PUT, "", Some(json!({ "name": "Mine Now" }))),
+        (Method::POST, "/remove", None),
+        (Method::POST, "/restore", None),
+    ];
+    for (method, rest, body) in &paths {
+        let foreign = a
+            .send(
+                method.clone(),
+                &format!("{SAVED}/{b_saved}{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        let absent = a
+            .send(
+                method.clone(),
+                &format!("{SAVED}/987654321{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        let malformed = a
+            .send(
+                method.clone(),
+                &format!("{SAVED}/abc{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{method} {rest}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{method} {rest}");
+        assert_eq!(foreign.body, malformed.body, "{method} {rest}");
+    }
+
+    // B's account or folder in the query of A's own (new or changed).
+    let r = a
+        .post(SAVED, &json!({ "name": "Mine", "query": { "text": "x" } }))
+        .await;
+    let a_saved = r.json()["id"].as_str().unwrap().to_owned();
+    let queries: [SavedQueryOf; 4] = [
+        |_, them| json!({ "scope": "account", "accountId": them["accountId"] }),
+        |_, them| {
+            json!({ "scope": "folder", "accountId": them["accountId"],
+                "folderId": them["folderId"] })
+        },
+        |me, them| {
+            json!({ "scope": "folder", "accountId": me["accountId"],
+                "folderId": them["folderId"] })
+        },
+        |_, them| json!({ "folders": [them["folderId"]] }),
+    ];
+    let missing: HashMap<&'static str, String> =
+        b_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
+    for query in queries {
+        for (method, path) in [
+            (Method::POST, SAVED.to_owned()),
+            (Method::PUT, format!("{SAVED}/{a_saved}")),
+        ] {
+            let body = |them| json!({ "name": "Spy", "query": query(&a_ids, them) });
+            let foreign = a
+                .send(method.clone(), &path, Some(&body(&b_ids)), &[])
+                .await;
+            let absent = a
+                .send(method.clone(), &path, Some(&body(&missing)), &[])
+                .await;
+            assert_eq!(
+                foreign.status,
+                StatusCode::NOT_FOUND,
+                "{method} {}: {}",
+                body(&b_ids),
+                foreign.body
+            );
+            assert_eq!(foreign.body, absent.body, "{method} {}", body(&b_ids));
+        }
+    }
+    // A's own is as A saved it; B's list is as it was.
+    let mine = a.get(SAVED).await.json();
+    assert_eq!(mine["items"].as_array().map(Vec::len), Some(1), "{mine}");
+    assert_eq!(mine["items"][0]["name"], "Mine");
+    assert_eq!(b.get(SAVED).await.body, b_list);
+}
+
 /// The Read-Only Folder state (tags.html): whether another person's folder
 /// is read-only is never told. Their folder's tag rules and a tag change
 /// through it are the same 404 as a folder that does not exist, never
@@ -2397,4 +2593,73 @@ async fn whether_another_persons_folder_is_read_only_is_not_told() {
         "This folder is read-only, so tags cannot be changed here."
     );
     assert!(!r.body.contains("READ-ONLY"), "{}", r.body);
+}
+
+/// Search On The Mail Server (review L4): what a person types never becomes
+/// IMAP syntax. Line breaks and other control characters are refused before
+/// the mail server is reached; a quote goes out escaped inside a quoted
+/// string; text outside ASCII goes out as a counted literal, never inline.
+#[tokio::test]
+async fn server_search_text_never_becomes_imap_syntax() {
+    let (fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let server = "/api/v1/mail/search/server";
+
+    let logins = fake.logins();
+    let searches = fake.commands_starting("UID SEARCH").len();
+    for (field, bad) in [
+        ("q", "plan\r\nA1 DELETE INBOX"),
+        ("q", "plan\nA1 LOGOUT"),
+        ("q", "plan\rx"),
+        ("q", "plan\u{0}x"),
+        ("from", "a\r\nA1 DELETE INBOX"),
+        ("sentTo", "b\nx"),
+        // A line break inside the text (one at the end is trimmed away).
+        ("subject", "c\r\nA1 LOGOUT"),
+    ] {
+        let mut body = json!({ "accountId": account, "q": "plan" });
+        body[field] = json!(bad);
+        let r = c.post(server, &body).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field} {bad:?}: {}",
+            r.body
+        );
+        assert_eq!(r.json()["fields"][0]["field"], field, "{}", r.body);
+    }
+    assert_eq!(fake.logins(), logins, "refused before any connection");
+    assert_eq!(fake.commands_starting("UID SEARCH").len(), searches);
+
+    // A quote and command words: one escaped quoted string.
+    let r = c
+        .post(
+            server,
+            &json!({ "accountId": account, "q": "x\" OR ALL {5}" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["matched"], 0, "{}", r.body);
+    let sent = fake.commands_starting("UID SEARCH");
+    let last = sent.last().unwrap();
+    assert!(last.contains("\"x\\\"\""), "{last}");
+    assert!(
+        last.contains("\"OR\"") && last.contains("\"ALL\""),
+        "{last}"
+    );
+    assert!(last.contains("\"{5}\""), "{last}");
+    assert!(!last.contains('\r') && !last.contains('\n'), "{last}");
+
+    // Text outside ASCII: CHARSET UTF-8 and a counted literal.
+    let r = c
+        .post(server, &json!({ "accountId": account, "q": "grüße" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let sent = fake.commands_starting("UID SEARCH");
+    let last = sent.last().unwrap();
+    assert!(last.contains("CHARSET UTF-8"), "{last}");
+    assert!(last.contains("\u{0}LIT7\u{0}grüße"), "{last:?}");
+    assert!(!last.contains("\"grüße\""), "{last}");
 }

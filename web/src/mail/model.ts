@@ -8,6 +8,28 @@
  * Dates are `Date` objects; sizes are bytes.
  */
 
+import type {
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
+  SearchParamsWire,
+  ServerSearchParamsWire,
+  ServerSearchWire,
+} from "../api/types.ts";
+
+/** Saved searches and Search On The Mail Server, as the sources hand them over. */
+export type {
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
+  ServerSearchParamsWire,
+  ServerSearchWire,
+};
+
 /** Identity colour slot for an account (maps to `--color-account-N`). */
 export type AccountColor = 1 | 2;
 
@@ -196,6 +218,15 @@ export interface Conversation {
    * the recipients (`to`) with a Draft tag instead of the sender.
    */
   draft?: DraftEntry;
+  /** Search results only: how many of its messages match ("2 of 5 match", D12). */
+  matchedMessages?: number;
+  /** Search results only: how many folders it is in ("+1 folder", D14). */
+  folderCount?: number;
+  /**
+   * Search On The Mail Server only (D22): found on the mail server, not downloaded yet; it
+   * cannot be opened until the next sync stores it.
+   */
+  onServer?: boolean;
 }
 
 /** A saved draft as the Drafts folder lists it. */
@@ -286,15 +317,43 @@ export interface ConversationQuery {
 
 /** A search of the mail, from the search box. */
 export interface SearchQuery {
-  /** What the person typed: plain words. */
+  /** What the person typed: plain words (shortcuts already read into `filters`). */
   text: string;
   /**
    * Search only this folder. Without one, every folder except Junk and Trash is searched;
    * those are searched only from inside them.
    */
   folderId?: string;
+  /** Search only this account (the scope This Account, D1). */
+  accountId?: string;
   filter: ListFilter;
   sort: ListSort;
+  /**
+   * The filters of design/mockups/search.html (D7): fields of the request, applied by the
+   * source over every match. Absent: none.
+   */
+  params?: Omit<SearchParamsWire, "offset" | "limit">;
+  /** Pages of `SEARCH_PAGE_SIZE` wanted (Show 100 More, D17): 1 to 10. Default 1. */
+  pages?: number;
+}
+
+/** How fresh one searched account's copy is (D19, D20). */
+export interface SearchedAccount {
+  accountId: string;
+  /** Folders searched. */
+  folders: number;
+  /** Of those, never synced: a first sync still running. */
+  unsyncedFolders: number;
+  /** The oldest last sync of the searched folders. */
+  syncedUpTo: Date | null;
+  /** The newest last sync. */
+  lastSynced: Date | null;
+  /** `connected`, `password_needed`, `cannot_connect`, or null when unknown. */
+  syncState: string | null;
+  /** Messages stored in the searched folders (0 from older servers). */
+  storedMessages?: number;
+  /** About how many the mail server holds there; null while unknown (D20). */
+  serverMessages?: number | null;
 }
 
 /** What a search found. */
@@ -308,6 +367,8 @@ export interface SearchResults {
   total: number;
   /** How many the source returned before the filter. */
   returned: number;
+  /** Each searched account's copy (absent: not known). */
+  accounts?: SearchedAccount[];
 }
 
 export function sameView(a: MailboxView, b: MailboxView): boolean {

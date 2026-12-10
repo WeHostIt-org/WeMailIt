@@ -373,6 +373,80 @@ folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
   deadline), `CancelOnDrop` sets the query's cancel flag and the store's progress
   handler stops the query at its next check (`SEARCH_CANCELLED`).
 
+  **Search filters and paging** (design/mockups/search.html D7, D17). `SearchRequest`
+  also takes `includeJunkAndTrash`, `from`, `sentTo`, `subject` (each at most
+  `max_search_chars`), `after` / `before` (Unix seconds, the message's date; `before`
+  exclusive), `hasAttachment`, `unread`, `flagged`, `keywords` (tag keywords, at most
+  `SEARCH_MAX_KEYWORDS`), `folderIds` (at most `SEARCH_MAX_FILTER_FOLDERS`, each the
+  person's or the whole request is `404`) and `sort` (`newest` / `oldest`). `q` may be
+  absent when a filter is set. The filters are conditions in the store's query
+  (`store/mod.rs` `search_hits`, bound parameters, never text built into SQL), applied
+  before the page is cut, so `total` counts every match. `offset` at or past
+  `SEARCH_MAX_RESULTS` (1,000) is `422` field `offset` code `too_far`; too many keywords
+  or folders is `too_many`; an `after` past `before` is `after` `invalid`; a filter
+  over the length limit is that field's `too_long`. Each item gains `matchedMessages`
+  and `folderCount`; the page gains `accounts` (per searched account: folders, folders
+  never synced, the oldest and newest last sync of the searched folders, and the last
+  sync outcome `connected` / `password_needed` / `cannot_connect`) for the screen's
+  notes (D19, D20).
+
+  **Search On The Mail Server** (`api/mail_search.rs`, `POST /mail/search/server`, body
+  `ServerSearchRequest { accountId, folderId?, includeJunkAndTrash?, q?, from?, sentTo?,
+  subject?, since?, before?, unread?, flagged?, limit? }`, days as `YYYY-MM-DD`). Only
+  when the person presses the button, one account per request (D22). Checks in order:
+  the person's `Policies::mail_server_search` window (20 per 10 minutes, before the
+  body is read; `429 rate_limited`), the account and folder are the person's (else the
+  same `404`), the days are real days (`422` `since` / `before` `invalid`), `limit` 1 to
+  `SERVER_SEARCH_MAX_RESULTS` (100), at least one word or filter (`q` `required`). The
+  engine (`engine/server_search.rs`) runs one at a time per person, at most 25 folders,
+  20 s each and 60 s in all; the text reaches the mail server only as IMAP quoted
+  strings or literals (`imap/search.rs`), never as IMAP syntax; text the server refuses
+  (`BADCHARSET`, letters it cannot search) marks every folder `not_supported`, and the
+  screen says so.
+  The answer lists the hits (each with its folder's `uidvalidity` and its `uid`; stored
+  ones carry `messageId` / `conversationId`), how many matched, whether more matched,
+  and each folder's outcome. Nothing is stored and the words are never logged.
+  Attachment and tag filters are not offered there (D23).
+
+  **Opening a hit that is not downloaded** (`POST /mail/search/server/open`, body
+  `OpenServerHitRequest { folderId, uidvalidity, uid }`, answer `OpenedServerHitView {
+  messageId, conversationId }`; desktop `mail_search_server_open`): counted against
+  `Policies::mail_action`; the folder must be the person's (else the same `404`, before
+  any connection); a `uidvalidity` that is not the stored one is refused (`refused`,
+  "search again after the next sync"); a message stored already is answered without a
+  connection. Otherwise the engine (`Scope::open_server_hit`) EXAMINEs the folder
+  (read-only), fetches that one UID with `BODY.PEEK` (no `\Seen` set) within
+  `SERVER_SEARCH_FOLDER_TIME`, and stores it as a sync would (the account's message cap
+  applies; the next sync finds it stored). A UID gone from the server is `refused`.
+
+  **How much of an account is listed** (D20): each sync records the folder's `EXISTS`
+  count from SELECT in `folders.server_messages` (migration 34 / 13). The search page's
+  `accounts[]` carry `storedMessages` (messages stored in the searched folders) and
+  `serverMessages` (their sum, `null` until a sync has recorded it); the screen says "N of
+  about M messages listed" while they differ.
+
+  **Saved searches** (`api/mail_search.rs`; engine `engine/saved_searches.rs`, store
+  `store/saved_searches.rs`, SQLite migration 35 / PostgreSQL 14 `saved_searches`):
+  `GET /mail/saved-searches` (`items` listed by name, `removed` the latest removal
+  first, `max` 20), `POST /mail/saved-searches` (`{ name, query }`), `PUT
+  /mail/saved-searches/{savedSearchId}` (`{ name?, query? }`), `POST
+  .../{savedSearchId}/remove` and `.../restore`. Every statement has `owner = ?`; ids of
+  another person are `404`. A name is 1 to 60 characters; a query is words, scope and
+  filters only (at most 4 KiB as JSON, its folders at most `SEARCH_MAX_FILTER_FOLDERS`
+  and each the person's), never results or counts. At most 20 listed (`name`
+  `too_many`) and 100 rows with the removed ones (`name` `too_many_kept`). Removing sets
+  `removed_at`; restore clears it at any time. **A removed row is never deleted**: the
+  mockup states no rule for a permanent delete. Changes count against
+  `Policies::mail_action`.
+
+  **Attachment file names** (D29; SQLite migration 34 / PostgreSQL 13):
+  `messages.attachment_names` holds the parts' file names, one per line, from
+  `BODYSTRUCTURE` at sync or from the parsed message once opened (never the files'
+  contents). The search source adds them to the `body` column. Rows stored before have
+  none: each sync then fills up to `sync::ATTACHMENT_NAMES_PER_SYNC` (200) of a folder's
+  messages marked with attachments (newest first, `UID FETCH … (UID BODYSTRUCTURE)` only)
+  and indexes them again; opening a message fills its names too.
+
   **Mail actions** (`api/mail_actions.rs`): `POST /mail/folders/{folderId}/flags`
   (`FlagsRequest { messageIds?, conversationIds?, seen?, flagged? }`) and `POST
 /mail/folders/{folderId}/move` (`MoveRequest { messageIds?, conversationIds?, target?:
@@ -1105,6 +1179,32 @@ covers every other folder. Choosing a folder ends the search. Matched words are 
 with `<mark>` around React text nodes (`MessageList`), never HTML. The fake implements
 the route with the same rules and `FakeServer.failingSearch` (`429 mail_busy`);
 `?fake=search-busy` starts with it on.
+
+**Search beyond the words** (design/mockups/search.html). The state lives in
+`mail/useMailSearchShell.tsx`, called by `AppShell` and shared through
+`MailSearchContext` (`mail/mailSearchContext.ts`): the typed text, the words searched,
+the filters (`mail/searchFilters.ts` `SearchFilters`), the scope (`ScopeChoice`, All
+Accounts by default, reset when the search ends), the place This Folder names, the
+people for suggestions and the saved search shown. A space or Enter after a typed
+shortcut reads it into a filter (`readShortcuts`, in the window; the server only ever
+receives fields and plain words) and a status line says "Filter added: …". The box gets
+the scope button (`ScopeButton`) and the suggestions (`search-pop`: recent searches from
+`mail/recentSearches.ts`, at most 4 people from the conversations already loaded,
+Search Contacts and Search Events, arrows and Enter, Delete removes a recent one; no
+request per key). `MailView` sends `searchParams(...)` as `SearchQuery.params` and asks
+for `pages` of 100 (Show 100 More, up to 10); `ServerMailSource.search` asks page after
+page. Without the context (the mail view alone in tests) search works as before.
+`mail/MailSearch.tsx` holds the chips row (`SearchChips`), More Filters, the shortcut
+help, the notes (`SearchNotes`), No Results, Search On The Mail Server
+(`ServerSearch`, one account after another, Stop), Result N Of M (`ResultNav`, in the
+reading pane's toolbar) and Save Search; `mail/SavedSearches.tsx` the folder pane's
+section. Keys: Ctrl+Shift+F More Filters, Ctrl+. and Ctrl+, next and previous result,
+Alt+Down the scope. Recent searches live in `localStorage` under
+`wemailit.recentSearches.<email>` (the desktop app: `this-device`), are forgotten at
+Sign Out (`App.tsx`) and can be turned off in Settings → Mail → Search
+(`settings/RecentSearchesCard.tsx`). The fake server implements the filters, paging
+and `accounts`, `/mail/search/server` (`serverSearchHits`, `serverSearchFails`) and the
+saved-search routes.
 
 **Mail actions.** A source that can change mail implements the optional
 `MailSource.setFlags` and `moveConversations` (`ServerMailSource` through

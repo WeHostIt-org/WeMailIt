@@ -115,15 +115,32 @@ export class SampleMailSource implements MailSource {
   search(query: SearchQuery): Promise<SearchResults> {
     const problem = searchProblem(query.text);
     if (problem) return Promise.reject(new Error(problem));
-    const terms = parseSearch(query.text);
+    const terms = query.text.trim() === "" ? null : parseSearch(query.text);
+    const p = query.params ?? {};
     const found = this.conversations.filter((c) => {
       const role = this.folderRole.get(c.folderId);
-      const inScope =
-        query.folderId === undefined
-          ? role !== "junk" && role !== "trash"
+      const inScope = p.folderIds?.length
+        ? p.folderIds.includes(c.folderId)
+        : query.folderId === undefined
+          ? p.includeJunkAndTrash === true || (role !== "junk" && role !== "trash")
           : c.folderId === query.folderId;
       if (!inScope) return false;
-      return (this.messages.get(c.id) ?? []).some((m) =>
+      if (query.accountId !== undefined && c.accountId !== query.accountId) return false;
+      // The filters the sample data can answer (the whole conversation, as a guide).
+      if (p.unread && !c.unread) return false;
+      if (p.flagged && !c.flagged) return false;
+      if (p.hasAttachment && !c.hasAttachments) return false;
+      if (p.after !== undefined && c.lastDate.getTime() / 1000 < p.after) return false;
+      if (p.before !== undefined && c.lastDate.getTime() / 1000 >= p.before) return false;
+      const holds = (people: { name: string; address: string }[], text: string | undefined) =>
+        !text ||
+        people.some((x) => `${x.name} ${x.address}`.toLowerCase().includes(text.toLowerCase()));
+      const messages = this.messages.get(c.id) ?? [];
+      if (p.from && !messages.some((m) => holds([m.from], p.from))) return false;
+      if (p.sentTo && !messages.some((m) => holds([...m.to, ...m.cc], p.sentTo))) return false;
+      if (p.subject && !c.subject.toLowerCase().includes(p.subject.toLowerCase())) return false;
+      if (!terms) return true;
+      return messages.some((m) =>
         matches(
           [
             c.subject,

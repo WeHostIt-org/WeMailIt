@@ -188,15 +188,19 @@ pub use model::{
     ActionSelection, Attachment, AttachmentContent, CalendarEventId, Conversation, ConversationId,
     ConversationPage, ConversationSummary, DavCollectionId, DavItemId, DraftEntry, DraftSentState,
     EmailAddress, FlagChange, FlagState, Folder, FolderFailure, FolderId, FolderRole,
-    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
-    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
-    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, ServerFolderOutcome, ServerSearch,
+    FolderSyncReport, HtmlOutcome, HtmlStatus, KeywordFilter, MessageBody, MessageFlags,
+    MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome,
+    RejectedRecipient, SavedSearch, SavedSearchChange, SavedSearchQuery, SavedSearchRefusal,
+    SavedSearchScope, SearchControl, SearchFilters, SearchPage, SearchQuery, SearchResult,
+    SearchSort, SearchedAccount, SendReport, SentCopy, ServerFolderOutcome, ServerSearch,
     ServerSearchField, ServerSearchFolder, ServerSearchHit, ServerSearchResults, SyncOutcome,
-    SyncStrategy,
+    SyncStrategy, MAX_SAVED_SEARCHES, MAX_SAVED_SEARCH_NAME_CHARS, MAX_SAVED_SEARCH_QUERY_BYTES,
+    MAX_SAVED_SEARCH_ROWS, SEARCH_MAX_FILTER_FOLDERS, SEARCH_MAX_KEYWORDS, SEARCH_MAX_RESULTS,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
 pub use remote_images::{PictureFailure, RemoteImagesReport};
+pub use search::parse_search_day;
 pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 #[cfg(feature = "postgres")]
 pub use store::import_desc as mail_import;

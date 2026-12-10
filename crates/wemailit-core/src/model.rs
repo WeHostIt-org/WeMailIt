@@ -426,15 +426,26 @@ pub struct ConversationPage {
 /// accents are ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
-    /// The words to look for.
+    /// The words to look for. May be empty when a filter is set
+    /// ([`SearchFilters::is_set`]): then every message matching the filters.
     pub text: String,
     /// Only this account; `None`: every account of the owner.
     pub account: Option<AccountId>,
-    /// Only this folder; `None`: every folder except Junk and Trash. A Junk or
-    /// Trash folder is searched only when it is given here.
+    /// Only this folder; `None`: every folder except Junk and Trash (unless
+    /// [`include_junk_and_trash`](Self::include_junk_and_trash)). A Junk or
+    /// Trash folder is searched when it is given here.
     pub folder: Option<FolderId>,
+    /// Conditions besides the words, applied by the store over every match
+    /// (before the page is cut). Default: none.
+    pub filters: SearchFilters,
+    /// Search Junk and Trash too (with no `folder`). Default: no.
+    pub include_junk_and_trash: bool,
+    /// The order of the results. Default: newest first.
+    pub sort: SearchSort,
     /// Which page of results. The limit is capped at
-    /// [`EngineLimits::max_search_results`](crate::EngineLimits::max_search_results).
+    /// [`EngineLimits::max_search_results`](crate::EngineLimits::max_search_results),
+    /// and no page reaches past the first
+    /// [`SEARCH_MAX_RESULTS`](crate::SEARCH_MAX_RESULTS) results.
     pub paging: Paging,
     /// Lets the caller stop the search and keep something alive exactly as long
     /// as its store work runs. Default: nothing.
@@ -449,10 +460,227 @@ impl SearchQuery {
             text: text.into(),
             account: None,
             folder: None,
+            filters: SearchFilters::default(),
+            include_junk_and_trash: false,
+            sort: SearchSort::Newest,
             paging: Paging::default(),
             control: SearchControl::default(),
         }
     }
+}
+
+/// The most results one search reaches: no page goes past the first 1,000
+/// conversations (design/mockups/search.html D17, "Show 100 More" up to
+/// 1,000). The total is still counted in full.
+pub const SEARCH_MAX_RESULTS: u32 = 1_000;
+
+/// The most folders a search's folder filter names
+/// ([`SearchFilters::folders`]).
+pub const SEARCH_MAX_FILTER_FOLDERS: usize = 50;
+
+/// The most keywords a search's tag filter names
+/// ([`SearchFilters::keywords`]).
+pub const SEARCH_MAX_KEYWORDS: usize = 100;
+
+/// The most saved searches a person keeps listed (search.html D24).
+pub const MAX_SAVED_SEARCHES: usize = 20;
+
+/// Where a saved search looks ([`SavedSearchQuery::scope`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SavedSearchScope {
+    /// Every account (the default).
+    #[default]
+    AllAccounts,
+    /// One account ([`SavedSearchQuery::account_id`]).
+    Account,
+    /// One folder ([`SavedSearchQuery::folder_id`]).
+    Folder,
+}
+
+/// What a saved search keeps (search.html D24): its words, filters and
+/// scope, never results or counts. Stored as JSON (at most 4 KiB) and
+/// handed back as it was saved; the screens turn it into a search. Dates
+/// are a preset (`last7Days`, `last30Days`, `last12Months`, relative to
+/// when it runs) or days (`YYYY-MM-DD`), never a time zone's instant.
+// The wire's own flags (one per filter chip), as the screens send them.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct SavedSearchQuery {
+    /// The words.
+    pub text: String,
+    /// Where it looks.
+    pub scope: SavedSearchScope,
+    /// The account of an `account` or `folder` scope.
+    pub account_id: Option<i64>,
+    /// The folder of a `folder` scope.
+    pub folder_id: Option<i64>,
+    /// Junk and Trash too.
+    pub include_junk_and_trash: bool,
+    /// From has this text.
+    pub from: Option<String>,
+    /// To or Cc has this text.
+    pub sent_to: Option<String>,
+    /// The subject has these words.
+    pub subject: Option<String>,
+    /// A date preset (`last7Days`, `last30Days`, `last12Months`).
+    pub date_preset: Option<String>,
+    /// Between: the first day (`YYYY-MM-DD`).
+    pub after: Option<String>,
+    /// Between: the last day (`YYYY-MM-DD`).
+    pub before: Option<String>,
+    /// Has an attachment.
+    pub has_attachment: bool,
+    /// Unread.
+    pub unread: bool,
+    /// Flagged.
+    pub flagged: bool,
+    /// Tag keywords (any of them).
+    pub tags: Vec<String>,
+    /// Folders (any of them).
+    pub folders: Vec<i64>,
+}
+
+/// Why a saved search was not saved, renamed, removed or restored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedSearchRefusal {
+    /// No such saved search of the person.
+    NotFound,
+    /// [`MAX_SAVED_SEARCHES`] are listed already.
+    Full,
+    /// Too many removed ones are kept as well (they are never deleted, so
+    /// each can be put back).
+    TooManyRows,
+}
+
+/// A saved search after a change, or why there was none.
+pub type SavedSearchChange = std::result::Result<SavedSearch, SavedSearchRefusal>;
+
+/// The most rows of saved searches a person has, listed and removed
+/// (removed ones are kept for Undo, never deleted).
+pub const MAX_SAVED_SEARCH_ROWS: usize = 100;
+
+/// The most characters of a saved search's name.
+pub const MAX_SAVED_SEARCH_NAME_CHARS: usize = 60;
+
+/// The most bytes of a saved search's query as stored (JSON).
+pub const MAX_SAVED_SEARCH_QUERY_BYTES: usize = 4096;
+
+/// One saved search of a person (search.html D24).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SavedSearch {
+    /// Its id.
+    pub id: i64,
+    /// The name it is listed by (1 to 60 characters).
+    pub name: String,
+    /// What it searches for.
+    pub query: SavedSearchQuery,
+    /// When it was saved (Unix seconds).
+    pub created_at: i64,
+    /// When it was last renamed or changed.
+    pub updated_at: i64,
+    /// When it was removed (kept for Undo, never deleted), `None` while
+    /// listed.
+    pub removed_at: Option<i64>,
+}
+
+/// The order of search results ([`SearchQuery::sort`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSort {
+    /// The conversation with the newest matching message first.
+    #[default]
+    Newest,
+    /// The conversation with the oldest newest-matching message first.
+    Oldest,
+}
+
+/// Keywords (tags) a search's messages must carry or lack
+/// ([`SearchFilters::keywords`]). Keywords compare without regard to ASCII
+/// case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "keywords")]
+pub enum KeywordFilter {
+    /// The message carries at least one of these keywords.
+    AnyOf(Vec<String>),
+    /// The message carries none of these keywords.
+    NoneOf(Vec<String>),
+}
+
+/// Conditions of a search besides its words ([`SearchQuery::filters`]), each
+/// applied to the matching message itself. Text is matched as given, ASCII
+/// letters without regard to case, never as a pattern or query syntax.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilters {
+    /// A sender's name or address contains this text.
+    pub from: Option<String>,
+    /// A `To` or `Cc` recipient's name or address contains this text.
+    pub sent_to: Option<String>,
+    /// The subject contains each of these words (split at whitespace).
+    pub subject: Option<String>,
+    /// The message's date (else when it was received) is at or after this
+    /// time (Unix seconds).
+    pub after: Option<i64>,
+    /// The message's date (else when it was received) is before this time.
+    pub before: Option<i64>,
+    /// The message has attachments (the marker the list shows).
+    pub has_attachment: bool,
+    /// The message is unread.
+    pub unread: bool,
+    /// The message is flagged.
+    pub flagged: bool,
+    /// Keywords (tags) it must carry or lack.
+    pub keywords: Option<KeywordFilter>,
+    /// The message is in one of these folders (of the searched accounts; Junk
+    /// and Trash may be named). Empty: no such condition.
+    pub folders: Vec<FolderId>,
+}
+
+impl SearchFilters {
+    /// Whether any condition is set.
+    pub fn is_set(&self) -> bool {
+        self.from.is_some()
+            || self.sent_to.is_some()
+            || self.subject.is_some()
+            || self.after.is_some()
+            || self.before.is_some()
+            || self.has_attachment
+            || self.unread
+            || self.flagged
+            || self.keywords.is_some()
+            || !self.folders.is_empty()
+    }
+}
+
+/// How complete and fresh the stored copy of one searched account is
+/// ([`SearchPage::accounts`]): a search of the stored mail finds nothing that
+/// was not synced, so the screen says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SearchedAccount {
+    /// The account.
+    pub account_id: AccountId,
+    /// Folders searched in this account.
+    pub folders: u32,
+    /// Of those, folders never synced yet (the first sync still runs, or
+    /// failed): their mail is not found.
+    pub unsynced_folders: u32,
+    /// The oldest last sync among the searched folders that synced (Unix
+    /// seconds): the mail searched is at least this fresh.
+    pub synced_up_to: Option<i64>,
+    /// The newest last sync among them: when the account last synced.
+    pub last_synced: Option<i64>,
+    /// Messages stored in the searched folders (design/mockups/search.html
+    /// D20: "12,400 of about 30,000 messages listed").
+    pub stored_messages: u64,
+    /// Messages the mail server reported in the searched folders when each
+    /// was last opened (`EXISTS`); `None` while no folder was opened since
+    /// this was kept. "About": the server's count may have changed since.
+    pub server_messages: Option<u64>,
+    /// What the host last recorded about syncing it (a refused password, a
+    /// server that cannot be reached), if anything.
+    pub outcome: Option<RecordedSyncOutcome>,
 }
 
 /// Control over a running search ([`SearchQuery::control`]), shared by its
@@ -534,6 +762,11 @@ pub struct SearchResult {
     /// The conversation as a folder listing shows it, over the folders of the
     /// searched scope (Junk and Trash apart from everything else).
     pub conversation: ConversationSummary,
+    /// How many of its messages match (at most `conversation.message_count`
+    /// when no copy is counted twice; "2 of 5 match").
+    pub matched_messages: u32,
+    /// How many folders its messages are in (of the same scope as `folder_id`).
+    pub folder_count: u32,
 }
 
 /// One page of search results, the conversation with the newest matching message
@@ -546,6 +779,9 @@ pub struct SearchPage {
     pub total: u32,
     /// The paging that produced this page (with the limit actually applied).
     pub paging: Paging,
+    /// How complete and fresh each searched account's stored copy is (empty
+    /// for lists that are not searches).
+    pub accounts: Vec<SearchedAccount>,
 }
 
 /// Where the words of a [`ServerSearch`] are looked for.
@@ -592,6 +828,12 @@ pub struct ServerSearch {
     pub text: String,
     /// Where the words are looked for.
     pub field: ServerSearchField,
+    /// Also: the sender holds this text (IMAP `FROM`). Same limits as `text`.
+    pub from: Option<String>,
+    /// Also: a `To` or `Cc` recipient holds this text (IMAP `OR TO … CC …`).
+    pub sent_to: Option<String>,
+    /// Also: the subject holds each of these words (IMAP `SUBJECT`).
+    pub subject: Option<String>,
     /// Only messages the server received on or after this day (IMAP `SINCE`,
     /// the server's own time zone).
     pub since: Option<jiff::civil::Date>,
@@ -618,6 +860,9 @@ impl ServerSearch {
             include_trash_and_junk: false,
             text: text.into(),
             field: ServerSearchField::All,
+            from: None,
+            sent_to: None,
+            subject: None,
             since: None,
             before: None,
             unread: false,
@@ -635,6 +880,15 @@ impl std::fmt::Debug for ServerSearch {
             .field("include_trash_and_junk", &self.include_trash_and_junk)
             .field("text_chars", &self.text.chars().count())
             .field("field", &self.field)
+            .field("from_chars", &self.from.as_ref().map(|t| t.chars().count()))
+            .field(
+                "sent_to_chars",
+                &self.sent_to.as_ref().map(|t| t.chars().count()),
+            )
+            .field(
+                "subject_chars",
+                &self.subject.as_ref().map(|t| t.chars().count()),
+            )
             .field("since", &self.since)
             .field("before", &self.before)
             .field("unread", &self.unread)
@@ -718,6 +972,16 @@ pub struct ServerSearchHit {
     pub has_attachments: bool,
     /// Start of the text, for a preview.
     pub snippet: Option<String>,
+}
+
+/// A server search hit, stored so it opens
+/// ([`OwnerHandle::open_server_hit`](crate::OwnerHandle::open_server_hit)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ServerHitOpened {
+    /// The stored copy.
+    pub message: MessageId,
+    /// Its conversation.
+    pub conversation: ConversationId,
 }
 
 /// What a server search found.

@@ -71,6 +71,9 @@ import {
   type MoveRequestWire,
   type SaveOutcome,
   type SearchParamsWire,
+  type ServerSearchParamsWire,
+  type OpenServerHitParamsWire,
+  type SavedSearchQueryWire,
   type SenderQueryWire,
   type SendRequestWire,
   type SubscribeRequestWire,
@@ -196,16 +199,70 @@ export class TauriMailExchange implements MailExchange {
     }));
   }
 
+  /** Always this computer's copy, linked or not (design/mockups/search.html D27). */
   search(request: SearchParamsWire): Promise<Reply> {
-    return this.call("mail_search", () => ({
+    return this.call("mail_search", () => {
+      const { accountId, folderId, folderIds, ...rest } = request;
+      return {
+        request: {
+          ...rest,
+          ...(accountId === undefined ? {} : { accountId: id(accountId) }),
+          ...(folderId === undefined ? {} : { folderId: id(folderId) }),
+          ...(folderIds === undefined ? {} : { folderIds: ids(folderIds) }),
+        },
+      };
+    });
+  }
+
+  searchServer(request: ServerSearchParamsWire): Promise<Reply> {
+    return this.call("mail_search_server", () => {
+      const { accountId, folderId, ...rest } = request;
+      return {
+        request: {
+          ...rest,
+          accountId: id(accountId),
+          ...(folderId === undefined ? {} : { folderId: id(folderId) }),
+        },
+      };
+    });
+  }
+
+  openServerHit(request: OpenServerHitParamsWire): Promise<Reply> {
+    return this.call("mail_search_server_open", () => ({
       request: {
-        q: request.q,
-        offset: request.offset,
-        limit: request.limit,
-        ...(request.accountId === undefined ? {} : { accountId: id(request.accountId) }),
-        ...(request.folderId === undefined ? {} : { folderId: id(request.folderId) }),
+        folderId: id(request.folderId),
+        uidvalidity: request.uidvalidity,
+        uid: request.uid,
       },
     }));
+  }
+
+  // Saved searches (D24): kept on this computer, not synced with a linked server.
+
+  savedSearches(): Promise<Reply> {
+    return this.call("mail_saved_searches", () => ({}));
+  }
+
+  createSavedSearch(request: { name: string; query: SavedSearchQueryWire }): Promise<Reply> {
+    return this.call("mail_saved_search_create", () => ({ request }));
+  }
+
+  changeSavedSearch(
+    savedSearchId: string,
+    request: { name?: string; query?: SavedSearchQueryWire },
+  ): Promise<Reply> {
+    return this.call("mail_saved_search_change", () => ({
+      savedSearchId: id(savedSearchId),
+      request,
+    }));
+  }
+
+  removeSavedSearch(savedSearchId: string): Promise<Reply> {
+    return this.call("mail_saved_search_remove", () => ({ savedSearchId: id(savedSearchId) }));
+  }
+
+  restoreSavedSearch(savedSearchId: string): Promise<Reply> {
+    return this.call("mail_saved_search_restore", () => ({ savedSearchId: id(savedSearchId) }));
   }
 
   conversation(conversationId: string): Promise<Reply> {

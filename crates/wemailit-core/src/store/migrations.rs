@@ -1146,7 +1146,74 @@ CREATE TABLE template_files (
 );
 CREATE INDEX template_files_template ON template_files (template_id, position);
 ",
+    // 34: attachment file names in the search index (design/mockups/
+    //    search.html D29). `messages.attachment_names` holds the file names
+    //    of a message's parts, one per line (from `BODYSTRUCTURE` at sync,
+    //    or from the parsed message once it is opened; never the files'
+    //    contents), NULL while not known. The search source view adds them
+    //    to the `body` column, and the update trigger follows the column.
+    //    Existing rows have none, so the index stays as it is and nothing
+    //    is indexed again; an older message gets its names once it is
+    //    opened, or when a sync fills them in (`sync::fill_attachment_names`).
+    //    `folders.server_messages` keeps the server's message count of the
+    //    folder as a sync last opened it (D20: "of about 30,000"). The import
+    //    (`import_desc`) runs only the two columns.
+    r"
+ALTER TABLE messages ADD COLUMN attachment_names TEXT;
+ALTER TABLE folders ADD COLUMN server_messages INTEGER;
+
+DROP TRIGGER message_search_update;
+DROP VIEW message_search_source;
+
+CREATE VIEW message_search_source AS
+SELECT m.id AS id,
+       COALESCE(m.subject, '') AS subject,
+       (SELECT COALESCE(group_concat(
+                  COALESCE(json_extract(p.value, '$.name'), '') || ' ' ||
+                  COALESCE(json_extract(p.value, '$.address'), ''), ' '), '')
+          FROM (SELECT value FROM json_each(m.from_json)
+                UNION ALL SELECT value FROM json_each(m.to_json)
+                UNION ALL SELECT value FROM json_each(m.cc_json)) p) AS people,
+       COALESCE(m.snippet, '') ||
+         COALESCE(' ' || (SELECT b.search_text FROM message_bodies b
+                          WHERE b.message_id = m.id), '') ||
+         COALESCE(' ' || m.attachment_names, '') AS body,
+       'a' || m.account_id AS account
+FROM messages m;
+
+CREATE TRIGGER message_search_update
+AFTER UPDATE OF subject, from_json, to_json, cc_json, snippet, account_id, attachment_names
+ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.id;
+END;
+",
+    // 35: saved searches (design/mockups/search.html D24): a name for a
+    //    search's words, filters and scope (`query_json`, checked by the
+    //    store, never results), at most 20 listed per owner. Removing one
+    //    sets `removed_at` (Undo clears it); the row is never deleted
+    //    (the store, not the schema, decides that). It names no mail and
+    //    removing it changes no mail.
+    r"
+CREATE TABLE saved_searches (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+    query_json TEXT    NOT NULL CHECK (length(query_json) BETWEEN 2 AND 4096),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX saved_searches_owner ON saved_searches (owner, removed_at);
+",
 ];
+
+/// The part of migration 34 the import runs (no search index there).
+#[cfg(feature = "postgres")]
+pub(super) const ATTACHMENT_NAMES_COLUMN: &str =
+    "ALTER TABLE messages ADD COLUMN attachment_names TEXT;
+ALTER TABLE folders ADD COLUMN server_messages INTEGER;";
 
 /// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):
 /// before it runs, a store with two open rows for one item is refused by

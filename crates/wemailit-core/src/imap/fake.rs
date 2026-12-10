@@ -1495,6 +1495,8 @@ enum Cond {
     Before((u32, u32, u32)),
     /// A header field (`subject:`) holding the text.
     Header(&'static str, String),
+    /// `OR` of two header conditions.
+    Either((&'static str, String), (&'static str, String)),
     Body(String),
     Text(String),
 }
@@ -1520,6 +1522,8 @@ fn imap_day(text: &str) -> Option<(u32, u32, u32)> {
 /// `TEXT` with a string (quoted or a literal), matched without case.
 /// Returns the matching UIDs and whether `RETURN` asked for `ESEARCH`, or
 /// the status that refuses the command.
+// A test server's parser: one key after another, read in one place.
+#[allow(clippy::too_many_lines)]
 fn search_keys(st: &FakeState, mb: &FakeMailbox, args: &[u8]) -> Result<(Vec<u32>, bool), String> {
     let mut rest = args.strip_prefix(b" ").unwrap_or(args);
     let mut esearch = false;
@@ -1566,6 +1570,25 @@ fn search_keys(st: &FakeState, mb: &FakeMailbox, args: &[u8]) -> Result<(Vec<u32
             "SUBJECT" => Cond::Header("subject:", text(operand()?)),
             "FROM" => Cond::Header("from:", text(operand()?)),
             "TO" => Cond::Header("to:", text(operand()?)),
+            "CC" => Cond::Header("cc:", text(operand()?)),
+            // Only `OR <header key> <string> <header key> <string>` (what a
+            // Sent To condition sends).
+            "OR" => {
+                let mut header = || {
+                    let key = String::from_utf8_lossy(&operand()?).to_ascii_uppercase();
+                    let field = match key.as_str() {
+                        "SUBJECT" => "subject:",
+                        "FROM" => "from:",
+                        "TO" => "to:",
+                        "CC" => "cc:",
+                        _ => return Err(format!("BAD unknown OR key {key}")),
+                    };
+                    Ok::<_, String>((field, text(operand()?)))
+                };
+                let first = header()?;
+                let second = header()?;
+                Cond::Either(first, second)
+            }
             "BODY" => Cond::Body(text(operand()?)),
             "TEXT" => Cond::Text(text(operand()?)),
             _ => return Err(format!("BAD unknown search key {key}")),
@@ -1584,7 +1607,13 @@ fn search_keys(st: &FakeState, mb: &FakeMailbox, args: &[u8]) -> Result<(Vec<u32
         let body = String::from_utf8_lossy(&m.raw[split..]).to_lowercase();
         let has = |flag: &str| m.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
         let day = imap_day(st.internal_date(&mb.name, m.uid));
+        let in_header = |field: &str, needle: &str| {
+            header
+                .split("\r\n")
+                .any(|l| l.starts_with(field) && l[field.len()..].contains(needle))
+        };
         conds.iter().all(|c| match c {
+            Cond::Either((f1, n1), (f2, n2)) => in_header(f1, n1) || in_header(f2, n2),
             Cond::Undeleted => !has("\\Deleted"),
             Cond::Unseen => !has("\\Seen"),
             Cond::Flagged => has("\\Flagged"),

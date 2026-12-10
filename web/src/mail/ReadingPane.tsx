@@ -137,6 +137,8 @@ export interface NarrowReader {
 }
 
 interface ReadingPaneProps {
+  /** A search's "Result 1 Of 12" with Previous and Next (design/mockups/search.html D16). */
+  resultNav?: ReactNode;
   conversation: Conversation | null;
   owner: Person;
   tags: Tag[];
@@ -393,6 +395,7 @@ export function ReadingPane({
   moreRef,
   movedAway = false,
   listedByItself = false,
+  resultNav,
 }: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
@@ -677,6 +680,7 @@ export function ReadingPane({
           </ActionButton>
         )}
         <span className="spacer" />
+        {!multi && resultNav}
         {actions?.markRead === false ? (
           <ActionButton
             label="Mark Unread"

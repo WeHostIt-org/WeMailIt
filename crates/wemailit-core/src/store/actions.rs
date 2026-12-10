@@ -184,7 +184,7 @@ impl Store {
                     "SELECT id, seen, answered, flagged, deleted, draft, keywords_json, date, \
                        internal_date, subject, from_json, to_json, cc_json, message_id_header, \
                        in_reply_to_json, references_json, size, has_attachments, snippet, \
-                       has_invitation \
+                       has_invitation, attachment_names \
                      FROM messages WHERE folder_id = ?1 AND uid = ?2",
                     params![source.0, m.uid],
                     |r| {
@@ -213,6 +213,13 @@ impl Store {
                                 has_attachments: r.get(17)?,
                                 snippet: r.get(18)?,
                                 has_invitation: r.get(19)?,
+                                // Kept with the moved copy (one per line).
+                                attachment_names: r.get::<Option<String>>(20)?.map(|t| {
+                                    t.lines()
+                                        .filter(|l| !l.is_empty())
+                                        .map(str::to_owned)
+                                        .collect()
+                                }),
                             },
                         ))
                     },

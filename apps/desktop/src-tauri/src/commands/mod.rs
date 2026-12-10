@@ -82,6 +82,7 @@ pub mod link;
 pub mod mail;
 pub mod pictures;
 pub mod save_all;
+pub mod search;
 pub mod send;
 pub mod sent_copies;
 pub mod signatures;
@@ -214,6 +215,13 @@ pub const COMMANDS: &[&str] = &[
     "mail_folder_tag_rules",
     "mail_tag_conversations",
     "mail_tag_places",
+    "mail_search_server",
+    "mail_search_server_open",
+    "mail_saved_searches",
+    "mail_saved_search_create",
+    "mail_saved_search_change",
+    "mail_saved_search_remove",
+    "mail_saved_search_restore",
     "mail_signatures",
     "mail_signature",
     "mail_signature_create",
@@ -431,6 +439,13 @@ mail_commands!(
     mail_folder_tag_rules,
     mail_tag_conversations,
     mail_tag_places,
+    mail_search_server,
+    mail_search_server_open,
+    mail_saved_searches,
+    mail_saved_search_create,
+    mail_saved_search_change,
+    mail_saved_search_remove,
+    mail_saved_search_restore,
     mail_signatures,
     mail_signature,
     mail_signature_create,

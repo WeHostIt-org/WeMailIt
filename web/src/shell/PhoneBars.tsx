@@ -282,7 +282,10 @@ export function PhoneSearchBar({
   }, [input]);
   if (!search) return null;
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing) return;
+    // Mail: the arrow keys and Enter in the suggestions first (D30).
+    if (search.onKey?.(e)) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "Enter") {
       e.preventDefault();
       search.onSubmit();
@@ -296,51 +299,78 @@ export function PhoneSearchBar({
     }
   };
   return (
-    <header className="appbar appbar--search" role="search">
-      <button
-        type="button"
-        className="icon-btn tap"
-        aria-label="Back"
-        title="Back"
-        onClick={chrome.onCloseSearch}
-      >
-        <Icon name="arrowLeft" size="lg" />
-      </button>
-      <label className="visually-hidden" htmlFor={id}>
-        {search.label ?? "Search All Mail"}
-      </label>
-      <input
-        ref={input}
-        id={id}
-        className="appbar-search"
-        type="search"
-        enterKeyHint="search"
-        placeholder={search.placeholder ?? "Search Mail"}
-        aria-controls={search.controls}
-        autoComplete="off"
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-        maxLength={MAX_SEARCH_CHARS}
-        value={search.value}
-        onChange={(e) => {
-          search.onChange(e.target.value);
-        }}
-        onKeyDown={onKeyDown}
-      />
-      {search.value !== "" && (
+    <>
+      <header className="appbar appbar--search" role="search">
         <button
           type="button"
           className="icon-btn tap"
-          aria-label="Clear Search"
-          onClick={() => {
-            search.onChange("");
-            input.current?.focus();
-          }}
+          aria-label="Back"
+          title="Back"
+          onClick={chrome.onCloseSearch}
         >
-          <Icon name="x" size="lg" />
+          <Icon name="arrowLeft" size="lg" />
         </button>
-      )}
-    </header>
+        <label className="visually-hidden" htmlFor={id}>
+          {search.label ?? "Search All Mail"}
+        </label>
+        <input
+          ref={input}
+          id={id}
+          className="appbar-search"
+          type="search"
+          enterKeyHint="search"
+          placeholder={search.placeholder ?? "Search Mail"}
+          aria-controls={search.expanded ? "search-pop" : search.controls}
+          {...(search.popup !== undefined
+            ? {
+                "aria-autocomplete": "list" as const,
+                "aria-activedescendant": search.expanded ? search.activeId : undefined,
+              }
+            : {})}
+          onFocus={search.onFocus}
+          onBlur={search.onBlur}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          maxLength={MAX_SEARCH_CHARS}
+          value={search.value}
+          onChange={(e) => {
+            search.onChange(e.target.value);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        {search.value !== "" && (
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Clear Search"
+            onClick={() => {
+              search.onChange("");
+              input.current?.focus();
+            }}
+          >
+            <Icon name="x" size="lg" />
+          </button>
+        )}
+        {/* Mail: the scope (search.html D30), as in the wide top bar. */}
+        {search.extra && <span className="search-wrap phone-scope">{search.extra}</span>}
+        {search.onFilters && (
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Filters"
+            title="Filters"
+            aria-haspopup="dialog"
+            aria-expanded={search.filtersOpen ?? false}
+            onClick={search.onFilters}
+          >
+            <Icon name="filter" size="lg" />
+          </button>
+        )}
+      </header>
+      {/* Mail: recent searches and suggestions under the bar while typing (D30). */}
+      {search.expanded && search.popup && <div className="phone-search-pop">{search.popup}</div>}
+    </>
   );
 }

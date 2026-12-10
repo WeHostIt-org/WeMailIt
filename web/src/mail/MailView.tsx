@@ -75,6 +75,33 @@ import {
   type SeveralChosen,
 } from "./ReadingPane.tsx";
 import { parseSearch } from "./searchText.ts";
+import {
+  MoreFilters,
+  NoResults,
+  ResultNav,
+  SaveSearchDialog,
+  SearchChips,
+  SearchNotes,
+  ServerSearch,
+} from "./MailSearch.tsx";
+import {
+  endLine,
+  filterContextOf,
+  MAX_RESULTS,
+  scopeLabel,
+  useMailSearch,
+  type SearchPerson,
+} from "./mailSearchContext.ts";
+import {
+  type FilterContext,
+  filtersSet,
+  NO_FILTERS,
+  searchParams,
+  type ScopeChoice,
+  type SearchFilters,
+} from "./searchFilters.ts";
+import type { SearchedAccount } from "./model.ts";
+import { SavedSearches } from "./SavedSearches.tsx";
 import { BY_ITSELF, type MailSource } from "./source.ts";
 import { FOLDER_READ_ONLY } from "../api/http.ts";
 import { folderPath, fullPath } from "./folderTree.ts";
@@ -149,8 +176,8 @@ interface MailViewProps {
 /** What the list shows: a folder's conversations or search results. */
 interface Listing {
   conversations: Conversation[];
-  /** Search results only: every match, and how many of them the source returned. */
-  found?: { total: number; returned: number };
+  /** Search results only: every match, how many the source returned, each account's copy. */
+  found?: { total: number; returned: number; accounts?: SearchedAccount[] };
   /** The reload it came from (see `reloads`). */
   reload: number;
   /** Which load it came from: counted up each time the list is asked for (`loads`). */
@@ -239,13 +266,16 @@ function searchTitle(
   found: Listing["found"],
   scope: string,
 ): { title: string; meta: string } {
-  if (found === undefined) return { title: `Results For “${text}”`, meta: `Searching · ${scope}` };
-  if (found.total === 0) return { title: "No Results", meta: `For “${text}” · ${scope}` };
+  // A search of filters alone has no words to name.
+  const heading = text.trim() === "" ? "Filtered Results" : `Results For “${text}”`;
+  const forText = text.trim() === "" ? "For These Filters" : `For “${text}”`;
+  if (found === undefined) return { title: heading, meta: `Searching · ${scope}` };
+  if (found.total === 0) return { title: "No Results", meta: `${forText} · ${scope}` };
   const count =
     found.returned < found.total
-      ? `Newest ${String(found.returned)} Of ${plural(found.total, "Conversation", "Conversations")}`
+      ? `Newest ${found.returned.toLocaleString()} Of ${found.total.toLocaleString()} ${found.total === 1 ? "Conversation" : "Conversations"}${found.returned >= 1000 ? ": Add Words Or Filters" : ""}`
       : plural(found.total, "Conversation", "Conversations");
-  return { title: `Results For “${text}”`, meta: `${count} · ${scope}` };
+  return { title: heading, meta: `${count} · ${scope}` };
 }
 
 function viewTitle(view: MailboxView, overview: MailboxOverview): { title: string; meta: string } {
@@ -520,18 +550,60 @@ export function MailView({
     };
   }, [source]);
 
-  const searching = search !== "" && source.search !== undefined;
-  const searchFolderId = searchFolderOf(view, overview.folders);
+  // The shared search (design/mockups/search.html): its filters and scope. Without it (the
+  // mail view alone) only the words search, as before.
+  const ms = useMailSearch();
+  const searching = source.search !== undefined && (search !== "" || ms?.active === true);
+  const searchFilters = ms?.filters ?? NO_FILTERS;
+  // Inside Junk or Trash, a search covers that folder only: they are searched only from
+  // inside them, or with Include Junk And Trash (D2).
+  const junkOrTrash = searchFolderOf(view, overview.folders);
+  const junkFolder =
+    junkOrTrash === undefined ? undefined : overview.folders.find((f) => f.id === junkOrTrash);
+  const searchScope: ScopeChoice =
+    ms && ms.scope.scope !== "all"
+      ? ms.scope
+      : junkFolder
+        ? { scope: "folder", folderId: junkFolder.id, accountId: junkFolder.accountId }
+        : { scope: "all" };
+  // Without the shared search: inside Junk or Trash, that folder (as built).
+  const searchFolderId = ms
+    ? searchScope.scope === "folder"
+      ? searchScope.folderId
+      : undefined
+    : searchFolderOf(view, overview.folders);
+  const searchAccountId = ms && searchScope.scope === "account" ? searchScope.accountId : undefined;
+  // Show 100 More (D17): pages of 100 asked for, up to 10 (1,000).
+  const [searchPages, setSearchPages] = useState(1);
+  const searchKey = ms && searching ? JSON.stringify([searchFilters, searchScope]) : "";
+  // The tags and folders the filters name, by value: a reload of the overview after a sync
+  // by itself must not count as another search (it would load again, unmarked).
+  const contextKey = searchKey === "" ? "" : JSON.stringify(filterContextOf(overview));
+  // The request's filter fields (D7), the same for the same filters, scope and names.
+  const searchParamsOf = useMemo(() => {
+    if (searchKey === "") return null;
+    const [f, s] = JSON.parse(searchKey) as [SearchFilters, ScopeChoice];
+    const context = JSON.parse(contextKey) as FilterContext;
+    return (text: string, now: Date) => searchParams(text, s, f, context, now);
+  }, [searchKey, contextKey]);
 
   // A new filter, sort or search ends the choice (and closes the menu and the picker):
   // a choice the new list hides must not come back when it shows those rows again, nor
   // be changed by the next action. Adjusted during render, once per change.
-  const listKey = [filter, sort, searching ? search : "", searchFolderId ?? ""].join("\u0000");
+  const listKey = [
+    filter,
+    sort,
+    searching ? search : "",
+    searchFolderId ?? "",
+    searching ? searchKey : "",
+  ].join("\u0000");
   // The tag filter ends the choice too, but filters the rows already loaded.
   const choiceListKey = `${listKey}\u0000${tagFilter ?? ""}`;
   const [choiceKey, setChoiceKey] = useState(choiceListKey);
   if (choiceKey !== choiceListKey) {
     setChoiceKey(choiceListKey);
+    // Another search starts again at the newest 100.
+    if (choiceKey.split("\u0000").slice(0, 5).join("\u0000") !== listKey) setSearchPages(1);
     setChosenIds([]);
     setChoosing(false);
     setAnchorId(null);
@@ -577,12 +649,20 @@ export function MailView({
       const found = await source.search({
         text: search,
         ...(searchFolderId === undefined ? {} : { folderId: searchFolderId }),
+        ...(searchAccountId === undefined ? {} : { accountId: searchAccountId }),
         filter,
         sort,
+        ...(searchParamsOf
+          ? { params: searchParamsOf(search, source.now()), pages: searchPages }
+          : {}),
       });
       return {
         conversations: found.conversations,
-        found: { total: found.total, returned: found.returned },
+        found: {
+          total: found.total,
+          returned: found.returned,
+          ...(found.accounts ? { accounts: found.accounts } : {}),
+        },
         reload,
         loadedAt,
         listId,
@@ -601,7 +681,21 @@ export function MailView({
       background,
       byItself,
     };
-  }, [source, view, filter, sort, searching, search, searchFolderId, reloads, listReload, listId]);
+  }, [
+    source,
+    view,
+    filter,
+    sort,
+    searching,
+    search,
+    searchFolderId,
+    searchAccountId,
+    searchParamsOf,
+    searchPages,
+    reloads,
+    listReload,
+    listId,
+  ]);
   const listState = useAsync(load);
   // A failed load after a sync by itself keeps the rows (the next one tries again); a
   // failure is shown only for another list, another source (a pressed Sync) or the first.
@@ -634,6 +728,11 @@ export function MailView({
     }
   }
   if (gone !== null && (selectedId !== gone.id || listing?.listId !== listId)) setGone(null);
+  // A mail-server hit opened from Search On The Mail Server (D22): its conversation is not
+  // in the results, so it is kept here while it is open.
+  const [serverHit, setServerHit] = useState<Conversation | null>(null);
+  if (serverHit !== null && (selectedId !== serverHit.id || listing?.listId !== listId))
+    setServerHit(null);
 
   // Actions show at once and are taken back if the source refuses them.
   const [changes, setChanges] = useState<readonly PendingChange[]>([]);
@@ -703,6 +802,7 @@ export function MailView({
   const selected =
     conversations.find((c) => c.id === selectedId) ??
     (gone !== null && gone.id === selectedId ? gone : null) ??
+    (serverHit !== null && serverHit.id === selectedId ? serverHit : null) ??
     (isPhone ? null : (conversations[0] ?? null));
 
   /**
@@ -999,6 +1099,16 @@ export function MailView({
     () => new Map(overview.folders.map((f) => [f.id, f.name])),
     [overview.folders],
   );
+  // Search results (D14): the folder and, with two accounts or more, the account.
+  const searchFolderNames = useMemo(() => {
+    const several = overview.accounts.length > 1;
+    return new Map(
+      overview.folders.map((f) => {
+        const address = overview.accounts.find((a) => a.id === f.accountId)?.address;
+        return [f.id, several && address ? `${f.name} · ${address}` : f.name];
+      }),
+    );
+  }, [overview.folders, overview.accounts]);
   const setTag = useCallback(
     (list: Conversation[], tag: Tag, add: boolean, created = false) => {
       const setTagOf = source.setTag?.bind(source);
@@ -2254,6 +2364,126 @@ export function MailView({
   const ready =
     listState.status === "ready" || (listState.status === "error" && listError === null);
   const total = conversations.length;
+
+  // ---- Search (design/mockups/search.html) ----
+
+  // This Folder and This Account name the place shown before searching (D1).
+  const setSearchPlace = ms?.setPlace;
+  const placeFolder =
+    view.kind === "folder" ? overview.folders.find((f) => f.id === view.folderId) : undefined;
+  const placeAccount = overview.accounts.find((a) => a.id === placeFolder?.accountId);
+  useEffect(() => {
+    if (searching) return;
+    setSearchPlace?.({
+      folderId: placeFolder?.id,
+      folderName: placeFolder?.name,
+      accountId: placeAccount?.id,
+      accountAddress: placeAccount?.address,
+    });
+  }, [
+    searching,
+    setSearchPlace,
+    placeFolder?.id,
+    placeFolder?.name,
+    placeAccount?.id,
+    placeAccount?.address,
+  ]);
+  // People suggested while typing (D5): only from conversations the window has loaded.
+  const setSearchPeople = ms?.setPeople;
+  useEffect(() => {
+    if (searching || !setSearchPeople) return;
+    // People in a Sent folder conversation were written to: offered as Sent To too.
+    const sentFolders = new Set(overview.folders.filter((f) => f.role === "sent").map((f) => f.id));
+    const seen = new Map<string, SearchPerson>();
+    for (const c of conversations)
+      for (const p of c.participants) {
+        const key = p.address.toLowerCase();
+        const sentTo = sentFolders.has(c.folderId);
+        const was = seen.get(key);
+        if (!was) seen.set(key, { name: p.name, address: p.address, sentTo });
+        else if (sentTo) was.sentTo = true;
+      }
+    if (seen.size > 0) setSearchPeople([...seen.values()].slice(0, 200));
+  }, [searching, setSearchPeople, conversations, overview.folders]);
+  // More Filters (D10) or the phone's Filters sheet (D30): the shell's, so the phone's
+  // search bar opens it too.
+  const moreFiltersOpen = ms?.filtersOpen ?? false;
+  const setMoreFiltersOpen = (open: boolean) => {
+    ms?.setFiltersOpen(open);
+  };
+  const [saveSearchOpen, setSaveSearchOpen] = useState(false);
+  const openResult = (id: string) => {
+    setSelectedId(id);
+    setAutoOpenedId(null);
+    setChosenIds([]);
+    setChoosing(false);
+    setAnchorId(id);
+  };
+  const openServerHit = (c: Conversation) => {
+    setServerHit(conversations.some((x) => x.id === c.id) ? null : c);
+    openResult(c.id);
+  };
+  // Ctrl+Shift+F: More Filters; Ctrl+. and Ctrl+,: the next and previous result (D26).
+  const onSearchKey = useEffectEvent((e: KeyboardEvent) => {
+    if (!ms || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.shiftKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      setMoreFiltersOpen(true);
+      return;
+    }
+    if (!searching || e.shiftKey || (e.key !== "." && e.key !== ",")) return;
+    const i = conversations.findIndex((c) => c.id === selected?.id);
+    const next = conversations[e.key === "." ? i + 1 : i - 1];
+    if (i < 0 || !next) return;
+    e.preventDefault();
+    openResult(next.id);
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      onSearchKey(e);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+  const searchedAccounts = listing?.found?.accounts;
+  const offline = overview.status.state === "offline";
+  const desktop = source.kind === "engine";
+  const searchEnd =
+    searching && ms && ready ? (
+      <div className="list-foot">
+        <span>{endLine(searchedAccounts, desktop, offline)}</span>
+        <div className="acts-row">
+          {listing?.found &&
+            listing.found.returned < listing.found.total &&
+            listing.found.returned < MAX_RESULTS && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSearchPages((n) => Math.min(n + 1, MAX_RESULTS / 100));
+                }}
+              >
+                Show 100 More
+              </button>
+            )}
+          {listing?.found && listing.found.returned >= MAX_RESULTS && (
+            <span>Showing the newest 1,000: add words or filters to find older mail.</span>
+          )}
+        </div>
+        <ServerSearch
+          source={source}
+          overview={overview}
+          text={search}
+          scope={searchScope}
+          filters={searchFilters}
+          offline={offline}
+          listed={new Set(conversations.map((c) => c.id))}
+          onOpen={openServerHit}
+        />
+      </div>
+    ) : null;
   const selectedCount = multi ? chosenList.length : selected !== null ? 1 : 0;
   useEffect(() => {
     if (ready) onListInfo({ total, selected: selectedCount });
@@ -2338,9 +2568,11 @@ export function MailView({
     ? searchTitle(
         search,
         ready ? listing?.found : undefined,
-        searchFolderId === undefined
-          ? "Except Junk And Trash"
-          : `In ${overview.folders.find((f) => f.id === searchFolderId)?.name ?? "This Folder"}`,
+        ms
+          ? `${scopeLabel(searchScope, overview)}${searchScope.scope !== "folder" && !searchFilters.includeJunkAndTrash ? " · Except Junk And Trash" : ""}`
+          : searchFolderId === undefined
+            ? "Except Junk And Trash"
+            : `In ${overview.folders.find((f) => f.id === searchFolderId)?.name ?? "This Folder"}`,
       )
     : viewTitle(view, shown);
   const now = source.now();
@@ -2620,6 +2852,11 @@ export function MailView({
       onSelect={showView}
       // Settings → Tags exists only where tags can be changed (the web client).
       onManageTags={source.setTag ? onManageTags : undefined}
+      savedSearches={
+        ms && source.savedSearches ? (
+          <SavedSearches source={source} overview={overview} onChosen={onFolderChosen} />
+        ) : undefined
+      }
     />
   );
   const folderTitle = viewTitle(view, shown);
@@ -2695,6 +2932,37 @@ export function MailView({
         onNew={compose.available ? compose.openNew : undefined}
         host={overview.accounts.find((a) => a.id === shownFolderAccount)?.address}
       />
+    ) : conversations.length === 0 && searching && ms ? (
+      <div className="msg-scroll">
+        <SearchNotes accounts={searchedAccounts} overview={overview} onSync={phoneSync} />
+        <NoResults
+          text={search}
+          scopeText={scopeLabel(searchScope, overview)}
+          filtered={filtersSet(searchFilters)}
+          onClearFilters={() => {
+            ms.run(search, searchScope, NO_FILTERS);
+          }}
+          onJunkAndTrash={
+            searchScope.scope !== "folder" && !searchFilters.includeJunkAndTrash
+              ? () => {
+                  ms.setFilters({ ...searchFilters, includeJunkAndTrash: true });
+                }
+              : undefined
+          }
+          serverSearch={
+            <ServerSearch
+              source={source}
+              overview={overview}
+              text={search}
+              scope={searchScope}
+              filters={searchFilters}
+              offline={offline}
+              listed={new Set()}
+              onOpen={openServerHit}
+            />
+          }
+        />
+      </div>
     ) : conversations.length === 0 ? (
       <EmptyList
         overview={overview}
@@ -2709,51 +2977,100 @@ export function MailView({
         }
       />
     ) : (
-      <MessageList
-        conversations={conversations}
-        selectedId={selected?.id ?? null}
-        onOpen={(id) => {
-          // A phone has no reading pane beside the list: a tap on a draft opens it in the
-          // composer at once (drafts.html, view 8).
-          const tapped = isPhone ? conversations.find((c) => c.id === id) : undefined;
-          if (tapped?.draft && compose.savesDrafts && !choosingNow) {
+      <>
+        {searching && ms && (
+          <SearchNotes accounts={searchedAccounts} overview={overview} onSync={phoneSync} />
+        )}
+        <MessageList
+          conversations={conversations}
+          selectedId={selected?.id ?? null}
+          onOpen={(id) => {
+            // A phone has no reading pane beside the list: a tap on a draft opens it in the
+            // composer at once (drafts.html, view 8).
+            const tapped = isPhone ? conversations.find((c) => c.id === id) : undefined;
+            if (tapped?.draft && compose.savesDrafts && !choosingNow) {
+              setAnchorId(id);
+              // A draft that cannot open says so in a note (no preview on a phone).
+              void compose.openDraft(tapped.draft.messageId, tapped.folderId, { toast: true });
+              return;
+            }
+            if (isPhone) askFocus({ kind: "heading" });
+            setSelectedId(id);
+            setAutoOpenedId(null);
+            setChosenIds([]);
+            setChoosing(false);
             setAnchorId(id);
-            // A draft that cannot open says so in a note (no preview on a phone).
-            void compose.openDraft(tapped.draft.messageId, tapped.folderId, { toast: true });
-            return;
+            setMenu(null);
+            setContactFor(null);
+            setActionSheet(null);
+            compose.hideNew();
+          }}
+          accounts={overview.accounts}
+          tags={shown.tags}
+          tagsShown={isPhone ? 1 : 2}
+          folderNames={
+            searching && ms ? searchFolderNames : view.kind === "tag" ? folderNames : undefined
           }
-          if (isPhone) askFocus({ kind: "heading" });
-          setSelectedId(id);
-          setAutoOpenedId(null);
-          setChosenIds([]);
-          setChoosing(false);
-          setAnchorId(id);
-          setMenu(null);
-          setContactFor(null);
-          setActionSheet(null);
-          compose.hideNew();
+          now={now}
+          choice={choice}
+          touch={touch}
+          listId={listing?.listId}
+          {...(terms ? { highlight: terms } : {})}
+          onEditDraft={
+            compose.savesDrafts && !isPhone
+              ? (id) => {
+                  const c = conversations.find((x) => x.id === id);
+                  if (c?.draft) void compose.openDraft(c.draft.messageId, c.folderId);
+                }
+              : undefined
+          }
+        />
+        {searchEnd}
+      </>
+    );
+
+  // While a search runs: its chips, Sort and More Filters (D7, D10, D15).
+  const searchChips =
+    searching && ms ? (
+      <SearchChips
+        overview={overview}
+        sort={sort}
+        onSort={() => {
+          setSort((s) => (s === "newest" ? "oldest" : "newest"));
         }}
-        accounts={overview.accounts}
-        tags={shown.tags}
-        tagsShown={isPhone ? 1 : 2}
-        folderNames={view.kind === "tag" ? folderNames : undefined}
-        now={now}
-        choice={choice}
-        touch={touch}
-        listId={listing?.listId}
-        {...(terms ? { highlight: terms } : {})}
-        onEditDraft={
-          compose.savesDrafts && !isPhone
-            ? (id) => {
-                const c = conversations.find((x) => x.id === id);
-                if (c?.draft) void compose.openDraft(c.draft.messageId, c.folderId);
+        onSave={
+          source.createSavedSearch
+            ? () => {
+                setSaveSearchOpen(true);
               }
             : undefined
         }
       />
-    );
+    ) : null;
+  const searchDialogs = (
+    <>
+      {moreFiltersOpen && ms && (
+        <MoreFilters
+          overview={overview}
+          phone={isPhone}
+          onClose={() => {
+            setMoreFiltersOpen(false);
+          }}
+        />
+      )}
+      {saveSearchOpen && ms && (
+        <SaveSearchDialog
+          overview={overview}
+          source={source}
+          onClose={() => {
+            setSaveSearchOpen(false);
+          }}
+        />
+      )}
+    </>
+  );
 
-  const filterBar = (
+  const listTools = (
     <div className="list-toolbar" role="toolbar" aria-label="Message List Tools">
       {FILTERS.map((f) => (
         <button
@@ -2799,10 +3116,32 @@ export function MailView({
         <Icon name="sort" size="sm" />
         <span className="sort-lbl">{sort === "newest" ? "Newest" : "Oldest"}</span>
       </button>
-      <InertButton label="More Filters" className="icon-btn">
-        <Icon name="filter" />
-      </InertButton>
+      {ms && source.search ? (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="More Filters"
+          title="More Filters (Ctrl+Shift+F)"
+          aria-haspopup="dialog"
+          aria-expanded={moreFiltersOpen}
+          onClick={() => {
+            setMoreFiltersOpen(true);
+          }}
+        >
+          <Icon name="filter" />
+        </button>
+      ) : (
+        <InertButton label="More Filters" className="icon-btn">
+          <Icon name="filter" />
+        </InertButton>
+      )}
     </div>
+  );
+  const filterBar = (
+    <>
+      {searchChips ?? listTools}
+      {searchDialogs}
+    </>
   );
 
   const anyUnreadChosen = chosenList.some((c) => c.unread);
@@ -3310,6 +3649,11 @@ export function MailView({
         />
       ) : (
         <ReadingPane
+          resultNav={
+            searching && ms ? (
+              <ResultNav list={conversations} openId={actionsOn?.id ?? null} onOpen={openResult} />
+            ) : undefined
+          }
           conversation={actionsOn}
           owner={overview.owner}
           tags={shown.tags}

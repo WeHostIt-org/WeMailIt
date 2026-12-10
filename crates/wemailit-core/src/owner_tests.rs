@@ -188,6 +188,13 @@ async fn attempt(
         | Operation::ChangeTag
         | Operation::RemoveTag
         | Operation::RestoreTag
+        // Saved searches are the owner's own rows (another owner's are
+        // covered in `store::saved_search_tests`); the account and folders a
+        // saved search names are checked under `CreateSavedSearch`.
+        | Operation::SavedSearches
+        | Operation::ChangeSavedSearch
+        | Operation::RemoveSavedSearch
+        | Operation::RestoreSavedSearch
         // Signatures and templates are the owner's too (D19); another
         // owner's are covered in `another_owners_signatures_and_templates_
         // are_refused_like_missing_ones`, accounts in the defaults by it too.
@@ -206,6 +213,35 @@ async fn attempt(
         | Operation::SaveTemplate
         | Operation::RemoveTemplate
         | Operation::RestoreTemplate => Vec::new(),
+        Operation::CreateSavedSearch => {
+            let account = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                scope: crate::model::SavedSearchScope::Account,
+                account_id: Some(ids.account.0),
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let folder = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                scope: crate::model::SavedSearchScope::Folder,
+                folder_id: Some(ids.folder.0),
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let filter = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                folders: vec![ids.folder.0],
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let mut out = Vec::new();
+            for query in [account, folder, filter] {
+                out.push(
+                    handle
+                        .create_saved_search("Plans".into(), query)
+                        .await
+                        .map(drop),
+                );
+            }
+            out
+        }
         // No owner's sender has this id; a foreign sender is covered in
         // `pictures_tests` (engine).
         Operation::RemoveTrustedSender => {
@@ -320,6 +356,28 @@ async fn attempt(
                 })
                 .await
                 .map(drop),
+            // Another owner's folder in the folder filter (with or without
+            // words).
+            handle
+                .search(SearchQuery {
+                    filters: crate::model::SearchFilters {
+                        folders: vec![ids.folder],
+                        ..crate::model::SearchFilters::default()
+                    },
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            handle
+                .search(SearchQuery {
+                    filters: crate::model::SearchFilters {
+                        folders: vec![ids.folder],
+                        ..crate::model::SearchFilters::default()
+                    },
+                    ..SearchQuery::new("")
+                })
+                .await
+                .map(drop),
         ],
         Operation::SearchServer => vec![
             handle
@@ -335,6 +393,8 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        // Another owner's folder: not found before anything is contacted.
+        Operation::OpenServerHit => vec![handle.open_server_hit(ids.folder, 1, 1).await.map(drop)],
         Operation::Conversation => vec![handle.conversation(ids.conversation).await.map(drop)],
         Operation::Message => vec![
             handle.message(ids.message).await.map(drop),
