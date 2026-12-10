@@ -61,7 +61,7 @@ const RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// The checked source of an action.
 pub(super) struct Source {
     pub(super) folder: Folder,
-    path: String,
+    pub(super) path: String,
     uidvalidity: Option<u32>,
 }
 

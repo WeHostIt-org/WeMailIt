@@ -713,6 +713,72 @@ pub const TABLES: &[Table] = &[
         identity: &["id"],
         autoincrement: true,
     },
+    // Migration 34 (PostgreSQL 13): Send Later and Snooze. Carried as they
+    // are (an old server store never has rows in them).
+    Table {
+        name: "scheduled_sends",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("account_id", Int),
+            c("message_id", Int),
+            c("draft_id", Text),
+            c("revision", Int),
+            c("send_at", Int),
+            c("time_zone", Text),
+            c("state", Text),
+            c("problem", Text),
+            c("attempts", Int),
+            c("next_try_at", Int),
+            c("claim", Text),
+            c("claimed_at", Int),
+            c("sent_at", Int),
+            c("refused", Text),
+            c("host_scope", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "snoozes",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("account_id", Int),
+            c("origin_path", Text),
+            c("wake_at", Int),
+            c("time_zone", Text),
+            c("state", Text),
+            c("woke_because", Text),
+            c("woke_at", Int),
+            c("back_path", Text),
+            c("claim", Text),
+            c("claimed_at", Int),
+            c("host_scope", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "snoozed_messages",
+        columns: &[c("snooze_id", Int), c("message_id_header", Text)],
+        key: &["snooze_id", "message_id_header"],
+        identity: &[],
+        autoincrement: false,
+    },
+    Table {
+        name: "snoozed_folders",
+        columns: &[c("account_id", Int), c("path", Text)],
+        key: &["account_id"],
+        identity: &[],
+        autoincrement: false,
+    },
 ];
 
 /// PostgreSQL's search table: not in [`TABLES`], its rows are written by
@@ -776,6 +842,10 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("image_senders", "address_key"),
     ("meta", "key"),
     ("recent_recipients", "address_key"),
+    // Owner ids, kinds and 32-character draft ids (Send Later and Snooze).
+    ("scheduled_sends", "draft_id"),
+    ("scheduled_sends", "owner"),
+    ("scheduled_sends", "state"),
     ("send_keys", "key"),
     // A sending address (empty for now, D3), and a Content-ID of 42
     // characters (`new_content_id_ok`).
@@ -784,6 +854,10 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     // Owner ids, as `accounts.owner`.
     ("signature_settings", "owner"),
     ("signatures", "owner"),
+    // A Message-ID header, kept to at most 998 bytes (`store/later.rs`).
+    ("snoozed_messages", "message_id_header"),
+    ("snoozes", "owner"),
+    ("snoozes", "state"),
     ("tag_list", "owner"),
     ("templates", "owner"),
 ];

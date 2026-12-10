@@ -19,6 +19,7 @@ import type { PasskeysClient } from "./passkeyTypes.ts";
 import type { PasswordLinksClient } from "./passwordLinks.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 import type { SignatureStore } from "./signatures.ts";
+import type { LaterStore } from "./later.ts";
 
 /**
  * `503`: the server is busy for a moment (`server_busy`, or a proxy's own 503). Said the
@@ -789,7 +790,19 @@ export type RelinkAllResult =
   | { kind: "confirmRequired" }
   | { kind: "notFound" };
 
+/** Wire: `GeneralSettings` (`/admin/settings/general`). */
+export interface GeneralSettingsWire {
+  language: string;
+  theme: string;
+  /** Send And Wake Mail While People Are Signed Out (send-later-snooze.html D31). */
+  sendWhileAway: boolean;
+}
+
 export interface AdminClient {
+  /** Administration · General. */
+  general(): Promise<GeneralSettingsWire>;
+  /** Saves them; answers what is now in force. */
+  saveGeneral(settings: GeneralSettingsWire): Promise<GeneralSettingsWire>;
   twoStep(): Promise<TwoStepAdmin>;
   saveTwoStep(settings: TwoStepSettings): Promise<ProofResult<{ admin: TwoStepAdmin }>>;
   resetTwoStep(userId: string, reason: string | null): Promise<ResetTwoStepResult>;
@@ -2194,6 +2207,11 @@ export interface MailClient
    * it have no Signatures or Templates pages and no Signature or Templates menus.
    */
   readonly signatureStore?: SignatureStore;
+  /**
+   * Send Later and Snooze (design/mockups/send-later-snooze.html). Clients without it
+   * offer neither.
+   */
+  readonly laterStore?: LaterStore;
   /**
    * How often mail syncs by itself, and what can be chosen. Throws an `ApiError` whose
    * message can be shown as it is. Clients without it have no Settings → Mail page.

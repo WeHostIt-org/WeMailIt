@@ -39,7 +39,8 @@
 //!   `mail_tag_conversations`, `mail_tag_places`) in [`tags`]; signatures
 //!   and templates kept on this computer (`mail_signatures`,
 //!   `mail_signature*`, `mail_templates`, `mail_template*`) in
-//!   [`signatures`].
+//!   [`signatures`]; Send Later and Snooze (`mail_schedule*`,
+//!   `mail_scheduled*`, `mail_snooze*`) in [`later`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -77,6 +78,7 @@ pub mod contacts_write;
 pub mod drafts;
 pub mod error;
 pub mod filters;
+pub mod later;
 pub mod limits;
 pub mod link;
 pub mod mail;
@@ -229,6 +231,18 @@ pub const COMMANDS: &[&str] = &[
     "mail_template_save",
     "mail_template_remove",
     "mail_template_restore",
+    "mail_scheduled",
+    "mail_schedule_send",
+    "mail_scheduled_pause",
+    "mail_scheduled_time",
+    "mail_scheduled_send_now",
+    "mail_scheduled_keep",
+    "mail_snoozed",
+    "mail_snooze",
+    "mail_snooze_time",
+    "mail_snooze_wake",
+    "mail_snoozed_folder",
+    "mail_set_snoozed_folder",
     "account_list",
     "account_detect",
     "account_lookup",
@@ -446,6 +460,18 @@ mail_commands!(
     mail_template_save,
     mail_template_remove,
     mail_template_restore,
+    mail_scheduled,
+    mail_schedule_send,
+    mail_scheduled_pause,
+    mail_scheduled_time,
+    mail_scheduled_send_now,
+    mail_scheduled_keep,
+    mail_snoozed,
+    mail_snooze,
+    mail_snooze_time,
+    mail_snooze_wake,
+    mail_snoozed_folder,
+    mail_set_snoozed_folder,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

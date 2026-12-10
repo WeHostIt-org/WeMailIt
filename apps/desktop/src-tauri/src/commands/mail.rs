@@ -192,6 +192,18 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_template_save",
     "mail_template_remove",
     "mail_template_restore",
+    "mail_scheduled",
+    "mail_schedule_send",
+    "mail_scheduled_pause",
+    "mail_scheduled_time",
+    "mail_scheduled_send_now",
+    "mail_scheduled_keep",
+    "mail_snoozed",
+    "mail_snooze",
+    "mail_snooze_time",
+    "mail_snooze_wake",
+    "mail_snoozed_folder",
+    "mail_set_snoozed_folder",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -722,6 +734,12 @@ impl MailHost {
     pub(super) fn download_slot(&self) -> Result<Slot, CommandError> {
         self.slot(SlotKind::Download)
     }
+
+    /// One of the send slots (as `mail_send`): Send Now of a scheduled
+    /// message.
+    pub(super) fn send_slot(&self) -> Result<Slot, CommandError> {
+        self.slot(SlotKind::Send)
+    }
 }
 
 /// What the account commands use of the host.
@@ -932,7 +950,9 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
 
 async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
     let limit = match name {
-        "mail_send" | "mail_save_draft" => max_request_bytes(host.engine()?.limits()),
+        "mail_send" | "mail_save_draft" | "mail_schedule_send" => {
+            max_request_bytes(host.engine()?.limits())
+        }
         "mail_save_filters" => super::filters::MAX_FILTERS_ARGS_BYTES,
         "mail_apply_filter" => super::filters::MAX_APPLY_ARGS_BYTES,
         "mail_save_vacation" => super::vacation::MAX_VACATION_ARGS_BYTES,
@@ -1011,6 +1031,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::signatures::SIGNATURE_COMMANDS.contains(&name) => {
             super::signatures::dispatch(host, name, args).await
+        }
+        name if super::later::LATER_COMMANDS.contains(&name) => {
+            super::later::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }

@@ -604,6 +604,24 @@ mod access {
             &self.handle
         }
 
+        /// What this session reaches, as kept with a scheduled message or a
+        /// snooze (Send Later D8): `everything` (a WeMailIt password),
+        /// `checked:<IMAP fingerprint>` (Mailbox Login) or
+        /// `sso:<IMAP fingerprint>` (single sign-on). The worker sends only
+        /// within the same reach ([`crate::later`]). Not a secret.
+        pub(crate) fn host_scope(&self) -> String {
+            match (&self.ctx.checked_by, self.ctx.sso_session) {
+                (None, _) => crate::later::SCOPE_EVERYTHING.to_owned(),
+                (Some(fp), true) => format!("{}{fp}", crate::later::SCOPE_SSO),
+                (Some(fp), false) => format!("{}{fp}", crate::later::SCOPE_CHECKED),
+            }
+        }
+
+        /// The server's state (for reading the administrator's settings).
+        pub(crate) fn state(&self) -> &AppState {
+            &self.ctx.state
+        }
+
         /// Records each forward a filter save switched on or off
         /// (`mail.filter_forward_added`, `mail.filter_forward_removed`;
         /// [`super::super::filters::ForwardChange`]): the person, how the

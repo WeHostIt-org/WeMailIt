@@ -440,7 +440,7 @@ fn refused(err: &MailError) -> AppError {
 }
 
 /// Maps a failed save. Nothing was saved, and nothing removed.
-fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> AppError {
+pub(super) fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> AppError {
     match err.code {
         MailCode::Refused if err.field == Some(DRAFTS_FOLDER_FIELD) => drafts_folder_missing(),
         MailCode::ServerRejected if err.field == Some(MAILBOX_FULL_FIELD) => mailbox_full(),
@@ -516,7 +516,7 @@ fn folder_error(err: &MailError) -> AppError {
 // ---------------------------------------------------------------------------
 
 /// Checks the account is one of this session's.
-async fn own_account(mail: &MailAccess, raw: &str) -> ApiResult<wemailit_core::Account> {
+pub(super) async fn own_account(mail: &MailAccess, raw: &str) -> ApiResult<wemailit_core::Account> {
     let id = AccountId(parse_id(raw)?);
     mail.mail()
         .accounts()
@@ -661,6 +661,46 @@ pub async fn save_draft(
 ) -> ApiResult<Response> {
     mail.count_drafts()?;
     let account = own_account(&mail, &account).await?;
+    let limits = mail.limits();
+    let (request, slot): (SaveDraftRequest, _) = match read_save_body(&mail, req).await? {
+        Ok(read) => read,
+        Err(res) => return Ok(*res),
+    };
+    let PreparedSave {
+        draft,
+        has_link,
+        draft_id,
+        manual,
+    } = prepare_save(&mail, &account, request, &limits).await?;
+    // In a task of its own holding the slot: a client that goes away does
+    // not leave the save half done or free the slot early.
+    let task_mail = mail.clone();
+    let account_id = account.id;
+    let joined = tokio::spawn(async move {
+        let _slot = slot;
+        task_mail
+            .mail()
+            .save_draft(account_id, draft_id, draft, manual)
+            .await
+    })
+    .await
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("draft save task failed: {e}")))?;
+    match joined {
+        Ok(saved) => Ok(Json(DraftSavedView::from(saved)).into_response()),
+        Err(e) if e.code == MailCode::AuthenticationFailed => {
+            Err(mail.password_rejected(account_id, &e).await)
+        }
+        Err(e) => Err(save_error(&e, has_link, &limits)),
+    }
+}
+
+/// Reads a JSON body of a draft save (or of a schedule, which holds one),
+/// within the size of a draft, holding an action slot. `Ok(Err(_))`: the
+/// answer already made (too large).
+pub(super) async fn read_save_body<T: serde::de::DeserializeOwned>(
+    mail: &MailAccess,
+    req: Request,
+) -> ApiResult<Result<(T, super::mail::ActionSlot), Box<Response>>> {
     let (parts, body) = req.into_parts();
     require_json(&parts.headers)?;
     let limits = mail.limits();
@@ -672,10 +712,27 @@ pub async fn save_draft(
     let slot = mail.begin_action()?;
     let bytes = match read_body(body, max_request, declared).await {
         Ok(b) => b,
-        Err(res) => return Ok(*res),
+        Err(res) => return Ok(Err(res)),
     };
-    let request: SaveDraftRequest = parse_json(&bytes)?;
-    drop(bytes);
+    let request: T = parse_json(&bytes)?;
+    Ok(Ok((request, slot)))
+}
+
+/// A draft save's request, checked and turned into the engine's draft.
+pub(super) struct PreparedSave {
+    pub draft: wemailit_core::Draft,
+    pub has_link: bool,
+    pub draft_id: Option<String>,
+    pub manual: bool,
+}
+
+/// Checks a draft save's request (as `save_draft` does) for `account`.
+pub(super) async fn prepare_save(
+    mail: &MailAccess,
+    account: &wemailit_core::Account,
+    request: SaveDraftRequest,
+    limits: &EngineLimits,
+) -> ApiResult<PreparedSave> {
     let mut errors = Errors::default();
     let saved_copy = request
         .saved_copy_id
@@ -708,33 +765,16 @@ pub async fn save_draft(
         pictures: request.pictures,
         kept_pictures: request.kept_pictures,
     };
-    let (mut draft, _) = prepare_fields(fields, &account, &limits, errors, false)?;
+    let (mut draft, _) = prepare_fields(fields, account, limits, errors, false)?;
     if let Some((kind, raw)) = link {
-        draft.link = Some(resolve_link(&mail, account.id, kind, &raw).await?);
+        draft.link = Some(resolve_link(mail, account.id, kind, &raw).await?);
     }
-    let has_link = draft.link.is_some();
-    let manual = request.manual;
-    // In a task of its own holding the slot: a client that goes away does
-    // not leave the save half done or free the slot early.
-    let task_mail = mail.clone();
-    let account_id = account.id;
-    let draft_id = request.draft_id;
-    let joined = tokio::spawn(async move {
-        let _slot = slot;
-        task_mail
-            .mail()
-            .save_draft(account_id, draft_id, draft, manual)
-            .await
+    Ok(PreparedSave {
+        has_link: draft.link.is_some(),
+        draft,
+        draft_id: request.draft_id,
+        manual: request.manual,
     })
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("draft save task failed: {e}")))?;
-    match joined {
-        Ok(saved) => Ok(Json(DraftSavedView::from(saved)).into_response()),
-        Err(e) if e.code == MailCode::AuthenticationFailed => {
-            Err(mail.password_rejected(account_id, &e).await)
-        }
-        Err(e) => Err(save_error(&e, has_link, &limits)),
-    }
 }
 
 /// Open a saved draft in the composer.

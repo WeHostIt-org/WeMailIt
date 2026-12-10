@@ -81,6 +81,7 @@ mod contacts_write;
 mod dav;
 mod drafts;
 mod inbox_watch;
+mod later;
 mod mail_settings;
 pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
@@ -93,6 +94,7 @@ pub use drafts::{
     DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind,
     SavedToSent, TrashedCopy, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
 };
+pub use later::{ScheduledSaved, SnoozedFolder, LATE_FIRST_TRY_SECS};
 #[cfg(test)]
 pub(crate) use server_search::{
     ServerSearchCaps, HIT_ADDRESSES, HIT_ADDRESS_CHARS, HIT_SNIPPET_CHARS, HIT_SUBJECT_CHARS,
@@ -8546,6 +8548,137 @@ owner_operations! {
     /// [`ErrorCode::Internal`] if the store fails.
     RestoreTemplate => fn restore_template(id: i64) -> crate::signatures::ItemChange<crate::signatures::Template>;
 
+    /// Send Later (design/mockups/send-later-snooze.html D4): saves `draft`
+    /// in Drafts with its time (`X-WeMailIt-Send-At`) and schedules it for
+    /// `send_at` (Unix seconds; at least 2 minutes and at most a year ahead,
+    /// D14). `time_zone` is only shown; `host_scope` is the host's own note
+    /// (opaque, see [`crate::later`]). Scheduling a draft again changes its
+    /// item. At most [`crate::later::MAX_WAITING`] waiting per person.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::save_draft`]; [`ErrorCode::InvalidInput`] for a
+    /// time out of range (field `time`) or no recipient;
+    /// [`ErrorCode::TooLarge`] past the limit; [`ErrorCode::NotFound`].
+    ScheduleSend => fn schedule_send(account: AccountId, draft_id: Option<String>, draft: Draft, send_at: i64, time_zone: String, host_scope: String) -> later::ScheduledSaved;
+
+    /// The owner's scheduled messages (Scheduled view, D5): waiting, paused,
+    /// being sent and Not Sent, of the accounts this handle sees.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    ScheduledSends => fn scheduled_sends() -> Vec<crate::later::ScheduledSend>;
+
+    /// Pauses scheduled message `id` while it is edited (D6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] (also for another owner's id),
+    /// [`ErrorCode::Busy`] while it is being sent.
+    PauseScheduled => fn pause_scheduled(id: i64) -> crate::later::ScheduledSend;
+
+    /// Change Time for scheduled message `id` (D29), or Undo of Keep As
+    /// Draft: its copy is saved again with the new time.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::schedule_send`]; [`ErrorCode::Busy`] while sending.
+    RescheduleSend => fn reschedule_send(id: i64, send_at: i64, time_zone: String, host_scope: String) -> crate::later::ScheduledSend;
+
+    /// Keep As Draft (D7): never sent; the copy stays in Drafts.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Busy`] while sending.
+    KeepScheduledAsDraft => fn keep_scheduled_as_draft(id: i64) -> crate::later::ScheduledSend;
+
+    /// Send Now (D18): sends scheduled message `id` at once (claimed first:
+    /// at most once).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Busy`] while another send has
+    /// it. A send that fails is reported in the item, not as an error.
+    SendScheduledNow => fn send_scheduled_now(id: i64) -> crate::later::ScheduledRun;
+
+    /// For the host's worker: sends scheduled message `id` if it is due,
+    /// unless `check` holds it (D8, D31, D32). Claimed first: at most once.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RunScheduledSend => fn run_scheduled_send(id: i64, check: crate::later::HostCheck) -> crate::later::ScheduledRun;
+
+    /// For the host's worker: ends the claim of scheduled message `id` left
+    /// by a sender that stopped ([`Engine::stale_scheduled`]): waiting again
+    /// only when nothing was handed to the mail server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Internal`].
+    ReleaseStaleSend => fn release_stale_send(id: i64) -> bool;
+
+    /// The account's Snoozed folder (D19), and one named Snoozed to offer.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`].
+    SnoozedFolderOf => fn snoozed_folder(account: AccountId) -> later::SnoozedFolder;
+
+    /// Creates the Snoozed folder on the mail server or chooses one (D19).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::InvalidInput`] for a folder
+    /// that cannot hold snoozed mail, server errors when creating.
+    SetSnoozedFolder => fn set_snoozed_folder(account: AccountId, choice: crate::later::SnoozedFolderChoice) -> later::SnoozedFolder;
+
+    /// Snoozes the selected mail of one folder until `wake_at` (D19 to D27):
+    /// moved to the Snoozed folder; nothing is deleted.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::move_messages`]; [`ErrorCode::InvalidInput`] for a
+    /// folder Snooze is not offered in (field `folder`), no Snoozed folder
+    /// yet (field `snoozed_folder`) or a time out of range (field `time`).
+    SnoozeMessages => fn snooze_messages(selection: ActionSelection, wake_at: i64, time_zone: String, host_scope: String) -> crate::later::SnoozeReport;
+
+    /// The owner's snoozed conversations, and those back this week.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SnoozedItems => fn snoozed_items() -> Vec<crate::later::SnoozedItem>;
+
+    /// Change Time for snooze `id` (D29).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::InvalidInput`] (field `time`).
+    ChangeSnoozeTime => fn change_snooze_time(id: i64, wake_at: i64, time_zone: String) -> crate::later::SnoozedItem;
+
+    /// Wake Now (D29).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Busy`], server errors.
+    WakeSnoozed => fn wake_snoozed(id: i64) -> crate::later::WakeReport;
+
+    /// For the host's worker: wakes snooze `id` if its time came (D24).
+    ///
+    /// # Errors
+    ///
+    /// Server errors (the snooze is tried again later).
+    RunSnoozeWake => fn run_snooze_wake(id: i64) -> Option<crate::later::WakeReport>;
+
+    /// For the host's worker: wakes early the snoozes that got a new reply
+    /// from someone else (D25).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    WakeForReplies => fn wake_for_replies() -> Vec<crate::later::WakeReport>;
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT
     /// (\Deleted)` and `UID EXPUNGE` (UIDPLUS) on exactly these messages. A

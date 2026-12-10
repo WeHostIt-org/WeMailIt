@@ -627,6 +627,68 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/templates/{templateId}/restore",
         200,
     ),
+    ("mail_scheduled", "get", "/mail/scheduled", 200),
+    (
+        "mail_schedule_send",
+        "post",
+        "/mail/accounts/{accountId}/scheduled",
+        200,
+    ),
+    (
+        "mail_scheduled_pause",
+        "post",
+        "/mail/scheduled/{scheduledId}/pause",
+        200,
+    ),
+    (
+        "mail_scheduled_time",
+        "put",
+        "/mail/scheduled/{scheduledId}/time",
+        200,
+    ),
+    (
+        "mail_scheduled_send_now",
+        "post",
+        "/mail/scheduled/{scheduledId}/send-now",
+        200,
+    ),
+    (
+        "mail_scheduled_keep",
+        "post",
+        "/mail/scheduled/{scheduledId}/keep-as-draft",
+        200,
+    ),
+    ("mail_snoozed", "get", "/mail/snoozed", 200),
+    (
+        "mail_snooze",
+        "post",
+        "/mail/folders/{folderId}/snooze",
+        200,
+    ),
+    (
+        "mail_snooze_time",
+        "put",
+        "/mail/snoozed/{snoozeId}/time",
+        200,
+    ),
+    (
+        "mail_snooze_wake",
+        "post",
+        "/mail/snoozed/{snoozeId}/wake",
+        200,
+    ),
+    (
+        "mail_snoozed_folder",
+        "get",
+        "/mail/accounts/{accountId}/snoozed-folder",
+        200,
+    ),
+    (
+        "mail_set_snoozed_folder",
+        "put",
+        "/mail/accounts/{accountId}/snoozed-folder",
+        200,
+    ),
 ];
 
 struct Checker {
@@ -3545,6 +3607,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(pictures_results());
     all.extend(tags_results());
     all.extend(signatures_results());
+    all.extend(later_results());
     all
 }
 
@@ -4099,6 +4162,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
     ]);
     all.extend(tags_arguments());
     all.extend(signatures_arguments());
+    all.extend(later_arguments());
     all
 }
 
@@ -4527,6 +4591,210 @@ fn drafts_arguments() -> Vec<(&'static str, Value)> {
                     idempotency_key: "sts-1".into(),
                 },
             }),
+        ),
+    ]
+}
+
+/// The Send Later and Snooze results, with every field filled and with the
+/// lists empty.
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn later_results() -> Vec<(&'static str, u16, Value, bool)> {
+    use super::later as lt;
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let item = lt::ScheduledView {
+            id: "3".into(),
+            account_id: "1".into(),
+            message_id: "15".into(),
+            message_stored: full,
+            draft_id: "0123456789abcdef0123456789abcdef".into(),
+            send_at: 1_800_000_000,
+            time_zone: "Europe/Berlin".into(),
+            state: if full {
+                lt::ScheduleStateView::NotSent
+            } else {
+                lt::ScheduleStateView::Waiting
+            },
+            problem: full.then_some(lt::ScheduleProblemView::SomeRefused),
+            attempts: 1,
+            next_try_at: 1_800_000_000,
+            sent_at: full.then_some(1_800_000_010),
+            refused: if full {
+                vec!["old@example.com".into()]
+            } else {
+                Vec::new()
+            },
+            subject: "Plans".into(),
+            to: if full {
+                vec![address(Some("Bea"))]
+            } else {
+                Vec::new()
+            },
+        };
+        let snoozed = lt::SnoozedView {
+            id: "4".into(),
+            account_id: "1".into(),
+            wake_at: 1_800_000_000,
+            time_zone: "UTC".into(),
+            state: if full {
+                lt::SnoozeStateView::Woken
+            } else {
+                lt::SnoozeStateView::Snoozed
+            },
+            origin_name: "INBOX".into(),
+            woke_because: full.then_some(lt::WakeReasonView::NewReply),
+            woke_at: full.then_some(1_800_000_000),
+            back_in_folder_id: full.then(|| "2".into()),
+            message_ids: if full { vec!["16".into()] } else { Vec::new() },
+            conversation_id: full.then(|| "8".into()),
+            subject: "Lunch".into(),
+            from: full.then(|| address(Some("Carol"))),
+            count: 1,
+        };
+        let place = lt::SnoozedFolderView {
+            folder_id: full.then(|| "9".into()),
+            suggested_folder_id: full.then(|| "9".into()),
+        };
+        let saved = DraftSavedView {
+            draft_id: "0123456789abcdef0123456789abcdef".into(),
+            revision: 2,
+            folder_id: "4".into(),
+            message_id: "15".into(),
+            saved_at: 1_700_000_000,
+            note: full.then_some(DraftNoteView::NewerCopyElsewhere),
+            other_copy_id: full.then(|| "14".into()),
+            old_copy: if full {
+                OldCopyView::Removed
+            } else {
+                OldCopyView::None
+            },
+            attachments: vec![attachment(full)],
+        };
+        all.extend([
+            (
+                "mail_scheduled",
+                200,
+                to_value(lt::ScheduledListView {
+                    items: if full { vec![item.clone()] } else { Vec::new() },
+                    accounts: if full {
+                        vec![lt::ScheduleAbilityView {
+                            account_id: "1".into(),
+                            can_schedule: false,
+                            can_snooze: true,
+                            reason: Some("no_saved_password".into()),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    paused_by_administrator: false,
+                }),
+                full,
+            ),
+            (
+                "mail_schedule_send",
+                200,
+                to_value(lt::ScheduleSavedView {
+                    saved,
+                    item: item.clone(),
+                }),
+                full,
+            ),
+            ("mail_scheduled_pause", 200, to_value(item.clone()), full),
+            ("mail_scheduled_time", 200, to_value(item.clone()), full),
+            (
+                "mail_scheduled_send_now",
+                200,
+                to_value(lt::ScheduledRunView {
+                    outcome: if full {
+                        lt::RunOutcomeView::Sent
+                    } else {
+                        lt::RunOutcomeView::NotSent
+                    },
+                    item: item.clone(),
+                }),
+                full,
+            ),
+            ("mail_scheduled_keep", 200, to_value(item), full),
+            (
+                "mail_snoozed",
+                200,
+                to_value(lt::SnoozedListView {
+                    items: if full {
+                        vec![snoozed.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    paused_by_administrator: false,
+                }),
+                full,
+            ),
+            (
+                "mail_snooze",
+                200,
+                to_value(lt::SnoozeReportView {
+                    snoozed: if full {
+                        vec![snoozed.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    failed: if full { vec!["17".into()] } else { Vec::new() },
+                }),
+                full,
+            ),
+            ("mail_snooze_time", 200, to_value(snoozed.clone()), full),
+            (
+                "mail_snooze_wake",
+                200,
+                to_value(lt::WakeReportView {
+                    item: snoozed,
+                    to_inbox_instead: full,
+                }),
+                full,
+            ),
+            ("mail_snoozed_folder", 200, to_value(place.clone()), full),
+            ("mail_set_snoozed_folder", 200, to_value(place), full),
+        ]);
+    }
+    all
+}
+
+/// The Send Later and Snooze arguments with every field given.
+fn later_arguments() -> Vec<(&'static str, Value)> {
+    let draft = drafts_arguments()
+        .into_iter()
+        .find(|(c, _)| *c == "mail_save_draft")
+        .map_or(serde_json::Value::Null, |(_, v)| v["request"].clone());
+    vec![
+        ("mail_scheduled", to_value(NoArgs {})),
+        (
+            "mail_schedule_send",
+            json!({ "accountId": 1, "request": { "draft": draft,
+                "sendAt": 1_800_000_000, "timeZone": "Europe/Berlin" } }),
+        ),
+        ("mail_scheduled_pause", json!({ "scheduledId": 3 })),
+        (
+            "mail_scheduled_time",
+            json!({ "scheduledId": 3,
+                "request": { "sendAt": 1_800_000_000, "timeZone": "UTC" } }),
+        ),
+        ("mail_scheduled_send_now", json!({ "scheduledId": 3 })),
+        ("mail_scheduled_keep", json!({ "scheduledId": 3 })),
+        ("mail_snoozed", to_value(NoArgs {})),
+        (
+            "mail_snooze",
+            json!({ "folderId": 2, "request": { "messageIds": [16], "conversationIds": [8],
+                "wakeAt": 1_800_000_000, "timeZone": "UTC" } }),
+        ),
+        (
+            "mail_snooze_time",
+            json!({ "snoozeId": 4,
+                "request": { "wakeAt": 1_800_000_000, "timeZone": "UTC" } }),
+        ),
+        ("mail_snooze_wake", json!({ "snoozeId": 4 })),
+        ("mail_snoozed_folder", json!({ "accountId": 1 })),
+        (
+            "mail_set_snoozed_folder",
+            json!({ "accountId": 1, "request": { "create": true, "folderId": 9 } }),
         ),
     ]
 }

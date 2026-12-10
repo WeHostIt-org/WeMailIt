@@ -8,7 +8,9 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
+import { unix, whenText } from "../api/later.ts";
 import type { PictureInputWire, SendRequestWire } from "../api/types.ts";
+import { ChooseTimeDialog } from "../later/LaterParts.tsx";
 import { clock, fileBadge } from "../mail/format.ts";
 import { useContactsClient } from "../contacts/contactsClient.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -62,6 +64,7 @@ import {
   NO_PICTURE_PLAN,
   pictureInputs,
   picturePlan,
+  savePlan,
   sentDraft,
   toggleForward,
   widthOf,
@@ -438,6 +441,24 @@ export function Composer({
       else editor.current?.focus();
     }, 0);
   };
+
+  // Send Later (send-later-snooze.html D1): only where drafts are saved on the server, and
+  // not while the administrator has switched it off (D31).
+  const laterClient = compose.savesDrafts ? compose.client?.laterStore : undefined;
+  const [laterOffered, setLaterOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    laterClient?.isOffered().then(
+      (on) => {
+        if (live) setLaterOffered(on);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [laterClient]);
+  const [laterOpen, setLaterOpen] = useState(false);
 
   // A draft closed with Save Draft while offline is kept on this device, out of sight.
   if (!draft || draft.parked) return null;
@@ -946,6 +967,70 @@ export function Composer({
       togglePop();
     }
   };
+
+  const laterStore = laterOffered ? laterClient : undefined;
+  const openSendLater = () => {
+    if (busy || quotePending || pics.working) return;
+    const to = fields.to.current?.commit() ?? draft.to;
+    const cc = fields.cc.current?.commit() ?? draft.cc;
+    const bcc = fields.bcc.current?.commit() ?? draft.bcc;
+    if ([...to, ...cc, ...bcc].length === 0) {
+      setRequired(true);
+      fields.to.current?.focus();
+      return;
+    }
+    const badField = (["to", "cc", "bcc"] as const).find((f) =>
+      (f === "to" ? to : f === "cc" ? cc : bcc).some((r) => r.bad),
+    );
+    if (badField) {
+      fields[badField].current?.focusBad();
+      return;
+    }
+    update(draftKey, (d) => ({ ...d, to, cc, bcc }));
+    setLaterOpen(true);
+  };
+  /** Saves the draft with its time: it then waits in Scheduled (the draft stays in Drafts). */
+  const scheduleAt = async (at: Date) => {
+    if (!laterStore) return;
+    const server = await compose.whenSaved(draftKey);
+    const current: Draft = { ...draft, server: { ...draft.server, ...(server ?? {}) } };
+    const plan = await savePlan(current, account, new Date());
+    const answer = await laterStore.schedule(draft.accountId, plan.request, unix(at));
+    setLaterOpen(false);
+    const item = answer.item;
+    compose.scheduled(draftKey, whenText(item.sendAt), () => {
+      // Undo: it stays a draft and opens again in the composer.
+      laterStore.keepAsDraft(item.id).then(
+        (kept) => {
+          void compose.openDraft(kept.messageId, answer.saved.folderId);
+        },
+        () => undefined,
+      );
+    });
+  };
+  const sendLaterButton = laterStore ? (
+    <button
+      type="button"
+      className="btn btn-secondary send-later"
+      title="Send Later"
+      aria-disabled={busy || quotePending || pics.working || undefined}
+      onClick={openSendLater}
+    >
+      <Icon name="clock" size="sm" />
+      <span>Send Later</span>
+    </button>
+  ) : null;
+  const sendLaterDialog = laterOpen ? (
+    <ChooseTimeDialog
+      title="Send Later"
+      action="Schedule"
+      minSeconds={120}
+      onChoose={scheduleAt}
+      onClose={() => {
+        setLaterOpen(false);
+      }}
+    />
+  ) : null;
 
   const recipientsText = `${String(total)} ${total === 1 ? "Recipient" : "Recipients"}`;
   const inline = layout === "inline";
@@ -2060,6 +2145,8 @@ export function Composer({
         ) : phone ? null : (
           <>
             {sendButton}
+            {sendLaterButton}
+            {sendLaterDialog}
             {quoteWait}
             <button
               type="button"

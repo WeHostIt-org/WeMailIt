@@ -355,6 +355,8 @@ struct SavePlan {
     /// Composed before anything is asked of the server (so a draft that
     /// cannot be written is refused first); again only on a conflict.
     composed: Composed,
+    /// The Send Later time written into the copy, if any.
+    send_at: Option<i64>,
 }
 
 /// Composes the copy to store, off the async threads.
@@ -722,8 +724,22 @@ impl Scope {
         &self,
         account: AccountId,
         draft_id: Option<String>,
+        draft: Draft,
+        manual: bool,
+    ) -> Result<DraftSaved> {
+        self.save_draft_at(account, draft_id, draft, manual, None)
+            .await
+    }
+
+    /// [`Self::save_draft`], writing the Send Later time `send_at` into the
+    /// copy ([`crate::later::SEND_AT_HEADER`]) when given.
+    pub(crate) async fn save_draft_at(
+        &self,
+        account: AccountId,
+        draft_id: Option<String>,
         mut draft: Draft,
         manual: bool,
+        send_at: Option<i64>,
     ) -> Result<DraftSaved> {
         if draft_id.as_deref().is_some_and(|id| !is_draft_id(id)) {
             return Err(Error::DraftNotSaved {
@@ -794,6 +810,7 @@ impl Scope {
                 draft_id: draft_id.clone(),
                 revision,
                 forwarded: forwarded.clone(),
+                send_at,
             },
         )
         .await?;
@@ -808,6 +825,7 @@ impl Scope {
             base_gone,
             revision,
             composed,
+            send_at,
         };
         let saved = self
             .run_detached(account, move |scope, access| async move {
@@ -1153,6 +1171,7 @@ impl Scope {
             base_gone,
             mut revision,
             mut composed,
+            send_at,
         } = plan;
         session.enable_qresync().await?;
         let selected = session.select(&place.path).await?;
@@ -1280,6 +1299,7 @@ impl Scope {
                     draft_id: draft_id.clone(),
                     revision,
                     forwarded,
+                    send_at,
                 },
             )
             .await?;

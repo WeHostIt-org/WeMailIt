@@ -268,6 +268,59 @@ async fn open_split_of(c: &mut Client<'_>, service: &FakeContacts, work: &str) -
     r.json()["transfer"]["id"].as_str().unwrap().to_owned()
 }
 
+/// The Archive folder of `account` and its first message (a message the
+/// test put there after the sign-in; synced first).
+async fn archive_message(c: &mut Client<'_>, account: &str) -> (String, String) {
+    let folders = c
+        .get(&format!("/api/v1/mail/accounts/{account}/folders"))
+        .await
+        .json();
+    let archive = folders
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Archive")
+        .unwrap_or_else(|| panic!("{folders}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let r = c
+            .send(
+                Method::POST,
+                &format!("/api/v1/mail/folders/{archive}/sync"),
+                None,
+                &[],
+            )
+            .await;
+        assert!(r.status.is_success(), "{}", r.body);
+        let page = c
+            .get(&format!("/api/v1/mail/folders/{archive}/conversations"))
+            .await
+            .json();
+        if let Some(conversation) = page["items"][0]["id"].as_str() {
+            let conv = c
+                .get(&format!("/api/v1/mail/conversations/{conversation}"))
+                .await
+                .json();
+            let message = conv["messages"][0]["id"].as_str().unwrap().to_owned();
+            return (archive, message);
+        }
+        assert!(std::time::Instant::now() < deadline, "{page}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// Now, in Unix seconds.
+fn unix_now() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    i64::try_from(secs).unwrap()
+}
+
 /// The route-table path with each `{param}` replaced by `ids[param]`.
 fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     let mut out = String::from("/api/v1");
@@ -399,7 +452,15 @@ END:VCARD
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Club\r\nBEGIN:VEVENT\r\nUID:club-1\r\nDTSTART:20261110T180000Z\r\nDTEND:20261110T190000Z\r\nSUMMARY:Club Night\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     )
     .await;
-    let (_fakes, s) = feed_site::start(&contacts, Some(&site)).await;
+    let (fakes, s) = feed_site::start(&contacts, Some(&site)).await;
+    // A message in Archive, for a snooze of B's (Inbox's message is moved
+    // by the last routes of the sweep).
+    fakes.imap.add_message(
+        "Archive",
+        "<later@example.org>",
+        "Later Reading",
+        "Read me later.",
+    );
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let a_ids = ids_of(&mut a).await;
@@ -491,6 +552,49 @@ END:VCARD
             .unwrap()
             .to_owned(),
     );
+    // B's scheduled messages, one of them for Send Now (sent then), and B's
+    // snooze of the message in Archive (tests/later.rs covers them in full).
+    let now = unix_now();
+    let schedule = |subject: &str| {
+        json!({ "draft": { "to": [{ "address": BEA }], "subject": subject, "text": "Later." },
+            "sendAt": now + 3600, "timeZone": "UTC" })
+    };
+    let scheduled = fill("/mail/accounts/{accountId}/scheduled", &b_ids);
+    let r = b.post(&scheduled, &schedule("Later")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "scheduledId",
+        r.json()["item"]["id"].as_str().unwrap().to_owned(),
+    );
+    let r = b.post(&scheduled, &schedule("Sooner")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let b_send_now_ids: HashMap<&'static str, String> = HashMap::from([(
+        "scheduledId",
+        r.json()["item"]["id"].as_str().unwrap().to_owned(),
+    )]);
+    let r = b
+        .put(
+            &fill("/mail/accounts/{accountId}/snoozed-folder", &b_ids),
+            &json!({ "create": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let snoozed_folder = r.json()["folderId"].as_str().unwrap().to_owned();
+    let (archive, later) = archive_message(&mut b, &b_ids["accountId"]).await;
+    let r = b
+        .post(
+            &format!("/api/v1/mail/folders/{archive}/snooze"),
+            &json!({ "messageIds": [later], "wakeAt": now + 3600, "timeZone": "UTC" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "snoozeId",
+        r.json()["snoozed"][0]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}", r.body))
+            .to_owned(),
+    );
     // B's event as the editor opens it: the revision and fields B's own
     // change is made over.
     let editor = b
@@ -555,7 +659,19 @@ END:VCARD
     // delete carries a revision that is not the event's, so it ends
     // `changed` and the event stays.
     let body_for = |method: &Method, path: &str| -> Option<serde_json::Value> {
-        if path == "/mail/calendars/{calendarId}/events" {
+        if path == "/mail/accounts/{accountId}/scheduled" {
+            Some(schedule("Later again"))
+        } else if path == "/mail/scheduled/{scheduledId}/time" {
+            Some(json!({ "sendAt": now + 7200, "timeZone": "UTC" }))
+        } else if path == "/mail/folders/{folderId}/snooze" {
+            // A time already passed: B's own is refused before anything
+            // moves (B's message in the Inbox stays for the routes after).
+            Some(json!({ "messageIds": [b_ids["messageId"]], "wakeAt": 1 }))
+        } else if path == "/mail/snoozed/{snoozeId}/time" {
+            Some(json!({ "wakeAt": now + 7200, "timeZone": "UTC" }))
+        } else if method == Method::PUT && path == "/mail/accounts/{accountId}/snoozed-folder" {
+            Some(json!({ "folderId": snoozed_folder }))
+        } else if path == "/mail/calendars/{calendarId}/events" {
             Some(json!({ "fields": {
                 "summary": "Planning",
                 "startDate": "2025-01-07", "startTime": "10:00",
@@ -700,6 +816,8 @@ END:VCARD
             &b_draft_ids
         } else if path.starts_with("/mail/calendars/{calendarId}/subscription") {
             &b_subscription_ids
+        } else if path.ends_with("/send-now") {
+            &b_send_now_ids
         } else {
             &b_ids
         }
@@ -764,9 +882,11 @@ END:VCARD
         // ones that are done).
         // B's event to the calendar it is in: past the id checks, refused
         // (see tests/calendar_write.rs for the moves and copies done).
+        // B's snooze with a time already passed: likewise (tests/later.rs).
         if r.path.ends_with("/draft/choose")
             || r.path.ends_with("/draft/save-to-sent")
             || r.path.ends_with("/transfer")
+            || r.path.ends_with("/snooze")
         {
             assert_eq!(
                 own.status,
@@ -913,7 +1033,7 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 41,
+        without_ids, 43,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and POST \
          /mail/tags, adopting a found keyword and the five common tags (each \
          person's own list; ids in the body: see \
@@ -938,7 +1058,9 @@ END:VCARD
          tests/calendar_subscribe.rs), GET and POST /mail/signatures, GET and \
          POST /mail/templates, PUT /mail/signature-defaults and PUT \
          /mail/signature-settings (each person's own; ids in the body: see \
-         tests/signatures.rs, other_peoples_signatures_and_templates_are_not_found)"
+         tests/signatures.rs, other_peoples_signatures_and_templates_are_not_found), \
+         GET /mail/scheduled and GET /mail/snoozed (each person's own: see \
+         tests/later.rs)"
     );
     assert_eq!(
         checked,
@@ -1351,6 +1473,10 @@ async fn administrators_cannot_read_other_peoples_mail() {
         "fileId",
         template["files"][0]["id"].as_str().unwrap().to_owned(),
     );
+    // Send Later and Snooze ids: B has none, so these name nothing of anyone's.
+    b_ids.insert("scheduledId", "1".to_owned());
+    b_ids.insert("snoozeId", "1".to_owned());
+    let soon = unix_now() + 7200;
 
     let mut admin = s.client();
     assert_eq!(
@@ -1370,6 +1496,18 @@ async fn administrators_cannot_read_other_peoples_mail() {
             "/mail/calendars/imports/{token}/preview" => Some(json!({ "calendarId": "1" })),
             "/mail/calendars/imports/{token}/events" => {
                 Some(json!({ "calendarId": "1", "uids": ["x"] }))
+            }
+            // Send Later and Snooze read their body first (a valid one here).
+            "/mail/accounts/{accountId}/scheduled" => Some(json!({
+                "draft": { "to": [{ "address": "x@example.net" }], "subject": "S", "text": "T" },
+                "sendAt": soon, "timeZone": "UTC" })),
+            "/mail/scheduled/{scheduledId}/time" => Some(json!({ "sendAt": soon })),
+            "/mail/snoozed/{snoozeId}/time" => Some(json!({ "wakeAt": soon })),
+            "/mail/folders/{folderId}/snooze" => {
+                Some(json!({ "messageIds": ["1"], "wakeAt": soon }))
+            }
+            "/mail/accounts/{accountId}/snoozed-folder" if r.method == Method::PUT => {
+                Some(json!({ "create": true }))
             }
             _ => None,
         };

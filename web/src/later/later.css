@@ -1,0 +1,49 @@
+/* Send Later and Snooze (design/mockups/send-later-snooze.html). */
+.later-quick {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.later-quick .btn {
+  width: 100%;
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+
+.later-when {
+  margin-left: auto;
+  color: var(--color-text-muted);
+}
+
+.later-list {
+  margin: var(--space-0) var(--space-0) var(--space-4);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.later-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-0);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.later-row p {
+  margin: var(--space-0);
+  color: var(--color-text-muted);
+}
+
+.later-row .later-problem {
+  color: var(--color-danger);
+}
+
+.later-row .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: var(--space-0);
+}

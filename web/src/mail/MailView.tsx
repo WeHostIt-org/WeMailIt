@@ -50,6 +50,7 @@ import { ROLE_ICON } from "./folderIcons.ts";
 import { FolderPane } from "./FolderPane.tsx";
 import { useMailSource } from "./mailSourceContext.ts";
 import { CreateRuleDialog, type RuleSource } from "../settings/CreateRuleDialog.tsx";
+import { LaterListDialog, SnoozeDialog } from "../later/LaterParts.tsx";
 import { useFiltersClient } from "../settings/filtersClientContext.ts";
 import { MessageList, type ListChoice, type TouchChoice } from "./MessageList.tsx";
 import {
@@ -473,6 +474,28 @@ export function MailView({
   const filtersOfMail = useFiltersClient();
   const ruleFilters = source.kind === "engine" ? filtersOfMail : null;
   const [ruleFrom, setRuleFrom] = useState<RuleSource | null>(null);
+  // Send Later and Snooze (send-later-snooze.html): the list, and what is being snoozed.
+  const laterClient = compose.client?.laterStore;
+  const [laterOffered, setLaterOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    laterClient?.isOffered().then(
+      (on) => {
+        if (live) setLaterOffered(on);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [laterClient]);
+  const laterStore = laterOffered ? laterClient : undefined;
+  const [laterOpen, setLaterOpen] = useState(false);
+  const [snoozing, setSnoozing] = useState<{
+    accountId: string;
+    folderId: string;
+    conversationIds: string[];
+  } | null>(null);
   const readerMoreRef = useRef<HTMLButtonElement>(null);
   const choiceMoreRef = useRef<HTMLButtonElement>(null);
   const junkInMore = useMediaQuery(JUNK_IN_MORE_QUERY) && twoPane;
@@ -1941,6 +1964,19 @@ export function MailView({
           ? [{ key: "tag", label: "Tag…", icon: "tag" as const, shortcut: "T", enabled: true }]
           : []),
       ],
+      ...(laterStore
+        ? [
+            [
+              {
+                key: "snooze",
+                label: "Snooze…",
+                icon: "clock" as const,
+                // One folder of one account at a time (the mail moves to its Snoozed folder).
+                enabled: moves && new Set(list.map((c) => c.folderId)).size === 1,
+              },
+            ],
+          ]
+        : []),
       ...(ruleFilters ? [[createRuleItem(list.length)]] : []),
     ];
   };
@@ -1989,6 +2025,14 @@ export function MailView({
         return;
       case "createRule":
         openCreateRule(list);
+        return;
+      case "snooze":
+        if (!one) return;
+        setSnoozing({
+          accountId: one.accountId,
+          folderId: one.folderId,
+          conversationIds: list.map((c) => c.id),
+        });
         return;
     }
   };
@@ -2552,8 +2596,47 @@ export function MailView({
       onSelect={showView}
       // Settings → Tags exists only where tags can be changed (the web client).
       onManageTags={source.setTag ? onManageTags : undefined}
+      onOpenLater={
+        laterClient
+          ? () => {
+              setLaterOpen(true);
+            }
+          : undefined
+      }
     />
   );
+  // The list stays when the administrator switched them off: it says Paused (D31).
+  const laterDialogs = laterClient ? (
+    <>
+      {laterOpen && (
+        <LaterListDialog
+          store={laterClient}
+          onClose={() => {
+            setLaterOpen(false);
+          }}
+          onChanged={() => {
+            setReloads((n) => n + 1);
+            recount();
+          }}
+        />
+      )}
+      {snoozing && laterStore && (
+        <SnoozeDialog
+          store={laterStore}
+          {...snoozing}
+          onClose={() => {
+            setSnoozing(null);
+          }}
+          onDone={(text) => {
+            setSnoozing(null);
+            setNotice({ text });
+            setReloads((n) => n + 1);
+            recount();
+          }}
+        />
+      )}
+    </>
+  ) : null;
   const folderTitle = viewTitle(view, shown);
   const syncBusy = phone?.sync?.state.kind === "syncing";
   const phoneSync =
@@ -3145,6 +3228,7 @@ export function MailView({
         {movePicker}
         {tagPickerView}
         {createRuleDialog}
+        {laterDialogs}
       </main>
     );
   }
@@ -3291,6 +3375,7 @@ export function MailView({
       {movePicker}
       {tagPickerView}
       {createRuleDialog}
+      {laterDialogs}
 
       {layout.mode === "desktop" && (
         <ContactSidebar

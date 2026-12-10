@@ -60,6 +60,7 @@ pub mod drafts;
 pub mod error;
 pub mod extract;
 pub mod filters;
+pub mod later;
 pub mod links;
 pub mod mail;
 pub mod mail_actions;
@@ -1617,6 +1618,57 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/templates/{templateId}/restore",
             signatures::restore_template,
         )
+        // Send Later and Snooze (see `later`). Before the flag and move
+        // routes: the route sweep in `tests/mail.rs` snoozes a message of
+        // its own before the folder's messages are moved.
+        .mail(Method::GET, "/mail/scheduled", later::list_scheduled)
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/scheduled",
+            later::schedule_send,
+        )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/{scheduledId}/pause",
+            later::pause_scheduled,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/scheduled/{scheduledId}/time",
+            later::reschedule_send,
+        )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/{scheduledId}/send-now",
+            later::send_now,
+        )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/{scheduledId}/keep-as-draft",
+            later::keep_as_draft,
+        )
+        .mail(Method::GET, "/mail/snoozed", later::list_snoozed)
+        .mail(
+            Method::POST,
+            "/mail/folders/{folderId}/snooze",
+            later::snooze,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/snoozed/{snoozeId}/time",
+            later::snooze_time,
+        )
+        .mail(Method::POST, "/mail/snoozed/{snoozeId}/wake", later::wake)
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/snoozed-folder",
+            later::get_snoozed_folder,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/accounts/{accountId}/snoozed-folder",
+            later::set_snoozed_folder,
+        )
         // Tags on mail (see `mail_tags`). Before the flag and move routes: the
         // route sweep in `tests/mail.rs` tags a message before it is moved, and
         // removes a tag from the list before restoring it.
@@ -2137,6 +2189,18 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         signatures::template_file,
         signatures::remove_template,
         signatures::restore_template,
+        later::list_scheduled,
+        later::schedule_send,
+        later::pause_scheduled,
+        later::reschedule_send,
+        later::send_now,
+        later::keep_as_draft,
+        later::list_snoozed,
+        later::snooze,
+        later::wake,
+        later::snooze_time,
+        later::get_snoozed_folder,
+        later::set_snoozed_folder,
         mail_tags::list_tags,
         mail_tags::create_tag,
         mail_tags::adopt_tag,

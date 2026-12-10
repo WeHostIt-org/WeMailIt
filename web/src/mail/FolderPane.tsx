@@ -12,6 +12,8 @@ interface FolderPaneProps {
   onSelect: (view: MailboxView) => void;
   /** Manage Tags… under the tags (Settings → Tags); without it the row is not shown. */
   onManageTags?: (() => void) | undefined;
+  /** Scheduled And Snoozed (send-later-snooze.html); without it the row is not shown. */
+  onOpenLater?: (() => void) | undefined;
 }
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
@@ -98,7 +100,13 @@ function Section({
   );
 }
 
-export function FolderPane({ overview, view, onSelect, onManageTags }: FolderPaneProps) {
+export function FolderPane({
+  overview,
+  view,
+  onSelect,
+  onManageTags,
+  onOpenLater,
+}: FolderPaneProps) {
   // Accounts that are not syncing (background-sync.html, view 3): a key or alert mark.
   const marks = useAccountMarks();
   const inboxUnread = overview.folders
@@ -130,6 +138,14 @@ export function FolderPane({ overview, view, onSelect, onManageTags }: FolderPan
             }
             {...row({ kind: "flagged" })}
           />
+          {onOpenLater && (
+            <FolderRow
+              label="Scheduled And Snoozed"
+              icon={<Icon name="clock" />}
+              current={false}
+              onClick={onOpenLater}
+            />
+          )}
         </ul>
       </div>
 
