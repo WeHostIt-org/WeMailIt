@@ -201,6 +201,17 @@ const MAIL: &[(&str, &str)] = &[
     ),
     ("GET", "/mail/limits"),
     ("POST", "/mail/search"),
+    // Mail search (search.html): Search On The Mail Server only searches the
+    // person's own accounts and folders, words sent as IMAP literals or
+    // quoted strings, rate limited; nothing is changed on the server. Saved
+    // searches are the person's own; removing one keeps it for Undo, never
+    // deleted.
+    ("POST", "/mail/search/server"),
+    ("GET", "/mail/saved-searches"),
+    ("POST", "/mail/saved-searches"),
+    ("PUT", "/mail/saved-searches/{savedSearchId}"),
+    ("POST", "/mail/saved-searches/{savedSearchId}/remove"),
+    ("POST", "/mail/saved-searches/{savedSearchId}/restore"),
     ("GET", "/mail/folders/{folderId}/conversations"),
     ("POST", "/mail/folders/{folderId}/sync"),
     ("GET", "/mail/conversations/{conversationId}"),
