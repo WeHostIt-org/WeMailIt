@@ -145,13 +145,12 @@ describe("mail view with sample data", () => {
       "aria-disabled",
       "true",
     );
-    // The sample data can be searched; More Filters (advanced search) cannot yet.
+    // The sample data can be searched, with More Filters (design/mockups/search.html D10).
     expect(screen.getByRole("searchbox", { name: "Search All Mail" })).not.toHaveAttribute(
       "aria-disabled",
     );
-    expect(screen.getByRole("button", { name: "More Filters" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "More Filters" })).not.toHaveAttribute(
       "aria-disabled",
-      "true",
     );
     // Hovering shows the tooltip.
     fireEvent.pointerOver(screen.getByRole("button", { name: "Reply" }));

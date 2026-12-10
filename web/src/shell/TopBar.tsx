@@ -1,4 +1,4 @@
-import type { KeyboardEvent, RefObject } from "react";
+import type { KeyboardEvent, ReactNode, RefObject } from "react";
 
 import type { SessionUser } from "../api/types.ts";
 import type { MailboxOverview } from "../mail/model.ts";
@@ -55,6 +55,18 @@ export interface SearchBox {
   onDown?: () => void;
   /** The id of the results the box controls, while they are shown. */
   controls?: string | undefined;
+  /** Mail: the scope button at the box's right end (design/mockups/search.html D1). */
+  extra?: ReactNode;
+  /** Mail: the suggestions under the box (D4–D6), shown while it is open. */
+  popup?: ReactNode;
+  /** The suggestions are open (the box then controls them). */
+  expanded?: boolean;
+  /** The suggestion the arrow keys are on (`aria-activedescendant`). */
+  activeId?: string | undefined;
+  /** Keys before the box's own (arrows in the suggestions, Alt+Down): true when used. */
+  onKey?: (e: KeyboardEvent<HTMLInputElement>) => boolean;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }
 
 export interface AccountProps {
@@ -76,7 +88,9 @@ export function TopBar({
 }: TopBarProps) {
   const compose = useCompose();
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (!search || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    if (!search || e.nativeEvent.isComposing) return;
+    if (search.onKey?.(e)) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "Enter") {
       e.preventDefault();
       search.onSubmit();
@@ -117,40 +131,53 @@ export function TopBar({
         </InertButton>
       )}
 
-      <div className="search" role="search">
-        <Icon name="search" />
-        <label className="visually-hidden" htmlFor="search-input">
-          {search?.label ?? "Search All Mail"}
-        </label>
-        {search ? (
-          <input
-            ref={searchRef}
-            id="search-input"
-            type="search"
-            placeholder={placeholder}
-            aria-controls={search.controls}
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={MAX_SEARCH_CHARS}
-            value={search.value}
-            onChange={(e) => {
-              search.onChange(e.target.value);
-            }}
-            onKeyDown={onSearchKey}
-          />
-        ) : (
-          <input
-            ref={searchRef}
-            id="search-input"
-            type="search"
-            placeholder="Search Mail"
-            readOnly
-            {...inertProps("Search")}
-          />
-        )}
-        <span className="kbd" aria-hidden="true">
-          {search?.hint ?? "Ctrl K"}
-        </span>
+      <div className="search-wrap">
+        <div className="search" role="search">
+          <Icon name="search" />
+          <label className="visually-hidden" htmlFor="search-input">
+            {search?.label ?? "Search All Mail"}
+          </label>
+          {search ? (
+            <input
+              ref={searchRef}
+              id="search-input"
+              type="search"
+              placeholder={placeholder}
+              aria-controls={search.expanded ? "search-pop" : search.controls}
+              {...(search.popup !== undefined
+                ? {
+                    "aria-autocomplete": "list" as const,
+                    "aria-activedescendant": search.expanded ? search.activeId : undefined,
+                  }
+                : {})}
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={MAX_SEARCH_CHARS}
+              value={search.value}
+              onChange={(e) => {
+                search.onChange(e.target.value);
+              }}
+              onKeyDown={onSearchKey}
+              onFocus={search.onFocus}
+              onBlur={search.onBlur}
+            />
+          ) : (
+            <input
+              ref={searchRef}
+              id="search-input"
+              type="search"
+              placeholder="Search Mail"
+              readOnly
+              {...inertProps("Search")}
+            />
+          )}
+          {search?.extra ?? (
+            <span className="kbd" aria-hidden="true">
+              {search?.hint ?? "Ctrl K"}
+            </span>
+          )}
+        </div>
+        {search?.expanded && search.popup}
       </div>
 
       <div className="topbar-spacer" />

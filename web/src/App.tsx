@@ -18,6 +18,7 @@ import { PeopleBook } from "./compose/peopleBook.ts";
 import { getEngineInfo, isTauri, type EngineInfo } from "./engine.ts";
 import { MailSourceContext } from "./mail/mailSourceContext.ts";
 import { forgetRecentFolders } from "./mail/recentFolders.ts";
+import { forgetAllRecentSearches } from "./mail/recentSearches.ts";
 import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
@@ -438,6 +439,8 @@ export function App({
     dropPendingReturn();
     // Recent Folders in Move To belong to the person signing out.
     forgetRecentFolders();
+    // Recent searches are kept on this device only and forgotten at Sign Out (search D4).
+    forgetAllRecentSearches();
     await clients.auth.logout();
     setPage("mail");
     recheck();
@@ -446,6 +449,7 @@ export function App({
   const signedOut = useCallback(() => {
     dropPendingReturn();
     forgetRecentFolders();
+    forgetAllRecentSearches();
     setPage("mail");
     recheck();
   }, [recheck, dropPendingReturn]);

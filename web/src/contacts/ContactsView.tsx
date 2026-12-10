@@ -126,6 +126,8 @@ export interface ContactsViewProps {
   show?: { contactId: string; n: number } | null | undefined;
   /** Start a new contact (Add To Contacts' Edit More Details…); `n` changes for each request. */
   create?: { prefill: ContactPrefill; n: number } | null | undefined;
+  /** Search for these words (Search Contacts from the mail box); `n` changes per request. */
+  searchFor?: { text: string; n: number } | null | undefined;
   /** New Message is possible (a mail account to send from). */
   canMail: boolean;
   /**
@@ -340,6 +342,7 @@ export function ContactsView({
   onBookChosen,
   show,
   create,
+  searchFor,
   canMail,
   onNewMessage,
   online,
@@ -360,6 +363,14 @@ export function ContactsView({
   const [book, setBook] = useState<string>(memory.book);
   const [text, setText] = useState(memory.text);
   const [q, setQ] = useState(memory.text);
+  // Search Contacts from the mail search box (design/mockups/search.html D6): the same
+  // words in this window's own search, once per request.
+  const [searchedN, setSearchedN] = useState(searchFor?.n ?? 0);
+  if (searchFor && searchFor.n !== searchedN) {
+    setSearchedN(searchFor.n);
+    setText(searchFor.text);
+    setQ(searchFor.text);
+  }
   const [sort, setSortState] = useState<ContactSort>(storedSort);
   // Round three: people and lists, people only, or lists only.
   const [showKind, setShowKind] = useState<ContactShow>(memory.show);

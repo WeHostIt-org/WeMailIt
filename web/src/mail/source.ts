@@ -13,8 +13,13 @@ import type {
   MessageBody,
   RemoteImages,
   MoveDestination,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
   SearchQuery,
   SearchResults,
+  ServerSearchParamsWire,
+  ServerSearchWire,
 } from "./model.ts";
 import type {
   FrameOptions,
@@ -74,6 +79,24 @@ export interface MailSource {
    * Sources without it leave the search box as "Not Available Yet".
    */
   search?(query: SearchQuery): Promise<SearchResults>;
+
+  /**
+   * Search On The Mail Server (design/mockups/search.html D22): one account, only when the
+   * person asks. Throws an error whose message can be shown as it is. Sources without it
+   * do not offer the button.
+   */
+  searchServer?(params: ServerSearchParamsWire): Promise<ServerSearchWire>;
+
+  /**
+   * Saved searches (D24): on the server for the web, on the computer for the desktop app.
+   * Sources without them show no Saved Searches.
+   */
+  savedSearches?(): Promise<SavedSearchListWire>;
+  createSavedSearch?(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire>;
+  renameSavedSearch?(savedSearchId: string, name: string): Promise<SavedSearchWire>;
+  /** Removed from the list, kept for Undo; no mail is touched. */
+  removeSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
+  restoreSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
 
   /** The messages of one conversation, oldest first (`options`: as for `getOverview`). */
   getMessages(conversationId: string, options?: ReadOptions): Promise<Message[]>;

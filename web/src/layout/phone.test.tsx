@@ -400,13 +400,14 @@ describe("search on a phone", () => {
 describe("greyed controls on a touch screen", () => {
   it("explain themselves on a tap, out loud, for a few seconds", async () => {
     await phone();
-    const filters = screen.getByRole("button", { name: "More Filters" });
+    // The sample data cannot send: New Message is greyed (More Filters works now).
+    const write = screen.getByRole("button", { name: "New Message" });
     vi.useFakeTimers();
-    fireEvent.pointerDown(filters, { pointerType: "touch", button: 0 });
-    fireEvent.click(filters);
+    fireEvent.pointerDown(write, { pointerType: "touch", button: 0 });
+    fireEvent.click(write);
     const tip = document.querySelector(".inert-tooltip");
-    expect(tip).toHaveTextContent("More FiltersNot Available Yet");
-    expect(screen.getByText("More Filters: Not Available Yet")).toHaveAttribute(
+    expect(tip).toHaveTextContent("New MessageNot Available Yet");
+    expect(screen.getByText("New Message: Not Available Yet")).toHaveAttribute(
       "aria-live",
       "polite",
     );

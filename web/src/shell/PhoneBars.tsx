@@ -341,6 +341,8 @@ export function PhoneSearchBar({
           <Icon name="x" size="lg" />
         </button>
       )}
+      {/* Mail: the scope (search.html D30), as in the wide top bar. */}
+      {search.extra && <span className="search-wrap phone-scope">{search.extra}</span>}
     </header>
   );
 }
