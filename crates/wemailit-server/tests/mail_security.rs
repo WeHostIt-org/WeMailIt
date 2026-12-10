@@ -95,6 +95,11 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         // A tag id no one has (other_peoples_tags_are_not_found covers real
         // tags of another person).
         ("tagId", "AAAAAAAAAAAAAAAA".to_owned()),
+        // Signatures, templates and template files: the first ids they would
+        // get (tests/signatures.rs covers real ones of another person).
+        ("signatureId", "1".to_owned()),
+        ("templateId", "1".to_owned()),
+        ("fileId", "1".to_owned()),
     ])
 }
 
@@ -258,6 +263,16 @@ fn tag_body(path: &str) -> Option<Value> {
         "/mail/tags" => Some(json!({ "name": "Spy" })),
         "/mail/tags/adopt" => Some(json!({ "keyword": "spy" })),
         "/mail/tags/{tagId}" => Some(json!({ "name": "Spy", "color": "pink" })),
+        // Signatures and templates: valid ones, so only the session or the
+        // id can be what is refused.
+        "/mail/signatures" | "/mail/signatures/{signatureId}" => {
+            Some(json!({ "name": "Spy", "format": "rich", "body": "<p>Spy</p>" }))
+        }
+        "/mail/signature-defaults" => Some(json!({ "accountId": "1", "newMessages": null })),
+        "/mail/signature-settings" => Some(json!({ "dashLine": false })),
+        "/mail/templates" | "/mail/templates/{templateId}" => {
+            Some(json!({ "name": "Spy", "html": "<p>Spy</p>" }))
+        }
         _ => None,
     }
 }
@@ -546,6 +561,9 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "mergeId",
         "token",
         "tagId",
+        "signatureId",
+        "templateId",
+        "fileId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
@@ -644,6 +662,17 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/tags/{tagId}/restore",
         "/mail/folders/{folderId}/tag-rules",
         "/mail/folders/{folderId}/tags",
+        "/mail/signatures",
+        "/mail/signatures/{signatureId}",
+        "/mail/signatures/{signatureId}/remove",
+        "/mail/signatures/{signatureId}/restore",
+        "/mail/signature-defaults",
+        "/mail/signature-settings",
+        "/mail/templates",
+        "/mail/templates/{templateId}",
+        "/mail/templates/{templateId}/files/{fileId}",
+        "/mail/templates/{templateId}/remove",
+        "/mail/templates/{templateId}/restore",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

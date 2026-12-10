@@ -629,6 +629,90 @@ pub const TABLES: &[Table] = &[
         identity: &["id"],
         autoincrement: true,
     },
+    // Migration 33 (PostgreSQL 12): signatures and templates. Carried as
+    // they are (an old server store never has rows in them).
+    Table {
+        name: "signatures",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("name", Text),
+            c("format", Text),
+            c("body", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+            c("removed_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "signature_pictures",
+        columns: &[
+            c("id", Int),
+            c("signature_id", Int),
+            c("content_id", Text),
+            c("content_type", Text),
+            c("filename", Text),
+            c("data", Blob),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "signature_defaults",
+        columns: &[
+            c("account_id", Int),
+            c("address", Text),
+            c("new_signature_id", Int),
+            c("replies_signature_id", Int),
+        ],
+        key: &["account_id", "address"],
+        identity: &[],
+        autoincrement: false,
+    },
+    Table {
+        name: "signature_settings",
+        columns: &[c("owner", Text), c("dash_line", Int)],
+        key: &["owner"],
+        identity: &[],
+        autoincrement: false,
+    },
+    Table {
+        name: "templates",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("name", Text),
+            c("account_id", Int),
+            c("subject", Text),
+            c("html", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+            c("removed_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "template_files",
+        columns: &[
+            c("id", Int),
+            c("template_id", Int),
+            c("position", Int),
+            c("filename", Text),
+            c("content_type", Text),
+            c("content_id", Text),
+            c("size", Int),
+            c("data", Blob),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
 ];
 
 /// PostgreSQL's search table: not in [`TABLES`], its rows are written by
@@ -693,8 +777,15 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("meta", "key"),
     ("recent_recipients", "address_key"),
     ("send_keys", "key"),
-    // An owner id, as `accounts.owner`.
+    // A sending address (empty for now, D3), and a Content-ID of 42
+    // characters (`new_content_id_ok`).
+    ("signature_defaults", "address"),
+    ("signature_pictures", "content_id"),
+    // Owner ids, as `accounts.owner`.
+    ("signature_settings", "owner"),
+    ("signatures", "owner"),
     ("tag_list", "owner"),
+    ("templates", "owner"),
 ];
 
 /// The largest value the engine stores: a cached message body is at most
