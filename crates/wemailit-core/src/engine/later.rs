@@ -26,15 +26,17 @@ use crate::error::{Error, Result};
 use crate::imap::conn::TaggedStatus;
 use crate::later::{
     check_time, check_wake_time, clean_zone, next_try, schedule_key, HostCheck, ScheduleProblem,
-    ScheduleState, ScheduledRun, ScheduledSend, SnoozeReport, SnoozeState, SnoozedFolderChoice,
-    SnoozedItem, WakeReason, WakeReport, SNOOZED_FOLDER_FIELD, SNOOZED_FOLDER_NAME,
-    SNOOZE_FOLDER_FIELD, TIME_FIELD,
+    ScheduleState, ScheduledRun, ScheduledSend, SendBudget, SnoozeReport, SnoozeState,
+    SnoozedFolderChoice, SnoozedItem, WakeReason, WakeReport, SEND_LIMIT_SECS,
+    SNOOZED_FOLDER_FIELD, SNOOZED_FOLDER_NAME, SNOOZE_FOLDER_FIELD, TIME_FIELD,
 };
 use crate::model::{
     AccountId, ActionOutcome, ActionSelection, FlagChange, Folder, FolderId, FolderRole, MessageId,
     MoveTarget,
 };
-use crate::store::later::{DueItem, LaterRefusal, ScheduleRow, ScheduleWrite, SnoozeRow};
+use crate::store::later::{
+    DueItem, LaterRefusal, ScheduleRow, ScheduleWrite, SnoozeRow, SnoozeWrite,
+};
 use crate::tags::{Keyword, KeywordChange};
 use crate::IdempotencyKey;
 
@@ -85,7 +87,23 @@ fn refusal(r: LaterRefusal, missing: Error) -> Error {
         LaterRefusal::TooMany => Error::TooMany(
             "At most 100 messages can wait to be sent, and 1000 conversations be snoozed.".into(),
         ),
+        LaterRefusal::NeedsConfirm => Error::InvalidAction {
+            field: MAY_SEND_TWICE_FIELD,
+            reason: "This message may have been sent already. Sending it again may send it \
+                     twice: confirm that first."
+                .into(),
+        },
     }
+}
+
+/// The field of the refusal "it May Have Been Sent: confirm it may go out
+/// twice" (L1).
+pub const MAY_SEND_TWICE_FIELD: &str = "may_send_twice";
+
+/// How many recipients a draft goes to (To, Cc and Bcc), as the ordinary
+/// send counts them against the sending limits.
+fn recipient_count(draft: &Draft) -> u32 {
+    u32::try_from(draft.to.len() + draft.cc.len() + draft.bcc.len()).unwrap_or(u32::MAX)
 }
 
 fn time_refused(problem: crate::later::TimeProblem) -> Error {
@@ -247,14 +265,18 @@ impl super::Engine {
         self.db().read(move |s| s.snooze_due(now, limit)).await
     }
 
-    /// Snoozed items of every owner (for the new-reply check), at most
-    /// `limit`.
+    /// One snoozed item of each owner with snoozed mail, owners after
+    /// `after` in order, at most `limit` (for the new-reply check: the host
+    /// pages through every owner, starting again at `""` once a page comes
+    /// back short).
     ///
     /// # Errors
     ///
     /// [`crate::Error::Store`] if the store fails.
-    pub async fn open_snoozes(&self, limit: usize) -> Result<Vec<DueItem>> {
-        self.db().read(move |s| s.snooze_open(limit)).await
+    pub async fn snooze_owners(&self, after: String, limit: usize) -> Result<Vec<DueItem>> {
+        self.db()
+            .read(move |s| s.snooze_owners(&after, limit))
+            .await
     }
 }
 
@@ -290,6 +312,7 @@ impl Scope {
         send_at: i64,
         time_zone: String,
         host_scope: String,
+        may_send_twice: bool,
     ) -> Result<ScheduledSaved> {
         let now = unix_now();
         check_time(send_at, now).map_err(time_refused)?;
@@ -300,22 +323,29 @@ impl Scope {
             });
         }
         self.account(account).await?;
-        // The limit, before anything is saved (checked again when written).
+        // The limit and the May Have Been Sent confirmation, before anything
+        // is saved (both checked again when written).
         let owner = self.owner.clone();
-        let open = {
+        let (listed, mine) = {
             let id = draft_id.clone();
             self.db()
                 .read(move |s| {
                     let list = s.later_list(&owner)?;
-                    let waiting = list.iter().filter(|i| i.state.counts()).count();
-                    let mine = id
-                        .is_some_and(|d| list.iter().any(|i| i.draft_id == d && i.state.counts()));
-                    Ok((waiting, mine))
+                    let listed = list.iter().filter(|i| i.state.counts()).count();
+                    let mine = id.and_then(|d| {
+                        list.iter()
+                            .find(|i| i.draft_id == d && i.state.counts())
+                            .map(|i| i.state)
+                    });
+                    Ok((listed, mine))
                 })
                 .await?
         };
-        if open.0 >= crate::later::MAX_WAITING && !open.1 {
+        if listed >= crate::later::MAX_WAITING && mine.is_none() {
             return Err(refusal(LaterRefusal::TooMany, scheduled_not_found(0)));
+        }
+        if mine == Some(ScheduleState::MaybeSent) && !may_send_twice {
+            return Err(refusal(LaterRefusal::NeedsConfirm, scheduled_not_found(0)));
         }
         let saved = self
             .save_draft_at(account, draft_id, draft, true, Some(send_at))
@@ -332,7 +362,7 @@ impl Scope {
         let owner = self.owner.clone();
         let row = self
             .db()
-            .call(move |s| s.later_schedule(&owner, &w, now))
+            .call(move |s| s.later_schedule(&owner, &w, may_send_twice, now))
             .await?
             .map_err(|r| refusal(r, scheduled_not_found(0)))?;
         let item = self.schedule_view(row).await?;
@@ -366,6 +396,7 @@ impl Scope {
                         ScheduleState::Waiting,
                         ScheduleState::Paused,
                         ScheduleState::NotSent,
+                        ScheduleState::Held,
                     ],
                     ScheduleState::Paused,
                     None,
@@ -396,27 +427,39 @@ impl Scope {
     }
 
     /// Change Time (D29) for item `id`, or puts an item kept as a draft back
-    /// on the schedule (Undo, D7). The copy in Drafts is saved again with
-    /// the new time.
+    /// on the schedule (Undo, D7). The item is paused first (L7: no sender
+    /// can take it at the old time while its copy is saved again), then the
+    /// copy in Drafts is saved again with the new time; when that save
+    /// fails the item is put back as it was.
     pub(crate) async fn reschedule_send(
         &self,
         id: i64,
         send_at: i64,
         time_zone: String,
         host_scope: String,
+        may_send_twice: bool,
     ) -> Result<ScheduledSend> {
         let now = unix_now();
         // Not yours or not there: 404 before anything about the time.
-        let row = self.visible_schedule(id).await?;
+        self.visible_schedule(id).await?;
         check_time(send_at, now).map_err(time_refused)?;
-        match row.state {
-            ScheduleState::Sending => {
-                return Err(refusal(LaterRefusal::Busy, scheduled_not_found(id)));
+        let owner = self.owner.clone();
+        let row = self
+            .db()
+            .call(move |s| s.later_pause_for_change(&owner, id, may_send_twice, now))
+            .await?
+            .map_err(|r| refusal(r, scheduled_not_found(id)))?;
+        let saved = match self.resave(&row, Some(send_at)).await {
+            Ok(saved) => saved,
+            Err(err) => {
+                let owner = self.owner.clone();
+                let before = row.clone();
+                self.db()
+                    .call(move |s| s.later_unpause(&owner, &before, unix_now()))
+                    .await?;
+                return Err(err);
             }
-            ScheduleState::Sent => return Err(scheduled_not_found(id)),
-            _ => {}
-        }
-        let saved = self.resave(&row, Some(send_at)).await?;
+        };
         let w = ScheduleWrite {
             account: row.account,
             message: saved.message_id,

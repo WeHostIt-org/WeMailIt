@@ -8553,14 +8553,17 @@ owner_operations! {
     /// `send_at` (Unix seconds; at least 2 minutes and at most a year ahead,
     /// D14). `time_zone` is only shown; `host_scope` is the host's own note
     /// (opaque, see [`crate::later`]). Scheduling a draft again changes its
-    /// item. At most [`crate::later::MAX_WAITING`] waiting per person.
+    /// item; one that May Have Been Sent only with `may_send_twice` (the
+    /// person confirmed it may go out twice). At most
+    /// [`crate::later::MAX_WAITING`] listed per person.
     ///
     /// # Errors
     ///
     /// As [`OwnerHandle::save_draft`]; [`ErrorCode::InvalidInput`] for a
-    /// time out of range (field `time`) or no recipient;
+    /// time out of range (field `time`), no recipient, or a May Have Been
+    /// Sent item without the confirmation (field `may_send_twice`);
     /// [`ErrorCode::TooLarge`] past the limit; [`ErrorCode::NotFound`].
-    ScheduleSend => fn schedule_send(account: AccountId, draft_id: Option<String>, draft: Draft, send_at: i64, time_zone: String, host_scope: String) -> later::ScheduledSaved;
+    ScheduleSend => fn schedule_send(account: AccountId, draft_id: Option<String>, draft: Draft, send_at: i64, time_zone: String, host_scope: String, may_send_twice: bool) -> later::ScheduledSaved;
 
     /// The owner's scheduled messages (Scheduled view, D5): waiting, paused,
     /// being sent and Not Sent, of the accounts this handle sees.
@@ -8579,12 +8582,14 @@ owner_operations! {
     PauseScheduled => fn pause_scheduled(id: i64) -> crate::later::ScheduledSend;
 
     /// Change Time for scheduled message `id` (D29), or Undo of Keep As
-    /// Draft: its copy is saved again with the new time.
+    /// Draft: paused first (never sent at the old time meanwhile), then its
+    /// copy is saved again with the new time. Resumes one Held For Your
+    /// Check. One that May Have Been Sent only with `may_send_twice`.
     ///
     /// # Errors
     ///
     /// As [`OwnerHandle::schedule_send`]; [`ErrorCode::Busy`] while sending.
-    RescheduleSend => fn reschedule_send(id: i64, send_at: i64, time_zone: String, host_scope: String) -> crate::later::ScheduledSend;
+    RescheduleSend => fn reschedule_send(id: i64, send_at: i64, time_zone: String, host_scope: String, may_send_twice: bool) -> crate::later::ScheduledSend;
 
     /// Keep As Draft (D7): never sent; the copy stays in Drafts.
     ///
@@ -8594,21 +8599,47 @@ owner_operations! {
     KeepScheduledAsDraft => fn keep_scheduled_as_draft(id: i64) -> crate::later::ScheduledSend;
 
     /// Send Now (D18): sends scheduled message `id` at once (claimed first:
-    /// at most once).
+    /// at most once), also one Held For Your Check or Not Sent; one that May
+    /// Have Been Sent only with `may_send_twice`. `budget`: the person's
+    /// sending limits, checked with the copy's recipients (over them: Not
+    /// Sent, `limits`).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::NotFound`], [`ErrorCode::Busy`] while another send has
-    /// it. A send that fails is reported in the item, not as an error.
-    SendScheduledNow => fn send_scheduled_now(id: i64) -> crate::later::ScheduledRun;
+    /// it, [`ErrorCode::InvalidInput`] (field `may_send_twice`). A send that
+    /// fails is reported in the item, not as an error.
+    SendScheduledNow => fn send_scheduled_now(id: i64, may_send_twice: bool, budget: Option<crate::later::SendBudget>) -> crate::later::ScheduledRun;
 
     /// For the host's worker: sends scheduled message `id` if it is due,
-    /// unless `check` holds it (D8, D31, D32). Claimed first: at most once.
+    /// unless `check` holds it (D8, D31, D32, and Held For Your Check).
+    /// Claimed first: at most once. `budget`: the person's sending limits,
+    /// checked with the copy's recipients (over them: tried again later).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Internal`] if the store fails.
-    RunScheduledSend => fn run_scheduled_send(id: i64, check: crate::later::HostCheck) -> crate::later::ScheduledRun;
+    RunScheduledSend => fn run_scheduled_send(id: i64, check: crate::later::HostCheck, budget: Option<crate::later::SendBudget>) -> crate::later::ScheduledRun;
+
+    /// Holds For Your Check every waiting (or paused) scheduled message of
+    /// the owner (the host calls it when the person's sign-in or saved
+    /// mailbox password changes): never sent by itself until the person
+    /// looks at it. How many were held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    HoldScheduledForCheck => fn hold_scheduled_for_check() -> usize;
+
+    /// Resume All: puts the owner's messages Held For Your Check (of the
+    /// accounts this handle sees) back on the schedule at their times, kept
+    /// with `host_scope`. A time already past is then sent or reported as
+    /// late, as for any waiting message.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    ResumeHeldScheduled => fn resume_held_scheduled(host_scope: String) -> Vec<crate::later::ScheduledSend>;
 
     /// For the host's worker: ends the claim of scheduled message `id` left
     /// by a sender that stopped ([`Engine::stale_scheduled`]): waiting again

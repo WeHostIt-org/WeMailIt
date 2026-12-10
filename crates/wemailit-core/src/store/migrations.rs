@@ -1168,12 +1168,13 @@ CREATE TABLE scheduled_sends (
     send_at     INTEGER NOT NULL,
     time_zone   TEXT    NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 64),
     state       TEXT    NOT NULL CHECK (state IN ('waiting', 'paused', 'sending', 'sent',
-                                                  'not_sent', 'kept', 'maybe_sent')),
+                                                  'not_sent', 'kept', 'maybe_sent', 'held')),
     problem     TEXT    CHECK (problem IN ('unavailable', 'password_refused', 'no_password',
                                            'changed_elsewhere', 'draft_gone', 'limits',
                                            'recipients_refused', 'some_refused', 'held',
                                            'paused_by_administrator', 'late',
-                                           'time_passed_while_editing')),
+                                           'time_passed_while_editing',
+                                           'credentials_changed')),
     attempts    INTEGER NOT NULL DEFAULT 0,
     next_try_at INTEGER NOT NULL,
     claim       TEXT,
@@ -1181,13 +1182,14 @@ CREATE TABLE scheduled_sends (
     sent_at     INTEGER,
     refused     TEXT    NOT NULL DEFAULT '[]',
     host_scope  TEXT    NOT NULL DEFAULT '',
+    handed_at   INTEGER,
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 );
 CREATE INDEX scheduled_sends_owner ON scheduled_sends (owner, state);
 CREATE INDEX scheduled_sends_due ON scheduled_sends (state, next_try_at);
 CREATE UNIQUE INDEX scheduled_sends_one_per_draft ON scheduled_sends (owner, draft_id)
-    WHERE state IN ('waiting', 'paused', 'sending', 'not_sent', 'maybe_sent');
+    WHERE state IN ('waiting', 'paused', 'sending', 'not_sent', 'maybe_sent', 'held');
 CREATE TABLE snoozes (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     owner       TEXT    NOT NULL,
@@ -1202,6 +1204,8 @@ CREATE TABLE snoozes (
     claim       TEXT,
     claimed_at  INTEGER,
     host_scope  TEXT    NOT NULL DEFAULT '',
+    snoozed_path TEXT   NOT NULL DEFAULT '',
+    reply_checked_at INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL
 );

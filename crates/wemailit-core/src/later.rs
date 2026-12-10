@@ -14,11 +14,21 @@
 //! (`waiting` to `sending`, with a random claim token) before anything is
 //! asked of the mail server, so two workers, two processes on one database
 //! or a restart can never both send it. The send itself goes through the
-//! engine's idempotency key ([`schedule_key`]), whose record is written
-//! before the message is handed to the SMTP server: a claim found stale
-//! after a crash ([`STALE_CLAIM_SECS`]) is returned to `waiting` only when
-//! that key was never recorded (nothing was handed over), and is otherwise
-//! **May Have Been Sent**, never tried again (D12).
+//! engine's idempotency key ([`schedule_key`]). Right before the message is
+//! handed to the SMTP server the row itself records it (`handed_at`), so a
+//! claim found stale after a crash ([`STALE_CLAIM_SECS`]) is returned to
+//! `waiting` only when nothing may have been handed over (no `handed_at` and
+//! no key record), however long the sender was gone, and is otherwise **May
+//! Have Been Sent**: never tried again by itself, and sent again only when
+//! the person confirms it may go out twice (D12). One send is given at most
+//! [`SEND_LIMIT_SECS`], so a slow one is ended by its own sender, never
+//! taken for stale while it runs.
+//!
+//! **Held For Your Check** ([`ScheduleState::Held`]): when the person's
+//! sign-in or saved mailbox password changes, their waiting messages are
+//! held until they look at them; the host also keeps a mark of those
+//! credentials in each item's host scope and holds an item whose mark no
+//! longer matches at its time, so a missed event still holds.
 //!
 //! The draft is removed only after the Sent copy is saved (the approved
 //! draft removal, unchanged): a send that went out keeps the draft when the
@@ -28,9 +38,16 @@
 //! ## Snooze
 //!
 //! Snoozing moves the conversation's messages of one folder to the account's
-//! Snoozed folder (D19) with an ordinary move, and keeps the wake time and
-//! the folder they came from in the store (`snoozes`, D20). The messages get
-//! the one fixed keyword [`SNOOZED_KEYWORD`] where the folder keeps keywords.
+//! Snoozed folder (D19) with an ordinary move, and keeps the wake time, the
+//! folder they came from and the Snoozed folder they went to in the store
+//! (`snoozes`, D20). The records are written (and the [`MAX_SNOOZED`] limit
+//! checked) **before** anything moves, so mail that moved always has a
+//! record that brings it back; a conversation none of whose messages moved
+//! is then ended. Each snooze wakes from the Snoozed folder it went to, so
+//! choosing another Snoozed folder later strands nothing; a Snoozed folder
+//! that is gone keeps its snoozes open (and says so). A wake that could not
+//! move every message back stays open and tries again. The messages get the
+//! one fixed keyword [`SNOOZED_KEYWORD`] where the folder keeps keywords.
 //! Waking moves them back and marks them unread (D21). Nothing is deleted.
 
 use serde::{Deserialize, Serialize};
@@ -66,10 +83,20 @@ pub const RETRY_AFTER_SECS: [i64; 3] = [15 * 60, 30 * 60, 60 * 60];
 /// Later than that, it waits for the person to choose (Not Sent, `late`).
 pub const LATEST_SECS: i64 = 2 * 60 * 60;
 
-/// A claim older than this (well past the engine's send time limit) belongs
-/// to a worker that stopped: checked against the send key, see the module
-/// docs.
+/// A claim older than this (well past [`SEND_LIMIT_SECS`]) belongs to a
+/// sender that stopped: see the module docs.
 pub const STALE_CLAIM_SECS: i64 = 15 * 60;
+
+/// The longest one scheduled send may take, the Drafts sync included. A
+/// send still running then is ended as May Have Been Sent when the message
+/// may have been handed over, so its outcome is always written before its
+/// claim could be thought stale ([`STALE_CLAIM_SECS`]).
+pub const SEND_LIMIT_SECS: u64 = 10 * 60;
+
+/// The host's check of the person's sending limits (D14) for one message to
+/// this many recipients: `true` when it fits now. Checked with the exact
+/// copy, right before it is sent.
+pub type SendBudget = std::sync::Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
 /// How long a woken snooze is listed as Back From Snooze.
 pub const WOKEN_SHOWN_SECS: i64 = 7 * 24 * 60 * 60;
@@ -94,13 +121,19 @@ pub enum ScheduleState {
     /// Taken off the schedule; an ordinary draft again (D7).
     Kept,
     /// The connection broke after the message was handed over: it may have
-    /// gone out. Never tried again by itself.
+    /// gone out. Never tried again by itself, and sent again only when the
+    /// person confirms it may go out twice.
     MaybeSent,
+    /// Held For Your Check: the person's sign-in or saved mailbox password
+    /// changed after it was scheduled ([`ScheduleProblem::CredentialsChanged`]).
+    /// Never sent by itself; the person, signed in, sends it, changes its
+    /// time (which resumes it), keeps it as a draft, or resumes them all.
+    Held,
 }
 
 impl ScheduleState {
     /// Every state, in the order of the store's `CHECK` list.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Waiting,
         Self::Paused,
         Self::Sending,
@@ -108,6 +141,7 @@ impl ScheduleState {
         Self::NotSent,
         Self::Kept,
         Self::MaybeSent,
+        Self::Held,
     ];
 
     /// The stored word.
@@ -120,6 +154,7 @@ impl ScheduleState {
             Self::NotSent => "not_sent",
             Self::Kept => "kept",
             Self::MaybeSent => "maybe_sent",
+            Self::Held => "held",
         }
     }
 
@@ -134,9 +169,10 @@ impl ScheduleState {
         !matches!(self, Self::Sent | Self::Kept)
     }
 
-    /// Counted against [`MAX_WAITING`].
+    /// Counted against [`MAX_WAITING`]: every item still listed, so Not
+    /// Sent and held ones count too until the person decides.
     pub fn counts(self) -> bool {
-        matches!(self, Self::Waiting | Self::Paused | Self::Sending)
+        self.listed()
     }
 }
 
@@ -171,11 +207,17 @@ pub enum ScheduleProblem {
     Late,
     /// The time passed while the message was being edited (D6).
     TimePassedWhileEditing,
+    /// The person's WeMailIt password was changed or reset, they signed in
+    /// with a recovery code, an administrator made a password link or reset
+    /// two-step for them, they used Sign Out Everywhere, or the saved
+    /// mailbox password was replaced: Held For Your Check (with
+    /// [`ScheduleState::Held`]).
+    CredentialsChanged,
 }
 
 impl ScheduleProblem {
     /// Every problem, in the order of the store's `CHECK` list.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Unavailable,
         Self::PasswordRefused,
         Self::NoPassword,
@@ -188,6 +230,7 @@ impl ScheduleProblem {
         Self::PausedByAdministrator,
         Self::Late,
         Self::TimePassedWhileEditing,
+        Self::CredentialsChanged,
     ];
 
     /// The stored word.
@@ -205,6 +248,7 @@ impl ScheduleProblem {
             Self::PausedByAdministrator => "paused_by_administrator",
             Self::Late => "late",
             Self::TimePassedWhileEditing => "time_passed_while_editing",
+            Self::CredentialsChanged => "credentials_changed",
         }
     }
 
@@ -262,9 +306,12 @@ pub enum ScheduledRun {
     Sent {
         /// The item afterwards.
         item: ScheduledSend,
+        /// How many recipients it went to (To, Cc and Bcc of the copy), for
+        /// the host's sending limits.
+        recipients: u32,
     },
     /// Not sent now: tried again later (`item.next_try_at`), or not at all
-    /// (`item.state` is `not_sent` or `maybe_sent`).
+    /// (`item.state` is `not_sent`, `maybe_sent` or `held`).
     NotSent {
         /// The item afterwards.
         item: ScheduledSend,
@@ -278,8 +325,20 @@ pub enum ScheduledRun {
 pub enum HostCheck {
     /// Everything holds: send.
     Allowed,
-    /// Hold it as Not Sent with this problem; never sent by itself.
+    /// Hold it with this problem; never sent by itself. Not Sent, except
+    /// [`ScheduleProblem::CredentialsChanged`]: Held For Your Check.
     Hold(ScheduleProblem),
+}
+
+impl HostCheck {
+    /// The state a held item is left in.
+    pub fn held_state(problem: ScheduleProblem) -> ScheduleState {
+        if problem == ScheduleProblem::CredentialsChanged {
+            ScheduleState::Held
+        } else {
+            ScheduleState::NotSent
+        }
+    }
 }
 
 /// Where a snooze stands.
@@ -379,6 +438,10 @@ pub struct SnoozedItem {
     pub from: Option<EmailAddress>,
     /// How many messages it holds.
     pub count: u32,
+    /// The Snoozed folder it waits in is not there any more (renamed or
+    /// removed on the mail server): it stays snoozed, and is woken once the
+    /// folder is back (or its mail is moved by hand).
+    pub folder_missing: bool,
 }
 
 /// What [`crate::OwnerHandle::snooze_messages`] did.

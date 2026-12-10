@@ -218,6 +218,10 @@ async fn attempt(
         | Operation::ScheduledSends
         | Operation::SnoozedItems
         | Operation::WakeForReplies
+        // Only the owner's own rows are changed (every statement names the
+        // owner); covered in `later_tests`.
+        | Operation::HoldScheduledForCheck
+        | Operation::ResumeHeldScheduled
         // The worker's: an id that is not this owner's is never claimed (the
         // claim names the owner) and reads as "not due"; covered in
         // `later_tests`.
@@ -235,7 +239,15 @@ async fn attempt(
             let at = in_an_hour();
             vec![
                 handle
-                    .schedule_send(ids.account, None, draft, at, "UTC".into(), String::new())
+                    .schedule_send(
+                        ids.account,
+                        None,
+                        draft,
+                        at,
+                        "UTC".into(),
+                        String::new(),
+                        false,
+                    )
                     .await
                     .map(drop),
             ]
@@ -245,7 +257,7 @@ async fn attempt(
             let at = in_an_hour();
             vec![
                 handle
-                    .reschedule_send(ids.deleted, at, "UTC".into(), String::new())
+                    .reschedule_send(ids.deleted, at, "UTC".into(), String::new(), true)
                     .await
                     .map(drop),
             ]
@@ -254,7 +266,12 @@ async fn attempt(
             vec![handle.keep_scheduled_as_draft(ids.deleted).await.map(drop)]
         }
         Operation::SendScheduledNow => {
-            vec![handle.send_scheduled_now(ids.deleted).await.map(drop)]
+            vec![
+                handle
+                    .send_scheduled_now(ids.deleted, true, None)
+                    .await
+                    .map(drop),
+            ]
         }
         Operation::ReleaseStaleSend => {
             vec![handle.release_stale_send(ids.deleted).await.map(drop)]

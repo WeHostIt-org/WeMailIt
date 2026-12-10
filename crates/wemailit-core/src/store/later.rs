@@ -35,7 +35,13 @@ pub(crate) enum LaterRefusal {
     Busy,
     /// Over [`MAX_WAITING`] or [`MAX_SNOOZED`].
     TooMany,
+    /// It May Have Been Sent: sent (or scheduled) again only when the person
+    /// confirms it may go out twice.
+    NeedsConfirm,
 }
+
+/// The states of an open item (one per draft; the store's unique index).
+const OPEN_STATES: &str = "'waiting', 'paused', 'sending', 'not_sent', 'maybe_sent', 'held'";
 
 /// The stored row of a scheduled message, as the engine needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +61,7 @@ pub(crate) struct ScheduleRow {
     pub sent_at: Option<i64>,
     pub refused: Vec<String>,
     pub host_scope: String,
+    pub handed_at: Option<i64>,
 }
 
 /// A due item for the host's worker: whose, which, and the scope it was
@@ -77,6 +84,9 @@ pub(crate) struct SnoozeRow {
     pub id: i64,
     pub account: AccountId,
     pub origin_path: String,
+    /// The Snoozed folder its mail went to (empty: written before this was
+    /// kept; the account's current Snoozed folder is used).
+    pub snoozed_path: String,
     pub wake_at: i64,
     pub time_zone: String,
     pub state: SnoozeState,
@@ -104,7 +114,8 @@ fn to_u32(n: i64) -> u32 {
 }
 
 const SCHEDULE_COLUMNS: &str = "id, account_id, message_id, draft_id, revision, send_at, \
-     time_zone, state, problem, attempts, next_try_at, claim, sent_at, refused, host_scope";
+     time_zone, state, problem, attempts, next_try_at, claim, sent_at, refused, host_scope, \
+     handed_at";
 
 fn schedule_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<ScheduleRow> {
     let state: String = r.get(7)?;
@@ -127,6 +138,7 @@ fn schedule_row(r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<ScheduleRow> 
         sent_at: r.get(12)?,
         refused: serde_json::from_str(&refused).unwrap_or_default(),
         host_scope: r.get(14)?,
+        handed_at: r.get(15)?,
     })
 }
 
@@ -143,7 +155,7 @@ fn schedule_of(conn: &Conn, owner: &OwnerId, id: i64) -> Result<Option<ScheduleR
 fn count_waiting(conn: &Conn, owner: &OwnerId) -> Result<usize> {
     let n: i64 = conn.query_row(
         "SELECT COUNT(*) FROM scheduled_sends
-          WHERE owner = ?1 AND state IN ('waiting', 'paused', 'sending')",
+          WHERE owner = ?1 AND state NOT IN ('sent', 'kept')",
         params![owner.as_str()],
         |r| r.get(0),
     )?;
@@ -173,8 +185,19 @@ pub(crate) struct ScheduleWrite {
     pub host_scope: String,
 }
 
+/// What a snooze writes.
+#[derive(Debug, Clone)]
+pub(crate) struct SnoozeWrite {
+    pub account: AccountId,
+    pub origin_path: String,
+    pub snoozed_path: String,
+    pub wake_at: i64,
+    pub time_zone: String,
+    pub host_scope: String,
+}
+
 const SNOOZE_COLUMNS: &str = "id, account_id, origin_path, wake_at, time_zone, state, \
-     woke_because, woke_at, back_path, claim, created_at";
+     woke_because, woke_at, back_path, claim, created_at, snoozed_path";
 
 fn snooze_row(conn: &Conn, r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<SnoozeRow> {
     let _ = conn;
@@ -184,6 +207,7 @@ fn snooze_row(conn: &Conn, r: &wemailit_sql::Row<'_>) -> wemailit_sql::Result<Sn
         id: r.get(0)?,
         account: AccountId(r.get(1)?),
         origin_path: r.get(2)?,
+        snoozed_path: r.get(11)?,
         wake_at: r.get(3)?,
         time_zone: r.get(4)?,
         state: SnoozeState::parse(&state).unwrap_or(SnoozeState::Ended),
@@ -241,11 +265,13 @@ impl Store {
 
     /// Schedules (or schedules again) the draft `w.draft_id` of `owner`:
     /// one item per draft while it is not sent or kept. A new one counts
-    /// against [`MAX_WAITING`]. One being sent is not changed.
+    /// against [`MAX_WAITING`]. One being sent is not changed; one that May
+    /// Have Been Sent only with `may_send_twice` (L1).
     pub(crate) fn later_schedule(
         &mut self,
         owner: &OwnerId,
         w: &ScheduleWrite,
+        may_send_twice: bool,
         now: i64,
     ) -> Result<std::result::Result<ScheduleRow, LaterRefusal>> {
         let tx = sql::write_tx(&self.conn)?;
@@ -254,22 +280,21 @@ impl Store {
         }
         let open: Option<(i64, String)> = tx
             .query_row(
-                "SELECT id, state FROM scheduled_sends
-                  WHERE owner = ?1 AND draft_id = ?2
-                    AND state IN ('waiting', 'paused', 'sending', 'not_sent', 'maybe_sent')",
+                &format!(
+                    "SELECT id, state FROM scheduled_sends
+                      WHERE owner = ?1 AND draft_id = ?2 AND state IN ({OPEN_STATES})"
+                ),
                 params![owner.as_str(), w.draft_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
         let id = match open {
             Some((_, state)) if state == "sending" => return Ok(Err(LaterRefusal::Busy)),
-            Some((id, state)) => {
-                if state != "waiting"
-                    && state != "paused"
-                    && count_waiting(&tx, owner)? >= MAX_WAITING
-                {
-                    return Ok(Err(LaterRefusal::TooMany));
-                }
+            Some((_, state)) if state == "maybe_sent" && !may_send_twice => {
+                return Ok(Err(LaterRefusal::NeedsConfirm));
+            }
+            // Already counted: an open item.
+            Some((id, _)) => {
                 write_schedule(&tx, owner, id, w, now)?;
                 id
             }
@@ -303,8 +328,10 @@ impl Store {
         Ok(row.ok_or(LaterRefusal::NotFound))
     }
 
-    /// Puts the item `id` (any state but `sending`) back on the schedule
-    /// with the copy `w` (Change Time, Undo of Keep As Draft).
+    /// Puts the item `id` (any state but `sending` and `sent`) back on the
+    /// schedule with the copy `w` (Change Time, Undo of Keep As Draft). One
+    /// that May Have Been Sent was paused first by the caller (which checked
+    /// the person's confirmation), so it is never seen here as such.
     pub(crate) fn later_reschedule(
         &mut self,
         owner: &OwnerId,
@@ -316,11 +343,11 @@ impl Store {
         let Some(row) = schedule_of(&tx, owner, id)? else {
             return Ok(Err(LaterRefusal::NotFound));
         };
-        if row.state == ScheduleState::Sending {
-            return Ok(Err(LaterRefusal::Busy));
-        }
-        if row.state == ScheduleState::Sent {
-            return Ok(Err(LaterRefusal::NotFound));
+        match row.state {
+            ScheduleState::Sending => return Ok(Err(LaterRefusal::Busy)),
+            ScheduleState::Sent => return Ok(Err(LaterRefusal::NotFound)),
+            ScheduleState::MaybeSent => return Ok(Err(LaterRefusal::NeedsConfirm)),
+            _ => {}
         }
         if !row.state.counts() && count_waiting(&tx, owner)? >= MAX_WAITING {
             return Ok(Err(LaterRefusal::TooMany));
@@ -329,9 +356,11 @@ impl Store {
         // kept) would break "one per draft": this one is not brought back.
         let other: Option<i64> = tx
             .query_row(
-                "SELECT id FROM scheduled_sends
-                  WHERE owner = ?1 AND draft_id = ?2 AND id <> ?3
-                    AND state IN ('waiting', 'paused', 'sending', 'not_sent', 'maybe_sent')",
+                &format!(
+                    "SELECT id FROM scheduled_sends
+                      WHERE owner = ?1 AND draft_id = ?2 AND id <> ?3
+                        AND state IN ({OPEN_STATES})"
+                ),
                 params![owner.as_str(), w.draft_id, id],
                 |r| r.get(0),
             )
@@ -521,7 +550,7 @@ impl Store {
             "UPDATE scheduled_sends
                 SET state = ?4, problem = ?5, next_try_at = COALESCE(?6, next_try_at),
                     sent_at = COALESCE(?7, sent_at), refused = ?8, claim = NULL,
-                    claimed_at = NULL, updated_at = ?9
+                    claimed_at = NULL, handed_at = NULL, updated_at = ?9
               WHERE owner = ?1 AND id = ?2 AND claim = ?3 AND state = 'sending'",
             params![
                 owner.as_str(),
@@ -539,17 +568,170 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Waiting items of every owner whose next try is due at `now`, the
-    /// oldest first, at most `limit`.
+    /// Records, right before the message of the send claimed with `claim`
+    /// is handed to the mail server, that it may be handed over from now on
+    /// (L2): a claim found stale afterwards is May Have Been Sent, however
+    /// long ago it was. `false`: the claim is no longer held (not sent).
+    pub(crate) fn later_handed(
+        &mut self,
+        owner: &OwnerId,
+        id: i64,
+        claim: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let tx = sql::write_tx(&self.conn)?;
+        let changed = tx.execute(
+            "UPDATE scheduled_sends SET handed_at = ?4, updated_at = ?4
+              WHERE owner = ?1 AND id = ?2 AND claim = ?3 AND state = 'sending'",
+            params![owner.as_str(), id, claim, now],
+        )?;
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
+    /// Waiting items of every owner whose next try is due at `now`, at most
+    /// `limit`, fairly across owners (M4): every owner's oldest due item
+    /// first, then every owner's second, and so on.
     pub fn later_due(&self, now: i64, limit: usize) -> Result<Vec<DueItem>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         Ok(self.conn.query_map(
-            "SELECT owner, id, account_id, host_scope FROM scheduled_sends
-              WHERE state = 'waiting' AND next_try_at <= ?1
-              ORDER BY next_try_at, id LIMIT ?2",
+            "SELECT owner, id, account_id, host_scope FROM (
+                 SELECT owner, id, account_id, host_scope, next_try_at,
+                        ROW_NUMBER() OVER (PARTITION BY owner ORDER BY next_try_at, id) AS turn
+                   FROM scheduled_sends
+                  WHERE state = 'waiting' AND next_try_at <= ?1
+             ) due
+             ORDER BY turn, next_try_at, id LIMIT ?2",
             params![now, limit],
             due_row,
         )?)
+    }
+
+    /// Holds For Your Check every waiting (or paused) item of `owner` (M5):
+    /// never sent by itself until the person looks at it. How many.
+    pub(crate) fn later_hold_all(&mut self, owner: &OwnerId, now: i64) -> Result<usize> {
+        let tx = sql::write_tx(&self.conn)?;
+        let n = tx.execute(
+            "UPDATE scheduled_sends
+                SET state = 'held', problem = 'credentials_changed', updated_at = ?2
+              WHERE owner = ?1 AND state IN ('waiting', 'paused')",
+            params![owner.as_str(), now],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Resume All: puts the held items of `owner` on `accounts` back on the
+    /// schedule at their times, kept with `host_scope` (the session that
+    /// resumed them). The ids resumed.
+    pub(crate) fn later_resume_held(
+        &mut self,
+        owner: &OwnerId,
+        accounts: &[AccountId],
+        host_scope: &str,
+        now: i64,
+    ) -> Result<Vec<i64>> {
+        let tx = sql::write_tx(&self.conn)?;
+        let held: Vec<(i64, i64)> = tx.query_map(
+            "SELECT id, account_id FROM scheduled_sends WHERE owner = ?1 AND state = 'held'
+              ORDER BY id",
+            params![owner.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut resumed = Vec::new();
+        for (id, account) in held {
+            if !accounts.iter().any(|a| a.0 == account) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE scheduled_sends
+                    SET state = 'waiting', problem = NULL, attempts = 0,
+                        next_try_at = send_at, host_scope = ?3, updated_at = ?4
+                  WHERE owner = ?1 AND id = ?2 AND state = 'held'",
+                params![owner.as_str(), id, host_scope, now],
+            )?;
+            resumed.push(id);
+        }
+        tx.commit()?;
+        Ok(resumed)
+    }
+
+    /// Pauses item `id` before its copy is saved again for Change Time (L7):
+    /// from then on no sender can claim it, so the copy is never sent at the
+    /// old time while the new one is being saved. Refused while it is being
+    /// sent, once sent, for one that May Have Been Sent without
+    /// `may_send_twice`, and over [`MAX_WAITING`] for one kept as a draft.
+    /// The row as it was before.
+    pub(crate) fn later_pause_for_change(
+        &mut self,
+        owner: &OwnerId,
+        id: i64,
+        may_send_twice: bool,
+        now: i64,
+    ) -> Result<std::result::Result<ScheduleRow, LaterRefusal>> {
+        let tx = sql::write_tx(&self.conn)?;
+        let Some(row) = schedule_of(&tx, owner, id)? else {
+            return Ok(Err(LaterRefusal::NotFound));
+        };
+        match row.state {
+            ScheduleState::Sending => return Ok(Err(LaterRefusal::Busy)),
+            ScheduleState::Sent => return Ok(Err(LaterRefusal::NotFound)),
+            ScheduleState::MaybeSent if !may_send_twice => {
+                return Ok(Err(LaterRefusal::NeedsConfirm));
+            }
+            ScheduleState::Kept if count_waiting(&tx, owner)? >= MAX_WAITING => {
+                return Ok(Err(LaterRefusal::TooMany));
+            }
+            _ => {}
+        }
+        if row.state == ScheduleState::Kept {
+            // Brought back: one open item per draft.
+            let other: Option<i64> = tx
+                .query_row(
+                    &format!(
+                        "SELECT id FROM scheduled_sends
+                          WHERE owner = ?1 AND draft_id = ?2 AND id <> ?3
+                            AND state IN ({OPEN_STATES})"
+                    ),
+                    params![owner.as_str(), row.draft_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if other.is_some() {
+                return Ok(Err(LaterRefusal::Busy));
+            }
+        }
+        tx.execute(
+            "UPDATE scheduled_sends SET state = 'paused', updated_at = ?3
+              WHERE owner = ?1 AND id = ?2 AND state NOT IN ('sending', 'sent')",
+            params![owner.as_str(), id, now],
+        )?;
+        tx.commit()?;
+        Ok(Ok(row))
+    }
+
+    /// Puts item `id`, paused by [`Self::later_pause_for_change`], back as
+    /// it was (`before`) when its copy could not be saved again.
+    pub(crate) fn later_unpause(
+        &mut self,
+        owner: &OwnerId,
+        before: &ScheduleRow,
+        now: i64,
+    ) -> Result<()> {
+        let tx = sql::write_tx(&self.conn)?;
+        tx.execute(
+            "UPDATE scheduled_sends SET state = ?3, problem = ?4, updated_at = ?5
+              WHERE owner = ?1 AND id = ?2 AND state = 'paused'",
+            params![
+                owner.as_str(),
+                before.id,
+                before.state.as_str(),
+                before.problem.map(ScheduleProblem::as_str),
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Items of every owner claimed more than [`STALE_CLAIM_SECS`] before
@@ -582,7 +764,9 @@ impl Store {
         };
         let changed = tx.execute(
             "UPDATE scheduled_sends
-                SET state = ?3, problem = ?4, claim = NULL, claimed_at = NULL, updated_at = ?5
+                SET state = CASE WHEN handed_at IS NULL THEN ?3 ELSE 'maybe_sent' END,
+                    problem = ?4, claim = NULL, claimed_at = NULL, handed_at = NULL,
+                    updated_at = ?5
               WHERE owner = ?1 AND id = ?2 AND state = 'sending' AND claimed_at < ?6",
             params![
                 owner.as_str(),
@@ -664,22 +848,22 @@ impl Store {
         Ok(true)
     }
 
-    /// Records a snooze of the messages `headers` (their `Message-ID`s),
-    /// which came from `origin_path`.
-    #[allow(clippy::too_many_arguments)] // the snooze's parts, written together
-    pub(crate) fn snooze_insert(
+    /// Records the snoozes of `groups` (one per conversation: the
+    /// `Message-ID`s of its messages), which come from `w.origin_path` and
+    /// go to `w.snoozed_path`, in one write and **before** anything moves
+    /// (M2): all of them fit in [`MAX_SNOOZED`] or none is written. A
+    /// `Message-ID` already in another open snooze of the account, or longer
+    /// than an index key can hold, is left out (L10): its message is not
+    /// moved. Each row with the headers it kept (none: nothing to move).
+    pub(crate) fn snooze_insert_many(
         &mut self,
         owner: &OwnerId,
-        account: AccountId,
-        origin_path: &str,
-        wake_at: i64,
-        time_zone: &str,
-        host_scope: &str,
-        headers: &[String],
+        w: &SnoozeWrite,
+        groups: &[Vec<String>],
         now: i64,
-    ) -> Result<std::result::Result<SnoozeRow, LaterRefusal>> {
+    ) -> Result<std::result::Result<Vec<SnoozeRow>, LaterRefusal>> {
         let tx = sql::write_tx(&self.conn)?;
-        if !account_is_owners(&tx, owner, account)? {
+        if !account_is_owners(&tx, owner, w.account)? {
             return Ok(Err(LaterRefusal::NotFound));
         }
         let n: i64 = tx.query_row(
@@ -687,39 +871,100 @@ impl Store {
             params![owner.as_str()],
             |r| r.get(0),
         )?;
-        if usize::try_from(n).unwrap_or(usize::MAX) >= MAX_SNOOZED {
+        let open = usize::try_from(n).unwrap_or(usize::MAX);
+        if open.saturating_add(groups.len()) > MAX_SNOOZED {
             return Ok(Err(LaterRefusal::TooMany));
         }
-        let id: i64 = tx.query_row(
-            "INSERT INTO snoozes (owner, account_id, origin_path, wake_at, time_zone, state,
-                 host_scope, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'snoozed', ?6, ?7, ?7) RETURNING id",
-            params![
-                owner.as_str(),
-                account.0,
-                origin_path,
-                wake_at,
-                time_zone,
-                host_scope,
-                now
-            ],
-            |r| r.get(0),
-        )?;
-        // A Message-ID longer than an index key can hold is not kept (that
-        // message is then matched by its place only, as one without one).
-        for h in headers
-            .iter()
-            .filter(|h| h.len() <= super::MAX_INDEXED_TEXT_BYTES)
-        {
-            tx.execute(
-                "INSERT INTO snoozed_messages (snooze_id, message_id_header) VALUES (?1, ?2)
-                 ON CONFLICT (snooze_id, message_id_header) DO NOTHING",
-                params![id, h],
+        let mut rows = Vec::new();
+        for headers in groups {
+            let id: i64 = tx.query_row(
+                "INSERT INTO snoozes (owner, account_id, origin_path, snoozed_path, wake_at,
+                     time_zone, state, host_scope, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'snoozed', ?7, ?8, ?8) RETURNING id",
+                params![
+                    owner.as_str(),
+                    w.account.0,
+                    w.origin_path,
+                    w.snoozed_path,
+                    w.wake_at,
+                    w.time_zone,
+                    w.host_scope,
+                    now
+                ],
+                |r| r.get(0),
             )?;
+            for h in headers
+                .iter()
+                .filter(|h| h.len() <= super::MAX_INDEXED_TEXT_BYTES)
+            {
+                let taken: Option<i64> = tx
+                    .query_row(
+                        "SELECT s.id FROM snoozed_messages m JOIN snoozes s ON s.id = m.snooze_id
+                          WHERE s.owner = ?1 AND s.account_id = ?2 AND s.id <> ?3
+                            AND s.state IN ('snoozed', 'waking') AND m.message_id_header = ?4",
+                        params![owner.as_str(), w.account.0, id, h],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if taken.is_some() {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO snoozed_messages (snooze_id, message_id_header) VALUES (?1, ?2)
+                     ON CONFLICT (snooze_id, message_id_header) DO NOTHING",
+                    params![id, h],
+                )?;
+            }
+            if let Some(row) = snooze_of(&tx, owner, id)? {
+                rows.push(row);
+            }
         }
-        let row = snooze_of(&tx, owner, id)?;
         tx.commit()?;
-        Ok(row.ok_or(LaterRefusal::NotFound))
+        Ok(Ok(rows))
+    }
+
+    /// Ends snooze `id` while it is snoozed: none of its mail moved.
+    pub(crate) fn snooze_end(&mut self, owner: &OwnerId, id: i64, now: i64) -> Result<()> {
+        let tx = sql::write_tx(&self.conn)?;
+        tx.execute(
+            "UPDATE snoozes SET state = 'ended', updated_at = ?3
+              WHERE owner = ?1 AND id = ?2 AND state = 'snoozed'",
+            params![owner.as_str(), id, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The owner's snoozed items to look at for new replies (D25), the ones
+    /// looked at longest ago first, at most `limit`; marked as looked at
+    /// `now` (M4: every snooze gets its turn).
+    pub(crate) fn snooze_reply_turn(
+        &mut self,
+        owner: &OwnerId,
+        limit: usize,
+        now: i64,
+    ) -> Result<Vec<SnoozeRow>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let tx = sql::write_tx(&self.conn)?;
+        let rows = tx.query_map(
+            &format!(
+                "SELECT {SNOOZE_COLUMNS} FROM snoozes WHERE owner = ?1 AND state = 'snoozed'
+                  ORDER BY reply_checked_at, id LIMIT ?2"
+            ),
+            params![owner.as_str(), limit],
+            |r| snooze_row(&tx, r),
+        )?;
+        let mut out = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            tx.execute(
+                "UPDATE snoozes SET reply_checked_at = ?3 WHERE owner = ?1 AND id = ?2",
+                params![owner.as_str(), row.id, now],
+            )?;
+            row.headers = snooze_headers(&tx, row.id)?;
+            out.push(row);
+        }
+        tx.commit()?;
+        Ok(out)
     }
 
     /// The snooze `id` of `owner`.
@@ -764,7 +1009,7 @@ impl Store {
         let list = serde_json::to_string(headers).unwrap_or_else(|_| "[]".to_owned());
         let sql = format!(
             "SELECT m.id, m.folder_id, m.conversation_id, m.subject, m.from_json,
-                    COALESCE(m.internal_date, m.date, 0)
+                    COALESCE(m.internal_date, m.date, 0), m.message_id_header
                FROM messages m
                JOIN folders f ON f.id = m.folder_id
                JOIN accounts a ON a.id = f.account_id
@@ -777,19 +1022,34 @@ impl Store {
                 "SELECT json_array_elements_text(CAST(CAST(?4 AS TEXT) AS JSON))"
             )
         );
-        Ok(self
-            .conn
-            .query_map(&sql, params![owner.as_str(), account.0, path, list], |r| {
-                let from: String = r.get(4)?;
-                Ok(SnoozedMessage {
-                    id: MessageId(r.get(0)?),
-                    folder: FolderId(r.get(1)?),
-                    conversation: ConversationId(r.get(2)?),
-                    subject: r.get(3)?,
-                    from: serde_json::from_str(&from).unwrap_or_default(),
-                    date: r.get(5)?,
-                })
-            })?)
+        let found: Vec<(SnoozedMessage, String)> =
+            self.conn
+                .query_map(&sql, params![owner.as_str(), account.0, path, list], |r| {
+                    let from: String = r.get(4)?;
+                    Ok((
+                        SnoozedMessage {
+                            id: MessageId(r.get(0)?),
+                            folder: FolderId(r.get(1)?),
+                            conversation: ConversationId(r.get(2)?),
+                            subject: r.get(3)?,
+                            from: serde_json::from_str(&from).unwrap_or_default(),
+                            date: r.get(5)?,
+                        },
+                        r.get::<Option<String>>(6)?.unwrap_or_default(),
+                    ))
+                })?;
+        // One message per Message-ID (L10): the one stored last in the
+        // folder, which is the copy that was moved there. An older copy of
+        // the same message kept in that folder stays where it is.
+        let mut out: Vec<(SnoozedMessage, String)> = Vec::with_capacity(found.len());
+        for (m, h) in found {
+            match out.iter_mut().find(|(_, k)| *k == h) {
+                Some(kept) if kept.0.id.0 < m.id.0 => *kept = (m, h),
+                Some(_) => {}
+                None => out.push((m, h)),
+            }
+        }
+        Ok(out.into_iter().map(|(m, _)| m).collect())
     }
 
     /// Messages of `account` that arrived after `since` in one of
@@ -939,26 +1199,35 @@ impl Store {
         Ok(row.ok_or(LaterRefusal::NotFound))
     }
 
-    /// Snoozes of every owner whose time came at `now`, at most `limit`.
+    /// Snoozes of every owner whose time came at `now`, at most `limit`,
+    /// fairly across owners (as [`Self::later_due`]).
     pub fn snooze_due(&self, now: i64, limit: usize) -> Result<Vec<DueItem>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         Ok(self.conn.query_map(
-            "SELECT owner, id, account_id, host_scope FROM snoozes
-              WHERE state = 'snoozed' AND wake_at <= ?1
-              ORDER BY wake_at, id LIMIT ?2",
+            "SELECT owner, id, account_id, host_scope FROM (
+                 SELECT owner, id, account_id, host_scope, wake_at,
+                        ROW_NUMBER() OVER (PARTITION BY owner ORDER BY wake_at, id) AS turn
+                   FROM snoozes
+                  WHERE state = 'snoozed' AND wake_at <= ?1
+             ) due
+             ORDER BY turn, wake_at, id LIMIT ?2",
             params![now, limit],
             due_row,
         )?)
     }
 
-    /// Snoozed items of every owner (for the new-reply check, D25), at most
-    /// `limit`, the ones checked longest ago first is not tracked: by id.
-    pub fn snooze_open(&self, limit: usize) -> Result<Vec<DueItem>> {
+    /// One snoozed item of each owner with snoozed mail (for the new-reply
+    /// check, D25: the owner's checks are then made through it), owners
+    /// after `after` in order, at most `limit` (M4: the host pages through
+    /// every owner, not the lowest ids).
+    pub fn snooze_owners(&self, after: &str, limit: usize) -> Result<Vec<DueItem>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         Ok(self.conn.query_map(
             "SELECT owner, id, account_id, host_scope FROM snoozes
-              WHERE state = 'snoozed' ORDER BY id LIMIT ?1",
-            params![limit],
+              WHERE id IN (SELECT MIN(id) FROM snoozes WHERE state = 'snoozed' GROUP BY owner)
+                AND owner > ?1
+              ORDER BY owner LIMIT ?2",
+            params![after, limit],
             due_row,
         )?)
     }
@@ -1020,7 +1289,7 @@ fn write_schedule(tx: &Conn, owner: &OwnerId, id: i64, w: &ScheduleWrite, now: i
         "UPDATE scheduled_sends
             SET account_id = ?3, message_id = ?4, draft_id = ?5, revision = ?6, send_at = ?7,
                 time_zone = ?8, state = 'waiting', problem = NULL, attempts = 0,
-                next_try_at = ?7, claim = NULL, claimed_at = NULL, sent_at = NULL,
+                next_try_at = ?7, claim = NULL, claimed_at = NULL, handed_at = NULL, sent_at = NULL,
                 refused = '[]', host_scope = ?9, updated_at = ?10
           WHERE owner = ?1 AND id = ?2 AND state <> 'sending'",
         params![
