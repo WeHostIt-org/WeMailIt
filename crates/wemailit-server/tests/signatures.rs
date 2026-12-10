@@ -495,7 +495,13 @@ async fn other_peoples_signatures_and_templates_are_not_found() {
     ] {
         let method: Method = method.parse().unwrap();
         let foreign = a.send(method.clone(), &path, body.as_ref(), &[]).await;
-        let absent_path = path.replace(&sig, "987654321").replace(&tpl, "987654321");
+        // Only the id segment is swapped (an id such as "1" is also in "/api/v1").
+        let absent_path = path
+            .replace(&format!("{SIGS}/{sig}"), &format!("{SIGS}/987654321"))
+            .replace(
+                &format!("{TEMPLATES}/{tpl}"),
+                &format!("{TEMPLATES}/987654321"),
+            );
         let absent = a.send(method, &absent_path, body.as_ref(), &[]).await;
         assert_eq!(
             foreign.status,

@@ -913,7 +913,7 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 35,
+        without_ids, 41,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and POST \
          /mail/tags, adopting a found keyword and the five common tags (each \
          person's own list; ids in the body: see \
@@ -935,7 +935,10 @@ END:VCARD
          The Same Person, the merge preview and merging (ids in the body: see \
          tests/contacts_merge.rs, another_persons_contacts_and_merges_are_not_found), \
          GET /mail/calendars/subscriptions/removed (each person's own: see \
-         tests/calendar_subscribe.rs)"
+         tests/calendar_subscribe.rs), GET and POST /mail/signatures, GET and \
+         POST /mail/templates, PUT /mail/signature-defaults and PUT \
+         /mail/signature-settings (each person's own; ids in the body: see \
+         tests/signatures.rs, other_peoples_signatures_and_templates_are_not_found)"
     );
     assert_eq!(
         checked,
