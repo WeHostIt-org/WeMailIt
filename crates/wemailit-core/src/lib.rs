@@ -38,6 +38,8 @@
 //!   frame, shared by the server and the desktop app.
 //! - [`sieve`]: mail filter rules and WeMailIt's Sieve scripts (writer and
 //!   reader).
+//! - [`signatures`]: signatures and templates: limits, cleaning and picture
+//!   checks ([`OwnerHandle::signature_list`], [`OwnerHandle::template_list`]).
 //! - [`managesieve`]: the ManageSieve client that stores those scripts on
 //!   the mail server.
 //! - [`filters`]: the Filters page's service over both
@@ -99,6 +101,7 @@ pub mod save_all;
 mod search;
 pub mod secret;
 pub mod sieve;
+pub mod signatures;
 mod smtp;
 mod store;
 mod sync;

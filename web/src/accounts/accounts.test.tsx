@@ -1595,6 +1595,8 @@ describe("desktop settings: mail", () => {
       "Tags",
       "Calendar",
       "Vacation Reply",
+      "Signatures",
+      "Templates",
       "Appearance",
     ]);
     fireEvent.click(within(nav).getByRole("button", { name: "Mail" }));

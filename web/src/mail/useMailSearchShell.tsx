@@ -10,7 +10,12 @@ import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "r
 import type { SearchBox } from "../shell/TopBar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { ScopeButton } from "./MailSearch.tsx";
-import { filterContextOf, type MailSearch, type SearchPlace } from "./mailSearchContext.ts";
+import {
+  filterContextOf,
+  type MailSearch,
+  type SearchPerson,
+  type SearchPlace,
+} from "./mailSearchContext.ts";
 import type { MailboxOverview } from "./model.ts";
 import {
   addRecentSearch,
@@ -32,7 +37,7 @@ export const MAX_PEOPLE = 4;
 
 type Option =
   | { id: string; kind: "recent"; text: string }
-  | { id: string; kind: "person"; name: string; address: string }
+  | { id: string; kind: "person"; name: string; address: string; as: "from" | "sentTo" }
   | { id: string; kind: "contacts" | "events"; text: string };
 
 interface ShellOptions {
@@ -55,11 +60,11 @@ export interface MailSearchShell {
   announce: string;
 }
 
-/** The suggestions shown for what is typed. */
-function optionsFor(
+/** The suggestions shown for what is typed (exported for tests). */
+export function optionsFor(
   typed: string,
   person: string,
-  people: { name: string; address: string }[],
+  people: SearchPerson[],
   contacts: boolean,
   events: boolean,
 ): Option[] {
@@ -81,12 +86,17 @@ function optionsFor(
       if (seen.has(a)) continue;
       if (p.name.toLowerCase().includes(last) || a.includes(last)) {
         seen.add(a);
-        out.push({
-          id: `sugg-p${String(out.length)}`,
-          kind: "person",
-          name: p.name,
-          address: p.address,
-        });
+        // As From, and as Sent To for someone the person wrote to (D5).
+        for (const as of p.sentTo ? (["from", "sentTo"] as const) : (["from"] as const)) {
+          if (out.length >= MAX_PEOPLE) break;
+          out.push({
+            id: `sugg-p${String(out.length)}`,
+            kind: "person",
+            name: p.name,
+            address: p.address,
+            as,
+          });
+        }
         if (out.length >= MAX_PEOPLE) break;
       }
     }
@@ -109,7 +119,8 @@ export function useMailSearchShell({
   const [filters, setFiltersState] = useState<SearchFilters>(NO_FILTERS);
   const [scope, setScopeState] = useState<ScopeChoice>({ scope: "all" });
   const [place, setPlace] = useState<SearchPlace>({});
-  const [people, setPeople] = useState<{ name: string; address: string }[]>([]);
+  const [people, setPeople] = useState<SearchPerson[]>([]);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [savedVersion, setSavedVersion] = useState(0);
   const [open, setOpen] = useState(false);
@@ -192,6 +203,8 @@ export function useMailSearchShell({
     setPlace,
     people,
     setPeople,
+    filtersOpen,
+    setFiltersOpen,
     savedId,
     setSavedId,
     savedVersion,
@@ -233,12 +246,12 @@ export function useMailSearchShell({
       addRecentSearch(person, o.text);
       onShowMail();
     } else if (o.kind === "person") {
-      // The word that found the person becomes a From filter (D5).
+      // The word that found the person becomes a From or Sent To filter (D5).
       const rest = typed.trim().split(/\s+/u).slice(0, -1).join(" ");
       setTyped(rest === "" ? "" : `${rest} `);
       setText(rest);
-      setFiltersState({ ...filters, from: o.address });
-      setAnnounce(`Filter added: from ${o.name}`);
+      setFiltersState({ ...filters, [o.as]: o.address });
+      setAnnounce(`Filter added: ${o.as === "from" ? "from" : "sent to"} ${o.name}`);
       onShowMail();
     } else if (o.kind === "contacts") onSearchContacts?.(o.text);
     else onSearchEvents?.(o.text);
@@ -360,10 +373,11 @@ export function useMailSearchShell({
             <>
               <Icon name="users" size="sm" />
               <span className="nm">
-                From <b>{o.name}</b>
+                {o.as === "from" ? "From " : "Sent To "}
+                <b>{o.name}</b>
                 {o.name !== o.address ? ` · ${o.address}` : ""}
               </span>
-              <span className="hint">From Filter</span>
+              <span className="hint">{o.as === "from" ? "From Filter" : "Sent To Filter"}</span>
             </>
           ) : (
             <>
@@ -422,6 +436,13 @@ export function useMailSearchShell({
       clear();
     },
     extra: overview ? <ScopeButton overview={overview} /> : undefined,
+    // The phone's bar: the Filters sheet (D30).
+    onFilters: () => {
+      setOpen(false);
+      setFiltersOpen(true);
+      onShowMail();
+    },
+    filtersOpen,
     popup,
     expanded: open && (options.length > 0 || typed.trim() === ""),
     activeId: activeOption?.id,

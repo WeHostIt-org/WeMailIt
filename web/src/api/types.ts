@@ -18,6 +18,7 @@ import type { MailcowClient } from "./mailcow.ts";
 import type { PasskeysClient } from "./passkeyTypes.ts";
 import type { PasswordLinksClient } from "./passwordLinks.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
+import type { SignatureStore } from "./signatures.ts";
 
 /**
  * `503`: the server is busy for a moment (`server_busy`, or a proxy's own 503). Said the
@@ -916,6 +917,10 @@ export interface SearchedAccountWire {
   /** The account's last sync outcome: `connected`, `password_needed`, `cannot_connect`. */
   syncState?: string | null;
   syncStateAt?: number | null;
+  /** Messages stored in the searched folders (absent from older servers). */
+  storedMessages?: number;
+  /** About how many the mail server holds in them; null while unknown (D20). */
+  serverMessages?: number | null;
 }
 
 /** Wire: `SearchPageView`, the newest matching conversation first. */
@@ -990,6 +995,9 @@ export interface ServerSearchParamsWire {
 export interface ServerSearchHitWire {
   accountId: string;
   folderId: string;
+  /** The folder's UIDVALIDITY when searched (with `uid`, what Open fetches). */
+  uidvalidity: number;
+  uid: number;
   /** The stored message, when it is downloaded already. */
   messageId?: string | null;
   conversationId?: string | null;
@@ -1002,6 +1010,19 @@ export interface ServerSearchHitWire {
   flagged: boolean;
   hasAttachments: boolean;
   snippet?: string | null;
+}
+
+/** Wire: `OpenServerHitRequest`, the body of `POST /mail/search/server/open` (D22). */
+export interface OpenServerHitParamsWire {
+  folderId: string;
+  uidvalidity: number;
+  uid: number;
+}
+
+/** Wire: `OpenedServerHitView`: the stored message and its conversation. */
+export interface OpenedServerHitWire {
+  messageId: string;
+  conversationId: string;
 }
 
 /** Wire: `ServerSearchFolderView`. */
@@ -1441,9 +1462,11 @@ export interface TagMailRequestWire {
   add: boolean;
 }
 
-/** Wire: `FolderTagRulesView` (D8). */
+/** Wire: `FolderTagRulesView` (D8, Read-Only Folder). */
 export interface FolderTagRulesWire {
   known: boolean;
+  /** The mail server opens the folder read-only: no tag can change there. */
+  readOnly: boolean;
   anyNew: boolean;
   notAcceptedTagIds: string[];
 }
@@ -2234,6 +2257,8 @@ export interface MailClient
   search(params: SearchParamsWire): Promise<SearchPageWire>;
   /** Search On The Mail Server (design/mockups/search.html D22). */
   searchServer?(params: ServerSearchParamsWire): Promise<ServerSearchWire>;
+  /** Opens a mail-server hit that is not downloaded: fetched and stored (D22). */
+  openServerHit?(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire>;
   /** Saved searches (D24). */
   savedSearches?(): Promise<SavedSearchListWire>;
   createSavedSearch?(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire>;
@@ -2349,6 +2374,11 @@ export interface MailClient
   ): Promise<SearchPageWire>;
   /** Where a tag is on the mail (every folder except Trash), message by message. */
   tagPlaces?(tagId: string): Promise<TagPlacesWire>;
+  /**
+   * Signatures and templates (design/mockups/signatures-templates.html). Clients without
+   * it have no Signatures or Templates pages and no Signature or Templates menus.
+   */
+  readonly signatureStore?: SignatureStore;
   /**
    * How often mail syncs by itself, and what can be chosen. Throws an `ApiError` whose
    * message can be shown as it is. Clients without it have no Settings → Mail page.

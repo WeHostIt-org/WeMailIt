@@ -258,6 +258,17 @@ describe("contract with api/openapi.json", () => {
       "/mail/tags/{tagId}/restore",
       "/mail/tags/{tagId}/conversations",
       "/mail/tags/{tagId}/places",
+      "/mail/signatures",
+      "/mail/signatures/{signatureId}",
+      "/mail/signatures/{signatureId}/remove",
+      "/mail/signatures/{signatureId}/restore",
+      "/mail/signature-defaults",
+      "/mail/signature-settings",
+      "/mail/templates",
+      "/mail/templates/{templateId}",
+      "/mail/templates/{templateId}/files/{fileId}",
+      "/mail/templates/{templateId}/remove",
+      "/mail/templates/{templateId}/restore",
       "/mail/sync-settings",
       "/mail/sync-status",
       "/mail/accounts/{accountId}/filters",
@@ -509,11 +520,18 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/saved-searches/{savedSearchId}/restore",
       "POST /mail/search",
       "POST /mail/search/server",
+      "POST /mail/search/server/open",
+      "POST /mail/signatures",
+      "POST /mail/signatures/{signatureId}/remove",
+      "POST /mail/signatures/{signatureId}/restore",
       "POST /mail/tags",
       "POST /mail/tags/adopt",
       "POST /mail/tags/common",
       "POST /mail/tags/{tagId}/remove",
       "POST /mail/tags/{tagId}/restore",
+      "POST /mail/templates",
+      "POST /mail/templates/{templateId}/remove",
+      "POST /mail/templates/{templateId}/restore",
       "PUT /mail/accounts/{accountId}/filters",
       "PUT /mail/accounts/{accountId}/vacation",
       "PUT /mail/calendar-settings",
@@ -522,8 +540,12 @@ describe("contract with api/openapi.json", () => {
       "PUT /mail/contacts/{contactId}",
       "PUT /mail/lists/{listId}",
       "PUT /mail/saved-searches/{savedSearchId}",
+      "PUT /mail/signature-defaults",
+      "PUT /mail/signature-settings",
+      "PUT /mail/signatures/{signatureId}",
       "PUT /mail/sync-settings",
       "PUT /mail/tags/{tagId}",
+      "PUT /mail/templates/{templateId}",
     ]);
   });
 
@@ -573,6 +595,7 @@ describe("contract with api/openapi.json", () => {
     const inbox = (await mail.folders(accountId)).find((f) => f.role === "inbox")?.id ?? "";
     expect(await mail.folderTagRules(inbox)).toEqual({
       known: false,
+      readOnly: false,
       anyNew: true,
       notAcceptedTagIds: [],
     });
@@ -604,6 +627,26 @@ describe("contract with api/openapi.json", () => {
       mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add: true }),
     ).rejects.toThrow(/does not accept new tags/);
     expect((await mail.folderTagRules(inbox)).known).toBe(true);
+    fake.fullKeywordFolders.delete(inbox);
+
+    // A folder the mail server opens read-only (the Read-Only Folder state): the rules say
+    // so, and a tag change there is `folder_read_only` with the approved wording.
+    fake.readOnlyFolders.add(inbox);
+    expect(await mail.folderTagRules(inbox)).toEqual({
+      known: true,
+      readOnly: true,
+      anyNew: true,
+      notAcceptedTagIds: [],
+    });
+    for (const add of [true, false])
+      await expect(
+        mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add }),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: "folder_read_only",
+        message: "This folder is read-only, so tags cannot be changed here.",
+      });
+    fake.readOnlyFolders.delete(inbox);
 
     // Removed (kept 30 days) and put back.
     const removed = await mail.removeTag(tagId);
@@ -620,6 +663,68 @@ describe("contract with api/openapi.json", () => {
     expect(found.map((f) => f.name)).toContain("Project Board");
     const adopted = await mail.adoptTag("Project_Board");
     expect(adopted.list.tags.find((t) => t.id === adopted.tagId)?.keyword).toBe("Project_Board");
+    expectContract(fake);
+  });
+
+  it("signatures and templates: every route and refusal match the contract", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    const store = mail.signatureStore;
+    if (!store) throw new Error("the HTTP client has signatures");
+    expect(store.keptOn).toBe("server");
+    const empty = await store.list();
+    expect(empty.signatures).toEqual([]);
+    expect(empty.defaults).toEqual([{ accountId, newMessages: null, replies: null }]);
+    const png = btoa("\x89PNG\r\n\x1a\n0000IHDR");
+    const cid = "0123456789abcdef0123456789abcdef@wemailit";
+    const made = await store.create({
+      name: "Work Full",
+      format: "rich",
+      body: `<p style="color:red"><b>Dana</b></p><img src="https://t.example/p.gif"><div><img src="cid:${cid}" alt="Logo"></div>`,
+      pictures: [{ contentId: cid, filename: "logo.png", contentBase64: png }],
+    });
+    expect(made.cleaned).toEqual({ remotePictures: 1, other: true });
+    const id = made.signature.id;
+    expect((await store.get(id)).pictures[0]?.contentType).toBe("image/png");
+    await expect(
+      store.create({ name: "work full", format: "plain", body: "" }),
+    ).rejects.toBeInstanceOf(FieldsError);
+    const saved = await store.save(id, { name: "Work Full", format: "plain", body: "Dana" });
+    expect(saved.signature.pictures).toEqual([]);
+    const set = await store.setDefaults(accountId, id, null);
+    expect(set.defaults[0]?.newMessages).toBe(id);
+    expect((await store.setDashLine(false)).dashLine).toBe(false);
+    const removed = await store.remove(id);
+    expect(removed.signature.restoreUntil).toBe((removed.signature.removedAt ?? 0) + 30 * 86_400);
+    expect((await store.list()).defaults[0]?.newMessages).toBeNull();
+    await store.restore(id);
+    expect((await store.list()).defaults[0]?.newMessages).toBe(id);
+    await expect(store.get("987654321")).rejects.toMatchObject({ status: 404 });
+
+    const tpl = await store.createTemplate({
+      name: "Invoice Reminder",
+      accountId,
+      subject: "Invoice",
+      html: "<p>Hi [First Name],</p>",
+      files: [{ filename: "terms.pdf", contentType: "application/pdf", contentBase64: "JVBERg==" }],
+    });
+    const fileId = tpl.template.files[0]?.id ?? "";
+    expect((await store.templateFile(tpl.template.id, fileId)).contentBase64).toBe("JVBERg==");
+    expect((await store.template(tpl.template.id)).accountId).toBe(accountId);
+    const kept = await store.saveTemplate(tpl.template.id, {
+      name: "Invoice Reminder",
+      html: "<p>x</p>",
+      keptFiles: [fileId],
+    });
+    expect(kept.template.files.map((f) => f.id)).toEqual([fileId]);
+    expect((await store.templates()).fileBytes).toBe(4);
+    await store.removeTemplate(tpl.template.id);
+    await store.restoreTemplate(tpl.template.id);
+    await expect(
+      store.createTemplate({ name: "Y", html: "", accountId: "987654321" }),
+    ).rejects.toBeInstanceOf(FieldsError);
     expectContract(fake);
   });
 

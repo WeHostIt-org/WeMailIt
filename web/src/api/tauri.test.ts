@@ -108,7 +108,12 @@ describe("tags in the desktop app (D5)", () => {
       mail_tag_adopt: change,
       mail_tags_common: { added: 5, list },
       mail_tag_mail: report,
-      mail_folder_tag_rules: { known: true, anyNew: false, notAcceptedTagIds: ["4"] },
+      mail_folder_tag_rules: {
+        known: true,
+        readOnly: false,
+        anyNew: false,
+        notAcceptedTagIds: ["4"],
+      },
       mail_tag_places: { folders: [], conversationCount: 0, messageCount: 0, more: false },
     });
     const mail = new TauriMailClient(invoke);
@@ -168,6 +173,27 @@ describe("tags in the desktop app (D5)", () => {
     ).rejects.toMatchObject({ status: 404 });
     await expect(mail.tagPlaces("0")).rejects.toMatchObject({ status: 404 });
     expect(calls).toEqual([]);
+  });
+
+  it("reads the desktop's Read-Only Folder state and refusal like the server's", async () => {
+    const { invoke } = fakeInvoke({
+      mail_folder_tag_rules: {
+        known: true,
+        readOnly: true,
+        anyNew: true,
+        notAcceptedTagIds: [],
+      },
+      mail_tag_mail: reject(commandError(422, "folder_read_only")),
+    });
+    const mail = new TauriMailClient(invoke);
+    expect((await mail.folderTagRules("3")).readOnly).toBe(true);
+    await expect(
+      mail.tagMail("3", { conversationIds: ["21"], tagId: "4", add: true }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "folder_read_only",
+      message: "This folder is read-only, so tags cannot be changed here.",
+    });
   });
 
   it("shows the app's refusal of a name like the server's", async () => {
@@ -1504,5 +1530,53 @@ describe("createDesktopHost", () => {
     expect(ok.calls).toEqual([{ command: "window_request_attention", args: {} }]);
     const silent = fakeInvoke({ window_request_attention: reject(new Error("no ipc")) });
     await expect(createDesktopHost(silent.invoke).requestAttention?.()).resolves.toBeUndefined();
+  });
+});
+
+describe("signatures and templates in the desktop app (D25)", () => {
+  const list = {
+    signatures: [],
+    defaults: [{ accountId: "1", newMessages: null, replies: null }],
+    dashLine: true,
+    maxSignatures: 50,
+    maxNameLength: 60,
+    maxCharacters: 10000,
+    maxPictures: 3,
+    maxPictureBytes: 524288,
+  };
+  const templates = {
+    templates: [],
+    fileBytes: 0,
+    maxTemplates: 200,
+    maxNameLength: 80,
+    maxCharacters: 50000,
+    maxFiles: 5,
+    maxBytes: 10485760,
+    maxStorageBytes: 104857600,
+  };
+
+  it("asks the app for what is kept on this computer, with integer ids", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_signatures: list,
+      mail_signature_remove: reject(commandError(404, "not_found")),
+      mail_signature_settings: { dashLine: false },
+      mail_templates: templates,
+      mail_template_file: { contentType: "application/pdf", contentBase64: "JVBERg==" },
+    });
+    const store = new TauriMailClient(invoke).signatureStore;
+    if (!store) throw new Error("the desktop client keeps signatures");
+    expect(store.keptOn).toBe("computer");
+    expect((await store.list()).dashLine).toBe(true);
+    await expect(store.remove("9")).rejects.toMatchObject({ status: 404 });
+    await store.setDashLine(false);
+    expect((await store.templates()).maxFiles).toBe(5);
+    expect((await store.templateFile("3", "8")).contentType).toBe("application/pdf");
+    expect(calls).toEqual([
+      { command: "mail_signatures", args: {} },
+      { command: "mail_signature_remove", args: { signatureId: 9 } },
+      { command: "mail_signature_settings", args: { request: { dashLine: false } } },
+      { command: "mail_templates", args: {} },
+      { command: "mail_template_file", args: { templateId: 3, fileId: 8 } },
+    ]);
   });
 });

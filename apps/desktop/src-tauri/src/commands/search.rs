@@ -5,6 +5,9 @@
 //!
 //! - `mail_search_server` `{ request }`: one account searched on its mail
 //!   server (`ServerSearchView`), only when the person presses the button;
+//! - `mail_search_server_open` `{ request: { folderId, uidvalidity, uid } }`:
+//!   a hit that is not downloaded, read and stored so it opens
+//!   (`OpenedServerHitView`, D22);
 //! - `mail_saved_searches` `{}` (`SavedSearchListView`);
 //! - `mail_saved_search_create` `{ request: { name, query } }`,
 //!   `mail_saved_search_change` `{ savedSearchId, request: { name?, query? } }`,
@@ -40,6 +43,7 @@ use super::wire::{MailAddressView, NoArgs, ServerSearchArgs};
 /// The search commands (mail commands, see [`super::mail::MAIL_COMMANDS`]).
 pub const SEARCH_COMMANDS: &[&str] = &[
     "mail_search_server",
+    "mail_search_server_open",
     "mail_saved_searches",
     "mail_saved_search_create",
     "mail_saved_search_change",
@@ -55,6 +59,7 @@ pub const SEARCH_COMMANDS: &[&str] = &[
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
     match name {
         "mail_search_server" => to_json(search_server(host, parse(args)?).await),
+        "mail_search_server_open" => to_json(open_hit(host, parse(args)?).await),
         "mail_saved_searches" => to_json(list(host, parse(args)?).await),
         "mail_saved_search_create" => to_json(create(host, parse(args)?).await),
         "mail_saved_search_change" => to_json(change(host, parse(args)?).await),
@@ -77,6 +82,11 @@ pub struct ServerSearchHitView {
     pub account_id: String,
     /// Folder id.
     pub folder_id: String,
+    /// The folder's `UIDVALIDITY` on the mail server when searched.
+    pub uidvalidity: u32,
+    /// The message's UID (with `uidvalidity`, what
+    /// `mail_search_server_open` opens).
+    pub uid: u32,
     /// The stored message, when downloaded.
     pub message_id: Option<String>,
     /// Its stored conversation, when downloaded.
@@ -216,6 +226,8 @@ async fn search_server(
             .map(|h| ServerSearchHitView {
                 account_id: h.account_id.0.to_string(),
                 folder_id: h.folder_id.0.to_string(),
+                uidvalidity: h.uidvalidity,
+                uid: h.uid,
                 message_id: h.message.map(|m| m.0.to_string()),
                 conversation_id: h.conversation.map(|c| c.0.to_string()),
                 received: h.received,
@@ -251,6 +263,56 @@ async fn search_server(
                 }
             })
             .collect(),
+    })
+}
+
+/// `{ request: { folderId, uidvalidity, uid } }`: `mail_search_server_open`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenServerHitArgs {
+    /// The hit.
+    pub request: OpenServerHitRequest,
+}
+
+/// The server's `OpenServerHitRequest`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenServerHitRequest {
+    /// The hit's folder.
+    pub folder_id: i64,
+    /// The hit's `uidvalidity`.
+    pub uidvalidity: u32,
+    /// The hit's `uid`.
+    pub uid: u32,
+}
+
+/// The server's `OpenedServerHitView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedServerHitView {
+    /// The stored message.
+    pub message_id: String,
+    /// Its conversation.
+    pub conversation_id: String,
+}
+
+/// A hit that is not downloaded, read from the mail server and stored on
+/// this computer so it opens (D22); counted like a mail action.
+async fn open_hit(
+    host: &MailHost,
+    args: OpenServerHitArgs,
+) -> Result<OpenedServerHitView, CommandError> {
+    host.hit_action()?;
+    let mail = host.mail()?;
+    let request = args.request;
+    let folder = FolderId(id(request.folder_id)?);
+    let opened = mail
+        .open_server_hit(folder, request.uidvalidity, request.uid)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(OpenedServerHitView {
+        message_id: opened.message.0.to_string(),
+        conversation_id: opened.conversation.0.to_string(),
     })
 }
 

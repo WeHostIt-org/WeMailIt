@@ -1366,6 +1366,12 @@ p.save-status > .icon {
   padding-top: var(--space-1);
 }
 
+/* The tag list's Read-Only Folder state (design/mockups/tags.html): the same strip, muted,
+   with a lock instead of a warning and nothing to dismiss. */
+.reader-error.action-error.is-muted {
+  color: var(--color-text-muted);
+}
+
 .action-error p {
   margin: var(--space-0);
 }
@@ -2654,6 +2660,110 @@ p.save-status > .icon {
   color: var(--color-text);
 }
 
+/* The phone: suggestions under the search bar, in the page rather than floating (D30). */
+.phone-search-pop {
+  padding: var(--space-0) var(--gutter-touch) var(--space-4);
+}
+
+.phone-search-pop .search-pop {
+  position: static;
+  max-height: none;
+  box-shadow: none;
+}
+
+.phone-search-pop .opt {
+  min-height: var(--touch-min);
+}
+
+/* More Filters (D10): a panel under the search box, not a modal dialog. */
+.adv {
+  position: absolute;
+  z-index: var(--z-menu);
+  top: calc(100% + var(--space-2));
+  left: var(--space-0);
+  width: var(--search-adv-w);
+  max-width: calc(100vw - var(--space-10));
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  color: var(--color-text);
+}
+
+/* Without a search box above it (the mail view by itself), it opens in place. */
+.adv--inline {
+  position: relative;
+  top: auto;
+  margin: var(--space-2) var(--space-0);
+}
+
+.adv-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-7) var(--space-2);
+}
+
+.adv-head h2 {
+  flex: 1;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.adv-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-6) var(--space-7);
+  padding: var(--space-5) var(--space-7) var(--space-7);
+}
+
+.adv-body .wide {
+  grid-column: 1 / -1;
+}
+
+.adv-body .checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-7);
+}
+
+.adv-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.adv-foot .spacer {
+  flex: 1;
+}
+
+/* The phone's Filters sheet (D30). */
+.sheet--filters .sheet-body {
+  display: grid;
+  gap: var(--space-6);
+  padding: var(--space-2) var(--gutter-touch) var(--space-4);
+}
+
+.sheet--filters .ph-2col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+
+.sheet--filters .ph-foot {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+
+.sheet--filters .ph-foot .btn {
+  justify-content: center;
+  min-height: var(--touch-min);
+}
+
 .pop-h {
   display: flex;
   align-items: center;
@@ -2854,11 +2964,32 @@ p.save-status > .icon {
   width: 100%;
 }
 
-.server-hits li {
+.server-hits li > * {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
+  width: 100%;
+}
+
+/* A hit opens in the reader (D22); one marked On Server after a short fetch. */
+.server-hits__open {
+  padding: var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.server-hits__open:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+
+.server-hits__open:disabled {
+  cursor: default;
 }
 
 .server-hits__subject {

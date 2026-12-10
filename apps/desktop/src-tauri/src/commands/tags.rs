@@ -36,17 +36,22 @@
 //!
 //! Every change counts towards the mail action window (the server's
 //! `mail_action`); tagging mail also takes an action slot, as flags do.
+//!
+//! **Read-Only Folder.** As on the server: `mail_folder_tag_rules` says
+//! `readOnly` for a folder the mail server opens read-only (known after a
+//! sync or a refused change), and `mail_tag_mail` there is refused with
+//! `422 folder_read_only` and the approved wording.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wemailit_core::tags::{
     check_tag_name, name_for_keyword, Keyword, KeywordChange, KeywordCount, TagChange, TagColor,
     TagEntry, TagNameProblem, TagRefusal, MAX_TAGS, MAX_TAG_NAME_CHARS, MAX_TAG_ROWS,
-    RECENTLY_REMOVED_SECONDS,
+    READ_ONLY_FOLDER, RECENTLY_REMOVED_SECONDS,
 };
 use wemailit_core::{FolderId, Paging};
 
-use super::error::{mail_error, CommandError};
+use super::error::{mail_error, CommandError, ErrorCode};
 use super::mail::{
     bounded, id, own_folder, parse, run_keyword_action, selection, to_json, MailHost,
 };
@@ -199,9 +204,14 @@ pub struct TagListChangeView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderTagRulesView {
-    /// Whether WeMailIt has opened the folder to change tags since it
-    /// started; until then the rest says nothing.
+    /// Whether WeMailIt knows what the folder allows (a tag change there, a
+    /// change refused because it is read-only, or a sync that found it
+    /// limiting tags, since the app started); until then the rest says
+    /// nothing.
     pub known: bool,
+    /// The mail server opens the folder read-only (the tag menu's Read-Only
+    /// Folder state); `not_accepted_tag_ids` is empty then.
+    pub read_only: bool,
     /// The folder keeps new keywords.
     pub any_new: bool,
     /// Listed tags this folder does not keep ("Not Accepted Here").
@@ -673,7 +683,28 @@ async fn tag_mail(host: &MailHost, args: TagMailArgs) -> Result<ActionReportView
         keyword,
         add: request.add,
     };
-    run_keyword_action(host, selection, change).await
+    match run_keyword_action(host, selection, change).await {
+        // The engine refused because the server opened the folder read-only
+        // (it remembered that before refusing): the server's
+        // `folder_read_only` answer, with the approved wording.
+        Err(e) if e.code == ErrorCode::MailActionRefused && read_only(&mail, folder).await => {
+            Err(folder_read_only())
+        }
+        other => other,
+    }
+}
+
+/// `422 folder_read_only`, with the approved wording (the server's).
+pub(super) fn folder_read_only() -> CommandError {
+    CommandError::new(422, ErrorCode::FolderReadOnly, READ_ONLY_FOLDER)
+}
+
+/// Whether the engine knows `folder` as read-only on the mail server.
+async fn read_only(mail: &wemailit_core::OwnerHandle, folder: FolderId) -> bool {
+    matches!(
+        mail.keyword_rules(folder).await,
+        Ok(Some(rules)) if rules.read_only
+    )
 }
 
 async fn folder_tag_rules(
@@ -689,13 +720,23 @@ async fn folder_tag_rules(
     else {
         return Ok(FolderTagRulesView {
             known: false,
+            read_only: false,
             any_new: true,
             not_accepted_tag_ids: Vec::new(),
         });
     };
+    if rules.read_only {
+        return Ok(FolderTagRulesView {
+            known: true,
+            read_only: true,
+            any_new: rules.any_new,
+            not_accepted_tag_ids: Vec::new(),
+        });
+    }
     let tags = mail.tag_list().await.map_err(|e| mail_error(&e))?;
     Ok(FolderTagRulesView {
         known: true,
+        read_only: false,
         any_new: rules.any_new,
         not_accepted_tag_ids: tags
             .iter()

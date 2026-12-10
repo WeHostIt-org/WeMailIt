@@ -948,3 +948,129 @@ async fn another_persons_account_or_folder_is_not_found() {
         2
     );
 }
+
+/// A hit that is not downloaded opens after a short fetch (search.html D22):
+/// stored as a sync stores it, read-only on the server, the same copy when
+/// opened again; a changed folder or a gone message is refused, another
+/// person's folder is not found.
+#[tokio::test]
+async fn a_hit_that_is_not_downloaded_opens_after_a_short_fetch() {
+    let f = setup(|_| {}).await;
+    let inbox = f.folder("INBOX").await;
+    let new_uid = f.server.add("INBOX", &Spec::new("n@example.org", "Plan B"));
+    let before = inbox.total_count;
+
+    let opened = f
+        .engine
+        .open_server_hit(inbox.id, 1000, new_uid)
+        .await
+        .unwrap();
+    let message = f.engine.message(opened.message).await.unwrap();
+    assert_eq!(message.subject.as_deref(), Some("Plan B"));
+    assert_eq!(message.conversation_id, opened.conversation);
+    assert_eq!(f.folder("INBOX").await.total_count, before + 1);
+    let commands = f.commands();
+    assert!(commands.iter().any(|c| c.starts_with("EXAMINE")));
+    assert!(
+        !commands
+            .iter()
+            .any(|c| c.starts_with("SELECT") || c.starts_with("UID STORE")),
+        "{commands:?}"
+    );
+    assert_eq!(f.server.flags("INBOX", new_uid), Some(Vec::new()));
+
+    // Again: the stored copy, nothing asked of the server.
+    let logins = f.logins();
+    let again = f
+        .engine
+        .open_server_hit(inbox.id, 1000, new_uid)
+        .await
+        .unwrap();
+    assert_eq!(again, opened);
+    assert_eq!(f.logins(), logins);
+    // The next sync keeps the one copy.
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.folder("INBOX").await.total_count, before + 1);
+
+    // An old UIDVALIDITY, a gone message, another person's folder.
+    let err = f
+        .engine
+        .open_server_hit(inbox.id, 999, new_uid)
+        .await
+        .unwrap_err();
+    assert_eq!(f.engine.client_error(&err).code, ErrorCode::Refused);
+    let err = f
+        .engine
+        .open_server_hit(inbox.id, 1000, 9_999)
+        .await
+        .unwrap_err();
+    assert_eq!(f.engine.client_error(&err).code, ErrorCode::Refused);
+    let logins = f.logins();
+    let err = f
+        .engine
+        .open_server_hit(crate::model::FolderId(9_999), 1000, new_uid)
+        .await
+        .unwrap_err();
+    assert_eq!(f.engine.client_error(&err).code, ErrorCode::NotFound);
+    let hidden = f.engine.for_owner(OwnerId::new("someone-else").unwrap());
+    let err = hidden
+        .open_server_hit(inbox.id, 1000, new_uid)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    assert_eq!(f.logins(), logins, "nothing was asked of the server");
+}
+
+/// The file names of mail stored before they were kept are filled in by
+/// the next syncs, from `BODYSTRUCTURE` only (search.html D29), and the
+/// server's message count is kept for the search's "of about N" (D20).
+#[tokio::test]
+async fn syncs_fill_in_attachment_names_and_keep_the_servers_count() {
+    let f = setup(|s| {
+        s.add(
+            "INBOX",
+            &Spec::new("c@example.org", "Contract").with_attachment(),
+        );
+    })
+    .await;
+    let inbox = f.folder("INBOX").await;
+    let id = inbox.id;
+    // As stored before migration 34: no names.
+    let forgotten = f
+        .engine
+        .db_for_tests()
+        .call(move |s| {
+            s.forget_attachment_names(id)?;
+            s.uids_missing_attachment_names(id, 10)
+        })
+        .await
+        .unwrap();
+    assert_eq!(forgotten.len(), 1);
+
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let commands = f.commands();
+    assert!(
+        commands.iter().any(|c| c.contains("(UID BODYSTRUCTURE)")),
+        "{commands:?}"
+    );
+    let (left, on_server) = f
+        .engine
+        .db_for_tests()
+        .call(move |s| {
+            Ok((
+                s.uids_missing_attachment_names(id, 10)?,
+                s.server_messages(id)?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(left, Vec::<u32>::new());
+    assert_eq!(on_server, Some(3));
+    // Asked once: the next sync has nothing to fill in.
+    f.server.with(|s| s.commands.clear());
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(!f
+        .commands()
+        .iter()
+        .any(|c| c.contains("(UID BODYSTRUCTURE)")));
+}

@@ -19,6 +19,7 @@ import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
 import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
+import { FakeSignatures } from "./fakeSignatures.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
 import type { MailcowClient } from "./mailcow.ts";
 import { FakeLinks } from "./fakeLinks.ts";
@@ -1178,6 +1179,15 @@ export class FakeServer implements ApiClients {
   serverSearchFails: number | null = null;
   /** Tests: the bodies of the mail server searches asked. */
   readonly serverSearchRequests: Record<string, unknown>[] = [];
+  /** Tests: how many messages the mail server holds in search answers (D20; null: unknown). */
+  searchServerMessages: number | null = null;
+  /**
+   * Tests: what opening a mail-server hit answers (D22): the stored message and its
+   * conversation; a string is the refusal's message (422 `refused`).
+   */
+  serverHitOpens: { messageId: string; conversationId: string } | string | null = null;
+  /** Tests: the bodies of the mail-server hits opened. */
+  readonly serverHitOpenRequests: Record<string, unknown>[] = [];
   /** Saved searches, per signed-in person's email (D24). */
   private readonly savedSearches = new Map<
     string,
@@ -1259,6 +1269,12 @@ export class FakeServer implements ApiClients {
    * keywords is full, D8): putting on a tag not used there yet is refused.
    */
   readonly fullKeywordFolders = new Set<string>();
+  /**
+   * Tests: folders the mail server opens read-only, known as such at once (as after a
+   * sync): `tag-rules` says `readOnly`, a tag change is refused with `folder_read_only`
+   * and every other change with `mail_action_refused`.
+   */
+  readonly readOnlyFolders = new Set<string>();
   /** Folders opened to change tags, whose keyword rules are known (`tag-rules`). */
   private readonly tagRulesKnown = new Set<string>();
   /** Each person's tag list, by email (`mail_tags`). */
@@ -1684,6 +1700,8 @@ export class FakeServer implements ApiClients {
    * `forbidden`, `empty`, `throttleNext`).
    */
   readonly contacts = new FakeContacts(() => this.now);
+  /** Signatures and templates (`fakeSignatures.ts`); `failNext` for a refused write. */
+  readonly signatures = new FakeSignatures(() => this.now);
   /**
    * Calendar (round one): every person's calendars, calendar sync, show/hide and the
    * events, with test knobs (`nextOutcomes`, `runningPolls`, `holdRunning`, `forbidden`,
@@ -6773,6 +6791,8 @@ export class FakeServer implements ApiClients {
               lastSynced: times.length ? Math.max(...times) : null,
               syncState: this.searchSyncState,
               syncStateAt: null,
+              storedMessages: box.conversations.reduce((n, c) => n + c.messages.length, 0),
+              serverMessages: this.searchServerMessages,
             },
           ]
         : [],
@@ -6819,6 +6839,21 @@ export class FakeServer implements ApiClients {
           matched: i === 0 ? hits.length : null,
         })),
     });
+  }
+
+  /**
+   * POST /mail/search/server/open like the server's: the folder must be the person's
+   * (404 otherwise); answers `serverHitOpens` (tests).
+   */
+  private openServerHit(box: FakeMailbox | undefined, body: unknown): Answer {
+    if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+    this.serverHitOpenRequests.push(body);
+    if (!box?.folders.some((f) => f.id === body.folderId))
+      return err(404, "not_found", "Not found.");
+    const opens = this.serverHitOpens;
+    if (typeof opens === "string") return err(422, "refused", opens);
+    if (opens === null) return err(422, "refused", "This message is no longer on the mail server.");
+    return ok(opens);
   }
 
   /** The saved searches routes, like the server's (kept per signed-in person). */
@@ -6987,6 +7022,10 @@ export class FakeServer implements ApiClients {
       for (const m of conv.messages) chosen.add(m.meta.id);
     }
 
+    // A folder the mail server opens read-only: refused before anything changes, once the
+    // request itself is in order.
+    const readOnly = this.readOnlyFolders.has(folder.id);
+
     let target: FakeMailbox["folders"][number] | undefined;
     let seen: boolean | null = null;
     let flagged: boolean | null = null;
@@ -6999,6 +7038,12 @@ export class FakeServer implements ApiClients {
       seen = s;
       flagged = f;
     } else if (kind === "tags") {
+      if (readOnly)
+        return err(
+          422,
+          "folder_read_only",
+          "This folder is read-only, so tags cannot be changed here.",
+        );
       // The folder is opened to change tags: what it keeps is known from now on (D8).
       this.tagRulesKnown.add(folder.id);
       const keyword = tag?.keyword ?? "";
@@ -7044,6 +7089,8 @@ export class FakeServer implements ApiClients {
             : "These messages are already in this folder.",
         );
     }
+    if (readOnly)
+      return err(422, "mail_action_refused", "This folder is read-only on the mail server.");
 
     const trouble = this.nextActions.shift();
     if (trouble === "refused")
@@ -7889,9 +7936,25 @@ export class FakeServer implements ApiClients {
     if (calendar) return calendar;
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (parts[0] === "tags") return this.tagsRoute(session.email, method, parts, body, query);
+    const signatures = this.signatures.route(
+      method,
+      parts,
+      body,
+      session.email,
+      box ? [box.account.id] : [],
+    );
+    if (signatures) return signatures;
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
     if (route === "POST search/{id}" && id === "server") return this.searchServer(box, body);
+    if (
+      method === "POST" &&
+      parts.length === 3 &&
+      parts[0] === "search" &&
+      parts[1] === "server" &&
+      parts[2] === "open"
+    )
+      return this.openServerHit(box, body);
     if (parts[0] === "saved-searches") {
       const answer = this.savedSearchRoute(session.email, box, method, parts, body);
       if (answer) return answer;
@@ -8109,6 +8172,8 @@ export class FakeServer implements ApiClients {
         return this.mailAction(box, folder, "tags", body, session.email);
       case "GET folders/{id}/tag-rules": {
         if (!folder) return notFound;
+        if (this.readOnlyFolders.has(folder.id))
+          return ok({ known: true, readOnly: true, anyNew: true, notAcceptedTagIds: [] });
         const known = this.tagRulesKnown.has(folder.id);
         const full = known && this.fullKeywordFolders.has(folder.id);
         const used = new Set(
@@ -8119,6 +8184,7 @@ export class FakeServer implements ApiClients {
         );
         return ok({
           known,
+          readOnly: false,
           anyNew: !full,
           notAcceptedTagIds: full
             ? this.tagsOf(session.email)

@@ -159,6 +159,18 @@ impl FakeImap {
             .with(|s| s.commands.iter().filter(|c| c.starts_with(prefix)).count())
     }
 
+    /// The commands received that start with `prefix`, as received (a
+    /// literal's bytes included after its `{n}` marker).
+    pub fn commands_starting(&self, prefix: &str) -> Vec<String> {
+        self.server.with(|s| {
+            s.commands
+                .iter()
+                .filter(|c| c.starts_with(prefix))
+                .cloned()
+                .collect()
+        })
+    }
+
     /// Removes message `uid` from `mailbox`, as another program's expunge.
     ///
     /// # Panics
@@ -211,6 +223,18 @@ impl FakeImap {
             } else {
                 crate::imap::fake::PermanentFlags::All
             };
+        });
+    }
+
+    /// With `true`, `SELECT` of `mailbox` answers `[READ-ONLY]` (a folder
+    /// shared without write access) and every change there is refused;
+    /// `false` makes it writable again.
+    pub fn set_mailbox_read_only(&self, mailbox: &str, read_only: bool) {
+        self.server.with(|s| {
+            s.read_only.retain(|m| m != mailbox);
+            if read_only {
+                s.read_only.push(mailbox.to_owned());
+            }
         });
     }
 

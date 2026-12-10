@@ -564,6 +564,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
     ),
     ("mail_tag_places", "get", "/mail/tags/{tagId}/places", 200),
     ("mail_search_server", "post", "/mail/search/server", 200),
+    (
+        "mail_search_server_open",
+        "post",
+        "/mail/search/server/open",
+        200,
+    ),
     ("mail_saved_searches", "get", "/mail/saved-searches", 200),
     (
         "mail_saved_search_create",
@@ -589,6 +595,71 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/saved-searches/{savedSearchId}/restore",
         200,
     ),
+    ("mail_signatures", "get", "/mail/signatures", 200),
+    (
+        "mail_signature",
+        "get",
+        "/mail/signatures/{signatureId}",
+        200,
+    ),
+    ("mail_signature_create", "post", "/mail/signatures", 200),
+    (
+        "mail_signature_save",
+        "put",
+        "/mail/signatures/{signatureId}",
+        200,
+    ),
+    (
+        "mail_signature_remove",
+        "post",
+        "/mail/signatures/{signatureId}/remove",
+        200,
+    ),
+    (
+        "mail_signature_restore",
+        "post",
+        "/mail/signatures/{signatureId}/restore",
+        200,
+    ),
+    (
+        "mail_signature_defaults",
+        "put",
+        "/mail/signature-defaults",
+        200,
+    ),
+    (
+        "mail_signature_settings",
+        "put",
+        "/mail/signature-settings",
+        200,
+    ),
+    ("mail_templates", "get", "/mail/templates", 200),
+    ("mail_template", "get", "/mail/templates/{templateId}", 200),
+    (
+        "mail_template_file",
+        "get",
+        "/mail/templates/{templateId}/files/{fileId}",
+        200,
+    ),
+    ("mail_template_create", "post", "/mail/templates", 200),
+    (
+        "mail_template_save",
+        "put",
+        "/mail/templates/{templateId}",
+        200,
+    ),
+    (
+        "mail_template_remove",
+        "post",
+        "/mail/templates/{templateId}/remove",
+        200,
+    ),
+    (
+        "mail_template_restore",
+        "post",
+        "/mail/templates/{templateId}/restore",
+        200,
+    ),
 ];
 
 struct Checker {
@@ -612,6 +683,25 @@ impl Checker {
         }
     }
 
+    /// `allOf` (a flattened struct): one object with the parts' properties.
+    fn all_of(&self, parts: &[Value]) -> Value {
+        let mut properties = Map::new();
+        let mut required = Vec::new();
+        for part in parts.iter().map(|p| self.resolve(p)) {
+            if let Some(p) = part.get("properties").and_then(Value::as_object) {
+                properties.extend(p.clone());
+            }
+            if let Some(r) = part.get("required").and_then(Value::as_array) {
+                required.extend(r.iter().cloned());
+            }
+        }
+        serde_json::json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        })
+    }
+
     fn operation(&self, method: &str, path: &str) -> &Value {
         let op = &self.spec["paths"][path][method];
         assert!(!op.is_null(), "{method} {path} is not in api/openapi.json");
@@ -623,6 +713,9 @@ impl Checker {
     /// the value leaves out.
     fn check(&self, value: &Value, schema: &Value, path: &str, complete: bool) -> Vec<String> {
         let schema = self.resolve(schema);
+        if let Some(parts) = schema.get("allOf").and_then(Value::as_array) {
+            return self.check(value, &self.all_of(parts), path, complete);
+        }
         if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
             let matching = options
                 .iter()
@@ -1002,6 +1095,8 @@ fn search_page(full: bool) -> SearchPageView {
                 unsynced_folders: 1,
                 synced_up_to: Some(1_700_000_000),
                 last_synced: Some(1_700_000_100),
+                stored_messages: 12_400,
+                server_messages: Some(30_000),
                 sync_state: Some("connected".into()),
                 sync_state_at: Some(1_700_000_100),
             }]
@@ -1056,6 +1151,8 @@ fn server_search(full: bool) -> sr::ServerSearchView {
         hits: vec![sr::ServerSearchHitView {
             account_id: "1".into(),
             folder_id: "3".into(),
+            uidvalidity: 1000,
+            uid: 7,
             message_id: full.then(|| "11".into()),
             conversation_id: full.then(|| "9".into()),
             received: full.then_some(1_700_000_000),
@@ -3571,6 +3668,170 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(drafts_results());
     all.extend(pictures_results());
     all.extend(tags_results());
+    all.extend(signatures_results());
+    all
+}
+
+/// The signature and template commands' results, with every field filled
+/// and with the lists empty.
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn signatures_results() -> Vec<(&'static str, u16, Value, bool)> {
+    use super::signatures as sg;
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let removed = full.then_some(1_700_000_000);
+        let signature = sg::SignatureView {
+            id: "7".into(),
+            name: "Work Full".into(),
+            format: if full {
+                sg::SignatureFormatView::Rich
+            } else {
+                sg::SignatureFormatView::Plain
+            },
+            body: "<p>Dana</p>".into(),
+            picture_count: usize::from(full),
+            picture_bytes: if full { 1200 } else { 0 },
+            updated_at: 1_700_000_000,
+            removed_at: removed,
+            restore_until: removed.map(|at| at + 2_592_000),
+        };
+        let full_signature = sg::SignatureFullView {
+            summary: signature.clone(),
+            pictures: if full {
+                vec![sg::SignaturePictureView {
+                    content_id: "0123456789abcdef0123456789abcdef@wemailit".into(),
+                    content_type: "image/png".into(),
+                    filename: "logo.png".into(),
+                    size: 1200,
+                    content_base64: "iVBORw==".into(),
+                }]
+            } else {
+                Vec::new()
+            },
+        };
+        let cleaned = sg::CleanedView {
+            remote_pictures: usize::from(full),
+            other: full,
+        };
+        let list = sg::SignatureListView {
+            signatures: if full {
+                vec![signature.clone()]
+            } else {
+                Vec::new()
+            },
+            defaults: if full {
+                vec![sg::SignatureDefaultsView {
+                    account_id: "1".into(),
+                    new_messages: Some("7".into()),
+                    replies: Some("7".into()),
+                }]
+            } else {
+                Vec::new()
+            },
+            dash_line: full,
+            max_signatures: 50,
+            max_name_length: 60,
+            max_characters: 10_000,
+            max_pictures: 3,
+            max_picture_bytes: 524_288,
+        };
+        let template = sg::TemplateView {
+            id: "9".into(),
+            name: "Invoice Reminder".into(),
+            account_id: full.then(|| "1".into()),
+            subject: "Invoice".into(),
+            html: "<p>Hi [First Name],</p>".into(),
+            files: if full {
+                vec![sg::TemplateFileView {
+                    id: "3".into(),
+                    filename: "terms.pdf".into(),
+                    content_type: "application/pdf".into(),
+                    size: 2048,
+                    content_id: Some("0123456789abcdef0123456789abcdef@wemailit".into()),
+                }]
+            } else {
+                Vec::new()
+            },
+            updated_at: 1_700_000_000,
+            removed_at: removed,
+            restore_until: removed.map(|at| at + 2_592_000),
+        };
+        let templates = sg::TemplateListView {
+            templates: if full {
+                vec![template.clone()]
+            } else {
+                Vec::new()
+            },
+            file_bytes: if full { 2048 } else { 0 },
+            max_templates: 200,
+            max_name_length: 80,
+            max_characters: 50_000,
+            max_files: 5,
+            max_bytes: 10_485_760,
+            max_storage_bytes: 104_857_600,
+        };
+        let saved = sg::SignatureSavedView {
+            signature: full_signature.clone(),
+            cleaned,
+        };
+        let change = sg::SignatureChangeView {
+            signature: signature.clone(),
+        };
+        let template_saved = sg::TemplateSavedView {
+            template: template.clone(),
+            cleaned,
+        };
+        let template_change = sg::TemplateChangeView {
+            template: template.clone(),
+        };
+        all.extend([
+            ("mail_signatures", 200, to_value(list.clone()), full),
+            ("mail_signature", 200, to_value(full_signature), full),
+            ("mail_signature_create", 200, to_value(saved.clone()), full),
+            ("mail_signature_save", 200, to_value(saved), full),
+            ("mail_signature_remove", 200, to_value(change.clone()), full),
+            ("mail_signature_restore", 200, to_value(change), full),
+            ("mail_signature_defaults", 200, to_value(list), full),
+            (
+                "mail_signature_settings",
+                200,
+                to_value(sg::SignatureSettingsView { dash_line: full }),
+                full,
+            ),
+            ("mail_templates", 200, to_value(templates), full),
+            ("mail_template", 200, to_value(template), full),
+            (
+                "mail_template_file",
+                200,
+                to_value(sg::TemplateFileContentView {
+                    filename: "terms.pdf".into(),
+                    content_type: "application/pdf".into(),
+                    content_id: full.then(|| "0123456789abcdef0123456789abcdef@wemailit".into()),
+                    content_base64: "JVBERg==".into(),
+                }),
+                full,
+            ),
+            (
+                "mail_template_create",
+                200,
+                to_value(template_saved.clone()),
+                full,
+            ),
+            ("mail_template_save", 200, to_value(template_saved), full),
+            (
+                "mail_template_remove",
+                200,
+                to_value(template_change.clone()),
+                full,
+            ),
+            (
+                "mail_template_restore",
+                200,
+                to_value(template_change),
+                full,
+            ),
+        ]);
+    }
     all
 }
 
@@ -3638,6 +3899,7 @@ fn tags_results() -> Vec<(&'static str, u16, Value, bool)> {
                 200,
                 to_value(tg::FolderTagRulesView {
                     known: full,
+                    read_only: full,
                     any_new: !full,
                     not_accepted_tag_ids: if full { vec!["4".into()] } else { Vec::new() },
                 }),
@@ -3674,6 +3936,15 @@ fn tags_results() -> Vec<(&'static str, u16, Value, bool)> {
                 "mail_search_server",
                 200,
                 to_value(server_search(full)),
+                full,
+            ),
+            (
+                "mail_search_server_open",
+                200,
+                to_value(sr::OpenedServerHitView {
+                    message_id: "11".into(),
+                    conversation_id: "9".into(),
+                }),
                 full,
             ),
             (
@@ -4019,6 +4290,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
         ),
     ]);
     all.extend(tags_arguments());
+    all.extend(signatures_arguments());
     all
 }
 
@@ -4103,6 +4375,16 @@ fn tags_arguments() -> Vec<(&'static str, Value)> {
                 },
             }),
         ),
+        (
+            "mail_search_server_open",
+            to_value(sr::OpenServerHitArgs {
+                request: sr::OpenServerHitRequest {
+                    folder_id: 3,
+                    uidvalidity: 1000,
+                    uid: 7,
+                },
+            }),
+        ),
         ("mail_saved_searches", to_value(NoArgs {})),
         (
             "mail_saved_search_create",
@@ -4130,6 +4412,110 @@ fn tags_arguments() -> Vec<(&'static str, Value)> {
         (
             "mail_saved_search_restore",
             to_value(sr::SavedSearchArgs { saved_search_id: 7 }),
+        ),
+    ]
+}
+
+/// The signature and template commands' arguments with every field given.
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn signatures_arguments() -> Vec<(&'static str, Value)> {
+    use super::signatures as sg;
+    let request = || sg::SignatureRequest {
+        name: "Work Full".into(),
+        format: sg::SignatureFormatView::Rich,
+        body: "<p>Dana</p>".into(),
+        pictures: vec![sg::PictureInputView {
+            content_id: "0123456789abcdef0123456789abcdef@wemailit".into(),
+            filename: "logo.png".into(),
+            content_base64: "iVBORw==".into(),
+        }],
+    };
+    let template = || sg::TemplateRequest {
+        name: "Invoice Reminder".into(),
+        account_id: Some("1".into()),
+        subject: "Invoice".into(),
+        html: "<p>Hi [First Name],</p>".into(),
+        kept_files: vec!["3".into()],
+        files: vec![sg::TemplateFileInputView {
+            filename: "terms.pdf".into(),
+            content_type: "application/pdf".into(),
+            content_id: Some("0123456789abcdef0123456789abcdef@wemailit".into()),
+            content_base64: "JVBERg==".into(),
+        }],
+    };
+    vec![
+        ("mail_signatures", to_value(NoArgs {})),
+        (
+            "mail_signature",
+            to_value(sg::SignatureArgs { signature_id: 7 }),
+        ),
+        (
+            "mail_signature_create",
+            to_value(sg::SignatureCreateArgs { request: request() }),
+        ),
+        (
+            "mail_signature_save",
+            to_value(sg::SignatureSaveArgs {
+                signature_id: 7,
+                request: request(),
+            }),
+        ),
+        (
+            "mail_signature_remove",
+            to_value(sg::SignatureArgs { signature_id: 7 }),
+        ),
+        (
+            "mail_signature_restore",
+            to_value(sg::SignatureArgs { signature_id: 7 }),
+        ),
+        (
+            "mail_signature_defaults",
+            to_value(sg::SignatureDefaultsArgs {
+                request: sg::SignatureDefaultsRequest {
+                    account_id: "1".into(),
+                    new_messages: Some("7".into()),
+                    replies: Some("7".into()),
+                },
+            }),
+        ),
+        (
+            "mail_signature_settings",
+            to_value(sg::SignatureSettingsArgs {
+                request: sg::SignatureSettingsRequest { dash_line: true },
+            }),
+        ),
+        ("mail_templates", to_value(NoArgs {})),
+        (
+            "mail_template",
+            to_value(sg::TemplateArgs { template_id: 9 }),
+        ),
+        (
+            "mail_template_file",
+            to_value(sg::TemplateFileArgs {
+                template_id: 9,
+                file_id: 3,
+            }),
+        ),
+        (
+            "mail_template_create",
+            to_value(sg::TemplateCreateArgs {
+                request: template(),
+            }),
+        ),
+        (
+            "mail_template_save",
+            to_value(sg::TemplateSaveArgs {
+                template_id: 9,
+                request: template(),
+            }),
+        ),
+        (
+            "mail_template_remove",
+            to_value(sg::TemplateArgs { template_id: 9 }),
+        ),
+        (
+            "mail_template_restore",
+            to_value(sg::TemplateArgs { template_id: 9 }),
         ),
     ]
 }
@@ -4511,6 +4897,7 @@ fn errors() -> Vec<CommandError> {
         ] {
             all.push(tg::refusal(refusal));
         }
+        all.push(tg::folder_read_only());
     }
     for code in [
         C::NotFound,
@@ -4871,6 +5258,9 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
             serde_json::from_value::<super::tags::TagConversationsArgs>(args.clone()).map(drop)
         }
         "mail_search_server" => serde_json::from_value::<ServerSearchArgs>(args.clone()).map(drop),
+        "mail_search_server_open" => {
+            serde_json::from_value::<sr::OpenServerHitArgs>(args.clone()).map(drop)
+        }
         "mail_saved_search_create" => {
             serde_json::from_value::<sr::CreateArgs>(args.clone()).map(drop)
         }
@@ -5017,6 +5407,10 @@ fn the_smallest_arguments_match_too() {
         (
             "mail_search_server",
             json!({ "request": { "accountId": 1, "q": "x" } }),
+        ),
+        (
+            "mail_search_server_open",
+            json!({ "request": { "folderId": 3, "uidvalidity": 1, "uid": 1 } }),
         ),
         (
             "mail_saved_search_create",

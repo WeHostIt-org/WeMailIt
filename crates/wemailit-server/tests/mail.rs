@@ -18,6 +18,7 @@ const SEARCH: &str = "/api/v1/mail/search";
 
 /// Search On The Mail Server.
 const SERVER_SEARCH: &str = "/api/v1/mail/search/server";
+const SERVER_OPEN: &str = "/api/v1/mail/search/server/open";
 
 /// The saved searches.
 const SAVED: &str = "/api/v1/mail/saved-searches";
@@ -479,6 +480,39 @@ END:VCARD
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     b_ids.insert("savedSearchId", r.json()["id"].as_str().unwrap().to_owned());
+    // B's signature, and B's template with a file (tests/signatures.rs
+    // covers them in full).
+    let r = b
+        .post(
+            "/api/v1/mail/signatures",
+            &json!({ "name": "Work", "format": "rich", "body": "<p>B</p>" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "signatureId",
+        r.json()["signature"]["id"].as_str().unwrap().to_owned(),
+    );
+    let r = b
+        .post(
+            "/api/v1/mail/templates",
+            &json!({ "name": "Plan", "html": "<p>B</p>",
+                "files": [{ "filename": "a.pdf", "contentType": "application/pdf",
+                    "contentBase64": "JVBERg==" }] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "templateId",
+        r.json()["template"]["id"].as_str().unwrap().to_owned(),
+    );
+    b_ids.insert(
+        "fileId",
+        r.json()["template"]["files"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
     // B's event as the editor opens it: the revision and fields B's own
     // change is made over.
     let editor = b
@@ -650,6 +684,11 @@ END:VCARD
             Some(json!({ "color": "blue" }))
         } else if path == "/mail/saved-searches/{savedSearchId}" {
             Some(json!({ "name": "Bills" }))
+        } else if method == Method::PUT && path == "/mail/signatures/{signatureId}" {
+            Some(json!({ "name": "Work", "format": "plain", "body": "B" }))
+        } else if method == Method::PUT && path == "/mail/templates/{templateId}" {
+            // B's own file kept: the file route after it still finds it.
+            Some(json!({ "name": "Plan", "html": "<p>B</p>", "keptFiles": [b_ids["fileId"]] }))
         } else if path == "/mail/folders/{folderId}/tags" {
             // B's own tag on B's message (before it is moved to Trash).
             Some(
@@ -898,10 +937,11 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 38,
+        without_ids, 45,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, POST \
-         /mail/search/server and GET and POST /mail/saved-searches (ids in the \
-         body: see other_peoples_ids_are_not_found_by_search and \
+         /mail/search/server, POST /mail/search/server/open and GET and POST \
+         /mail/saved-searches (ids in the body: see \
+         other_peoples_ids_are_not_found_by_search and \
          other_peoples_saved_searches_are_not_found in tests/mail_security.rs), GET and POST \
          /mail/tags, adopting a found keyword and the five common tags (each \
          person's own list; ids in the body: see \
@@ -923,7 +963,10 @@ END:VCARD
          The Same Person, the merge preview and merging (ids in the body: see \
          tests/contacts_merge.rs, another_persons_contacts_and_merges_are_not_found), \
          GET /mail/calendars/subscriptions/removed (each person's own: see \
-         tests/calendar_subscribe.rs)"
+         tests/calendar_subscribe.rs), GET and POST /mail/signatures, GET and \
+         POST /mail/templates, PUT /mail/signature-defaults and PUT \
+         /mail/signature-settings (each person's own; ids in the body: see \
+         tests/signatures.rs, other_peoples_signatures_and_templates_are_not_found)"
     );
     assert_eq!(
         checked,
@@ -1176,6 +1219,31 @@ async fn other_peoples_ids_are_not_found_by_search() {
             assert_eq!(own.status, StatusCode::OK, "{path} {shown}: {}", own.body);
         }
     }
+    // Opening a mail-server hit: B's folder is not found for A, whatever the
+    // UID; B opens their own hit (already stored here, so no fetch).
+    let hit = b
+        .post(
+            SERVER_SEARCH,
+            &json!({ "accountId": b_ids["accountId"], "q": "Quarterly" }),
+        )
+        .await
+        .json()["hits"][0]
+        .clone();
+    let open = |ids: &HashMap<&'static str, String>| json!({ "folderId": ids["folderId"], "uidvalidity": hit["uidvalidity"], "uid": hit["uid"] });
+    let foreign = a.post(SERVER_OPEN, &open(&b_ids)).await;
+    let absent = a.post(SERVER_OPEN, &open(&missing)).await;
+    let bad = a.post(SERVER_OPEN, &open(&malformed)).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    assert_eq!(foreign.body, bad.body);
+    let own = b.post(SERVER_OPEN, &open(&b_ids)).await;
+    assert_eq!(own.status, StatusCode::OK, "{hit}: {}", own.body);
+    assert_eq!(own.json()["messageId"], hit["messageId"], "{}", own.body);
+    assert_eq!(
+        own.json()["conversationId"],
+        b_ids["conversationId"].as_str()
+    );
+
     // Both mailboxes hold the same message: each finds only their own copy.
     for (c, ids) in [(&mut a, &a_ids), (&mut b, &b_ids)] {
         let found = c.post(SEARCH, &json!({ "q": "quarterly numb" })).await;
@@ -1590,6 +1658,52 @@ async fn saved_searches_are_listed_changed_and_removed_with_undo() {
     c.csrf = token;
 }
 
+/// The Read-Only Folder state (tags.html): in a folder the mail server opens
+/// read-only, a tag change answers its own `folder_read_only`, while the
+/// other changes keep `mail_action_refused`; either refusal makes the folder
+/// known read-only to `tag-rules`, and nothing changes on the mail server.
+#[tokio::test]
+async fn a_read_only_folder_refuses_tags_with_their_own_code() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut a).await;
+    let r = a
+        .post("/api/v1/mail/tags", &json!({ "name": "Legal" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let tag = r.json()["tagId"].as_str().unwrap().to_owned();
+    let uid = fake.uids("INBOX")[0];
+    let before = fake.flags("INBOX", uid);
+    fake.set_mailbox_read_only("INBOX", true);
+    let folder = &ids["folderId"];
+    let rules = format!("/api/v1/mail/folders/{folder}/tag-rules");
+    assert_eq!(a.get(&rules).await.json()["readOnly"], false);
+
+    // Flag first: refused as before, and the folder is known read-only now.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{folder}/flags"),
+            &json!({ "messageIds": [ids["messageId"]], "flagged": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
+    let known = a.get(&rules).await.json();
+    assert_eq!(known["known"], true, "{known}");
+    assert_eq!(known["readOnly"], true, "{known}");
+
+    // A tag: its own code and the approved wording.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{folder}/tags"),
+            &json!({ "messageIds": [ids["messageId"]], "tagId": tag, "add": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.code(), "folder_read_only", "{}", r.body);
+    assert_eq!(fake.flags("INBOX", uid), before, "nothing changed");
+}
+
 /// An administrator (a local account) has no mail of their own here and cannot
 /// read anyone else's; Mailbox Login refuses administrators.
 #[tokio::test]
@@ -1625,6 +1739,32 @@ async fn administrators_cannot_read_other_peoples_mail() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     b_ids.insert("savedSearchId", r.json()["id"].as_str().unwrap().to_owned());
+    // A signature and a template of B's, with a file.
+    let r = b
+        .post(
+            "/api/v1/mail/signatures",
+            &json!({ "name": "Work", "format": "plain", "body": "B" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "signatureId",
+        r.json()["signature"]["id"].as_str().unwrap().to_owned(),
+    );
+    let r = b
+        .post(
+            "/api/v1/mail/templates",
+            &json!({ "name": "Plan", "html": "<p>B</p>",
+                "files": [{ "filename": "a.pdf", "contentBase64": "JVBERg==" }] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let template = r.json()["template"].clone();
+    b_ids.insert("templateId", template["id"].as_str().unwrap().to_owned());
+    b_ids.insert(
+        "fileId",
+        template["files"][0]["id"].as_str().unwrap().to_owned(),
+    );
 
     let mut admin = s.client();
     assert_eq!(

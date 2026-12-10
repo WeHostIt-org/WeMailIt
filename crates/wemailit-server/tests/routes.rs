@@ -207,6 +207,9 @@ const MAIL: &[(&str, &str)] = &[
     // searches are the person's own; removing one keeps it for Undo, never
     // deleted.
     ("POST", "/mail/search/server"),
+    // Opening a hit that is not downloaded: one message of the person's own
+    // folder read (EXAMINE, BODY.PEEK) and stored as a sync stores it.
+    ("POST", "/mail/search/server/open"),
     ("GET", "/mail/saved-searches"),
     ("POST", "/mail/saved-searches"),
     ("PUT", "/mail/saved-searches/{savedSearchId}"),
@@ -238,6 +241,25 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/messages/{messageId}/attachment-archive"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),
+    // Signatures and templates: each person's own (removing keeps them 30
+    // days under Recently Removed, then only they are forgotten); HTML
+    // cleaned and pictures checked on the server; template files only ever
+    // answered as base64 in JSON.
+    ("GET", "/mail/signatures"),
+    ("POST", "/mail/signatures"),
+    ("GET", "/mail/signatures/{signatureId}"),
+    ("PUT", "/mail/signatures/{signatureId}"),
+    ("POST", "/mail/signatures/{signatureId}/remove"),
+    ("POST", "/mail/signatures/{signatureId}/restore"),
+    ("PUT", "/mail/signature-defaults"),
+    ("PUT", "/mail/signature-settings"),
+    ("GET", "/mail/templates"),
+    ("POST", "/mail/templates"),
+    ("GET", "/mail/templates/{templateId}"),
+    ("PUT", "/mail/templates/{templateId}"),
+    ("GET", "/mail/templates/{templateId}/files/{fileId}"),
+    ("POST", "/mail/templates/{templateId}/remove"),
+    ("POST", "/mail/templates/{templateId}/restore"),
     // Tags on mail: each person's own list (removing keeps it 30 days under
     // Recently Removed, nothing is deleted); tagging names a tag id, never a
     // keyword, and only removes or adds that keyword on the server.

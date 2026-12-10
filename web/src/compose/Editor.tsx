@@ -25,6 +25,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
 import { Icon, type IconName } from "../ui/Icon.tsx";
@@ -49,6 +50,8 @@ export interface EditorHandle {
   selectedText: () => string;
   /** Replaces the content (switching to Plain Text). */
   replace: (blocks: Block[]) => void;
+  /** Inserts blocks where the cursor was (a template's Insert At Cursor). */
+  insertBlocks: (blocks: Block[]) => void;
   /**
    * Remembers where files were dropped (a point on the screen) as the place for the
    * pictures among them (`dropped` below). Called while the drop happens.
@@ -483,6 +486,20 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
         choose(null);
         changed();
       },
+      insertBlocks: (blocks) => {
+        const root = el.current;
+        if (!root) return;
+        root.focus();
+        const range = saved.current;
+        const selection = window.getSelection();
+        if (selection && range && root.contains(range.commonAncestorContainer)) {
+          selection.removeAllRanges();
+          selection.addRange(range.cloneRange());
+        }
+        insertAtSelection(root, blocks, picturesRef.current.src);
+        saved.current = null;
+        changed();
+      },
       insertPictures: (blocks, where) => {
         const root = el.current;
         if (!root) return;
@@ -846,6 +863,8 @@ export function FormatToolbar({
   onInsertPicture,
   onPastePicture,
   phone = false,
+  extra,
+  formatSwitch = true,
 }: {
   format: "rich" | "plain";
   disabled: boolean;
@@ -856,6 +875,10 @@ export function FormatToolbar({
   /** Insert Picture → Paste Picture: the picture on the clipboard. */
   onPastePicture?: () => void;
   phone?: boolean;
+  /** More buttons after the formatting ones (Signature and Templates). */
+  extra?: ReactNode;
+  /** Shows Formatted / Plain Text (Settings has its own Format choice instead). */
+  formatSwitch?: boolean;
 }) {
   const [pressed, setPressed] = useState({ bold: false, italic: false, underline: false });
   const [moreOpen, setMoreOpen] = useState(false);
@@ -1065,9 +1088,10 @@ export function FormatToolbar({
           )}
         </div>
       )}
+      {extra}
       <span className="spacer" />
       {format === "plain" && <span className="plain-note">Formatting is off for plain text.</span>}
-      {!phone && (
+      {!phone && formatSwitch && (
         <div className="segmented" role="group" aria-label="Message Format">
           <button
             type="button"

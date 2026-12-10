@@ -102,8 +102,14 @@ pub struct ServerSearchHitView {
     pub account_id: String,
     /// Folder id.
     pub folder_id: String,
+    /// The folder's `UIDVALIDITY` on the mail server when it was searched.
+    pub uidvalidity: u32,
+    /// The message's UID in the folder (with `uidvalidity`, what
+    /// `POST /mail/search/server/open` opens).
+    pub uid: u32,
     /// The stored message, when it is downloaded already (it then opens as
-    /// usual); `null` for a message the folder's next sync stores.
+    /// usual); `null` for a message not downloaded yet (open it with
+    /// `POST /mail/search/server/open`, or the folder's next sync stores it).
     pub message_id: Option<String>,
     /// Its stored conversation, when downloaded.
     pub conversation_id: Option<String>,
@@ -268,6 +274,8 @@ pub async fn search_server(
             .map(|h| ServerSearchHitView {
                 account_id: h.account_id.0.to_string(),
                 folder_id: h.folder_id.0.to_string(),
+                uidvalidity: h.uidvalidity,
+                uid: h.uid,
                 message_id: h.message.map(|m| m.0.to_string()),
                 conversation_id: h.conversation.map(|c| c.0.to_string()),
                 received: h.received,
@@ -303,6 +311,74 @@ pub async fn search_server(
                 }
             })
             .collect(),
+    }))
+}
+
+/// The body of `POST /mail/search/server/open`: a hit of Search On The Mail
+/// Server that is not downloaded yet.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenServerHitRequest {
+    /// The hit's folder (one of yours).
+    pub folder_id: String,
+    /// The hit's `uidvalidity`.
+    pub uidvalidity: u32,
+    /// The hit's `uid`.
+    pub uid: u32,
+}
+
+/// A hit, stored so it opens like any other message.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedServerHitView {
+    /// The stored message.
+    pub message_id: String,
+    /// Its conversation.
+    pub conversation_id: String,
+}
+
+/// Opens a hit of Search On The Mail Server that is not downloaded yet
+/// (design/mockups/search.html D22, "opens after a short fetch"): the one
+/// message is read from the mail server as a sync reads a new one
+/// (read-only: `EXAMINE`, `BODY.PEEK`) and stored, so it opens as usual. One
+/// already stored is only looked up. Only your own folder; within the
+/// account's message limit; counts against your mail action limit.
+#[utoipa::path(
+    post,
+    path = "/mail/search/server/open",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    request_body = OpenServerHitRequest,
+    responses(
+        (status = 200, description = "The stored message", body = OpenedServerHitView),
+        (status = 400, description = "`invalid_body`", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such folder of yours", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`", body = ApiError),
+        (status = 422, description = "`mail_action_refused`: the folder changed or is not synced yet, the message is gone, or the account holds as many messages as WeMailIt keeps", body = ApiError),
+        (status = 429, description = "`rate_limited`, or `mail_busy` at the connection limits", body = ApiError),
+        (status = 502, description = "The mail server could not be reached or refused the sign-in (as for a sync)", body = ApiError),
+        (status = 504, description = "`timeout`", body = ApiError),
+    )
+)]
+pub async fn open_server_hit(
+    mail: MailAccess,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<OpenedServerHitView>> {
+    mail.count_action()?;
+    super::extract::require_json(&headers)?;
+    let body: OpenServerHitRequest = super::extract::parse_json(&body)?;
+    let folder = FolderId(parse_id(&body.folder_id)?);
+    let opened = mail
+        .mail()
+        .open_server_hit(folder, body.uidvalidity, body.uid)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(Json(OpenedServerHitView {
+        message_id: opened.message.0.to_string(),
+        conversation_id: opened.conversation.0.to_string(),
     }))
 }
 

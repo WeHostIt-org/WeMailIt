@@ -90,6 +90,7 @@ import {
   MAX_RESULTS,
   scopeLabel,
   useMailSearch,
+  type SearchPerson,
 } from "./mailSearchContext.ts";
 import {
   type FilterContext,
@@ -101,7 +102,8 @@ import {
 } from "./searchFilters.ts";
 import type { SearchedAccount } from "./model.ts";
 import { SavedSearches } from "./SavedSearches.tsx";
-import { BY_ITSELF } from "./source.ts";
+import { BY_ITSELF, type MailSource } from "./source.ts";
+import { FOLDER_READ_ONLY } from "../api/http.ts";
 import { folderPath, fullPath } from "./folderTree.ts";
 import { keepRecentFoldersOf, recentFolders, rememberFolder } from "./recentFolders.ts";
 import {
@@ -726,6 +728,11 @@ export function MailView({
     }
   }
   if (gone !== null && (selectedId !== gone.id || listing?.listId !== listId)) setGone(null);
+  // A mail-server hit opened from Search On The Mail Server (D22): its conversation is not
+  // in the results, so it is kept here while it is open.
+  const [serverHit, setServerHit] = useState<Conversation | null>(null);
+  if (serverHit !== null && (selectedId !== serverHit.id || listing?.listId !== listId))
+    setServerHit(null);
 
   // Actions show at once and are taken back if the source refuses them.
   const [changes, setChanges] = useState<readonly PendingChange[]>([]);
@@ -795,6 +802,7 @@ export function MailView({
   const selected =
     conversations.find((c) => c.id === selectedId) ??
     (gone !== null && gone.id === selectedId ? gone : null) ??
+    (serverHit !== null && serverHit.id === selectedId ? serverHit : null) ??
     (isPhone ? null : (conversations[0] ?? null));
 
   /**
@@ -848,6 +856,47 @@ export function MailView({
         : [];
   const inJunk =
     view.kind === "folder" && overview.folders.find((f) => f.id === view.folderId)?.role === "junk";
+
+  // ---- The tag list's Read-Only Folder state (tags.html, view 1) ----
+  /**
+   * What the folders of the conversations an action would change allow, by folder id:
+   * asked when those folders change, when the list is loaded again (after a sync) and
+   * after each tag change. Forgotten with the source.
+   */
+  const [folderRules, setFolderRules] = useState<{
+    source: MailSource;
+    rules: ReadonlyMap<string, FolderTagRules>;
+  }>(() => ({ source, rules: new Map() }));
+  const knownRules = folderRules.source === source ? folderRules.rules : null;
+  const [rulesAsked, setRulesAsked] = useState(0);
+  const targetFolderKey = [...new Set(targets.map((c) => c.folderId))].sort().join("\n");
+  useEffect(() => {
+    const rulesOf = source.tagRules?.bind(source);
+    if (!rulesOf || !source.setTag || targetFolderKey === "") return;
+    let live = true;
+    for (const folderId of targetFolderKey.split("\n"))
+      rulesOf(folderId).then(
+        (rules) => {
+          if (!live) return;
+          setFolderRules((was) => ({
+            source,
+            rules: new Map(was.source === source ? was.rules : []).set(folderId, rules),
+          }));
+        },
+        () => undefined,
+      );
+    return () => {
+      live = false;
+    };
+  }, [source, targetFolderKey, listing, rulesAsked]);
+  /**
+   * Tags cannot change on any of `list` (every folder it is in is read-only on the mail
+   * server). A choice across writable and read-only folders is not blocked: each folder
+   * is one change, and the read-only folders' part is refused with the reason (view 4).
+   */
+  const tagsReadOnly = (list: Conversation[]) =>
+    list.length > 0 && list.every((c) => knownRules?.get(c.folderId)?.readOnly === true);
+  const tagBlocked = tagsReadOnly(targets) ? FOLDER_READ_ONLY : null;
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
 
@@ -1107,6 +1156,8 @@ export function MailView({
       void last.then(forget);
       void last.then((results) => {
         recount();
+        // A refusal may have shown a folder read-only: what the folders allow is asked again.
+        setRulesAsked((n) => n + 1);
         let outcome: ActionOutcome = NO_OUTCOME;
         let refused = 0;
         let reason = "";
@@ -1767,7 +1818,8 @@ export function MailView({
     from: TagPickerState["from"],
     extra?: { rowId?: string; opener?: HTMLElement },
   ) => {
-    if (list.length === 0 || !source.setTag) return;
+    // Read-only folders (the Read-Only Folder state): Tag is greyed, the list never opens.
+    if (list.length === 0 || !source.setTag || tagsReadOnly(list)) return;
     setMenu(null);
     setPicker(null);
     setTagPicker({ ids: list.map((c) => c.id), at, from, ...extra });
@@ -1803,7 +1855,9 @@ export function MailView({
   // The rows the list was opened for are gone (the Tag filter hides them, or a sync
   // dropped them): the list closes, so the shortcuts it holds off work again. Adjusted
   // during render; the effect below gives the focus back.
-  if (tagPicker !== null && tagList.length === 0) setTagPicker(null);
+  // The same when their folders turn out read-only while the list is open (the answer
+  // came after it opened, or a refusal showed it): Tag is greyed from then on.
+  if (tagPicker !== null && (tagList.length === 0 || tagsReadOnly(tagList))) setTagPicker(null);
   // Once the list has closed, however it closed, the focus never stays nowhere: it goes
   // back where the list was opened from, or else to the list's current row.
   const tagPickerWasOpen = useRef<TagPickerState | null>(null);
@@ -2041,7 +2095,18 @@ export function MailView({
           enabled: moves && !twoAccounts,
         },
         ...(source.setTag
-          ? [{ key: "tag", label: "Tag…", icon: "tag" as const, shortcut: "T", enabled: true }]
+          ? [
+              tagsReadOnly(list)
+                ? {
+                    key: "tag",
+                    label: "Tag…",
+                    icon: "tag" as const,
+                    shortcut: "T",
+                    enabled: false,
+                    reason: FOLDER_READ_ONLY,
+                  }
+                : { key: "tag", label: "Tag…", icon: "tag" as const, shortcut: "T", enabled: true },
+            ]
           : []),
       ],
       ...(ruleFilters ? [[createRuleItem(list.length)]] : []),
@@ -2177,16 +2242,18 @@ export function MailView({
     onTag: source.setTag && can ? toggleTagPicker : undefined,
     tagOpen: tagPicker?.from === "toolbar",
     tagRef,
-    // The chips under the subject change the open conversation only (not a choice).
+    tagBlocked: source.setTag ? tagBlocked : null,
+    // The chips under the subject change the open conversation only (not a choice); in
+    // a read-only folder they show without × and Add Tag.
     onRemoveTag:
-      source.setTag && actionsOn && !multi
+      source.setTag && actionsOn && !multi && !tagsReadOnly([actionsOn])
         ? (tagId) => {
             const tag = shown.tags.find((t) => t.id === tagId);
             if (tag) setTag([actionsOn], tag, false);
           }
         : undefined,
     onAddTag:
-      source.setTag && actionsOn && !multi
+      source.setTag && actionsOn && !multi && !tagsReadOnly([actionsOn])
         ? (from) => {
             openTagPicker([actionsOn], below(from), "add", { opener: from });
           }
@@ -2325,14 +2392,25 @@ export function MailView({
   const setSearchPeople = ms?.setPeople;
   useEffect(() => {
     if (searching || !setSearchPeople) return;
-    const seen = new Map<string, { name: string; address: string }>();
+    // People in a Sent folder conversation were written to: offered as Sent To too.
+    const sentFolders = new Set(overview.folders.filter((f) => f.role === "sent").map((f) => f.id));
+    const seen = new Map<string, SearchPerson>();
     for (const c of conversations)
-      for (const p of c.participants)
-        if (!seen.has(p.address.toLowerCase()))
-          seen.set(p.address.toLowerCase(), { name: p.name, address: p.address });
+      for (const p of c.participants) {
+        const key = p.address.toLowerCase();
+        const sentTo = sentFolders.has(c.folderId);
+        const was = seen.get(key);
+        if (!was) seen.set(key, { name: p.name, address: p.address, sentTo });
+        else if (sentTo) was.sentTo = true;
+      }
     if (seen.size > 0) setSearchPeople([...seen.values()].slice(0, 200));
-  }, [searching, setSearchPeople, conversations]);
-  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  }, [searching, setSearchPeople, conversations, overview.folders]);
+  // More Filters (D10) or the phone's Filters sheet (D30): the shell's, so the phone's
+  // search bar opens it too.
+  const moreFiltersOpen = ms?.filtersOpen ?? false;
+  const setMoreFiltersOpen = (open: boolean) => {
+    ms?.setFiltersOpen(open);
+  };
   const [saveSearchOpen, setSaveSearchOpen] = useState(false);
   const openResult = (id: string) => {
     setSelectedId(id);
@@ -2340,6 +2418,10 @@ export function MailView({
     setChosenIds([]);
     setChoosing(false);
     setAnchorId(id);
+  };
+  const openServerHit = (c: Conversation) => {
+    setServerHit(conversations.some((x) => x.id === c.id) ? null : c);
+    openResult(c.id);
   };
   // Ctrl+Shift+F: More Filters; Ctrl+. and Ctrl+,: the next and previous result (D26).
   const onSearchKey = useEffectEvent((e: KeyboardEvent) => {
@@ -2398,6 +2480,7 @@ export function MailView({
           filters={searchFilters}
           offline={offline}
           listed={new Set(conversations.map((c) => c.id))}
+          onOpen={openServerHit}
         />
       </div>
     ) : null;
@@ -2638,6 +2721,7 @@ export function MailView({
             icon="tag"
             label="Tag"
             disabled={list.length === 0}
+            blocked={tagsReadOnly(list) ? FOLDER_READ_ONLY : null}
             onClick={() => {
               setActionSheet(null);
               openTagPicker(
@@ -2713,7 +2797,14 @@ export function MailView({
     overflowed,
     [
       source.setTag
-        ? { key: "tag", label: "Tag…", icon: "tag", shortcut: "T", enabled: can }
+        ? {
+            key: "tag",
+            label: "Tag…",
+            icon: "tag",
+            shortcut: "T",
+            enabled: can && tagBlocked === null,
+            ...(tagBlocked ? { reason: tagBlocked } : {}),
+          }
         : { key: "tag", label: "Tag", icon: "tag", enabled: false, hint: NOT_AVAILABLE },
       {
         key: "window",
@@ -2741,7 +2832,7 @@ export function MailView({
   const onReaderMenuAction = (key: string) => {
     const at = readerMenu ?? { x: 0, y: 0 };
     setReaderMenu(null);
-    if (key === "tag" && can) {
+    if (key === "tag" && can && tagBlocked === null) {
       openTagPicker(targets, at, "menu");
       return;
     }
@@ -2867,6 +2958,7 @@ export function MailView({
               filters={searchFilters}
               offline={offline}
               listed={new Set()}
+              onOpen={openServerHit}
             />
           }
         />
@@ -2960,6 +3052,7 @@ export function MailView({
       {moreFiltersOpen && ms && (
         <MoreFilters
           overview={overview}
+          phone={isPhone}
           onClose={() => {
             setMoreFiltersOpen(false);
           }}

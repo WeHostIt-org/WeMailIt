@@ -13,6 +13,8 @@ import type {
   MessageBody,
   RemoteImages,
   MoveDestination,
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
   SavedSearchListWire,
   SavedSearchQueryWire,
   SavedSearchWire,
@@ -86,6 +88,12 @@ export interface MailSource {
    * do not offer the button.
    */
   searchServer?(params: ServerSearchParamsWire): Promise<ServerSearchWire>;
+
+  /**
+   * Opens a mail-server hit that is not downloaded yet (D22): one message fetched and
+   * stored as a sync stores it. Answers its message and conversation.
+   */
+  openServerHit?(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire>;
 
   /**
    * Saved searches (D24): on the server for the web, on the computer for the desktop app.

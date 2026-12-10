@@ -34,6 +34,7 @@ mod pg;
 mod pg_schema;
 mod pictures;
 mod saved_searches;
+mod signatures;
 mod sql;
 mod tag_list;
 mod tags;
@@ -1255,6 +1256,16 @@ impl Store {
             })
     }
 
+    /// Records how many messages the mail server reported in `folder` when
+    /// a sync opened it (`EXISTS`; search.html D20).
+    pub fn set_server_messages(&mut self, folder: FolderId, exists: u32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET server_messages = ?2 WHERE id = ?1",
+            params![folder.0, i64::from(exists)],
+        )?;
+        Ok(())
+    }
+
     /// Records a completed sync.
     pub fn set_sync_state(&mut self, folder: FolderId, state: FolderSyncState) -> Result<()> {
         self.conn.execute(
@@ -1750,7 +1761,7 @@ impl Store {
 
     /// Records the attachment file names of message `id` from its parsed
     /// body (search.html D29) when none are known yet (a message stored
-    /// before migration 33, or whose `BODYSTRUCTURE` was not read): a no-op
+    /// before migration 34, or whose `BODYSTRUCTURE` was not read): a no-op
     /// otherwise. Names only, never the files' contents; bounded as at sync.
     pub fn fill_attachment_names(&mut self, id: MessageId, names: &[String]) -> Result<()> {
         let mut kept = Vec::new();
@@ -1770,6 +1781,75 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Up to `limit` UIDs of `folder` whose message has attachments but no
+    /// file names known yet (stored before migration 34), newest first: what
+    /// a sync fills in (search.html D29).
+    pub fn uids_missing_attachment_names(&self, folder: FolderId, limit: u32) -> Result<Vec<u32>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT uid FROM messages WHERE folder_id = ?1 AND has_attachments = 1 \
+             AND attachment_names IS NULL ORDER BY uid DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![folder.0, i64::from(limit)], |r| u32_col(r, 0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Records the file names read from the `BODYSTRUCTURE` of messages of
+    /// `folder` by UID (none known for them yet; a no-op for one that has
+    /// some). An empty list records "none" (a structure that could not be
+    /// read), so it is not asked for again.
+    pub fn fill_attachment_names_by_uid(
+        &mut self,
+        folder: FolderId,
+        found: &[(u32, Vec<String>)],
+    ) -> Result<u32> {
+        let tx = sql::write_tx(&self.conn)?;
+        let mut changed = Vec::new();
+        for (uid, names) in found {
+            let mut kept = Vec::new();
+            for name in names {
+                if !crate::imap::session::push_attachment_name(&mut kept, name) {
+                    break;
+                }
+            }
+            let id: Option<i64> = tx
+                .query_row(
+                    "UPDATE messages SET attachment_names = ?3 \
+                     WHERE folder_id = ?1 AND uid = ?2 AND attachment_names IS NULL \
+                     RETURNING id",
+                    params![folder.0, i64::from(*uid), attachment_names_text(&kept)],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            changed.extend(id);
+        }
+        if !changed.is_empty() {
+            sql::refresh_search(&tx, &changed)?;
+        }
+        tx.commit()?;
+        Ok(u32::try_from(changed.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Forgets the attachment names of `folder`'s messages, as for mail stored
+    /// before migration 34 (tests).
+    #[cfg(test)]
+    pub fn forget_attachment_names(&mut self, folder: FolderId) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET attachment_names = NULL WHERE folder_id = ?1",
+            [folder.0],
+        )?;
+        Ok(())
+    }
+
+    /// The server's message count kept for `folder` (tests).
+    #[cfg(test)]
+    pub fn server_messages(&self, folder: FolderId) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT server_messages FROM folders WHERE id = ?1",
+            [folder.0],
+            |r| r.get(0),
+        )?)
     }
 
     /// Total bytes of cached bodies of an account.
@@ -2112,6 +2192,9 @@ impl Store {
         search: &StoreSearch<'_>,
     ) -> Result<Vec<crate::model::SearchedAccount>> {
         use wemailit_sql::Value;
+        /// Folders, never synced, oldest and newest sync, messages stored,
+        /// messages on the server (as last selected).
+        type Counts = (i64, i64, Option<i64>, Option<i64>, i64, Option<i64>);
         let mut condition = String::new();
         let mut extra: Vec<Value> = Vec::new();
         if let Some(folder) = search.folder {
@@ -2138,7 +2221,10 @@ impl Store {
         let query = format!(
             "SELECT COUNT(*), \
                COALESCE(SUM(CASE WHEN f.last_synced_at IS NULL THEN 1 ELSE 0 END), 0), \
-               MIN(f.last_synced_at), MAX(f.last_synced_at) \
+               MIN(f.last_synced_at), MAX(f.last_synced_at), \
+               CAST(COALESCE(SUM((SELECT COUNT(*) FROM messages m \
+                                  WHERE m.folder_id = f.id)), 0) AS BIGINT), \
+               CAST(SUM(f.server_messages) AS BIGINT) \
              FROM folders f JOIN accounts a ON a.id = f.account_id \
              WHERE f.account_id = ? AND a.owner = ? AND f.selectable = 1{condition}"
         );
@@ -2149,16 +2235,25 @@ impl Store {
                 Value::Text(owner.as_str().to_owned()),
             ];
             params.extend(extra.iter().cloned());
-            let (folders, unsynced, oldest, newest): (i64, i64, Option<i64>, Option<i64>) = self
-                .conn
-                .prepare_cached(&query)?
-                .query_row(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let (folders, unsynced, oldest, newest, stored, on_server): Counts =
+                self.conn.prepare_cached(&query)?.query_row(params, |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?;
             out.push(crate::model::SearchedAccount {
                 account_id: account,
                 folders: u32::try_from(folders).unwrap_or(u32::MAX),
                 unsynced_folders: u32::try_from(unsynced).unwrap_or(u32::MAX),
                 synced_up_to: oldest,
                 last_synced: newest,
+                stored_messages: u64::try_from(stored).unwrap_or(0),
+                server_messages: on_server.and_then(|n| u64::try_from(n).ok()),
                 outcome: self.sync_outcome(owner, account)?,
             });
         }

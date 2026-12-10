@@ -13,16 +13,16 @@
 
 ## Repository Layout
 
-| Path | What it is |
-|---|---|
-| `Cargo.toml` | Cargo workspace: shared dependency versions and lints |
-| `crates/wemailit-core` | Engine library |
-| `crates/wemailit-server` | HTTP server binary (axum) |
-| `apps/desktop/src-tauri` | Tauri 2 desktop shell |
-| `web/` | React UI (Vite, TypeScript strict, ESLint, Prettier, Vitest) |
-| `api/openapi.json` | Generated API contract (do not edit by hand) |
-| `scripts/` | Helper scripts |
-| `Dockerfile`, `compose.yaml` | Web client container |
+| Path                         | What it is                                                   |
+| ---------------------------- | ------------------------------------------------------------ |
+| `Cargo.toml`                 | Cargo workspace: shared dependency versions and lints        |
+| `crates/wemailit-core`       | Engine library                                               |
+| `crates/wemailit-server`     | HTTP server binary (axum)                                    |
+| `apps/desktop/src-tauri`     | Tauri 2 desktop shell                                        |
+| `web/`                       | React UI (Vite, TypeScript strict, ESLint, Prettier, Vitest) |
+| `api/openapi.json`           | Generated API contract (do not edit by hand)                 |
+| `scripts/`                   | Helper scripts                                               |
+| `Dockerfile`, `compose.yaml` | Web client container                                         |
 
 ## Web UI and Server
 
@@ -47,17 +47,17 @@ cd web && pnpm dev                # terminal 2, open http://localhost:5173
 
 Server settings come from environment variables:
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `WEMAILIT_BIND` | `127.0.0.1:8080` | Listen address |
-| `WEMAILIT_WEB_DIR` | `web/dist` | Built web UI directory (relative to the working directory) |
-| `WEMAILIT_DATA_DIR` | `data` | Server database and generated master key (relative to the working directory) |
-| `WEMAILIT_SECRET_KEY[_FILE]`, `WEMAILIT_SECRET_KEY_PREVIOUS[_FILE]` | unset | Master key and older keys; see [Sign-In](sign-in.md#the-master-key) |
-| `WEMAILIT_PUBLIC_URL` | unset | Public origin for the cross-site check |
-| `WEMAILIT_TRUSTED_PROXIES` | unset | Proxies whose `X-Forwarded-For` is believed |
-| `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | Local development over plain HTTP: cookies without `Secure`, no HSTS |
-| `WEMAILIT_LOG` | `info` | Log filter (`tracing` `EnvFilter` syntax) |
-| `WEMAILIT_LOG_FORMAT` | `text` | `text` or `json` |
+| Variable                                                            | Default          | Meaning                                                                      |
+| ------------------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------- |
+| `WEMAILIT_BIND`                                                     | `127.0.0.1:8080` | Listen address                                                               |
+| `WEMAILIT_WEB_DIR`                                                  | `web/dist`       | Built web UI directory (relative to the working directory)                   |
+| `WEMAILIT_DATA_DIR`                                                 | `data`           | Server database and generated master key (relative to the working directory) |
+| `WEMAILIT_SECRET_KEY[_FILE]`, `WEMAILIT_SECRET_KEY_PREVIOUS[_FILE]` | unset            | Master key and older keys; see [Sign-In](sign-in.md#the-master-key)          |
+| `WEMAILIT_PUBLIC_URL`                                               | unset            | Public origin for the cross-site check                                       |
+| `WEMAILIT_TRUSTED_PROXIES`                                          | unset            | Proxies whose `X-Forwarded-For` is believed                                  |
+| `WEMAILIT_INSECURE_DEV_COOKIES`                                     | `false`          | Local development over plain HTTP: cookies without `Secure`, no HSTS         |
+| `WEMAILIT_LOG`                                                      | `info`           | Log filter (`tracing` `EnvFilter` syntax)                                    |
+| `WEMAILIT_LOG_FORMAT`                                               | `text`           | `text` or `json`                                                             |
 
 Other server flags: `--print-openapi`, `--healthcheck`, `--version`, `--help`.
 
@@ -75,45 +75,45 @@ Safari, set `WEMAILIT_INSECURE_DEV_COOKIES=true`. The Vite dev server's proxy ke
 store): first-time setup, users, sessions, sign-in settings and the audit log. User
 documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md).
 
-| Module | What it does |
-|---|---|
-| `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`); refuses an `https://` public URL without trusted proxies |
-| `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
-| `serve.rs` | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
-| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `PendingSignIn`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
-| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), Detect Settings for Mailcow (see [Detect Settings](#detect-settings-mailcow)), Look Up from an email address (see [Account Setup From An Email Address](#account-setup-from-an-email-address)), the not-yet-available SSO test endpoint, `complete` |
-| `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
-| `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
-| `api/oidc.rs` | Single sign-on routes outside `/api/v1`: `GET /auth/oidc/{slug}/start` and `/callback` (both `Public`, in their own classified table `api::sso_routes`, throttled per address), the flow cookie, the order of checks, the linking rule, uniform refusals to `/?sso=failed` (module docs) |
-| `oidc/` | The single sign-on client: `http.rs` (HTTPS over hyper and rustls with the platform verifier, every address vetted with the engine's `ConnectPolicy` including the one connected to, no redirects, 10 s, 256 KiB, 8 at once), `jwt.rs` (ID token checks with `ring`: RS*, PS256, ES256/384; never `none` or HMAC), `mod.rs` (discovery, key cache with rate-limited refresh, the in-memory single-use flows, the token request) |
-| `api/two_step.rs` | The pending sign-in between the password and the session: the `PendingSignIn` guard and cookie, `/auth/two-step/*` (code, recovery code, required set-up, recovery codes, finish, cancel), the per-account code lock, trusted browsers, deferred "add the mailbox automatically" (module docs) |
-| `api/account.rs` | `/account/*`: Account Security, "Confirm It Is You" (the proof stored on the session row), setting up / replacing / turning off two-step verification, new recovery codes, trusted browsers and sessions |
-| `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
-| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
-| `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
-| `api/mail_actions.rs` | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs) |
-| `background.rs` | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below) |
-| `mail.rs` | The engine inside the server: its PostgreSQL schema (`check_mail_schema`), `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions` |
-| `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
-| `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
-| `api/mailcow.rs` | `/admin/mailcow/*` and the public `/mailbox-password/check` and `/set`: Mailcow control (see [Mailcow Control](#mailcow-control)); who may do what, the change gate `require_change`, the audit entries, the one secret shown (module docs) |
-| `mailcow/` | The Mailcow API client: `http.rs` (the vetted HTTPS transport), `client.rs` (fixed `get`/`add`/`edit` routes, **no delete**, writes decided by content), `guard.rs` (refused keys), `store.rs` (connection, confirmations, reset links), `people.rs` (what People calls, with a fake) |
-| `api/extract.rs` | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
-| `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
-| `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
-| `store.rs` | PostgreSQL (schema `server`, see [Server Store On PostgreSQL](#server-store-on-postgresql)): the connection, the write lock, migrations, all SQL (including `mail_secrets`), audit log limits and coalescing |
-| `store_pg_schema.rs` | The PostgreSQL schema: the baseline (tables, then indexes and triggers) and the list of migrations |
-| `legacy_sqlite.rs` | The old SQLite `server.db` migrations, kept for the import of an old data directory and its tests |
-| `import/mod.rs` | The generic parts of carrying an old SQLite file over into PostgreSQL (file copy, checks, row copy, sequences, verification, the import record, the rename); see [Importing An Old server.db](#importing-an-old-serverdb) |
-| `import/server.rs` | The import of an old `server.db` at start: the table list, the order of steps, the start-up reminder |
-| `import/mail.rs` | The import of an old `mail.db` (the engine's SQLite store) at start, with the table list from `wemailit_core::mail_import`; see [Importing An Old mail.db](#importing-an-old-maildb) |
-| `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
-| `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
-| `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
-| `net.rs` | Trusted proxies, the client address, untrusted-proxy detection |
-| `headers.rs` | Security headers (CSP, HSTS, `nosniff`, frame and referrer policies) |
-| `setup_code.rs` | Setup code generation, normalisation and the log sink |
-| `clock.rs` | Wall clock, replaceable in tests |
+| Module                 | What it does                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.rs`            | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`); refuses an `https://` public URL without trusted proxies                                                                                                                                                                                                                                                                    |
+| `lib.rs`               | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing)                                                                                                                                                                                             |
+| `serve.rs`             | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used)                                                                                                                                                                                                                                                         |
+| `api/mod.rs`           | Route table: every route is registered with an access class (`Public`, `SetupSession`, `PendingSignIn`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document                                                                                                                   |
+| `api/setup.rs`         | `/setup/*`: status, setup code → setup session (pause after a replacement), Detect Settings for Mailcow (see [Detect Settings](#detect-settings-mailcow)), Look Up from an email address (see [Account Setup From An Email Address](#account-setup-from-an-email-address)), the not-yet-available SSO test endpoint, `complete`                                                                                                 |
+| `api/auth.rs`          | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard                                                                                                                                                                                                                                                   |
+| `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs)                                                                                                                                                                                                                                                                                |
+| `api/oidc.rs`          | Single sign-on routes outside `/api/v1`: `GET /auth/oidc/{slug}/start` and `/callback` (both `Public`, in their own classified table `api::sso_routes`, throttled per address), the flow cookie, the order of checks, the linking rule, uniform refusals to `/?sso=failed` (module docs)                                                                                                                                        |
+| `oidc/`                | The single sign-on client: `http.rs` (HTTPS over hyper and rustls with the platform verifier, every address vetted with the engine's `ConnectPolicy` including the one connected to, no redirects, 10 s, 256 KiB, 8 at once), `jwt.rs` (ID token checks with `ring`: RS*, PS256, ES256/384; never `none` or HMAC), `mod.rs` (discovery, key cache with rate-limited refresh, the in-memory single-use flows, the token request) |
+| `api/two_step.rs`      | The pending sign-in between the password and the session: the `PendingSignIn` guard and cookie, `/auth/two-step/*` (code, recovery code, required set-up, recovery codes, finish, cancel), the per-account code lock, trusted browsers, deferred "add the mailbox automatically" (module docs)                                                                                                                                  |
+| `api/account.rs`       | `/account/*`: Account Security, "Confirm It Is You" (the proof stored on the session row), setting up / replacing / turning off two-step verification, new recovery codes, trusted browsers and sessions                                                                                                                                                                                                                        |
+| `two_step.rs`          | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command                                                                                                                                                                                                                              |
+| `api/mail.rs`          | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees)                                                                                                                                         |
+| `api/send.rs`          | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs)                                                                                                                     |
+| `api/mail_actions.rs`  | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs)                                                                                                                                                                                             |
+| `background.rs`        | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below)                                                                                                                                                                                                                                                                            |
+| `mail.rs`              | The engine inside the server: its PostgreSQL schema (`check_mail_schema`), `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions`                                                                                                                                                                                                          |
+| `api/admin.rs`         | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log                                                                                                                                                                                                                                                               |
+| `api/sso_admin.rs`     | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs)                                                                                                                                                          |
+| `api/mailcow.rs`       | `/admin/mailcow/*` and the public `/mailbox-password/check` and `/set`: Mailcow control (see [Mailcow Control](#mailcow-control)); who may do what, the change gate `require_change`, the audit entries, the one secret shown (module docs)                                                                                                                                                                                     |
+| `mailcow/`             | The Mailcow API client: `http.rs` (the vetted HTTPS transport), `client.rs` (fixed `get`/`add`/`edit` routes, **no delete**, writes decided by content), `guard.rs` (refused keys), `store.rs` (connection, confirmations, reset links), `people.rs` (what People calls, with a fake)                                                                                                                                           |
+| `api/extract.rs`       | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building                                                                                                                                                                                                                                                                             |
+| `api/error.rs`         | `ApiError` body and error codes; internal errors are logged and answered with a generic message                                                                                                                                                                                                                                                                                                                                 |
+| `settings.rs`          | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`)                                                                                                                                                                                                                                                                |
+| `store.rs`             | PostgreSQL (schema `server`, see [Server Store On PostgreSQL](#server-store-on-postgresql)): the connection, the write lock, migrations, all SQL (including `mail_secrets`), audit log limits and coalescing                                                                                                                                                                                                                    |
+| `store_pg_schema.rs`   | The PostgreSQL schema: the baseline (tables, then indexes and triggers) and the list of migrations                                                                                                                                                                                                                                                                                                                              |
+| `legacy_sqlite.rs`     | The old SQLite `server.db` migrations, kept for the import of an old data directory and its tests                                                                                                                                                                                                                                                                                                                               |
+| `import/mod.rs`        | The generic parts of carrying an old SQLite file over into PostgreSQL (file copy, checks, row copy, sequences, verification, the import record, the rename); see [Importing An Old server.db](#importing-an-old-serverdb)                                                                                                                                                                                                       |
+| `import/server.rs`     | The import of an old `server.db` at start: the table list, the order of steps, the start-up reminder                                                                                                                                                                                                                                                                                                                            |
+| `import/mail.rs`       | The import of an old `mail.db` (the engine's SQLite store) at start, with the table list from `wemailit_core::mail_import`; see [Importing An Old mail.db](#importing-an-old-maildb)                                                                                                                                                                                                                                            |
+| `crypto.rs`            | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash                                                                                                                                                                                                                                                                                                                             |
+| `password.rs`          | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues                                                                                                                                                                                                                                                                                                |
+| `throttle.rs`          | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps                                                                                                                                                                                                                               |
+| `net.rs`               | Trusted proxies, the client address, untrusted-proxy detection                                                                                                                                                                                                                                                                                                                                                                  |
+| `headers.rs`           | Security headers (CSP, HSTS, `nosniff`, frame and referrer policies)                                                                                                                                                                                                                                                                                                                                                            |
+| `setup_code.rs`        | Setup code generation, normalisation and the log sink                                                                                                                                                                                                                                                                                                                                                                           |
+| `clock.rs`             | Wall clock, replaceable in tests                                                                                                                                                                                                                                                                                                                                                                                                |
 
 Security rules for this code, which reviews should check:
 
@@ -245,19 +245,19 @@ Security rules for this code, which reviews should check:
 - **Mail errors** map to fixed client messages, never the engine's or the mail
   server's text:
 
-  | `MailError` code | Status (`code`) |
-  |---|---|
-  | `not_found` | `404 not_found` |
-  | `invalid_input` | `422 validation_failed` |
-  | `authentication_failed` | `422 mail_authentication_failed` (the stored password is deleted if it is still the version the request started with; Mailbox Login sessions older than the password still stored end; `401` for a Mailbox Login session that was ended) |
-  | `too_large` | `413 message_too_large` |
-  | `busy` | `429 rate_limited`, `Retry-After: 5` |
-  | `timeout` | `504 mail_server_timeout` |
-  | `connection_failed`, `server_rejected`, `outcome_unknown` | `502 mail_server_unavailable` |
-  | anything else | `500 internal` (logged) |
+  | `MailError` code                                          | Status (`code`)                                                                                                                                                                                                                          |
+  | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `not_found`                                               | `404 not_found`                                                                                                                                                                                                                          |
+  | `invalid_input`                                           | `422 validation_failed`                                                                                                                                                                                                                  |
+  | `authentication_failed`                                   | `422 mail_authentication_failed` (the stored password is deleted if it is still the version the request started with; Mailbox Login sessions older than the password still stored end; `401` for a Mailbox Login session that was ended) |
+  | `too_large`                                               | `413 message_too_large`                                                                                                                                                                                                                  |
+  | `busy`                                                    | `429 rate_limited`, `Retry-After: 5`                                                                                                                                                                                                     |
+  | `timeout`                                                 | `504 mail_server_timeout`                                                                                                                                                                                                                |
+  | `connection_failed`, `server_rejected`, `outcome_unknown` | `502 mail_server_unavailable`                                                                                                                                                                                                            |
+  | anything else                                             | `500 internal` (logged)                                                                                                                                                                                                                  |
 
   A second Sync of the same account while the person's first runs is `409
-  sync_in_progress`; a Sync of another account or of a folder waits for it (presses
+sync_in_progress`; a Sync of another account or of a folder waits for it (presses
   take turns), so `202` if that takes long. At most `MAX_WAITING_PRESSES` (3) presses
   wait per person, each at most `QUEUE_WAIT` (25 minutes) behind other presses; past
   either it is `409`. The only other `409`s: a background sync
@@ -344,7 +344,7 @@ Security rules for this code, which reviews should check:
   answering `401` without a login.
 
   **Search** (`POST /mail/search`, JSON body `SearchRequest { q, accountId?,
-  folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
+folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
   every session POST; it changes nothing and is a POST only so the words stay out of
   the URL) searches the
   engine's index of the person's stored mail through the same `MailAccess` handle, so
@@ -352,18 +352,18 @@ Security rules for this code, which reviews should check:
   WeMailIt-password session keeps finding the stored mail of an account whose trust
   was withdrawn; nothing contacts a mail server). It maps errors itself:
 
-  | Case | Status (`code`) |
-  |---|---|
-  | `q` missing or blank | `422 validation_failed`, field `q`, code `required` |
-  | `q` over `max_search_chars` / `max_search_words` (engine `invalid_input`) | `422 validation_failed`, field `q`, code `too_long` |
-  | the search ran past `search_timeout` (engine `timeout`) | `422 validation_failed`, field `q`, code `too_broad` (not `504`: no mail server is involved, and more words help) |
-  | body not JSON, an unknown field, or a field of the wrong type (`offset: -1`) | `400 invalid_body` (names the field, never echoes a value) |
-  | not `application/json` | `415 unsupported_media_type` |
-  | `limit` outside 1 to `max_search_results` | `422 validation_failed`, field `limit` |
-  | malformed, missing or another person's `accountId` / `folderId` | `404 not_found` (identical) |
-  | more than 120 searches a minute (`Policies::mail_search`) | `429 rate_limited` |
-  | `SEARCHES_PER_PERSON` (2) searches of the person running | `429 mail_busy` ("Other searches of yours…") |
-  | `SEARCHES_SERVER_WIDE` (2) searches running on the whole server | `429 mail_busy` ("The server is running many searches…") |
+  | Case                                                                         | Status (`code`)                                                                                                   |
+  | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+  | `q` missing or blank                                                         | `422 validation_failed`, field `q`, code `required`                                                               |
+  | `q` over `max_search_chars` / `max_search_words` (engine `invalid_input`)    | `422 validation_failed`, field `q`, code `too_long`                                                               |
+  | the search ran past `search_timeout` (engine `timeout`)                      | `422 validation_failed`, field `q`, code `too_broad` (not `504`: no mail server is involved, and more words help) |
+  | body not JSON, an unknown field, or a field of the wrong type (`offset: -1`) | `400 invalid_body` (names the field, never echoes a value)                                                        |
+  | not `application/json`                                                       | `415 unsupported_media_type`                                                                                      |
+  | `limit` outside 1 to `max_search_results`                                    | `422 validation_failed`, field `limit`                                                                            |
+  | malformed, missing or another person's `accountId` / `folderId`              | `404 not_found` (identical)                                                                                       |
+  | more than 120 searches a minute (`Policies::mail_search`)                    | `429 rate_limited`                                                                                                |
+  | `SEARCHES_PER_PERSON` (2) searches of the person running                     | `429 mail_busy` ("Other searches of yours…")                                                                      |
+  | `SEARCHES_SERVER_WIDE` (2) searches running on the whole server              | `429 mail_busy` ("The server is running many searches…")                                                          |
 
   The per-person count and the server-wide permit (`AppState::search_permits`) are
   taken in the handler and moved into the engine's store work
@@ -403,12 +403,30 @@ Security rules for this code, which reviews should check:
   strings or literals (`imap/search.rs`), never as IMAP syntax; text the server refuses
   (`BADCHARSET`, letters it cannot search) marks every folder `not_supported`, and the
   screen says so.
-  The answer lists the hits (stored ones carry `messageId` / `conversationId`), how
-  many matched, whether more matched, and each folder's outcome. Nothing is stored and
-  the words are never logged. Attachment and tag filters are not offered there (D23).
+  The answer lists the hits (each with its folder's `uidvalidity` and its `uid`; stored
+  ones carry `messageId` / `conversationId`), how many matched, whether more matched,
+  and each folder's outcome. Nothing is stored and the words are never logged.
+  Attachment and tag filters are not offered there (D23).
+
+  **Opening a hit that is not downloaded** (`POST /mail/search/server/open`, body
+  `OpenServerHitRequest { folderId, uidvalidity, uid }`, answer `OpenedServerHitView {
+  messageId, conversationId }`; desktop `mail_search_server_open`): counted against
+  `Policies::mail_action`; the folder must be the person's (else the same `404`, before
+  any connection); a `uidvalidity` that is not the stored one is refused (`refused`,
+  "search again after the next sync"); a message stored already is answered without a
+  connection. Otherwise the engine (`Scope::open_server_hit`) EXAMINEs the folder
+  (read-only), fetches that one UID with `BODY.PEEK` (no `\Seen` set) within
+  `SERVER_SEARCH_FOLDER_TIME`, and stores it as a sync would (the account's message cap
+  applies; the next sync finds it stored). A UID gone from the server is `refused`.
+
+  **How much of an account is listed** (D20): each sync records the folder's `EXISTS`
+  count from SELECT in `folders.server_messages` (migration 34 / 13). The search page's
+  `accounts[]` carry `storedMessages` (messages stored in the searched folders) and
+  `serverMessages` (their sum, `null` until a sync has recorded it); the screen says "N of
+  about M messages listed" while they differ.
 
   **Saved searches** (`api/mail_search.rs`; engine `engine/saved_searches.rs`, store
-  `store/saved_searches.rs`, SQLite migration 34 / PostgreSQL 13 `saved_searches`):
+  `store/saved_searches.rs`, SQLite migration 35 / PostgreSQL 14 `saved_searches`):
   `GET /mail/saved-searches` (`items` listed by name, `removed` the latest removal
   first, `max` 20), `POST /mail/saved-searches` (`{ name, query }`), `PUT
   /mail/saved-searches/{savedSearchId}` (`{ name?, query? }`), `POST
@@ -421,23 +439,25 @@ Security rules for this code, which reviews should check:
   mockup states no rule for a permanent delete. Changes count against
   `Policies::mail_action`.
 
-  **Attachment file names** (D29; SQLite migration 33 / PostgreSQL 12):
+  **Attachment file names** (D29; SQLite migration 34 / PostgreSQL 13):
   `messages.attachment_names` holds the parts' file names, one per line, from
   `BODYSTRUCTURE` at sync or from the parsed message once opened (never the files'
-  contents). The search source adds them to the `body` column. Existing rows have none
-  and are not indexed again: an older message gets its names when it is opened.
+  contents). The search source adds them to the `body` column. Rows stored before have
+  none: each sync then fills up to `sync::ATTACHMENT_NAMES_PER_SYNC` (200) of a folder's
+  messages marked with attachments (newest first, `UID FETCH … (UID BODYSTRUCTURE)` only)
+  and indexes them again; opening a message fills its names too.
 
   **Mail actions** (`api/mail_actions.rs`): `POST /mail/folders/{folderId}/flags`
   (`FlagsRequest { messageIds?, conversationIds?, seen?, flagged? }`) and `POST
-  /mail/folders/{folderId}/move` (`MoveRequest { messageIds?, conversationIds?, target?:
-  inbox|archive|trash|junk, targetFolderId? }`, exactly one of the two targets). Both
+/mail/folders/{folderId}/move` (`MoveRequest { messageIds?, conversationIds?, target?:
+inbox|archive|trash|junk, targetFolderId? }`, exactly one of the two targets). Both
   `Access::Mail`, CSRF like every session POST, `deny_unknown_fields`. The folder is
   looked up within the handle **before the body is looked at** (like the send route),
   so a caller without the folder always gets the same `404`. A conversation stands for
   its messages in the path's folder only. The answer is `ActionReportView { folderId,
-  targetFolderId?, done, failed, unknown, results: [{ messageId, outcome: done|gone|
-  failed|copied_not_removed|copied_marked_deleted|unknown, movedToMessageId?, wasSeen?,
-  wasFlagged? }] }` (`wasSeen`/`wasFlagged` are a flag change's earlier state per message,
+targetFolderId?, done, failed, unknown, results: [{ messageId, outcome: done|gone|
+failed|copied_not_removed|copied_marked_deleted|unknown, movedToMessageId?, wasSeen?,
+wasFlagged? }] }` (`wasSeen`/`wasFlagged` are a flag change's earlier state per message,
   for Undo, read from the mail server with `UID FETCH (FLAGS)` in the same session right
   before the `UID STORE`, never from the local copy; left out for moves, for a message the
   server sent no flags for, and by older servers, so clients treat them as optional and
@@ -450,18 +470,18 @@ Security rules for this code, which reviews should check:
   "Not Junk" is a move from Junk with `target: inbox`. The engine's per-operation
   rules are in [Mail Actions](#mail-actions).
 
-  | Case | Status (`code`) |
-  |---|---|
-  | malformed, missing or another person's folder, message or conversation (also a message of the person in another folder) | `404 not_found` (identical) |
-  | body not JSON, an unknown field, a wrong type, an unknown `target` | `400 invalid_body` |
-  | not `application/json` | `415 unsupported_media_type` |
-  | no ids, more than 1000 ids in a list, more than `maxActionMessages` (`GET /mail/limits`) before or after conversations are expanded | `422 validation_failed`, field `messageIds` (`required` / `too_many` / `invalid`) |
-  | flags without `seen` or `flagged` | `422 validation_failed`, field `seen` |
-  | no target or both, no Archive folder, a target in another account, a virtual or non-selectable target, the same folder (Trash to Trash: "WeMailIt does not delete mail permanently.") | `422 validation_failed`, field `target` (`required` / `invalid`; the engine's fixed text) |
-  | the mail server refused: read-only folder, `NOPERM`, `CANNOT`, `TRYCREATE`, `NONEXISTENT`, or a server with neither `MOVE` nor `UIDPLUS` | `422 mail_action_refused` (fixed engine text, never the server's) |
-  | stored password rejected | as for the other mail routes (`mail_authentication_failed`, the password is deleted) |
-  | more than 120 action requests a minute (`Policies::mail_action`; counted before any other check, so also refused ones) | `429 rate_limited` |
-  | `ACTIONS_PER_PERSON` (2) actions of the person running, or `ACTIONS_SERVER_WIDE` (24) on the server (`AppState::action_permits`), or the account's sync still running after `action_lock_wait` | `429 mail_busy` |
+  | Case                                                                                                                                                                                           | Status (`code`)                                                                           |
+  | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+  | malformed, missing or another person's folder, message or conversation (also a message of the person in another folder)                                                                        | `404 not_found` (identical)                                                               |
+  | body not JSON, an unknown field, a wrong type, an unknown `target`                                                                                                                             | `400 invalid_body`                                                                        |
+  | not `application/json`                                                                                                                                                                         | `415 unsupported_media_type`                                                              |
+  | no ids, more than 1000 ids in a list, more than `maxActionMessages` (`GET /mail/limits`) before or after conversations are expanded                                                            | `422 validation_failed`, field `messageIds` (`required` / `too_many` / `invalid`)         |
+  | flags without `seen` or `flagged`                                                                                                                                                              | `422 validation_failed`, field `seen`                                                     |
+  | no target or both, no Archive folder, a target in another account, a virtual or non-selectable target, the same folder (Trash to Trash: "WeMailIt does not delete mail permanently.")          | `422 validation_failed`, field `target` (`required` / `invalid`; the engine's fixed text) |
+  | the mail server refused: read-only folder, `NOPERM`, `CANNOT`, `TRYCREATE`, `NONEXISTENT`, or a server with neither `MOVE` nor `UIDPLUS`                                                       | `422 mail_action_refused` (fixed engine text, never the server's)                         |
+  | stored password rejected                                                                                                                                                                       | as for the other mail routes (`mail_authentication_failed`, the password is deleted)      |
+  | more than 120 action requests a minute (`Policies::mail_action`; counted before any other check, so also refused ones)                                                                         | `429 rate_limited`                                                                        |
+  | `ACTIONS_PER_PERSON` (2) actions of the person running, or `ACTIONS_SERVER_WIDE` (24) on the server (`AppState::action_permits`), or the account's sync still running after `action_lock_wait` | `429 mail_busy`                                                                           |
 
   Logs and the audit log never name a message, subject or folder. `tests/mail_actions.rs`
   covers the contract (flags, Trash and back without a duplicate after sync, no Archive
@@ -480,21 +500,21 @@ Security rules for this code, which reviews should check:
   Sending maps some codes differently, because the client must know whether the
   message went out:
 
-  | Send outcome | Status (`code`) |
-  |---|---|
-  | sent to at least one recipient (or a repeat of such a send) | `200`, `rejected` lists refused recipients, `replayed` marks a repeat |
-  | `server_rejected` with every recipient refused | `422 recipients_refused`, one `fields` entry per recipient: `to[i]`/`cc[i]`/`bcc[i]`, `code` = SMTP code, `message` = the server's sanitised reason |
-  | `outcome_unknown` | `502 send_outcome_unknown` (may have been sent; a repeat with the key answers the same and never sends) |
-  | `busy`, or another send of the person running, or all send permits taken | `429 mail_busy`, `Retry-After: 5` (safe to retry with the same key) |
-  | `too_large` (the mail server's `SIZE`), or the draft over the limits | `413 message_too_large` (`fields`: `attachments[i]` or `message`, code `too_large`, for the server's own check) |
-  | body over `maxRequestBytes` | `413 payload_too_large` |
-  | `not_found` for the linked message, or a link to another person's / account's / a missing message | `422 validation_failed`, `link.messageId`, code `not_found` (identical in every case) |
-  | `invalid_input` | `422 validation_failed`, field `message` |
-  | `connection_failed`, other `server_rejected` | `502 mail_server_unavailable` |
-  | `authentication_failed` (the outgoing server answered `AUTH` with `535`) | `422 send_sign_in_rejected`: the stored password is **not** deleted and no session ends (see below) |
-  | the outgoing server could not check the password (`454`, other `4xx`, `534`, no usable mechanism: the engine's `AuthUnavailable`, a `server_rejected`) | `502 mail_server_unavailable`; nothing deleted, no session ends |
-  | no mailbox password stored for the account (deleted after a rejection, or because the administrator changed the server it was checked against) | `422 mail_authentication_failed`, before the body is read or any server is contacted; nothing is deleted |
-  | `timeout`, other `not_found` | as above |
+  | Send outcome                                                                                                                                           | Status (`code`)                                                                                                                                     |
+  | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | sent to at least one recipient (or a repeat of such a send)                                                                                            | `200`, `rejected` lists refused recipients, `replayed` marks a repeat                                                                               |
+  | `server_rejected` with every recipient refused                                                                                                         | `422 recipients_refused`, one `fields` entry per recipient: `to[i]`/`cc[i]`/`bcc[i]`, `code` = SMTP code, `message` = the server's sanitised reason |
+  | `outcome_unknown`                                                                                                                                      | `502 send_outcome_unknown` (may have been sent; a repeat with the key answers the same and never sends)                                             |
+  | `busy`, or another send of the person running, or all send permits taken                                                                               | `429 mail_busy`, `Retry-After: 5` (safe to retry with the same key)                                                                                 |
+  | `too_large` (the mail server's `SIZE`), or the draft over the limits                                                                                   | `413 message_too_large` (`fields`: `attachments[i]` or `message`, code `too_large`, for the server's own check)                                     |
+  | body over `maxRequestBytes`                                                                                                                            | `413 payload_too_large`                                                                                                                             |
+  | `not_found` for the linked message, or a link to another person's / account's / a missing message                                                      | `422 validation_failed`, `link.messageId`, code `not_found` (identical in every case)                                                               |
+  | `invalid_input`                                                                                                                                        | `422 validation_failed`, field `message`                                                                                                            |
+  | `connection_failed`, other `server_rejected`                                                                                                           | `502 mail_server_unavailable`                                                                                                                       |
+  | `authentication_failed` (the outgoing server answered `AUTH` with `535`)                                                                               | `422 send_sign_in_rejected`: the stored password is **not** deleted and no session ends (see below)                                                 |
+  | the outgoing server could not check the password (`454`, other `4xx`, `534`, no usable mechanism: the engine's `AuthUnavailable`, a `server_rejected`) | `502 mail_server_unavailable`; nothing deleted, no session ends                                                                                     |
+  | no mailbox password stored for the account (deleted after a rejection, or because the administrator changed the server it was checked against)         | `422 mail_authentication_failed`, before the body is read or any server is contacted; nothing is deleted                                            |
+  | `timeout`, other `not_found`                                                                                                                           | as above                                                                                                                                            |
 
   **Why a `535` on send stays a send-only error.** The stored password is the IMAP
   one; sign-in and sync check it and handle its rejection (with the password-version
@@ -547,7 +567,7 @@ Security rules for this code, which reviews should check:
   or `pending` (`unknown` for a repeat whose copy was not recorded). Outcomes live in
   memory (`SentCopyRegistry`, keyed by owner, account and idempotency key, 1 hour, at
   most 10 000, oldest dropped) and `GET
-  /mail/accounts/{accountId}/sent-copies/{idempotencyKey}` returns them; another
+/mail/accounts/{accountId}/sent-copies/{idempotencyKey}` returns them; another
   person's, an expired or a forgotten key is the same `404`.
 
 To test:
@@ -573,7 +593,7 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   `[dev-dependencies]`**, so `cargo build --release -p wemailit-server` does not
   include it (Cargo's feature resolver 2 keeps dev-dependency features out of normal
   builds; check with `cargo tree -p wemailit-server -e normal,features -i
-  wemailit-core`). The core crate also refuses to compile the feature without
+wemailit-core`). The core crate also refuses to compile the feature without
   `debug_assertions`, so an optimised build with it fails.
 - The engine trusts the fake's freshly generated certificate through
   `MailOptions::test_hooks` (empty and inert without the feature). Everything else is
@@ -629,7 +649,7 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   HTML is `too_large` and the frame shows the escaped text with a notice (never the
   raw HTML); a plain-text message has `html: null`; 40 vectors of the shared corpus
   come out of the route exactly as out of the sanitiser; the UI policy has `frame-src
-  'self'`. The table-driven sweeps in `mail.rs` and `mail_security.rs` cover the route
+'self'`. The table-driven sweeps in `mail.rs` and `mail_security.rs` cover the route
   for ownership, recovery and single sign-on sessions, and withdrawn trust.
 - **Helper start-up in tests.** A debug build of an HTML helper process can take more
   than a second to start while the whole workspace's tests run. Tests whose display
@@ -1104,33 +1124,33 @@ People And Devices) (`mailcow_control`, `mailcow_confirmed_sessions`, `mailcow_p
 The UI is the main mail window from the approved mockup
 (`design/mockups/main-window.html`), built as React components with plain CSS.
 
-| Path in `web/src` | What it is |
-|---|---|
-| `main.tsx`, `App.tsx` | Entry point; applies saved preferences, provides the mail source, loads the engine version |
-| `App.css` | Shell styles: rail, top bar, status bar, theme menu, module placeholders |
-| `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K, the search box state and its 300 ms debounce), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
-| `mail/model.ts` | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView` |
-| `mail/source.ts` | The `MailSource` interface: everything the mail view reads, and the optional actions (`setFlags`, `moveConversations`) |
-| `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup (desktop app and tests) |
-| `mail/serverSource.ts` | `ServerMailSource`: the signed-in person's mail through `MailClient` (browser), and `sync()` |
-| `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
-| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading; mail actions (optimistic changes and their rollback, read after `READ_DWELL_MS`, E and Delete, focus to the next conversation) |
-| `mail/searchText.ts` | The search text rules shared by the sample data, the fake server and highlighting (plain words, last word as a prefix, case and accents ignored, the server's limits) |
-| `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes (`ReadingPane.tsx` shows HTML mail in a sandboxed frame; its helpers are in `htmlFrame.ts`) |
-| `mail/format.ts` | Date groups, times, sizes, initials, plain-text body blocks |
-| `mail/mail.css` | Styles for the four panes |
-| `preferences/` | Theme and density: load and save (localStorage, wrapped in try/catch), apply as `data-theme` / `data-density` on `<html>` |
-| `ui/` | `Icon`, `Avatar`, `useAsync`, and the inert-control helpers (`InertButton`, `inertProps`, `InertTooltip`) |
-| `styles/tokens.css`, `styles/global.css` | Design tokens and base styles |
-| `styles/forms.css` | Shared form controls (fields, buttons, radios, callouts) for setup and sign-in |
-| `api/` | The only code that talks to the server: `types.ts` (`SetupClient`, `AuthClient`, `MailClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
-| `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, The Server Is Busy, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
-| `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
-| `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere). `SignInFrame.tsx` is the sign-in layout shared by these pages, the two-step pages and setup's Welcome and Setup Is Complete (story panel, step line, `GoLabel`, `BusyStatus`, and `SignInFramePreview` for Review); `NetworkBackground.tsx` and `networkField.ts` draw the story panel's turning field of points (paused for reduced motion and hidden tabs, `still` for the preview). `setup/web/SetupSplit.tsx` puts a setup step in the frame |
-| `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
-| `compose/` | The message composer from `design/mockups/composer.html` (see [Sending From The Web Client](#sending-from-the-web-client)): `ComposeContext.tsx` / `composeApi.ts` (drafts in memory, the pop-out, the last result, Sent-copy follow-up), `Composer.tsx`, `Editor.tsx` + `editingEngine.ts` + `editorModel.ts` (the editor and its allow-list), `RecipientField.tsx`, `Dialogs.tsx`, `SendResults.tsx` (toast, result card, pop-out window), `PopOut.tsx`, `sendFlow.ts` (keys and retries), `limits.ts`, `replyDefaults.ts`, `addresses.ts`, `peopleBook.ts`, `composer.css` |
-| `admin/` | Administration from `design/mockups/single-sign-on-people.html` and `single-sign-on-provider.html`: the side navigation (`AdminNav.tsx`), the Single Sign-On page (`SingleSignOnPage.tsx`: provider, people, Allow Re-Link, Cancel Re-Link, Remove Link, Add Person and Cancel; dialogs in `SsoPeopleDialogs.tsx`) and the Change Provider form (`ProviderForm.tsx`: notes from the server's dry run, the three save paths, Replace Secret, Remove Provider) |
-| `dev/devFake.ts` | Development only: runs the UI against `FakeServer` |
+| Path in `web/src`                                                                 | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `main.tsx`, `App.tsx`                                                             | Entry point; applies saved preferences, provides the mail source, loads the engine version                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `App.css`                                                                         | Shell styles: rail, top bar, status bar, theme menu, module placeholders                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `shell/`                                                                          | `AppShell` (layout, Ctrl+1…5 and Ctrl+K, the search box state and its 300 ms debounce), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status)                                                                                                                                                                                                                                                                                                                                                               |
+| `mail/model.ts`                                                                   | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView`                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `mail/source.ts`                                                                  | The `MailSource` interface: everything the mail view reads, and the optional actions (`setFlags`, `moveConversations`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `mail/sampleSource.ts`, `mail/sampleData.ts`                                      | `SampleMailSource`: the built-in fictional mailbox from the mockup (desktop app and tests)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `mail/serverSource.ts`                                                            | `ServerMailSource`: the signed-in person's mail through `MailClient` (browser), and `sync()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `mail/mailSourceContext.ts`                                                       | React context and `useMailSource()` hook                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `mail/MailView.tsx`                                                               | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading; mail actions (optimistic changes and their rollback, read after `READ_DWELL_MS`, E and Delete, focus to the next conversation)                                                                                                                                                                                                                                                                                                                                                  |
+| `mail/searchText.ts`                                                              | The search text rules shared by the sample data, the fake server and highlighting (plain words, last word as a prefix, case and accents ignored, the server's limits)                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes (`ReadingPane.tsx` shows HTML mail in a sandboxed frame; its helpers are in `htmlFrame.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `mail/format.ts`                                                                  | Date groups, times, sizes, initials, plain-text body blocks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `mail/mail.css`                                                                   | Styles for the four panes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `preferences/`                                                                    | Theme and density: load and save (localStorage, wrapped in try/catch), apply as `data-theme` / `data-density` on `<html>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `ui/`                                                                             | `Icon`, `Avatar`, `useAsync`, and the inert-control helpers (`InertButton`, `inertProps`, `InertTooltip`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `styles/tokens.css`, `styles/global.css`                                          | Design tokens and base styles                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `styles/forms.css`                                                                | Shared form controls (fields, buttons, radios, callouts) for setup and sign-in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `api/`                                                                            | The only code that talks to the server: `types.ts` (`SetupClient`, `AuthClient`, `MailClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`)                                                                          |
+| `start/`                                                                          | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, The Server Is Busy, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `setup/`                                                                          | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run)                                                                                                                                                                                                                                                                                                                                                                                   |
+| `signin/`                                                                         | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere). `SignInFrame.tsx` is the sign-in layout shared by these pages, the two-step pages and setup's Welcome and Setup Is Complete (story panel, step line, `GoLabel`, `BusyStatus`, and `SignInFramePreview` for Review); `NetworkBackground.tsx` and `networkField.ts` draw the story panel's turning field of points (paused for reduced motion and hidden tabs, `still` for the preview). `setup/web/SetupSplit.tsx` puts a setup step in the frame |
+| `shell/AccountMenu.tsx`                                                           | Account menu with Sign Out (web client only)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `compose/`                                                                        | The message composer from `design/mockups/composer.html` (see [Sending From The Web Client](#sending-from-the-web-client)): `ComposeContext.tsx` / `composeApi.ts` (drafts in memory, the pop-out, the last result, Sent-copy follow-up), `Composer.tsx`, `Editor.tsx` + `editingEngine.ts` + `editorModel.ts` (the editor and its allow-list), `RecipientField.tsx`, `Dialogs.tsx`, `SendResults.tsx` (toast, result card, pop-out window), `PopOut.tsx`, `sendFlow.ts` (keys and retries), `limits.ts`, `replyDefaults.ts`, `addresses.ts`, `peopleBook.ts`, `composer.css`                     |
+| `admin/`                                                                          | Administration from `design/mockups/single-sign-on-people.html` and `single-sign-on-provider.html`: the side navigation (`AdminNav.tsx`), the Single Sign-On page (`SingleSignOnPage.tsx`: provider, people, Allow Re-Link, Cancel Re-Link, Remove Link, Add Person and Cancel; dialogs in `SsoPeopleDialogs.tsx`) and the Change Provider form (`ProviderForm.tsx`: notes from the server's dry run, the three save paths, Replace Secret, Remove Provider)                                                                                                                                      |
+| `dev/devFake.ts`                                                                  | Development only: runs the UI against `FakeServer`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 **Data.** Components never import the sample data. They call `useMailSource()` and use
 the `MailSource` interface (`getOverview`, `listConversations`, `getMessages`,
@@ -1294,7 +1314,7 @@ reply stay inert.
   mail source's `actionLimit()` (asked when the mail window opens) and the composer
   (asked once a draft exists), so the route is fetched once; a failed request is not
   kept and is asked again on the next call; `POST /mail/accounts/{id}/send`; `GET
-  /mail/accounts/{id}/sent-copies/{key}` to follow a `pending` Sent copy (every 3 s,
+/mail/accounts/{id}/sent-copies/{key}` to follow a `pending` Sent copy (every 3 s,
   up to 10 times, then the lists reload). After a send `onSent` bumps the source
   revision, so every view reloads through the normal data paths.
 - **Keys and retries** (`sendFlow.ts`). One idempotency key (`crypto.randomUUID()`)
@@ -1468,7 +1488,7 @@ before the pre-filter dropped them). The pending table text cannot be refused ea
 per input byte. Adding the largest contributions the measured shapes did not reach
 (400 000 copied attributes of about 40 bytes, 9 MiB of rewritten attribute values,
 100 000 kept parse errors of up to about 60 bytes, 100 000 text nodes of about 140
-bytes) to the newsletter gives an *estimated* bound of about 120 MB per
+bytes) to the newsletter gives an _estimated_ bound of about 120 MB per
 sanitisation, so about 480 MB for the four engine-wide slots. That is why
 `max_html_renders` stays at 4 by default; raising it raises that total in proportion.
 Time: the deadline (2 s), plus at most one 128-byte chunk of tree building past it in
@@ -1562,8 +1582,8 @@ the helper; the helper is the backstop, not a replacement.
   it. The MIME parsing stays in the server (it already parses every message for the
   body); judging the inline images, which parses hostile bytes, happens in the worker
   as part of `sanitize`. Response: a frame `WMHr` holding `0, problem` or `1, remote
-  images blocked, images removed, HTML`. The parent reads at most `16 ×
-  max_html_size + 2 × max_html_images_total + 256 × max_html_elements + 1 MiB`
+images blocked, images removed, HTML`. The parent reads at most `16 ×
+max_html_size + 2 × max_html_images_total + 256 × max_html_elements + 1 MiB`
   (about 56 MiB at the defaults, far above any sanitised output) and accepts a result
   only from exactly one complete frame whose checksum matches **and** exit status 0;
   a worker killed while writing never yields a partial document.
@@ -1581,13 +1601,13 @@ the helper; the helper is the backstop, not a replacement.
   one response, at most about 56 MiB at the defaults.
 - **Outcomes.**
 
-  | What happened | Outcome |
-  |---|---|
-  | A complete, checked frame and exit status 0 | the worker's own outcome |
-  | Killed at the deadline plus 1 s (the worker checks the deadline itself and normally answers `timed_out` first) | `timed_out`, remembered with backoff (below) |
+  | What happened                                                                                                                                                                                                                                                                                        | Outcome                                                                     |
+  | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+  | A complete, checked frame and exit status 0                                                                                                                                                                                                                                                          | the worker's own outcome                                                    |
+  | Killed at the deadline plus 1 s (the worker checks the deadline itself and normally answers `timed_out` first)                                                                                                                                                                                       | `timed_out`, remembered with backoff (below)                                |
   | Killed by a limit or a signal (on Linux an allocation past `RLIMIT_DATA` aborts with `SIGABRT`; the CPU limit sends `SIGXCPU`), crashed, exit 4 (a panic past the sanitiser's own catch, or the answer could not be written), any other non-zero exit, or a truncated, malformed or oversized answer | `too_complex`, remembered, so a poison message is not retried on every open |
-  | Exit 2 (the request did not decode: a protocol mismatch, such as an executable replaced while the server runs) or 3 (the limits or the sanitising thread could not be set up: memory pressure, a transient `EAGAIN`) | `busy` (the text with a notice), not remembered |
-  | The worker could not be started | `busy`, not remembered |
+  | Exit 2 (the request did not decode: a protocol mismatch, such as an executable replaced while the server runs) or 3 (the limits or the sanitising thread could not be set up: memory pressure, a transient `EAGAIN`)                                                                                 | `busy` (the text with a notice), not remembered                             |
+  | The worker could not be started                                                                                                                                                                                                                                                                      | `busy`, not remembered                                                      |
 
   Exit statuses 2 and 3 are written only by the worker's own code before it has read
   the message, so they are faults of the host, not of the message; remembering them
@@ -1598,6 +1618,7 @@ the helper; the helper is the backstop, not a replacement.
   log. The display slots (per person and engine-wide) and the burst budget apply
   unchanged and are held until the worker has been reaped; the caller stops waiting
   at the deadline plus 2 s at most.
+
 - **Time-out backoff.** A message that times out holds a display slot for the whole
   budget plus the kill grace (about 3 s) where an ordinary message holds one for
   milliseconds, so two people opening only such messages could otherwise keep all four
@@ -1613,7 +1634,7 @@ the helper; the helper is the backstop, not a replacement.
   worker taken over by memory corruption in the parser could write anything, exactly
   as the same code in-process could (and would then own the server); the frame's
   sandbox and content policy stay the second line of defence for that case. What the
-  parent does not trust is that the worker *finished*: only a complete, checked frame
+  parent does not trust is that the worker _finished_: only a complete, checked frame
   from a worker that exited normally counts.
 - **Memory.** `EngineLimits::html_worker_memory`, `WEMAILIT_HTML_WORKER_MEMORY_MB`,
   default 256 MiB, at most 64 GiB, at least `EngineLimits::min_html_worker_memory()`:
@@ -1782,7 +1803,7 @@ the helper; the helper is the backstop, not a replacement.
   scale as about 47 s of uninterruptible work in `ammonia`, in 2 MiB); a
   `remove_from_parent` walks and removes; `reparent_children` moves every child;
   `add_attrs_if_missing` walks the attributes. The sink keeps every node's child count
-  *including text nodes*, modelled exactly as `RcDom` makes and joins them (a test
+  _including text nodes_, modelled exactly as `RcDom` makes and joins them (a test
   checks the counts against a model of `RcDom` on random input), and charges the
   parent's child count (plus one) per call against `max_html_tree_steps` (50 million
   by default, about 15 ms). `RcDom` keeps every parse error until it is dropped (one
@@ -1935,7 +1956,7 @@ from a server or the `asset:` protocol:
   of `'self'`, and there is no `X-Frame-Options`: the frame's origin is the scheme's,
   not the window's, so `'self'` and `SAMEORIGIN` would forbid the window to show it.
   The window's own policy (`tauri.conf.json`) gained `frame-src
-  http://wemailit-mail.localhost wemailit-mail://localhost` and nothing else.
+http://wemailit-mail.localhost wemailit-mail://localhost` and nothing else.
 - **No IPC from the frame.** The frame's address is a different origin from the
   window's; the sandbox (no `allow-same-origin`) makes its real origin opaque, so a
   request from it carries `Origin: null`, which Tauri's IPC refuses before any
@@ -2383,39 +2404,39 @@ cd web
 VITE_WEMAILIT_FAKE_API=setup pnpm dev
 ```
 
-| Variable | Values |
-|---|---|
-| `VITE_WEMAILIT_FAKE_API` | `setup`, `signed-out`, `signed-in`, `unreachable`, `desktop` (desktop first run), and the two-step states below |
-| `VITE_WEMAILIT_FAKE_LATENCY` | Milliseconds per fake request, default `600` |
+| Variable                     | Values                                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `VITE_WEMAILIT_FAKE_API`     | `setup`, `signed-out`, `signed-in`, `unreachable`, `desktop` (desktop first run), and the two-step states below |
+| `VITE_WEMAILIT_FAKE_LATENCY` | Milliseconds per fake request, default `600`                                                                    |
 
 With the fake on, `?fake=signed-out` (or any value above) in the address switches the
 start state on reload. Two-step verification states (the fake runs on the real clock,
 so a real authenticator app works with the setup key it shows):
 
-| Value | Start |
-|---|---|
-| `two-step-setup` | Signed out; policy Administrators Only, so the administrator sets it up at sign-in |
-| `two-step-everyone` | Signed out; policy Everyone (Mailbox Login is asked too) |
-| `two-step-optional` | Signed in with it off: Account Security offers to turn it on |
-| `two-step-few-codes` | Signed in with it on and 2 recovery codes left |
-| `two-step-admin` | Signed in with it on and required: Turn Off is disabled; Administration lists people |
-| `search-busy` | Signed in; every search answers `429 mail_busy` (the search error state) |
-| `actions-refused` | Signed in; the next 50 mail actions answer `422 mail_action_refused` (the rollback and its message) |
-| `actions-partial` | Signed in; the next 50 mail actions change every message but the first (the partial-result message) |
+| Value                | Start                                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `two-step-setup`     | Signed out; policy Administrators Only, so the administrator sets it up at sign-in                  |
+| `two-step-everyone`  | Signed out; policy Everyone (Mailbox Login is asked too)                                            |
+| `two-step-optional`  | Signed in with it off: Account Security offers to turn it on                                        |
+| `two-step-few-codes` | Signed in with it on and 2 recovery codes left                                                      |
+| `two-step-admin`     | Signed in with it on and required: Turn Off is disabled; Administration lists people                |
+| `search-busy`        | Signed in; every search answers `429 mail_busy` (the search error state)                            |
+| `actions-refused`    | Signed in; the next 50 mail actions answer `422 mail_action_refused` (the rollback and its message) |
+| `actions-partial`    | Signed in; the next 50 mail actions change every message but the first (the partial-result message) |
 
 Administration · Single Sign-On states (signed in as the administrator; open
 Administration from the account menu, then Single Sign-On in the side navigation). The
 extra people are fictional `example.test` addresses:
 
-| Value | Start |
-|---|---|
-| `sso-admin` | The issuer changed two days ago: two people re-linked, one may re-link, three not linked (one an administrator, so Allow Re-Link is disabled for them) |
-| `sso-admin-allow-admins` | The same with "Allow Administrators" on |
-| `sso-after` | The issuer changed just now: nobody is linked; the notice and the bulk action show |
-| `sso-linked` | Everyone is linked: no notice; Remove Link on every row |
-| `sso-added` | As `sso-admin`, with Who Gets In set to Only People An Administrator Has Added: Add Person, and two added people who have not signed in yet |
+| Value                    | Start                                                                                                                                                  |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sso-admin`              | The issuer changed two days ago: two people re-linked, one may re-link, three not linked (one an administrator, so Allow Re-Link is disabled for them) |
+| `sso-admin-allow-admins` | The same with "Allow Administrators" on                                                                                                                |
+| `sso-after`              | The issuer changed just now: nobody is linked; the notice and the bulk action show                                                                     |
+| `sso-linked`             | Everyone is linked: no notice; Remove Link on every row                                                                                                |
+| `sso-added`              | As `sso-admin`, with Who Gets In set to Only People An Administrator Has Added: Add Person, and two added people who have not signed in yet            |
 
- The fake's Setup Code and test accounts are the constants at the
+The fake's Setup Code and test accounts are the constants at the
 top of `web/src/api/fake.ts`. The fake is loaded only when `import.meta.env.DEV` is
 true, so `pnpm build` never contains it, whatever the variables say.
 
@@ -2551,31 +2572,31 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
 
 `apps/desktop/src-tauri/src`:
 
-| Module | What it does |
-|---|---|
-| `lib.rs` | Builds the Tauri app: single-instance plugin, the mail frame scheme, `setup` (which opens the main window with the link handlers), command handler. |
-| `mail_frame.rs` | The `wemailit-mail` scheme: HTML mail for the sandboxed frame. |
-| `links.rs` | Where the window may go; links clicked in mail open in the default browser or mail program. |
-| `main.rs` | Entry point: the hidden `html-worker` mode first, then the app; the capped allocator. |
-| `paths.rs` | The data directory and the files in it. |
-| `engine_host.rs` | Opens the engine in `setup`, the instance lock, `EngineState`, `startup_status`, the desktop limits. |
-| `secrets.rs` | `CredentialManagerStore`, the Windows Credential Manager `SecretStore`. |
-| `logging.rs` | The size-capped log file (and standard error in debug builds). |
-| `worker.rs` | The `html-worker` argument and the worker body. |
-| `build_guard.rs` | Builds that refuse to start as the app (see **Release builds**). |
-| `commands/mod.rs` | The commands the webview may call, and their Tauri wrappers. |
-| `commands/mail.rs` | `MailHost` and `dispatch`: every mail command, its checks and limits. |
-| `commands/accounts.rs` | The account commands: add, list, change the password of and remove accounts. |
-| `commands/attachments.rs` | `mail_save_attachment`: the Save dialog, the Windows file name check, the temporary-file write. |
-| `commands/wire.rs` | Argument and result types, field for field the server's. |
-| `commands/error.rs` | The server's error shape and codes, and the engine-error mapping. |
-| `commands/limits.rs` | The per-person limits and the count of work that holds the exit. |
-| `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
-| `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
-| `commands/window.rs` | `CloseGuard`: holding the window's close while a contact has unsaved changes. |
-| `commands/link.rs` | The WeMailIt server link commands (see **Desktop Server Link**). |
-| `server_link/` | The link to a WeMailIt server: check-ins, the lock, the offline count (see **Desktop Server Link**). |
-| `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
+| Module                       | What it does                                                                                                                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib.rs`                     | Builds the Tauri app: single-instance plugin, the mail frame scheme, `setup` (which opens the main window with the link handlers), command handler. |
+| `mail_frame.rs`              | The `wemailit-mail` scheme: HTML mail for the sandboxed frame.                                                                                      |
+| `links.rs`                   | Where the window may go; links clicked in mail open in the default browser or mail program.                                                         |
+| `main.rs`                    | Entry point: the hidden `html-worker` mode first, then the app; the capped allocator.                                                               |
+| `paths.rs`                   | The data directory and the files in it.                                                                                                             |
+| `engine_host.rs`             | Opens the engine in `setup`, the instance lock, `EngineState`, `startup_status`, the desktop limits.                                                |
+| `secrets.rs`                 | `CredentialManagerStore`, the Windows Credential Manager `SecretStore`.                                                                             |
+| `logging.rs`                 | The size-capped log file (and standard error in debug builds).                                                                                      |
+| `worker.rs`                  | The `html-worker` argument and the worker body.                                                                                                     |
+| `build_guard.rs`             | Builds that refuse to start as the app (see **Release builds**).                                                                                    |
+| `commands/mod.rs`            | The commands the webview may call, and their Tauri wrappers.                                                                                        |
+| `commands/mail.rs`           | `MailHost` and `dispatch`: every mail command, its checks and limits.                                                                               |
+| `commands/accounts.rs`       | The account commands: add, list, change the password of and remove accounts.                                                                        |
+| `commands/attachments.rs`    | `mail_save_attachment`: the Save dialog, the Windows file name check, the temporary-file write.                                                     |
+| `commands/wire.rs`           | Argument and result types, field for field the server's.                                                                                            |
+| `commands/error.rs`          | The server's error shape and codes, and the engine-error mapping.                                                                                   |
+| `commands/limits.rs`         | The per-person limits and the count of work that holds the exit.                                                                                    |
+| `commands/send.rs`           | Checking a send's arguments and building the draft (as the server).                                                                                 |
+| `commands/sent_copies.rs`    | The in-memory Sent-copy outcomes.                                                                                                                   |
+| `commands/window.rs`         | `CloseGuard`: holding the window's close while a contact has unsaved changes.                                                                       |
+| `commands/link.rs`           | The WeMailIt server link commands (see **Desktop Server Link**).                                                                                    |
+| `server_link/`               | The link to a WeMailIt server: check-ins, the lock, the offline count (see **Desktop Server Link**).                                                |
+| `commands/contract_tests.rs` | The commands against `api/openapi.json`.                                                                                                            |
 
 ### Desktop Data And Passwords
 
@@ -2619,7 +2640,7 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
   behave the same.
 - **One Credential Manager call at a time.** Windows Credential Manager does not keep
   concurrent calls apart. Measured on Windows 11 (build 26200) with `keyring`'s
-  `CredReadW`/`CredWriteW`/`CredDeleteW` on *different* target names: with 8 threads
+  `CredReadW`/`CredWriteW`/`CredDeleteW` on _different_ target names: with 8 threads
   each running write, read, delete, read on its own targets, every call reported the
   right result, yet 18 to 36 of 400 deleted credentials were back afterwards; some
   runs also saw a credential just written read back as not found, then reappear.
@@ -2760,111 +2781,126 @@ The mail window of the desktop app reads the embedded engine through these comma
 for the local owner only (`OwnerId::local()`, through its `OwnerHandle`). Each stands
 for one route of the server and returns that route's result shape:
 
-| Command | Arguments | Result | Server route |
-|---|---|---|---|
-| `mail_accounts` | `{}` | `MailAccountView[]` | `GET /mail/accounts` |
-| `mail_folders` | `{accountId}` | `MailFolderView[]` | `GET /mail/accounts/{id}/folders` |
-| `mail_conversations` | `{folderId, offset?, limit?}` (limit 1 to 500, default 50) | `ConversationPageView` | `GET /mail/folders/{id}/conversations` |
-| `mail_conversation` | `{conversationId}` | `ConversationView` | `GET /mail/conversations/{id}` |
-| `mail_search` | `{request: SearchRequest}` | `SearchPageView` | `POST /mail/search` |
-| `mail_body` | `{messageId}` | `MessageBodyView` (text and the HTML status, never HTML) | `GET /mail/messages/{id}/body` |
-| `mail_load_images` | `{messageId}` | `RemoteImagesView` (Load Images; `409 conflict` in Junk, `429 mail_busy`) | `POST /mail/messages/{id}/images` |
-| `mail_limits` | `{}` | `MailLimitsView` | `GET /mail/limits` |
-| `mail_sync_account` | `{accountId}` | `SyncResultView` (`running` after 20 s; the sync goes on) | `POST /mail/accounts/{id}/sync` |
-| `mail_set_flags` | `{folderId, request: FlagsRequest}` | `ActionReportView` | `POST /mail/folders/{id}/flags` |
-| `mail_move` | `{folderId, request: MoveRequest}` | `ActionReportView` | `POST /mail/folders/{id}/move` |
-| `mail_send` | `{accountId, request: SendMessageRequest}` | `SendResultView` | `POST /mail/accounts/{id}/send` |
-| `mail_sent_copy` | `{accountId, idempotencyKey}` | `SentCopyView` | `GET /mail/accounts/{id}/sent-copies/{key}` |
-| `mail_filters` | `{accountId}` | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors) | `GET /mail/accounts/{id}/filters` |
-| `mail_save_filters` | `{accountId, request: {version, rules}}` | `FiltersSaveResult` | `PUT /mail/accounts/{id}/filters` |
-| `mail_apply_filter` | `{accountId, request: {mode, rule}}` | `FilterApplyResult` (Apply To Mail Already Here) | `POST /mail/accounts/{id}/filters/apply` |
-| `mail_vacation` | `{accountId}` | `VacationView` (Vacation Reply; `unavailable` and `sign_in_refused` are results; its own 60 a minute window) | `GET /mail/accounts/{id}/vacation` |
-| `mail_save_vacation` | `{accountId, request: {version, timeZone, vacation}}` | `VacationSaveResult` (the filters' 30 a minute window) | `PUT /mail/accounts/{id}/vacation` |
-| `mail_address_books` | `{}` | `AddressBooksView` | `GET /mail/address-books` |
-| `mail_contacts_sync` | `{accountId}` | `ContactsSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/contacts/sync` |
-| `mail_contacts_sync_status` | `{accountId}` | `ContactsSyncView` | `GET /mail/accounts/{id}/contacts/sync` |
-| `mail_contacts_query` | `{request: ContactQueryRequest}` | `ContactPageView` | `POST /mail/contacts/query` |
-| `mail_contact` | `{contactId}` | `ContactView` | `GET /mail/contacts/{id}` |
-| `mail_contacts_complete` | `{request: CompleteRequest}` | `CompletionView` | `POST /mail/contacts/complete` |
-| `mail_contacts_senders` | `{request: SendersRequest}` | `SendersView` | `POST /mail/contacts/senders` |
-| `mail_contacts_forget_recent` | `{request: ForgetRecentRequest}` | `ForgottenView` | `POST /mail/contacts/recent/forget` |
-| `mail_contact_create` | `{bookId, request: CreateContactRequest}` | `ContactSaveView` | `POST /mail/address-books/{id}/contacts` |
-| `mail_contact_update` | `{contactId, request: UpdateContactRequest}` | `ContactSaveView` | `PUT /mail/contacts/{id}` |
-| `mail_contact_copy` | `{contactId, request: CopyContactRequest}` | `ContactSaveView` | `POST /mail/contacts/{id}/copy` |
-| `mail_contacts_delete` | `{request: ContactIdsRequest}` | `DeleteResultsView` | `POST /mail/contacts/delete` |
-| `mail_contacts_deleted` | `{}` | `DeletedContactsView` | `GET /mail/contacts/deleted` |
-| `mail_contacts_restore` | `{request: ContactIdsRequest}` | `RestoreResultsView` | `POST /mail/contacts/deleted/restore` |
-| `mail_contacts_export` | `{request: ExportRequest}` | `{saved, count}` (the app's Save dialog writes the file) | `POST /mail/contacts/export` |
-| `mail_list_create` | `{bookId, request: CreateListRequest}` | `ListSaveView` | `POST /mail/address-books/{id}/lists` |
-| `mail_list_update` | `{listId, request: UpdateListRequest}` | `ListSaveView` | `PUT /mail/lists/{id}` |
-| `mail_list_copy` | `{listId, request: CopyListRequest}` | `ListSaveView` | `POST /mail/lists/{id}/copy` |
-| `mail_list_undo` | `{changeId}` | `ListSaveView` | `POST /mail/list-changes/{id}/undo` |
-| `mail_contact_lists` | `{contactId}` | `ContactListsView` | `GET /mail/contacts/{id}/lists` |
-| `mail_contact_duplicates` | `{accountId, hidden?, contactId?}` | `DuplicatesView` | `GET /mail/accounts/{id}/contact-duplicates` |
-| `mail_hide_duplicates` | `{request: HideDuplicatesRequest}` | `HideDuplicatesView` | `POST /mail/contact-duplicates/hidden` |
-| `mail_merge_preview` | `{request: MergePreviewRequest}` | `MergePreviewView` | `POST /mail/contact-merges/preview` |
-| `mail_merge_contacts` | `{request: MergeContactsRequest}` | `MergeResultView` | `POST /mail/contact-merges` |
-| `mail_merge_finish` | `{mergeId}` | `MergeResultView` | `POST /mail/contact-merges/{id}/finish` |
-| `mail_merge_undo` | `{mergeId}` | `MergeUndoView` | `POST /mail/contact-merges/{id}/undo` |
-| `mail_calendars` | `{}` | `CalendarsView` | `GET /mail/calendars` |
-| `mail_calendar_sync` | `{accountId}` | `CalendarSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/calendars/sync` |
-| `mail_calendar_sync_status` | `{accountId}` | `CalendarSyncView` | `GET /mail/accounts/{id}/calendars/sync` |
-| `mail_calendar_set_shown` | `{calendarId, request: ShownRequest}` | `CalendarView` | `POST /mail/calendars/{id}/shown` |
-| `mail_calendar_events` | `{from, to, timeZone}` | `EventRangeView` | `GET /mail/calendars/events` |
-| `mail_calendar_event` | `{eventId}` | `EventView` | `GET /mail/calendars/events/{id}` |
-| `mail_calendar_search` | `{request: EventSearchRequest}` | `EventSearchView` | `POST /mail/calendars/search` |
-| `mail_calendar_event_editor` | `{eventId, occurrence?}` | `EventEditorView` | `GET /mail/calendars/events/{id}/editor` |
-| `mail_calendar_event_create` | `{calendarId, request: CreateEventRequest}` | `EventSaveView` | `POST /mail/calendars/{id}/events` |
-| `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
-| `mail_calendar_event_delete` | `{eventId, request: DeleteEventRequest}` | `EventDeleteView` | `POST /mail/calendars/events/{id}/delete` |
-| `mail_calendar_event_transfer` | `{eventId, request: TransferEventRequest}` | `EventTransferView` | `POST /mail/calendars/events/{id}/transfer` |
-| `mail_calendar_event_split` | `{eventId, request: SplitSeriesRequest}` | `SeriesSplitView` | `POST /mail/calendars/events/{id}/split` |
-| `mail_calendar_transfers` | `{}` | `OpenTransfersView` | `GET /mail/calendars/transfers` |
-| `mail_calendar_transfer_resolve` | `{transferId, request: ResolveTransferRequest}` | `TransferResolvedView` | `POST /mail/calendars/transfers/{transferId}` |
-| `mail_calendar_deleted` | `{}` | `DeletedEventView[]` | `GET /mail/calendars/deleted` |
-| `mail_calendar_restore` | `{request}` | `EventRestoreView[]` | `POST /mail/calendars/deleted/restore` |
-| `mail_calendar_settings` | `{}` | `CalendarSettingsView` | `GET /mail/calendar-settings` |
-| `mail_calendar_set_settings` | `{request: CalendarSettingsView}` | `CalendarSettingsView` | `PUT /mail/calendar-settings` |
-| `mail_calendar_reminders` | `{from, to, timeZone}` | `ReminderView[]` | `GET /mail/calendars/reminders` |
-| `mail_calendar_reminder_state` | `{request: ReminderStateRequest}` | `null` | `POST /mail/calendars/reminders/state` (204) |
-| `mail_calendar_subscribe` | `{accountId, request: SubscribeRequest}` | `SubscribeView` | `POST /mail/accounts/{id}/calendars/subscriptions` |
-| `mail_calendar_subscription_refresh` | `{calendarId}` | `RefreshView` | `POST /mail/calendars/{id}/subscription/refresh` |
-| `mail_calendar_subscription_update` | `{calendarId, request: UpdateSubscriptionRequest}` | `CalendarView` | `PUT /mail/calendars/{id}/subscription` |
-| `mail_calendar_subscription_remove` | `{calendarId}` | `null` | `DELETE /mail/calendars/{id}/subscription` (204) |
-| `mail_calendar_subscription_restore` | `{calendarId}` | `CalendarView` | `POST /mail/calendars/{id}/subscription/restore` |
-| `mail_calendar_subscriptions_removed` | `{}` | `RemovedSubscriptionsView` | `GET /mail/calendars/subscriptions/removed` |
-| `mail_calendar_import_read` | `{calendarId, fileName?, text}` (the file as text; at most 5 MB + 8 KiB of arguments) | `ImportPreviewView` | `POST /mail/calendars/{id}/import` (`text/calendar`, the name in `X-File-Name`) |
-| `mail_calendar_import_preview` | `{token, request: {calendarId}}` | `ImportPreviewView` | `POST /mail/calendars/imports/{token}/preview` |
-| `mail_calendar_import_events` | `{token, request: {calendarId, uids}}` | `ImportAddedView` | `POST /mail/calendars/imports/{token}/events` |
-| `mail_calendar_import_forget` | `{token}` | `null` | `DELETE /mail/calendars/imports/{token}` (204) |
-| `mail_calendar_export` | `{calendarId, request: CalendarExportRequest}` | `{saved, fileName, count, skipped}` (the app's Save dialog writes the file; no dialog when `count` is 0; works offline) | `POST /mail/calendars/{id}/export` |
-| `mail_calendar_event_answer` | `{eventId, request: EventAnswerRequest}` | `EventAnswerView` | `POST /mail/calendars/events/{id}/answer` |
-| `mail_message_invitation` | `{messageId}` | `MessageInvitationView` | `GET /mail/messages/{id}/invitation` |
-| `mail_message_invitation_answer` | `{messageId, request: InvitationAnswerRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/answer` |
-| `mail_message_invitation_update` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/update` |
-| `mail_message_invitation_remove` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/remove` |
-| `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
-| `mail_pictures` | `{messageId}` | `PictureListView` | `GET /mail/messages/{id}/pictures` |
-| `mail_trust_sender` | `{messageId}` | `TrustedSenderView` (`409 conflict` in Junk or unverified) | `POST /mail/messages/{id}/trusted-sender` |
-| `mail_trusted_senders` | `{}` | `TrustedSendersView` | `GET /mail/trusted-senders` |
-| `mail_remove_trusted_sender` | `{senderId}` | `null` | `DELETE /mail/trusted-senders/{id}` (204) |
-| `mail_tags` | `{}` | `TagListView` | `GET /mail/tags` |
-| `mail_tag_create` | `{request: NewTagRequest}` | `TagListChangeView` | `POST /mail/tags` |
-| `mail_tag_change` | `{tagId, request: ChangeTagRequest}` | `TagListChangeView` | `PUT /mail/tags/{id}` |
-| `mail_tag_remove` | `{tagId}` | `TagListChangeView` | `POST /mail/tags/{id}/remove` |
-| `mail_tag_restore` | `{tagId}` | `TagListChangeView` | `POST /mail/tags/{id}/restore` |
-| `mail_tag_adopt` | `{request: AdoptTagRequest}` | `TagListChangeView` | `POST /mail/tags/adopt` |
-| `mail_tags_common` | `{}` | `TagListChangeView` | `POST /mail/tags/common` |
-| `mail_tag_mail` | `{folderId, request: TagMailRequest}` | `ActionReportView` | `POST /mail/folders/{id}/tags` |
-| `mail_folder_tag_rules` | `{folderId}` | `FolderTagRulesView` | `GET /mail/folders/{id}/tag-rules` |
-| `mail_tag_conversations` | `{tagId, offset?, limit?}` | `SearchPageView` | `GET /mail/tags/{id}/conversations` |
-| `mail_tag_places` | `{tagId}` | `TagPlacesView` | `GET /mail/tags/{id}/places` |
-| `mail_picture_data` | `{messageId, index}` | `{contentType, data}` (base64; raster pictures only) | `GET /mail/messages/{id}/pictures/{index}` |
-| `mail_save_picture` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/pictures/{index}` |
-| `mail_save_pictures` | `{messageId}` | `{status, folder?, saved}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/picture-archive` |
-| `mail_save_attachments` | `{messageId, again?: "same_folder" \| "other_folder"}` | `{status: "done" \| "cancelled" \| "stopped" \| "folder_failed", folder?, files: FileView[], retried}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/attachment-archive` |
-| `mail_save_attachments_progress` | `{messageId}` | `{running, folder?, files}` | — |
-| `mail_save_attachments_stop` | `{messageId}` | `{stopping}` | — |
+| Command                               | Arguments                                                                             | Result                                                                                                                                | Server route                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `mail_accounts`                       | `{}`                                                                                  | `MailAccountView[]`                                                                                                                   | `GET /mail/accounts`                                                            |
+| `mail_folders`                        | `{accountId}`                                                                         | `MailFolderView[]`                                                                                                                    | `GET /mail/accounts/{id}/folders`                                               |
+| `mail_conversations`                  | `{folderId, offset?, limit?}` (limit 1 to 500, default 50)                            | `ConversationPageView`                                                                                                                | `GET /mail/folders/{id}/conversations`                                          |
+| `mail_conversation`                   | `{conversationId}`                                                                    | `ConversationView`                                                                                                                    | `GET /mail/conversations/{id}`                                                  |
+| `mail_search`                         | `{request: SearchRequest}`                                                            | `SearchPageView`                                                                                                                      | `POST /mail/search`                                                             |
+| `mail_body`                           | `{messageId}`                                                                         | `MessageBodyView` (text and the HTML status, never HTML)                                                                              | `GET /mail/messages/{id}/body`                                                  |
+| `mail_load_images`                    | `{messageId}`                                                                         | `RemoteImagesView` (Load Images; `409 conflict` in Junk, `429 mail_busy`)                                                             | `POST /mail/messages/{id}/images`                                               |
+| `mail_limits`                         | `{}`                                                                                  | `MailLimitsView`                                                                                                                      | `GET /mail/limits`                                                              |
+| `mail_sync_account`                   | `{accountId}`                                                                         | `SyncResultView` (`running` after 20 s; the sync goes on)                                                                             | `POST /mail/accounts/{id}/sync`                                                 |
+| `mail_set_flags`                      | `{folderId, request: FlagsRequest}`                                                   | `ActionReportView`                                                                                                                    | `POST /mail/folders/{id}/flags`                                                 |
+| `mail_move`                           | `{folderId, request: MoveRequest}`                                                    | `ActionReportView`                                                                                                                    | `POST /mail/folders/{id}/move`                                                  |
+| `mail_send`                           | `{accountId, request: SendMessageRequest}`                                            | `SendResultView`                                                                                                                      | `POST /mail/accounts/{id}/send`                                                 |
+| `mail_sent_copy`                      | `{accountId, idempotencyKey}`                                                         | `SentCopyView`                                                                                                                        | `GET /mail/accounts/{id}/sent-copies/{key}`                                     |
+| `mail_filters`                        | `{accountId}`                                                                         | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors)                                                  | `GET /mail/accounts/{id}/filters`                                               |
+| `mail_save_filters`                   | `{accountId, request: {version, rules}}`                                              | `FiltersSaveResult`                                                                                                                   | `PUT /mail/accounts/{id}/filters`                                               |
+| `mail_apply_filter`                   | `{accountId, request: {mode, rule}}`                                                  | `FilterApplyResult` (Apply To Mail Already Here)                                                                                      | `POST /mail/accounts/{id}/filters/apply`                                        |
+| `mail_vacation`                       | `{accountId}`                                                                         | `VacationView` (Vacation Reply; `unavailable` and `sign_in_refused` are results; its own 60 a minute window)                          | `GET /mail/accounts/{id}/vacation`                                              |
+| `mail_save_vacation`                  | `{accountId, request: {version, timeZone, vacation}}`                                 | `VacationSaveResult` (the filters' 30 a minute window)                                                                                | `PUT /mail/accounts/{id}/vacation`                                              |
+| `mail_address_books`                  | `{}`                                                                                  | `AddressBooksView`                                                                                                                    | `GET /mail/address-books`                                                       |
+| `mail_contacts_sync`                  | `{accountId}`                                                                         | `ContactsSyncView` (after at most 2 s)                                                                                                | `POST /mail/accounts/{id}/contacts/sync`                                        |
+| `mail_contacts_sync_status`           | `{accountId}`                                                                         | `ContactsSyncView`                                                                                                                    | `GET /mail/accounts/{id}/contacts/sync`                                         |
+| `mail_contacts_query`                 | `{request: ContactQueryRequest}`                                                      | `ContactPageView`                                                                                                                     | `POST /mail/contacts/query`                                                     |
+| `mail_contact`                        | `{contactId}`                                                                         | `ContactView`                                                                                                                         | `GET /mail/contacts/{id}`                                                       |
+| `mail_contacts_complete`              | `{request: CompleteRequest}`                                                          | `CompletionView`                                                                                                                      | `POST /mail/contacts/complete`                                                  |
+| `mail_contacts_senders`               | `{request: SendersRequest}`                                                           | `SendersView`                                                                                                                         | `POST /mail/contacts/senders`                                                   |
+| `mail_contacts_forget_recent`         | `{request: ForgetRecentRequest}`                                                      | `ForgottenView`                                                                                                                       | `POST /mail/contacts/recent/forget`                                             |
+| `mail_contact_create`                 | `{bookId, request: CreateContactRequest}`                                             | `ContactSaveView`                                                                                                                     | `POST /mail/address-books/{id}/contacts`                                        |
+| `mail_contact_update`                 | `{contactId, request: UpdateContactRequest}`                                          | `ContactSaveView`                                                                                                                     | `PUT /mail/contacts/{id}`                                                       |
+| `mail_contact_copy`                   | `{contactId, request: CopyContactRequest}`                                            | `ContactSaveView`                                                                                                                     | `POST /mail/contacts/{id}/copy`                                                 |
+| `mail_contacts_delete`                | `{request: ContactIdsRequest}`                                                        | `DeleteResultsView`                                                                                                                   | `POST /mail/contacts/delete`                                                    |
+| `mail_contacts_deleted`               | `{}`                                                                                  | `DeletedContactsView`                                                                                                                 | `GET /mail/contacts/deleted`                                                    |
+| `mail_contacts_restore`               | `{request: ContactIdsRequest}`                                                        | `RestoreResultsView`                                                                                                                  | `POST /mail/contacts/deleted/restore`                                           |
+| `mail_contacts_export`                | `{request: ExportRequest}`                                                            | `{saved, count}` (the app's Save dialog writes the file)                                                                              | `POST /mail/contacts/export`                                                    |
+| `mail_list_create`                    | `{bookId, request: CreateListRequest}`                                                | `ListSaveView`                                                                                                                        | `POST /mail/address-books/{id}/lists`                                           |
+| `mail_list_update`                    | `{listId, request: UpdateListRequest}`                                                | `ListSaveView`                                                                                                                        | `PUT /mail/lists/{id}`                                                          |
+| `mail_list_copy`                      | `{listId, request: CopyListRequest}`                                                  | `ListSaveView`                                                                                                                        | `POST /mail/lists/{id}/copy`                                                    |
+| `mail_list_undo`                      | `{changeId}`                                                                          | `ListSaveView`                                                                                                                        | `POST /mail/list-changes/{id}/undo`                                             |
+| `mail_contact_lists`                  | `{contactId}`                                                                         | `ContactListsView`                                                                                                                    | `GET /mail/contacts/{id}/lists`                                                 |
+| `mail_contact_duplicates`             | `{accountId, hidden?, contactId?}`                                                    | `DuplicatesView`                                                                                                                      | `GET /mail/accounts/{id}/contact-duplicates`                                    |
+| `mail_hide_duplicates`                | `{request: HideDuplicatesRequest}`                                                    | `HideDuplicatesView`                                                                                                                  | `POST /mail/contact-duplicates/hidden`                                          |
+| `mail_merge_preview`                  | `{request: MergePreviewRequest}`                                                      | `MergePreviewView`                                                                                                                    | `POST /mail/contact-merges/preview`                                             |
+| `mail_merge_contacts`                 | `{request: MergeContactsRequest}`                                                     | `MergeResultView`                                                                                                                     | `POST /mail/contact-merges`                                                     |
+| `mail_merge_finish`                   | `{mergeId}`                                                                           | `MergeResultView`                                                                                                                     | `POST /mail/contact-merges/{id}/finish`                                         |
+| `mail_merge_undo`                     | `{mergeId}`                                                                           | `MergeUndoView`                                                                                                                       | `POST /mail/contact-merges/{id}/undo`                                           |
+| `mail_calendars`                      | `{}`                                                                                  | `CalendarsView`                                                                                                                       | `GET /mail/calendars`                                                           |
+| `mail_calendar_sync`                  | `{accountId}`                                                                         | `CalendarSyncView` (after at most 2 s)                                                                                                | `POST /mail/accounts/{id}/calendars/sync`                                       |
+| `mail_calendar_sync_status`           | `{accountId}`                                                                         | `CalendarSyncView`                                                                                                                    | `GET /mail/accounts/{id}/calendars/sync`                                        |
+| `mail_calendar_set_shown`             | `{calendarId, request: ShownRequest}`                                                 | `CalendarView`                                                                                                                        | `POST /mail/calendars/{id}/shown`                                               |
+| `mail_calendar_events`                | `{from, to, timeZone}`                                                                | `EventRangeView`                                                                                                                      | `GET /mail/calendars/events`                                                    |
+| `mail_calendar_event`                 | `{eventId}`                                                                           | `EventView`                                                                                                                           | `GET /mail/calendars/events/{id}`                                               |
+| `mail_calendar_search`                | `{request: EventSearchRequest}`                                                       | `EventSearchView`                                                                                                                     | `POST /mail/calendars/search`                                                   |
+| `mail_calendar_event_editor`          | `{eventId, occurrence?}`                                                              | `EventEditorView`                                                                                                                     | `GET /mail/calendars/events/{id}/editor`                                        |
+| `mail_calendar_event_create`          | `{calendarId, request: CreateEventRequest}`                                           | `EventSaveView`                                                                                                                       | `POST /mail/calendars/{id}/events`                                              |
+| `mail_calendar_event_update`          | `{eventId, request: UpdateEventRequest}`                                              | `EventSaveView`                                                                                                                       | `PUT /mail/calendars/events/{id}`                                               |
+| `mail_calendar_event_delete`          | `{eventId, request: DeleteEventRequest}`                                              | `EventDeleteView`                                                                                                                     | `POST /mail/calendars/events/{id}/delete`                                       |
+| `mail_calendar_event_transfer`        | `{eventId, request: TransferEventRequest}`                                            | `EventTransferView`                                                                                                                   | `POST /mail/calendars/events/{id}/transfer`                                     |
+| `mail_calendar_event_split`           | `{eventId, request: SplitSeriesRequest}`                                              | `SeriesSplitView`                                                                                                                     | `POST /mail/calendars/events/{id}/split`                                        |
+| `mail_calendar_transfers`             | `{}`                                                                                  | `OpenTransfersView`                                                                                                                   | `GET /mail/calendars/transfers`                                                 |
+| `mail_calendar_transfer_resolve`      | `{transferId, request: ResolveTransferRequest}`                                       | `TransferResolvedView`                                                                                                                | `POST /mail/calendars/transfers/{transferId}`                                   |
+| `mail_calendar_deleted`               | `{}`                                                                                  | `DeletedEventView[]`                                                                                                                  | `GET /mail/calendars/deleted`                                                   |
+| `mail_calendar_restore`               | `{request}`                                                                           | `EventRestoreView[]`                                                                                                                  | `POST /mail/calendars/deleted/restore`                                          |
+| `mail_calendar_settings`              | `{}`                                                                                  | `CalendarSettingsView`                                                                                                                | `GET /mail/calendar-settings`                                                   |
+| `mail_calendar_set_settings`          | `{request: CalendarSettingsView}`                                                     | `CalendarSettingsView`                                                                                                                | `PUT /mail/calendar-settings`                                                   |
+| `mail_calendar_reminders`             | `{from, to, timeZone}`                                                                | `ReminderView[]`                                                                                                                      | `GET /mail/calendars/reminders`                                                 |
+| `mail_calendar_reminder_state`        | `{request: ReminderStateRequest}`                                                     | `null`                                                                                                                                | `POST /mail/calendars/reminders/state` (204)                                    |
+| `mail_calendar_subscribe`             | `{accountId, request: SubscribeRequest}`                                              | `SubscribeView`                                                                                                                       | `POST /mail/accounts/{id}/calendars/subscriptions`                              |
+| `mail_calendar_subscription_refresh`  | `{calendarId}`                                                                        | `RefreshView`                                                                                                                         | `POST /mail/calendars/{id}/subscription/refresh`                                |
+| `mail_calendar_subscription_update`   | `{calendarId, request: UpdateSubscriptionRequest}`                                    | `CalendarView`                                                                                                                        | `PUT /mail/calendars/{id}/subscription`                                         |
+| `mail_calendar_subscription_remove`   | `{calendarId}`                                                                        | `null`                                                                                                                                | `DELETE /mail/calendars/{id}/subscription` (204)                                |
+| `mail_calendar_subscription_restore`  | `{calendarId}`                                                                        | `CalendarView`                                                                                                                        | `POST /mail/calendars/{id}/subscription/restore`                                |
+| `mail_calendar_subscriptions_removed` | `{}`                                                                                  | `RemovedSubscriptionsView`                                                                                                            | `GET /mail/calendars/subscriptions/removed`                                     |
+| `mail_calendar_import_read`           | `{calendarId, fileName?, text}` (the file as text; at most 5 MB + 8 KiB of arguments) | `ImportPreviewView`                                                                                                                   | `POST /mail/calendars/{id}/import` (`text/calendar`, the name in `X-File-Name`) |
+| `mail_calendar_import_preview`        | `{token, request: {calendarId}}`                                                      | `ImportPreviewView`                                                                                                                   | `POST /mail/calendars/imports/{token}/preview`                                  |
+| `mail_calendar_import_events`         | `{token, request: {calendarId, uids}}`                                                | `ImportAddedView`                                                                                                                     | `POST /mail/calendars/imports/{token}/events`                                   |
+| `mail_calendar_import_forget`         | `{token}`                                                                             | `null`                                                                                                                                | `DELETE /mail/calendars/imports/{token}` (204)                                  |
+| `mail_calendar_export`                | `{calendarId, request: CalendarExportRequest}`                                        | `{saved, fileName, count, skipped}` (the app's Save dialog writes the file; no dialog when `count` is 0; works offline)               | `POST /mail/calendars/{id}/export`                                              |
+| `mail_calendar_event_answer`          | `{eventId, request: EventAnswerRequest}`                                              | `EventAnswerView`                                                                                                                     | `POST /mail/calendars/events/{id}/answer`                                       |
+| `mail_message_invitation`             | `{messageId}`                                                                         | `MessageInvitationView`                                                                                                               | `GET /mail/messages/{id}/invitation`                                            |
+| `mail_message_invitation_answer`      | `{messageId, request: InvitationAnswerRequest}`                                       | `InvitationActionView`                                                                                                                | `POST /mail/messages/{id}/invitation/answer`                                    |
+| `mail_message_invitation_update`      | `{messageId, request: InvitationChangeRequest}`                                       | `InvitationActionView`                                                                                                                | `POST /mail/messages/{id}/invitation/update`                                    |
+| `mail_message_invitation_remove`      | `{messageId, request: InvitationChangeRequest}`                                       | `InvitationActionView`                                                                                                                | `POST /mail/messages/{id}/invitation/remove`                                    |
+| `mail_save_attachment`                | `{messageId, index}`                                                                  | `{status: "saved" \| "cancelled"}`                                                                                                    | `GET /mail/messages/{id}/attachments/{index}`                                   |
+| `mail_pictures`                       | `{messageId}`                                                                         | `PictureListView`                                                                                                                     | `GET /mail/messages/{id}/pictures`                                              |
+| `mail_trust_sender`                   | `{messageId}`                                                                         | `TrustedSenderView` (`409 conflict` in Junk or unverified)                                                                            | `POST /mail/messages/{id}/trusted-sender`                                       |
+| `mail_trusted_senders`                | `{}`                                                                                  | `TrustedSendersView`                                                                                                                  | `GET /mail/trusted-senders`                                                     |
+| `mail_remove_trusted_sender`          | `{senderId}`                                                                          | `null`                                                                                                                                | `DELETE /mail/trusted-senders/{id}` (204)                                       |
+| `mail_tags`                           | `{}`                                                                                  | `TagListView`                                                                                                                         | `GET /mail/tags`                                                                |
+| `mail_tag_create`                     | `{request: NewTagRequest}`                                                            | `TagListChangeView`                                                                                                                   | `POST /mail/tags`                                                               |
+| `mail_tag_change`                     | `{tagId, request: ChangeTagRequest}`                                                  | `TagListChangeView`                                                                                                                   | `PUT /mail/tags/{id}`                                                           |
+| `mail_tag_remove`                     | `{tagId}`                                                                             | `TagListChangeView`                                                                                                                   | `POST /mail/tags/{id}/remove`                                                   |
+| `mail_tag_restore`                    | `{tagId}`                                                                             | `TagListChangeView`                                                                                                                   | `POST /mail/tags/{id}/restore`                                                  |
+| `mail_tag_adopt`                      | `{request: AdoptTagRequest}`                                                          | `TagListChangeView`                                                                                                                   | `POST /mail/tags/adopt`                                                         |
+| `mail_tags_common`                    | `{}`                                                                                  | `TagListChangeView`                                                                                                                   | `POST /mail/tags/common`                                                        |
+| `mail_tag_mail`                       | `{folderId, request: TagMailRequest}`                                                 | `ActionReportView`                                                                                                                    | `POST /mail/folders/{id}/tags`                                                  |
+| `mail_folder_tag_rules`               | `{folderId}`                                                                          | `FolderTagRulesView`                                                                                                                  | `GET /mail/folders/{id}/tag-rules`                                              |
+| `mail_tag_conversations`              | `{tagId, offset?, limit?}`                                                            | `SearchPageView`                                                                                                                      | `GET /mail/tags/{id}/conversations`                                             |
+| `mail_tag_places`                     | `{tagId}`                                                                             | `TagPlacesView`                                                                                                                       | `GET /mail/tags/{id}/places`                                                    |
+| `mail_signatures`                     | `{}`                                                                                  | `SignatureListView`                                                                                                                   | `GET /mail/signatures`                                                          |
+| `mail_signature`                      | `{signatureId}`                                                                       | `SignatureFullView`                                                                                                                   | `GET /mail/signatures/{id}`                                                     |
+| `mail_signature_create`               | `{request: SignatureRequest}` (at most 1.25 MiB of arguments)                         | `SignatureSavedView`                                                                                                                  | `POST /mail/signatures`                                                         |
+| `mail_signature_save`                 | `{signatureId, request: SignatureRequest}`                                            | `SignatureSavedView`                                                                                                                  | `PUT /mail/signatures/{id}`                                                     |
+| `mail_signature_remove`               | `{signatureId}`                                                                       | `SignatureChangeView`                                                                                                                 | `POST /mail/signatures/{id}/remove`                                             |
+| `mail_signature_restore`              | `{signatureId}`                                                                       | `SignatureChangeView`                                                                                                                 | `POST /mail/signatures/{id}/restore`                                            |
+| `mail_signature_defaults`             | `{request: {accountId, newMessages, replies}}`                                        | `SignatureListView`                                                                                                                   | `PUT /mail/signature-defaults`                                                  |
+| `mail_signature_settings`             | `{request: {dashLine}}`                                                               | `SignatureSettingsView`                                                                                                               | `PUT /mail/signature-settings`                                                  |
+| `mail_templates`                      | `{}`                                                                                  | `TemplateListView`                                                                                                                    | `GET /mail/templates`                                                           |
+| `mail_template`                       | `{templateId}`                                                                        | `TemplateView`                                                                                                                        | `GET /mail/templates/{id}`                                                      |
+| `mail_template_file`                  | `{templateId, fileId}`                                                                | `TemplateFileContentView` (base64 inside JSON)                                                                                        | `GET /mail/templates/{id}/files/{fileId}`                                       |
+| `mail_template_create`                | `{request: TemplateRequest}` (at most 15 MiB of arguments)                            | `TemplateSavedView`                                                                                                                   | `POST /mail/templates`                                                          |
+| `mail_template_save`                  | `{templateId, request: TemplateRequest}`                                              | `TemplateSavedView`                                                                                                                   | `PUT /mail/templates/{id}`                                                      |
+| `mail_template_remove`                | `{templateId}`                                                                        | `TemplateChangeView`                                                                                                                  | `POST /mail/templates/{id}/remove`                                              |
+| `mail_template_restore`               | `{templateId}`                                                                        | `TemplateChangeView`                                                                                                                  | `POST /mail/templates/{id}/restore`                                             |
+| `mail_picture_data`                   | `{messageId, index}`                                                                  | `{contentType, data}` (base64; raster pictures only)                                                                                  | `GET /mail/messages/{id}/pictures/{index}`                                      |
+| `mail_save_picture`                   | `{messageId, index}`                                                                  | `{status: "saved" \| "cancelled"}`                                                                                                    | `GET /mail/messages/{id}/pictures/{index}`                                      |
+| `mail_save_pictures`                  | `{messageId}`                                                                         | `{status, folder?, saved}` (a chosen folder, never a ZIP)                                                                             | `GET /mail/messages/{id}/picture-archive`                                       |
+| `mail_save_attachments`               | `{messageId, again?: "same_folder" \| "other_folder"}`                                | `{status: "done" \| "cancelled" \| "stopped" \| "folder_failed", folder?, files: FileView[], retried}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/attachment-archive`                                    |
+| `mail_save_attachments_progress`      | `{messageId}`                                                                         | `{running, folder?, files}`                                                                                                           | —                                                                               |
+| `mail_save_attachments_stop`          | `{messageId}`                                                                         | `{stopping}`                                                                                                                          | —                                                                               |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
 (see **In the desktop app** under [HTML Mail](#html-mail)); the document with the
@@ -2875,8 +2911,8 @@ pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
 - **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
   only the message id and the attachment's `index` from `mail_body`, never a path or a
   file name (unknown fields are refused). It counts the save (60 a minute, `429
-  rate_limited`), checks the message is the local owner's, takes one of 2 places (`429
-  mail_busy`), and takes the attachment from the engine (body cache or mail server,
+rate_limited`), checks the message is the local owner's, takes one of 2 places (`429
+mail_busy`), and takes the attachment from the engine (body cache or mail server,
   `BODY.PEEK`, so the message is not marked read; at most
   `max_attachment_download_size`, 40 MiB, `413 message_too_large`; within 30 seconds,
   `504`). Then Rust opens the native Save dialog itself (`rfd`, over the main window,
@@ -2934,12 +2970,13 @@ pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
   parameters, no more and no fewer. The checker is a port of
   `web/src/api/contract.test.ts`'s.
 - **Errors.** A failure rejects `invoke` with `{status, code, message, fields?,
-  retryAfterSeconds?}`: the server's `ApiError` body with the HTTP status the server
+retryAfterSeconds?}`: the server's `ApiError` body with the HTTP status the server
   would have used, and the same codes (`not_found`, `invalid_body`,
   `payload_too_large`, `validation_failed`, `rate_limited`, `sync_in_progress`,
   `mail_busy`, `mail_authentication_failed`, `mail_server_unavailable`,
   `mail_server_timeout`, `message_too_large`, `recipients_refused`,
-  `mail_action_refused`, `send_outcome_unknown`, `send_sign_in_rejected`, `internal`),
+  `mail_action_refused`, `folder_read_only` (a tag change in a folder the mail server
+  opens read-only), `send_outcome_unknown`, `send_sign_in_rejected`, `internal`),
   mapped from engine errors as the server maps them. An engine that did not start
   answers every mail command with `500 internal`.
 - **Web client.** `web/src/api/tauri.ts` turns each answer into the same `Reply`
@@ -2982,17 +3019,17 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 `capabilities/default.json`, `COMMANDS` and `generate_handler!`. Arguments are at most
 16 KiB of JSON.
 
-| Command | Arguments | Result | Does |
-|---|---|---|---|
-| `account_list` | `{}` | `AccountView[]` | The accounts with their servers, last sync and status. |
-| `account_detect` | `{email}` | `{found, imap, smtp}` | Runs the engine's Detect Settings on `mail.<domain>` (one lookup, addresses vetted and pinned, private addresses allowed, loopback/link-local/metadata never), without signing in; `found` is whether IMAP on 993 with TLS answered. |
-| `account_lookup` | `{email}` | `{domain, found, tried}` | Looks up the settings the address's domain publishes (`autoconfig.<domain>`, then its web site), without signing in; see [Account Setup From An Email Address](#account-setup-from-an-email-address). A private suggested host is flagged `not_public`, never allowed silently. |
-| `account_add` | `{displayName, email, password, smtpPassword?, imap?, smtp?, username?}` | `AccountView` | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). `username`: Login Name, for both servers (printable ASCII, at most 256). |
-| `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`, or a running `account_lookup`. |
-| `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
-| `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
-| `account_set_filter_server` | `{accountId, server: {host, port} | null}` | `AccountView` (with `filterServer`) | Server Settings → Filters (ManageSieve): holds the check slot (`mail_busy` while another check or confirmation runs); a new host is first confirmed in a native dialog (declined: `409 conflict`); validated like a mail server endpoint (`server.host`, `server.port`); contacts nothing; keeps the saved password and the downloaded mail. `null`: the IMAP host on 4190. |
-| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`) and resets the account's filter server to the default. |
+| Command                     | Arguments                                                                | Result                   | Does                                                                                                                                                                                                                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account_list`              | `{}`                                                                     | `AccountView[]`          | The accounts with their servers, last sync and status.                                                                                                                                                                                                                                                                       |
+| `account_detect`            | `{email}`                                                                | `{found, imap, smtp}`    | Runs the engine's Detect Settings on `mail.<domain>` (one lookup, addresses vetted and pinned, private addresses allowed, loopback/link-local/metadata never), without signing in; `found` is whether IMAP on 993 with TLS answered.                                                                                         |
+| `account_lookup`            | `{email}`                                                                | `{domain, found, tried}` | Looks up the settings the address's domain publishes (`autoconfig.<domain>`, then its web site), without signing in; see [Account Setup From An Email Address](#account-setup-from-an-email-address). A private suggested host is flagged `not_public`, never allowed silently.                                              |
+| `account_add`               | `{displayName, email, password, smtpPassword?, imap?, smtp?, username?}` | `AccountView`            | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). `username`: Login Name, for both servers (printable ASCII, at most 256).                                                                                                               |
+| `account_add_cancel`        | `{}`                                                                     | `null`                   | Stops the sign-in checks of a running `account_add`, or a running `account_lookup`.                                                                                                                                                                                                                                          |
+| `account_change_password`   | `{accountId, password, smtpPassword?}`                                   | `AccountView`            | Signs in to both servers with the new password(s); only then saves them.                                                                                                                                                                                                                                                     |
+| `account_remove`            | `{accountId}`                                                            | `null`                   | Removes the account from this computer.                                                                                                                                                                                                                                                                                      |
+| `account_set_filter_server` | `{accountId, server: {host, port}                                        | null}`                   | `AccountView` (with `filterServer`)                                                                                                                                                                                                                                                                                          | Server Settings → Filters (ManageSieve): holds the check slot (`mail_busy` while another check or confirmation runs); a new host is first confirmed in a native dialog (declined: `409 conflict`); validated like a mail server endpoint (`server.host`, `server.port`); contacts nothing; keeps the saved password and the downloaded mail. `null`: the IMAP host on 4190. |
+| `account_update_servers`    | `{accountId, imap, smtp}`                                                | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`) and resets the account's filter server to the default. |
 
 `AccountView` is the server's `MailAccountView` (`id`, `email`, `displayName`) plus
 `kind` (`mailcow` or `imap`), `imap` and `smtp` (the server's `Endpoint`: `host`,
@@ -3028,7 +3065,7 @@ seconds, or null) and `state` (`{status, at}` or null).
   below) with the engine's reason as the code: `name_not_found`, `unreachable`,
   `certificate`, `not_encrypted`, `not_allowed`, `no_answer`, `not_mail_server`
   (`ConnectProblem` in the engine). A server that asks to wait is `502
-  mail_server_unavailable` on `form` (`try_later`). Texts are fixed, never the mail
+mail_server_unavailable` on `form` (`try_later`). Texts are fixed, never the mail
   server's words.
 - **What is checked.** The engine signs in to IMAP and lists the folders, then signs in
   to the SMTP submission server and quits (`Engine::verify_smtp_login_within`): nothing
@@ -3094,7 +3131,7 @@ seconds, or null) and `state` (`{status, at}` or null).
 - **A refused saved password is removed only when the server says so plainly.** When a
   sync's IMAP sign-in is answered `NO [AUTHENTICATIONFAILED]` (RFC 5530; the engine's
   `Error::CredentialsRefused`, carried to the desktop as `MailError::auth =
-  CredentialsRefused`, which is never serialised), the desktop removes the saved IMAP
+CredentialsRefused`, which is never serialised), the desktop removes the saved IMAP
   password (`OwnerHandle::remove_password`, the store's checked delete) and records
   Password Needed, so WeMailIt does not keep trying it and lock the mailbox. A bare
   `NO`, `NO [ALERT]` or other refusal records Password Needed but keeps the password
@@ -3173,17 +3210,17 @@ Linking the app to a WeMailIt server ([the contract](desktop-link.md), [the user
 guide](desktop-server-link.md)). Standalone stays the default; once linked only the
 server unlinks (no unlink command exists).
 
-| Module | What it does |
-|---|---|
+| Module                                  | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `crates/wemailit-core/src/link_http.rs` | `parse_server_address` (an origin only: `https://host[:port]`; no credentials, path, query, fragment or other scheme; `http` to `localhost`/`127.0.0.1`/`::1` only when the caller allows it) and `LinkHttp::post_json`: one JSON `POST` with the engine's connect policy (`ConnectPolicy::desktop()`, every resolved address vetted with `check_connect`) and TLS cache (certificate checks always on), no redirects, 64 KB answers, a 10 s connect and 30 s request limit. The bearer header is marked sensitive. No new dependency. |
-| `server_link/mod.rs` | `LinkHost`: open (the file, the seal and the token decided together in `decide`), check in, the state for the page, the offline count, and `MailHost::set_locked`. One writer: `commit` changes the state, sets the mail lock and saves under the `saving` lock (taken before `live`), then tells the window (`LinkEvents`). `run` checks in at start and every `checkInSeconds`, and ticks every minute. |
-| `server_link/flow.rs` | Linking and Sign In Again: the native confirmation (`NativeLinkConfirm`, an rfd dialog naming the host) before any request, pacing (`Pace`, as `open_outside`), one poll task per request counting `expiresInSeconds` on the monotonic clock, the idempotent `link_wait` (a `watch` channel keeps the last result), and `finish`, which claims the request and links only if it is still current. |
-| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `SealState` (epoch, the `Guard`: server, verdict, offline count, limit, lost link; or the server that unlinked) is kept in the secret store with the key; the guard anchors the link and the stricter of file and guard wins. |
-| `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
-| `server_link/tests.rs` | The tests below, against a fake server in the test. |
-| `server_link/account_pages.rs` | Open In Your Browser: `AccountPage` (`mailAccounts`, `signInMethods`; the whole allow-list, each with its fixed path), `page_address` (the saved origin joined with that path, refused unless the result is exactly that origin and path), `openable_address` (also `links::server_page_allowed`; a refusal is `409` with no address), and `LinkHost::open_account_page` (linked and not locked only, paced with the other link commands, then `Browser::open_and_wait` on a blocking thread for at most `OPEN_WAIT`, 5 s). |
-| `commands/link.rs` | The nine `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
-| `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, and the seal `WeMailIt/<store id>/device-link-seal`, blob `{"v":1,"key","guard"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
+| `server_link/mod.rs`                    | `LinkHost`: open (the file, the seal and the token decided together in `decide`), check in, the state for the page, the offline count, and `MailHost::set_locked`. One writer: `commit` changes the state, sets the mail lock and saves under the `saving` lock (taken before `live`), then tells the window (`LinkEvents`). `run` checks in at start and every `checkInSeconds`, and ticks every minute.                                                                                                                              |
+| `server_link/flow.rs`                   | Linking and Sign In Again: the native confirmation (`NativeLinkConfirm`, an rfd dialog naming the host) before any request, pacing (`Pace`, as `open_outside`), one poll task per request counting `expiresInSeconds` on the monotonic clock, the idempotent `link_wait` (a `watch` channel keeps the last result), and `finish`, which claims the request and links only if it is still current.                                                                                                                                      |
+| `server_link/saved.rs`                  | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `SealState` (epoch, the `Guard`: server, verdict, offline count, limit, lost link; or the server that unlinked) is kept in the secret store with the key; the guard anchors the link and the stricter of file and guard wins.                                                                            |
+| `server_link/clock.rs`                  | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `server_link/tests.rs`                  | The tests below, against a fake server in the test.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `server_link/account_pages.rs`          | Open In Your Browser: `AccountPage` (`mailAccounts`, `signInMethods`; the whole allow-list, each with its fixed path), `page_address` (the saved origin joined with that path, refused unless the result is exactly that origin and path), `openable_address` (also `links::server_page_allowed`; a refusal is `409` with no address), and `LinkHost::open_account_page` (linked and not locked only, paced with the other link commands, then `Browser::open_and_wait` on a blocking thread for at most `OPEN_WAIT`, 5 s).            |
+| `commands/link.rs`                      | The nine `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`).                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `secrets.rs`                            | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, and the seal `WeMailIt/<store id>/device-link-seal`, blob `{"v":1,"key","guard"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests.                                                                                                                                                                                                                  |
 
 - **Who decides http.** `LinkConfig::app` allows plain `http` to loopback only when
   `cfg!(debug_assertions)`; release builds use https only. Opening the server's page
@@ -3345,30 +3382,30 @@ operation through the owner-scoped `OwnerHandle` from `engine.for_owner(owner)`
 from `model.rs`, and fails with the client-safe `MailError` (see
 [Client Errors](#client-errors)).
 
-| Module | What it does |
-|---|---|
-| `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending, mail actions (`engine/actions.rs`); fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
-| `owner.rs` | `OwnerId`, the tenant an account belongs to. |
-| `background.rs`, `background_tests.rs` | The background sync scheduler both hosts run (see [Background Sync Scheduler](#background-sync-scheduler)) and its fake-clock tests. |
-| `net.rs` | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits. |
-| `error.rs` | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`. |
-| `config.rs` | `AccountConfig`: how to reach the servers, IMAP and SMTP (no credentials). |
-| `model.rs` | Returned data: `Folder`, `ConversationSummary`, `MessageSummary`, `MessageBody`, sync reports, `SendReport` … |
-| `compose/` | `Draft` → RFC 5322 / MIME message: `Message-ID`, `Date`, threading headers, `multipart/alternative` and `/mixed`, RFC 2047 / 2231 encoding, quoted-printable / base64, header-injection checks, Bcc only in the envelope and the Sent copy. `encode.rs` holds the encoders. |
-| `smtp/client.rs` | SMTP submission: implicit TLS / STARTTLS, `EHLO` extensions, `AUTH PLAIN` / `LOGIN`, `MAIL FROM` (`SIZE`, `BODY=8BITMIME`, `SMTPUTF8`), `RCPT TO` with per-recipient results, `DATA` with dot-stuffing. |
-| `tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store), shared by IMAP and SMTP. |
-| `secret.rs` | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`. |
-| `store/` | The store, on SQLite (bundled) through the adapter crate `wemailit-sql` (see "Testing With PostgreSQL"). All SQL lives here. `actions.rs` finds the messages of a mail action and applies a confirmed move. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
-| `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
-| `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`. |
-| `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
-| `thread.rs` | Threading rules: References/In-Reply-To with matching subject, subject fallback with shared participant, Junk/Trash scopes, reference caps. |
-| `mime.rs` | Bodies, attachments, charsets, snippets and RFC 2047 headers via `mail-parser`. |
-| `imap/fake.rs`, `tests.rs` | Test-only fake IMAP server and engine tests against it. |
-| `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server (also behind `test-support`, as `testing::FakeSmtp`); SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
-| `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
-| `owner_tests.rs` | Multi-user tests: cross-owner refusal for every operation, fairness limits, the connect policy. |
-| `action_tests.rs` | Mail action tests against the fake IMAP server (see [Mail Actions](#mail-actions)). |
+| Module                                           | What it does                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine.rs`                                      | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending, mail actions (`engine/actions.rs`); fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool.                                                                        |
+| `owner.rs`                                       | `OwnerId`, the tenant an account belongs to.                                                                                                                                                                                                                                    |
+| `background.rs`, `background_tests.rs`           | The background sync scheduler both hosts run (see [Background Sync Scheduler](#background-sync-scheduler)) and its fake-clock tests.                                                                                                                                            |
+| `net.rs`                                         | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits.                                                                                                                                                                                      |
+| `error.rs`                                       | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`.                                                                                                                                                                                                          |
+| `config.rs`                                      | `AccountConfig`: how to reach the servers, IMAP and SMTP (no credentials).                                                                                                                                                                                                      |
+| `model.rs`                                       | Returned data: `Folder`, `ConversationSummary`, `MessageSummary`, `MessageBody`, sync reports, `SendReport` …                                                                                                                                                                   |
+| `compose/`                                       | `Draft` → RFC 5322 / MIME message: `Message-ID`, `Date`, threading headers, `multipart/alternative` and `/mixed`, RFC 2047 / 2231 encoding, quoted-printable / base64, header-injection checks, Bcc only in the envelope and the Sent copy. `encode.rs` holds the encoders.     |
+| `smtp/client.rs`                                 | SMTP submission: implicit TLS / STARTTLS, `EHLO` extensions, `AUTH PLAIN` / `LOGIN`, `MAIL FROM` (`SIZE`, `BODY=8BITMIME`, `SMTPUTF8`), `RCPT TO` with per-recipient results, `DATA` with dot-stuffing.                                                                         |
+| `tls.rs`                                         | rustls (`ring`) with `rustls-platform-verifier` (OS trust store), shared by IMAP and SMTP.                                                                                                                                                                                      |
+| `secret.rs`                                      | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`.                                                                                                                                                                       |
+| `store/`                                         | The store, on SQLite (bundled) through the adapter crate `wemailit-sql` (see "Testing With PostgreSQL"). All SQL lives here. `actions.rs` finds the messages of a mail action and applies a confirmed move. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
+| `imap/conn.rs`                                   | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`.                                                                                                                                                                          |
+| `imap/session.rs`                                | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`.                                                                                                                     |
+| `sync.rs`                                        | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step.                                                                                                                                     |
+| `thread.rs`                                      | Threading rules: References/In-Reply-To with matching subject, subject fallback with shared participant, Junk/Trash scopes, reference caps.                                                                                                                                     |
+| `mime.rs`                                        | Bodies, attachments, charsets, snippets and RFC 2047 headers via `mail-parser`.                                                                                                                                                                                                 |
+| `imap/fake.rs`, `tests.rs`                       | Test-only fake IMAP server and engine tests against it.                                                                                                                                                                                                                         |
+| `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server (also behind `test-support`, as `testing::FakeSmtp`); SMTP client tests; engine send tests (fake SMTP + fake IMAP).                                                                                                                                  |
+| `live_tests.rs`                                  | Tests against a real server (skipped unless configured, see below).                                                                                                                                                                                                             |
+| `owner_tests.rs`                                 | Multi-user tests: cross-owner refusal for every operation, fairness limits, the connect policy.                                                                                                                                                                                 |
+| `action_tests.rs`                                | Mail action tests against the fake IMAP server (see [Mail Actions](#mail-actions)).                                                                                                                                                                                             |
 
 Engine API (all `async` except construction):
 
@@ -3394,7 +3431,7 @@ Engine API (all `async` except construction):
   (transfer-decoded bytes plus the sender's file name and type, both untrusted; the
   `index` is the attachment's position in `MessageBody::attachments`).
 - `send_message(account, Draft, Option<IdempotencyKey>) -> SendOutcome { report,
-  sent_copy, replayed }`: compose, submit over SMTP and return; then, in the
+sent_copy, replayed }`: compose, submit over SMTP and return; then, in the
   background, `APPEND` to the Sent folder with `\Seen` and sync that folder.
   `sent_copy.outcome().await` resolves to the `SentCopy`. See
   [Idempotent Sending](#idempotent-sending).
@@ -3428,11 +3465,11 @@ it.
 
 `send_message` outcomes:
 
-| Result | Meaning |
-|---|---|
-| `Ok(SendOutcome)` | Accepted for at least one recipient. `report.rejected` lists refused recipients (code + short sanitised reason); `report.message_id` is the new `Message-ID`. The `SendOutcome` is returned without waiting for the account's sync lock (a stalled sync cannot delay it). `sent_copy.outcome()` later gives `Saved { folder_id, message_id }`, `NoSentFolder`, `Failed { error }` (a `MailError`) or, for a replay, `Unknown`; dropping the handle does not cancel the save. A failed Sent copy is **not** an error: the message went out and must not be resent. |
-| `Err` with code `invalid_input` / `too_large` (draft checks against the `EngineLimits`, before anything is contacted), `not_found`, `authentication_failed`, `connection_failed`, `server_rejected` (also when every recipient was refused: `MailError::rejected`), `busy`, `timeout` | Nothing was sent. |
-| `Err` with code `outcome_unknown` | The connection failed after the complete message was transmitted, before the server confirmed it (or an earlier send with the same key was interrupted). It may have been sent; do not resend automatically. |
+| Result                                                                                                                                                                                                                                                                                | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Ok(SendOutcome)`                                                                                                                                                                                                                                                                     | Accepted for at least one recipient. `report.rejected` lists refused recipients (code + short sanitised reason); `report.message_id` is the new `Message-ID`. The `SendOutcome` is returned without waiting for the account's sync lock (a stalled sync cannot delay it). `sent_copy.outcome()` later gives `Saved { folder_id, message_id }`, `NoSentFolder`, `Failed { error }` (a `MailError`) or, for a replay, `Unknown`; dropping the handle does not cancel the save. A failed Sent copy is **not** an error: the message went out and must not be resent. |
+| `Err` with code `invalid_input` / `too_large` (draft checks against the `EngineLimits`, before anything is contacted), `not_found`, `authentication_failed`, `connection_failed`, `server_rejected` (also when every recipient was refused: `MailError::rejected`), `busy`, `timeout` | Nothing was sent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `Err` with code `outcome_unknown`                                                                                                                                                                                                                                                     | The connection failed after the complete message was transmitted, before the server confirmed it (or an earlier send with the same key was interrupted). It may have been sent; do not resend automatically.                                                                                                                                                                                                                                                                                                                                                      |
 
 Security rules the engine follows, and reviews should check:
 
@@ -3506,10 +3543,10 @@ the Sent copy.
    rebinding cannot swap the target) and checks that the peer is that address. The
    host name is still used for TLS SNI and certificate verification.
 
-| Preset | Addresses | Ports |
-|---|---|---|
+| Preset                              | Addresses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Ports                                      |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `ConnectPolicy::server()` (default) | Public unicast only. Refused: loopback, private (RFC 1918, ULA `fc00::/7`, site-local), link-local, shared/CGNAT `100.64.0.0/10`, multicast, broadcast, unspecified, documentation/benchmark/reserved ranges, IPv6 outside `2000::/3`, cloud metadata (`169.254.169.254`, `169.254.170.2`, `169.254.169.253`, `100.100.100.200`, `192.0.0.192`, `fd00:ec2::254`), and IPv6 forms embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; local-use NAT64 `64:ff9b:1::/48` takes the strictest class its embedded IPv4 address may have under any RFC 6052 prefix length, by the same full table, and is private only when every reading is private or public). | 993, 143, 465, 587 (`STANDARD_MAIL_PORTS`) |
-| `ConnectPolicy::desktop()` | Everything except unspecified, multicast and broadcast. | any but 0 |
+| `ConnectPolicy::desktop()`          | Everything except unspecified, multicast and broadcast.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | any but 0                                  |
 
 An administrator overrides the `server` rules with `allow_host(entry)` and
 `allow_port(port)`. An entry is a host name (all its addresses are allowed), an IP
@@ -3698,12 +3735,12 @@ with IMAP `AUTHENTICATE PLAIN`/`LOGIN` and SMTP `AUTH PLAIN`/`LOGIN` only, so
 `password-encrypted` (CRAM-MD5) and its older name `secure` are refused, as are OAuth2
 and the rest:
 
-| Server | Port | `socketType` | Security |
-|---|---|---|---|
-| IMAP (`incomingServer type="imap"`) | 993 | `SSL` | TLS |
-| IMAP | 143 | `STARTTLS` | STARTTLS |
-| SMTP (`outgoingServer type="smtp"`) | 465 | `SSL` | TLS |
-| SMTP | 587 | `STARTTLS` | STARTTLS |
+| Server                              | Port | `socketType` | Security |
+| ----------------------------------- | ---- | ------------ | -------- |
+| IMAP (`incomingServer type="imap"`) | 993  | `SSL`        | TLS      |
+| IMAP                                | 143  | `STARTTLS`   | STARTTLS |
+| SMTP (`outgoingServer type="smtp"`) | 465  | `SSL`        | TLS      |
+| SMTP                                | 587  | `STARTTLS`   | STARTTLS |
 
 IMAP and SMTP entries refused (unencrypted, another port, a sign-in WeMailIt cannot
 do, a host that is not a plain name, beyond the first 16) are counted in `refused`.
@@ -3956,18 +3993,18 @@ no control characters) for authentication failures and refused recipients. The
 detailed internal `Error` is logged with the owner and operation (`debug` for
 `not_found`, `invalid_input`, `busy`; `warn` otherwise).
 
-| `ErrorCode` | Typical HTTP status | Cause |
-|---|---|---|
-| `not_found` | 404 | Unknown id, another owner's id, or an account removed meanwhile. |
-| `invalid_input` | 400 / 422 | Invalid settings, draft or idempotency key; unencrypted transport. |
-| `authentication_failed` | 401 / 422 | Server refused the credentials, or none stored. |
-| `connection_failed` | 502 | Could not connect: resolution, policy, refused, TLS, STARTTLS, greeting. Under the `server` policy every cause reads the same (`Could not connect to the mail server.`); the desktop policy adds a hint. |
-| `server_rejected` | 502 | The server refused a command or answered something unusable (the command name is given, not the server's text). |
-| `too_large` | 413 | Draft, attachment, body or folder list over a limit. |
-| `busy` | 429 / 409 | A fairness limit, or a sync / send with the same key already running. Try later. |
-| `timeout` | 504 | The server did not answer, or the sync time limit was reached. |
-| `outcome_unknown` | 502 | A message may have been sent; do not resend automatically. |
-| `internal` | 500 | Store, secret store, MIME or task failure. |
+| `ErrorCode`             | Typical HTTP status | Cause                                                                                                                                                                                                    |
+| ----------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`             | 404                 | Unknown id, another owner's id, or an account removed meanwhile.                                                                                                                                         |
+| `invalid_input`         | 400 / 422           | Invalid settings, draft or idempotency key; unencrypted transport.                                                                                                                                       |
+| `authentication_failed` | 401 / 422           | Server refused the credentials, or none stored.                                                                                                                                                          |
+| `connection_failed`     | 502                 | Could not connect: resolution, policy, refused, TLS, STARTTLS, greeting. Under the `server` policy every cause reads the same (`Could not connect to the mail server.`); the desktop policy adds a hint. |
+| `server_rejected`       | 502                 | The server refused a command or answered something unusable (the command name is given, not the server's text).                                                                                          |
+| `too_large`             | 413                 | Draft, attachment, body or folder list over a limit.                                                                                                                                                     |
+| `busy`                  | 429 / 409           | A fairness limit, or a sync / send with the same key already running. Try later.                                                                                                                         |
+| `timeout`               | 504                 | The server did not answer, or the sync time limit was reached.                                                                                                                                           |
+| `outcome_unknown`       | 502                 | A message may have been sent; do not resend automatically.                                                                                                                                               |
+| `internal`              | 500                 | Store, secret store, MIME or task failure.                                                                                                                                                               |
 
 ### Idempotent Sending
 
@@ -4055,7 +4092,7 @@ Sending round two (`engine.rs`, `compose/mod.rs`):
   no `PERMANENTFLAGS`, no `\Answered`, UIDVALIDITY changed, read-only folder, another
   account, the fallback without reported flags and with the message gone, the change
   marker, a stalled mark that changes neither the copy nor the send, a refused `UID
-  STORE` only logged, marks read at sync, files sent, nested messages and hostile
+STORE` only logged, marks read at sync, files sent, nested messages and hostile
   names, hostile references, the size room, `send_key_recorded`),
   `wemailit-server/tests/send.rs` (the same over HTTP, limits, bad JSON, the retry after
   the original is gone, the budget before the original is read), `src/api/send.rs` and
@@ -4086,15 +4123,15 @@ removal is retried with the "only live copy there" check),
 `X-Forwarded-Message-Id`; all `X-WeMailIt-*` headers are left out of a sent message,
 which gets its own new Message-ID).
 
-| Operation | Route / command |
-|---|---|
-| `drafts_folder(account)` | `GET /mail/accounts/{accountId}/drafts-folder`, `mail_drafts_folder` |
-| `set_drafts_folder(account, Create \| Choose(folder))` | `POST /mail/accounts/{accountId}/drafts-folder`, `mail_set_drafts_folder` |
-| `save_draft(account, draft_id, Draft, manual)` | `POST /mail/accounts/{accountId}/drafts`, `mail_save_draft` |
-| `open_draft(message)` | `GET /mail/messages/{messageId}/draft`, `mail_open_draft` |
-| `choose_draft_copy(DraftChoice)` (round two) | `POST /mail/messages/{messageId}/draft/choose`, `mail_choose_draft_copy` |
-| `save_draft_to_sent(copy, key)` (round two) | `POST /mail/messages/{messageId}/draft/save-to-sent`, `mail_save_draft_to_sent` |
-| `send(.., Draft { saved_copy, kept_attachments, .. })` | `POST /mail/accounts/{accountId}/send` with `draft` |
+| Operation                                              | Route / command                                                                 |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `drafts_folder(account)`                               | `GET /mail/accounts/{accountId}/drafts-folder`, `mail_drafts_folder`            |
+| `set_drafts_folder(account, Create \| Choose(folder))` | `POST /mail/accounts/{accountId}/drafts-folder`, `mail_set_drafts_folder`       |
+| `save_draft(account, draft_id, Draft, manual)`         | `POST /mail/accounts/{accountId}/drafts`, `mail_save_draft`                     |
+| `open_draft(message)`                                  | `GET /mail/messages/{messageId}/draft`, `mail_open_draft`                       |
+| `choose_draft_copy(DraftChoice)` (round two)           | `POST /mail/messages/{messageId}/draft/choose`, `mail_choose_draft_copy`        |
+| `save_draft_to_sent(copy, key)` (round two)            | `POST /mail/messages/{messageId}/draft/save-to-sent`, `mail_save_draft_to_sent` |
+| `send(.., Draft { saved_copy, kept_attachments, .. })` | `POST /mail/accounts/{accountId}/send` with `draft`                             |
 
 - **Only the direct predecessor.** A save names the copy it continues (`savedCopyId`,
   `Draft::saved_copy`). The new copy is stored first and its local id found (by reading
@@ -4132,9 +4169,9 @@ which gets its own new Message-ID).
   id (as with neither UIDPLUS nor MOVE). A sent draft kept that way is listed as
   `kept_here` and the send answers `not_removed`. The stored UID and UIDVALIDITY
   are only where to look: a copy is found again by `UID SEARCH HEADER
-  X-WeMailIt-Draft-Id` when they no longer lead to it (so a wrong stored UID never
+X-WeMailIt-Draft-Id` when they no longer lead to it (so a wrong stored UID never
   strands a sent draft), and it is never trusted by them alone. Then `UID STORE
-  +FLAGS.SILENT (\Deleted)` and `UID EXPUNGE <uid>` (UIDPLUS), checked gone; on any
++FLAGS.SILENT (\Deleted)` and `UID EXPUNGE <uid>` (UIDPLUS), checked gone; on any
   failure `\Deleted` is taken off again. A plain `EXPUNGE` is never sent. Without
   UIDPLUS the old copy is moved to Trash (`UID MOVE`). With neither UIDPLUS nor MOVE
   (or no Trash) the old copy stays on the server and its row is kept, marked
@@ -4259,7 +4296,7 @@ Nothing here was tried against Mailcow's Dovecot; the fake IMAP server stands in
 - Whether REPLACE (RFC 8508) is offered, and that it answers like `APPEND` plus the
   expunge.
 - The `\Drafts` special-use mark on Mailcow's Drafts folder, and `CREATE ... (USE
-  (\Drafts))` with CREATE-SPECIAL-USE.
+(\Drafts))` with CREATE-SPECIAL-USE.
 - Whether `lazy_expunge` is on (expunged copies kept somewhere hidden) and how quota
   counts superseded copies; the exact `NO [OVERQUOTA]` answer to an APPEND.
 - How other clients treat the draft headers: whether SOGo, Thunderbird and phone mail
@@ -4322,11 +4359,11 @@ Save To Sent reuses the second exception (a draft goes only after its copy is in
   lower UID than `O`). Keep Both therefore needs no request: the web only closes the
   banner.
 - **Choosing** (`POST /mail/messages/{M}/draft/choose`, body `{draftId, otherCopyId,
-  keep: "mine" | "other"}`; desktop `mail_choose_draft_copy` with `otherCopyId` as a
+keep: "mine" | "other"}`; desktop `mail_choose_draft_copy` with `otherCopyId` as a
   number). `M` must be the person's own copy in Drafts saved here as `draftId` (else
   `404`). `keep: "mine"` moves `O` and `P` to Trash; `keep: "other"` moves `M` and `P`.
   The answer is ids only: `{outcome: "done" | "changed_again", keptId, draftsFolderId,
-  trashFolderId, trashed: [{messageId, trashMessageId}], otherCopyId}`; `trashed` lists
+trashFolderId, trashed: [{messageId, trashMessageId}], otherCopyId}`; `trashed` lists
   the copy not kept first, `trashMessageId` is its id in Trash when the server named it
   (`COPYUID`), which the web uses for Undo (an ordinary move back to `draftsFolderId`).
 - **The fence** (`Scope::choice_fence`), under the account's sync lock, in the IMAP
@@ -4346,13 +4383,13 @@ Save To Sent reuses the second exception (a draft goes only after its copy is in
   nothing about the message.
 - **The move** is the mail actions' move to Trash (`trash_plan`, `trash_in`, in the
   same session): `UID MOVE`, or with UIDPLUS and no MOVE `UID COPY` + `UID STORE
-  +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE` of exactly those UIDs. With neither MOVE
++FLAGS.SILENT (\Deleted)` + `UID EXPUNGE` of exactly those UIDs. With neither MOVE
   nor UIDPLUS, or when the account has no Trash folder (`trash_plan` turns the move's
   `target` problem into `Refused`), it is refused (`422 mail_action_refused`) and
   nothing changes. A Drafts folder gone meanwhile answers as a save's: `409
-  drafts_folder_missing`. A plain `EXPUNGE` is never sent; the tests count it.
+drafts_folder_missing`. A plain `EXPUNGE` is never sent; the tests count it.
 - **Claims.** The draft's `SaveClaim` (against an autosave or a second choice, `429
-  mail_busy`) is taken before the work and moved into the detached task
+mail_busy`) is taken before the work and moved into the detached task
   (`run_detached`), so it is held until the move and its store update end, whatever
   the caller does with its future. Save To Sent holds its claim the same way.
 - **The web.** Before choosing, the composer's latest text is saved (`saveFirst`); if it
@@ -4372,22 +4409,22 @@ Save To Sent reuses the second exception (a draft goes only after its copy is in
   then the Sent folder is read again, the kept message forgotten and the draft retired
   as after a send (the second exception, with its fence). A draft copy sent twice
   without a Sent copy keeps both messages (one row each, key `(account, draft
-  Message-ID, sent Message-ID)`); Save To Sent saves each, oldest first, dropping each
+Message-ID, sent Message-ID)`); Save To Sent saves each, oldest first, dropping each
   one's bytes as soon as it is in Sent, and the draft goes only when all are there (a
   failure part-way leaves the draft and the rest, and a retry does not save the first
   again). All under one action time limit. The answer: `{sentFolderId,
-  sentMessageId, alreadySaved, draft: "removed" | "removing" | "not_removed",
-  replayed}`. A draft that stays (`not_removed`: it changed elsewhere, or the server
+sentMessageId, alreadySaved, draft: "removed" | "removing" | "not_removed",
+replayed}`. A draft that stays (`not_removed`: it changed elsewhere, or the server
   can neither remove nor move it) is marked `in_sent`, so the listing says `sent:
-  "in_sent"` with `sentCopyMissing: false` ("Sent · Now In Sent"), never `kept_here`
+"in_sent"` with `sentCopyMissing: false` ("Sent · Now In Sent"), never `kept_here`
   again; a later sync that keeps it does not turn it back (`mark_draft_copy_kept`).
   The key is recorded in `send_keys` as `save-to-sent/{copy}/{key}` (with
   the in-flight set of sends): a repeat answers the stored answer with `replayed:
-  true`, also after the draft is gone; a failure forgets the key, so Try Again with the
+true`, also after the draft is gone; a failure forgets the key, so Try Again with the
   same key really tries again. The web makes one key per press and keeps it for its
   retries. Errors: `507 mailbox_full`, `422 mail_action_refused` (nothing waiting, no
   Sent folder, read-only), `429 mail_busy` (this draft is being saved) or `429
-  rate_limited` (the draft requests' window; the web client tells them apart by
+rate_limited` (the draft requests' window; the web client tells them apart by
   `throttled`); the draft stays.
 - **Kept sent messages are bounded** (`store/drafts.rs`). A row of `draft_sent_copies`
   (a whole message, Bcc and files included) goes when: its copy in Sent is saved; its
@@ -4432,13 +4469,13 @@ Save To Sent reuses the second exception (a draft goes only after its copy is in
 `OwnerHandle` operations that change mail (`engine/actions.rs`; the SQL is in
 `store/actions.rs`):
 
-| Operation | What it does |
-|---|---|
-| `set_flags(ActionSelection, FlagChange { seen, flagged })` | `UID STORE +FLAGS` / `-FLAGS` (one per direction, not `.SILENT`, so the server reports the resulting flags, which are stored) |
-| `mark_read_on_open(folder, conversation)` | `\Seen` for the conversation's messages in that folder: the explicit read-on-open path. `fetch_body` keeps using `BODY.PEEK` and never marks anything read |
-| `move_messages(selection, MoveTarget)` | To a folder by id (same account, selectable, not virtual), or by role: `Inbox`, `Archive`, `Trash`, `Junk` |
-| `archive`, `move_to_trash`, `mark_junk` | `move_messages` to that role |
-| `mark_not_junk(selection)` | From Junk only, to the Inbox |
+| Operation                                                  | What it does                                                                                                                                               |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `set_flags(ActionSelection, FlagChange { seen, flagged })` | `UID STORE +FLAGS` / `-FLAGS` (one per direction, not `.SILENT`, so the server reports the resulting flags, which are stored)                              |
+| `mark_read_on_open(folder, conversation)`                  | `\Seen` for the conversation's messages in that folder: the explicit read-on-open path. `fetch_body` keeps using `BODY.PEEK` and never marks anything read |
+| `move_messages(selection, MoveTarget)`                     | To a folder by id (same account, selectable, not virtual), or by role: `Inbox`, `Archive`, `Trash`, `Junk`                                                 |
+| `archive`, `move_to_trash`, `mark_junk`                    | `move_messages` to that role                                                                                                                               |
+| `mark_not_junk(selection)`                                 | From Junk only, to the Inbox                                                                                                                               |
 
 `ActionSelection { folder, messages, conversations }`: a conversation stands for its
 messages **in that folder only**. Every id is looked up within the owner (and a
@@ -4453,7 +4490,7 @@ uniformly. The folder must be selectable. At most `EngineLimits::max_action_mess
   server no longer has (no `FETCH` reply, then absent from a `UID SEARCH`) are `gone`
   and removed locally.
 - **Moves.** `UID MOVE` when the server has `MOVE`; otherwise `UID COPY`, `UID STORE
-  +FLAGS.SILENT (\Deleted)` on exactly those UIDs and `UID EXPUNGE` of exactly those
++FLAGS.SILENT (\Deleted)` on exactly those UIDs and `UID EXPUNGE` of exactly those
   UIDs (`UIDPLUS`; plain `EXPUNGE` is never sent). If the expunge fails, `\Deleted` is
   removed again and the messages are `copied_not_removed`. Neither `MOVE` nor
   `UIDPLUS`: `refused` before any command changes anything. Afterwards a `UID SEARCH`
@@ -4543,7 +4580,7 @@ wait for an approved mockup, and the user docs still say search covers downloade
 mail only.
 
 - **Query.** `ServerSearch { account, folder, include_trash_and_junk, text, field,
-  since, before, unread, flagged, limit }`. `field` is `all` (IMAP `TEXT`),
+since, before, unread, flagged, limit }`. `field` is `all` (IMAP `TEXT`),
   `subject`, `from`, `to` or `body`; every word must match. Checked before anything
   is contacted, as the local search: at most `max_search_chars` characters and
   `max_search_words` words, no control characters (CR, LF, NUL, tab, ESC …), at
@@ -4554,7 +4591,7 @@ mail only.
   filtering after the result cap would hide matches silently (each hit says
   `has_attachments`).
 - **The command.** `UID SEARCH [RETURN (ALL)] [CHARSET UTF-8] UNDELETED [UNSEEN]
-  [FLAGGED] [SINCE d-Mon-yyyy] [BEFORE d-Mon-yyyy] <FIELD> <word> …`. Words go out
+[FLAGGED] [SINCE d-Mon-yyyy] [BEFORE d-Mon-yyyy] <FIELD> <word> …`. Words go out
   only through `Command::astring`: a quoted string (`"` and `\` escaped) for ASCII,
   a literal (`{n+}` with LITERAL+, otherwise synchronising) for anything else.
   `CHARSET UTF-8` only when a word is not ASCII; `RETURN (ALL)` (ESEARCH) only when
@@ -4643,67 +4680,67 @@ server's `mail_secrets` table and the desktop app's Windows Credential Manager s
 
 ### Resource Limits
 
-| Limit | Value | Defined in |
-|---|---|---|
-| Longest response line; largest response except a full body | 16 MiB (`MAX_LINE`) | `imap/conn.rs` |
-| Largest literal except in a full body fetch | 1 MiB (`MAX_LITERAL`) | `imap/conn.rs` |
-| Largest full body (`BODY.PEEK[]`) response | 256 MiB (`MAX_RESPONSE`) | `imap/conn.rs` |
-| Bytes / responses per command | 64 MiB (+256 MiB for a body fetch) / 500 000 (`MAX_COMMAND_BYTES`, `MAX_COMMAND_RESPONSES`) | `imap/conn.rs` |
-| Parenthesis nesting parsed (`imap-proto` recurses per level) | 64 in release, 24 in debug builds (`MAX_NESTING`) | `imap/conn.rs` |
-| Idle read timeout | 60 s (`Connector`) | `imap/session.rs` |
-| Deadline per command | 5 min plus literal allowance (`COMMAND_TIMEOUT`) | `imap/conn.rs` |
-| Minimum literal transfer rate | 32 KiB/s: every chunk of a literal actually received extends the command deadline by its size / rate (the announced size buys no time); `APPEND` gets n / rate for the n bytes it sends (`MIN_LITERAL_RATE`) | `imap/conn.rs` |
-| SMTP reply | complete within the timeout (60 s; 600 s after the message data), 8 KiB per line, 256 lines | `smtp/client.rs` |
-| `VANISHED` ranges kept per sync step (more: UID lists are compared) | 100 000 (`MAX_VANISHED_RANGES`) | `imap/session.rs` |
-| Unsolicited flag updates kept per sync step | 100 000 updates and 4 MiB of flag text (`MAX_UNSOLICITED_FLAG_UPDATES`, `MAX_UNSOLICITED_FLAG_BYTES`); more is dropped and the folder's flags are fully resynced next time | `imap/session.rs` |
-| Flags per message / flag length | 100 / 256 bytes (`MAX_KEYWORDS`, `MAX_KEYWORD_LEN`); longer flags are dropped | `imap/session.rs` |
-| `UID` items per `FETCH` response | exactly one; a second fails the command | `imap/session.rs` |
-| Folders per account | 10 000 (`MAX_FOLDERS`); more fails the sync, the local list is kept | `store/mod.rs` |
-| UIDs per `UID SEARCH` | 5 000 000 (`MAX_SEARCH_RESULTS`) | `imap/session.rs` |
-| Header-field bytes parsed per new message | 256 KiB (`MAX_HEADER_FIELDS_BYTES`) | `sync.rs` |
-| `References` kept per message | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10; Message-ID header input parsed: 64 KiB (`MAX_MESSAGE_ID_INPUT`) | `thread.rs` |
-| Inbox watcher (IDLE) connection | 64 KiB per response (its line and literals together); 1 MiB and 10 000 responses per command and per `IDLE` round (`Limits::WATCH`); more closes the connection | `imap/conn.rs` |
-| `IDLE` renewed (`DONE` and `IDLE` again) | every 25 min (`IDLE_REARM`, under the 29-minute server limit of RFC 2177), and after 4 min without a line from the server (`IDLE_SILENCE`) | `watch.rs` |
-| `IDLE` ended by the server itself (tagged `OK`) | idled again; more than 3 in a row (`IDLE_QUICK_ENDS`) each sooner than 1 min (`IDLE_QUICK_END`) fail the watcher | `watch.rs` |
-| Watcher set-up (connect, login, `EXAMINE INBOX`) / `+` to `IDLE` / `DONE` answered / `LOGOUT` | 2 min (`WATCH_SETUP_TIMEOUT`) / 30 s (`WATCH_IDLE_START`) / 5 s / 5 s (`WATCH_STOP_WAIT`) | `watch.rs` |
-| Server host's wait for a watcher whose person's access ended | 12 s (`WATCH_END_WAIT`), then dropped | `wemailit-server/src/background.rs` |
-| Change reports queued per watcher | 1 (coalesced; the queue holds `2 × max_watchers`) | `background.rs` |
+| Limit                                                                                         | Value                                                                                                                                                                                                        | Defined in                          |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| Longest response line; largest response except a full body                                    | 16 MiB (`MAX_LINE`)                                                                                                                                                                                          | `imap/conn.rs`                      |
+| Largest literal except in a full body fetch                                                   | 1 MiB (`MAX_LITERAL`)                                                                                                                                                                                        | `imap/conn.rs`                      |
+| Largest full body (`BODY.PEEK[]`) response                                                    | 256 MiB (`MAX_RESPONSE`)                                                                                                                                                                                     | `imap/conn.rs`                      |
+| Bytes / responses per command                                                                 | 64 MiB (+256 MiB for a body fetch) / 500 000 (`MAX_COMMAND_BYTES`, `MAX_COMMAND_RESPONSES`)                                                                                                                  | `imap/conn.rs`                      |
+| Parenthesis nesting parsed (`imap-proto` recurses per level)                                  | 64 in release, 24 in debug builds (`MAX_NESTING`)                                                                                                                                                            | `imap/conn.rs`                      |
+| Idle read timeout                                                                             | 60 s (`Connector`)                                                                                                                                                                                           | `imap/session.rs`                   |
+| Deadline per command                                                                          | 5 min plus literal allowance (`COMMAND_TIMEOUT`)                                                                                                                                                             | `imap/conn.rs`                      |
+| Minimum literal transfer rate                                                                 | 32 KiB/s: every chunk of a literal actually received extends the command deadline by its size / rate (the announced size buys no time); `APPEND` gets n / rate for the n bytes it sends (`MIN_LITERAL_RATE`) | `imap/conn.rs`                      |
+| SMTP reply                                                                                    | complete within the timeout (60 s; 600 s after the message data), 8 KiB per line, 256 lines                                                                                                                  | `smtp/client.rs`                    |
+| `VANISHED` ranges kept per sync step (more: UID lists are compared)                           | 100 000 (`MAX_VANISHED_RANGES`)                                                                                                                                                                              | `imap/session.rs`                   |
+| Unsolicited flag updates kept per sync step                                                   | 100 000 updates and 4 MiB of flag text (`MAX_UNSOLICITED_FLAG_UPDATES`, `MAX_UNSOLICITED_FLAG_BYTES`); more is dropped and the folder's flags are fully resynced next time                                   | `imap/session.rs`                   |
+| Flags per message / flag length                                                               | 100 / 256 bytes (`MAX_KEYWORDS`, `MAX_KEYWORD_LEN`); longer flags are dropped                                                                                                                                | `imap/session.rs`                   |
+| `UID` items per `FETCH` response                                                              | exactly one; a second fails the command                                                                                                                                                                      | `imap/session.rs`                   |
+| Folders per account                                                                           | 10 000 (`MAX_FOLDERS`); more fails the sync, the local list is kept                                                                                                                                          | `store/mod.rs`                      |
+| UIDs per `UID SEARCH`                                                                         | 5 000 000 (`MAX_SEARCH_RESULTS`)                                                                                                                                                                             | `imap/session.rs`                   |
+| Header-field bytes parsed per new message                                                     | 256 KiB (`MAX_HEADER_FIELDS_BYTES`)                                                                                                                                                                          | `sync.rs`                           |
+| `References` kept per message                                                                 | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10; Message-ID header input parsed: 64 KiB (`MAX_MESSAGE_ID_INPUT`)                                                                                       | `thread.rs`                         |
+| Inbox watcher (IDLE) connection                                                               | 64 KiB per response (its line and literals together); 1 MiB and 10 000 responses per command and per `IDLE` round (`Limits::WATCH`); more closes the connection                                              | `imap/conn.rs`                      |
+| `IDLE` renewed (`DONE` and `IDLE` again)                                                      | every 25 min (`IDLE_REARM`, under the 29-minute server limit of RFC 2177), and after 4 min without a line from the server (`IDLE_SILENCE`)                                                                   | `watch.rs`                          |
+| `IDLE` ended by the server itself (tagged `OK`)                                               | idled again; more than 3 in a row (`IDLE_QUICK_ENDS`) each sooner than 1 min (`IDLE_QUICK_END`) fail the watcher                                                                                             | `watch.rs`                          |
+| Watcher set-up (connect, login, `EXAMINE INBOX`) / `+` to `IDLE` / `DONE` answered / `LOGOUT` | 2 min (`WATCH_SETUP_TIMEOUT`) / 30 s (`WATCH_IDLE_START`) / 5 s / 5 s (`WATCH_STOP_WAIT`)                                                                                                                    | `watch.rs`                          |
+| Server host's wait for a watcher whose person's access ended                                  | 12 s (`WATCH_END_WAIT`), then dropped                                                                                                                                                                        | `wemailit-server/src/background.rs` |
+| Change reports queued per watcher                                                             | 1 (coalesced; the queue holds `2 × max_watchers`)                                                                                                                                                            | `background.rs`                     |
 
 Configurable limits (`EngineLimits`, checked by `Engine::open`):
 
-| Field | Default | Effect |
-|---|---|---|
-| `max_body_size` | 64 MiB (at most 256 MiB) | Larger messages are not downloaded (`BodyTooLarge`); also the response limit of the body fetch. |
-| `max_body_fetches` / `max_body_fetches_per_account` | 16 / 2 | Concurrent `fetch_body` downloads; further calls wait. |
-| `body_cache_per_account` | 512 MiB | Cached bodies per account; least recently used are evicted, larger bodies are not cached. |
-| `max_search_chars` / `max_search_words` | 200 / 10 | Longest search text, in characters and in words (words without a letter or digit do not count). Longer text is refused (`invalid_input`, field `search.text`), never cut. |
-| `max_search_results` | 100 (at most `Paging::MAX_LIMIT`) | Largest page of `search`; larger requests are clamped. |
-| `search_timeout` | 3 s | A search running longer is stopped by SQLite's progress handler (`timeout`). |
-| `max_attachment_download_size` | 40 MiB (1 B to 256 MiB) | Largest decoded attachment `fetch_attachment` returns (`AttachmentTooLarge`, code `too_large`). The size is checked before decoding and again after. `fetch_attachment` reuses the body path: the cached raw message, or one `BODY.PEEK[]` download (which fills the cache, never sets `\Seen`, and is bounded by `max_body_size` and the body-fetch slots and timeouts); the part is then decoded off the async runtime. There is no separate attachment cache. |
-| `sync_budget` | 10 min | Soft: a sync stops between fetch batches and folders (`FolderSyncReport::partial`, `AccountSyncReport::deferred`); the next sync continues. At least one batch is always fetched. |
-| `sync_timeout` | 20 min | Hard limit of one sync or Sent-copy save (`Timeout`), at least `sync_budget`. |
-| `max_draft_size` | 25 MiB | Text + HTML + attachment data of a draft. |
-| `max_recipients` / `max_attachments` / `max_attachment_size` | 100 / 50 / 20 MiB | Per message. |
-| `max_accounts_per_owner` | 20 | `add_account` beyond it is `busy`, before any connection. |
-| `max_messages_per_account` | 250 000 | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored. |
-| `max_connections` / `max_connections_per_owner` | 64 / 4 | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner. |
-| `max_watchers` / `max_watchers_per_owner` | 64 / 8 (`MAX_WATCHERS`, `MAX_WATCHERS_PER_OWNER`; each 1 to `MAX_CONCURRENCY`, per owner at most `max_watchers`) | Inbox watchers (IDLE connections) open at once, engine-wide and per owner, a pool separate from `max_connections` so a watcher never takes a sync's slot. No waiting: one more is `busy` at once (the background loop tries again after 5 minutes). The background loop also starts at most `BackgroundSyncConfig::max_watchers` (the server sets it to this). |
-| `max_verify_connections` | 8 | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other. |
-| `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
-| `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
-| `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
-| `max_html_size` | 2 MiB (at most 16 MiB) | Largest HTML part sanitised (decoded size, checked before decoding the text); larger is `too_large` and the text is shown. |
-| `max_html_elements` / `max_html_depth` | 50 000 / 256 (at most 1 000 000 / 512) | Most elements and deepest nesting of the sanitised result; more is `too_complex`. Before each `ammonia` pass a bounded run of the same tree builder stops at twice either (nodes it creates, nesting at any time), so no input makes the real pass build more. |
-| `max_html_attributes` / `max_html_element_attributes` / `html_attribute_bytes_ratio` | 400 000 / 256 / 2 (at most 8 000 000 / 10 000 / 16) | Attributes on all elements the tree builder creates in one pass (copies of recreated formatting elements included), on one element, and their names' and values' bytes as a multiple of the pass's input length plus 1 MiB; more is `too_complex`. Checked by the bounded run. |
-| `max_html_tree_steps` / `max_html_parse_errors` | 50 000 000 / 100 000 (at most 1 000 000 000 / 10 000 000) | Steps the sanitiser's document takes over lists of children in one pass (finding the sibling to insert before, removing, moving children: foster parenting makes this quadratic in a wide document), and parse errors it keeps; more is `too_complex`. Checked by the bounded run. The serialiser's escape scans have a fixed budget (5·10⁹ bytes). |
-| `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames, all together at most 100 megapixels per message, at most 256 inline parts and 2000 image sources per message (fixed). |
-| `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown; remembered for 10 s, then 1 minute, then 10 minutes while it keeps timing out; a time-out costs 10 starts of `html_render_burst`). The sanitiser checks the deadline itself and stops (each bounded run gets a third of the time left); the caller waits one second more at most. |
-| `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. Each takes an estimated 120 MB at most (see [HTML Mail](#html-mail)); with the helper process, each is one worker of at most `html_worker_memory`. |
-| `max_html_renders_per_owner` | 2 (at most half of `max_html_renders`; 1 when that is 1) | Sanitisations at once per person; one more is `busy` at once. |
-| `html_render_burst` / `html_render_interval` | 60 / 1 s | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`. |
-| `html_worker_memory` | 256 MiB (at least `min_html_worker_memory()`: 128 MiB + 36 × `max_html_size` + 10 × `max_html_images_total`, 250 MiB at the defaults; at most 64 GiB) | Memory limit of one HTML worker process with `HtmlWorker::Process` (`RLIMIT_DATA` on Linux, a capped allocator elsewhere); a worker past it is stopped and the message is `too_complex`. See [HTML Mail](#html-mail), **Containment**. |
-| `max_dav_bytes_per_account` / `max_dav_items_per_account` | 1 GiB / 200 000 (not 0) | Calendar and contacts (DAV) items stored per account, all its collections together (each collection is also capped at 256 MiB / 50 000). Checked in the transaction that stores a batch; a sync that reaches it stops with `DavSync::TooLargeToKeep` (`limit: account`) and keeps what it has. See [DAV (Calendar And Contacts) Base](#dav-calendar-and-contacts-base). |
-| `max_dav_bytes_per_owner` / `max_dav_items_per_owner` | 4 GiB / 800 000 (not 0) | The same per owner, all accounts together (`limit: owner`). |
+| Field                                                                                | Default                                                                                                                                               | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_body_size`                                                                      | 64 MiB (at most 256 MiB)                                                                                                                              | Larger messages are not downloaded (`BodyTooLarge`); also the response limit of the body fetch.                                                                                                                                                                                                                                                                                                                                                                  |
+| `max_body_fetches` / `max_body_fetches_per_account`                                  | 16 / 2                                                                                                                                                | Concurrent `fetch_body` downloads; further calls wait.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `body_cache_per_account`                                                             | 512 MiB                                                                                                                                               | Cached bodies per account; least recently used are evicted, larger bodies are not cached.                                                                                                                                                                                                                                                                                                                                                                        |
+| `max_search_chars` / `max_search_words`                                              | 200 / 10                                                                                                                                              | Longest search text, in characters and in words (words without a letter or digit do not count). Longer text is refused (`invalid_input`, field `search.text`), never cut.                                                                                                                                                                                                                                                                                        |
+| `max_search_results`                                                                 | 100 (at most `Paging::MAX_LIMIT`)                                                                                                                     | Largest page of `search`; larger requests are clamped.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `search_timeout`                                                                     | 3 s                                                                                                                                                   | A search running longer is stopped by SQLite's progress handler (`timeout`).                                                                                                                                                                                                                                                                                                                                                                                     |
+| `max_attachment_download_size`                                                       | 40 MiB (1 B to 256 MiB)                                                                                                                               | Largest decoded attachment `fetch_attachment` returns (`AttachmentTooLarge`, code `too_large`). The size is checked before decoding and again after. `fetch_attachment` reuses the body path: the cached raw message, or one `BODY.PEEK[]` download (which fills the cache, never sets `\Seen`, and is bounded by `max_body_size` and the body-fetch slots and timeouts); the part is then decoded off the async runtime. There is no separate attachment cache. |
+| `sync_budget`                                                                        | 10 min                                                                                                                                                | Soft: a sync stops between fetch batches and folders (`FolderSyncReport::partial`, `AccountSyncReport::deferred`); the next sync continues. At least one batch is always fetched.                                                                                                                                                                                                                                                                                |
+| `sync_timeout`                                                                       | 20 min                                                                                                                                                | Hard limit of one sync or Sent-copy save (`Timeout`), at least `sync_budget`.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `max_draft_size`                                                                     | 25 MiB                                                                                                                                                | Text + HTML + attachment data of a draft.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `max_recipients` / `max_attachments` / `max_attachment_size`                         | 100 / 50 / 20 MiB                                                                                                                                     | Per message.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `max_accounts_per_owner`                                                             | 20                                                                                                                                                    | `add_account` beyond it is `busy`, before any connection.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `max_messages_per_account`                                                           | 250 000                                                                                                                                               | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored.                                        |
+| `max_connections` / `max_connections_per_owner`                                      | 64 / 4                                                                                                                                                | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner.                                                                                                                                                                                                                                                                                                                                                                                 |
+| `max_watchers` / `max_watchers_per_owner`                                            | 64 / 8 (`MAX_WATCHERS`, `MAX_WATCHERS_PER_OWNER`; each 1 to `MAX_CONCURRENCY`, per owner at most `max_watchers`)                                      | Inbox watchers (IDLE connections) open at once, engine-wide and per owner, a pool separate from `max_connections` so a watcher never takes a sync's slot. No waiting: one more is `busy` at once (the background loop tries again after 5 minutes). The background loop also starts at most `BackgroundSyncConfig::max_watchers` (the server sets it to this).                                                                                                   |
+| `max_verify_connections`                                                             | 8                                                                                                                                                     | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other.                                                                                                                                                                                                                                                                                                                     |
+| `connection_wait`                                                                    | 10 s                                                                                                                                                  | How long an operation waits for a connection slot before `busy`.                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `account_checks_per_owner` / `account_check_interval`                                | 5 / 1 min                                                                                                                                             | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything.                                                                                                                                                                                                                                                                                                   |
+| `send_key_retention` / `max_send_keys_per_account`                                   | 24 h / 1000                                                                                                                                           | Idempotency keys remembered.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `max_html_size`                                                                      | 2 MiB (at most 16 MiB)                                                                                                                                | Largest HTML part sanitised (decoded size, checked before decoding the text); larger is `too_large` and the text is shown.                                                                                                                                                                                                                                                                                                                                       |
+| `max_html_elements` / `max_html_depth`                                               | 50 000 / 256 (at most 1 000 000 / 512)                                                                                                                | Most elements and deepest nesting of the sanitised result; more is `too_complex`. Before each `ammonia` pass a bounded run of the same tree builder stops at twice either (nodes it creates, nesting at any time), so no input makes the real pass build more.                                                                                                                                                                                                   |
+| `max_html_attributes` / `max_html_element_attributes` / `html_attribute_bytes_ratio` | 400 000 / 256 / 2 (at most 8 000 000 / 10 000 / 16)                                                                                                   | Attributes on all elements the tree builder creates in one pass (copies of recreated formatting elements included), on one element, and their names' and values' bytes as a multiple of the pass's input length plus 1 MiB; more is `too_complex`. Checked by the bounded run.                                                                                                                                                                                   |
+| `max_html_tree_steps` / `max_html_parse_errors`                                      | 50 000 000 / 100 000 (at most 1 000 000 000 / 10 000 000)                                                                                             | Steps the sanitiser's document takes over lists of children in one pass (finding the sibling to insert before, removing, moving children: foster parenting makes this quadratic in a wide document), and parse errors it keeps; more is `too_complex`. Checked by the bounded run. The serialiser's escape scans have a fixed budget (5·10⁹ bytes).                                                                                                              |
+| `max_html_image_size` / `max_html_images_total`                                      | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB)                                                                                     | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames, all together at most 100 megapixels per message, at most 256 inline parts and 2000 image sources per message (fixed).                                                                                                                  |
+| `html_time_budget`                                                                   | 2 s                                                                                                                                                   | Sanitising longer gives `timed_out` (the text is shown; remembered for 10 s, then 1 minute, then 10 minutes while it keeps timing out; a time-out costs 10 starts of `html_render_burst`). The sanitiser checks the deadline itself and stops (each bounded run gets a third of the time left); the caller waits one second more at most.                                                                                                                        |
+| `max_html_renders`                                                                   | 4                                                                                                                                                     | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. Each takes an estimated 120 MB at most (see [HTML Mail](#html-mail)); with the helper process, each is one worker of at most `html_worker_memory`.                                                                                                                                                               |
+| `max_html_renders_per_owner`                                                         | 2 (at most half of `max_html_renders`; 1 when that is 1)                                                                                              | Sanitisations at once per person; one more is `busy` at once.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `html_render_burst` / `html_render_interval`                                         | 60 / 1 s                                                                                                                                              | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`.                                                                                                                                                                                                                                                                                                                                                    |
+| `html_worker_memory`                                                                 | 256 MiB (at least `min_html_worker_memory()`: 128 MiB + 36 × `max_html_size` + 10 × `max_html_images_total`, 250 MiB at the defaults; at most 64 GiB) | Memory limit of one HTML worker process with `HtmlWorker::Process` (`RLIMIT_DATA` on Linux, a capped allocator elsewhere); a worker past it is stopped and the message is `too_complex`. See [HTML Mail](#html-mail), **Containment**.                                                                                                                                                                                                                           |
+| `max_dav_bytes_per_account` / `max_dav_items_per_account`                            | 1 GiB / 200 000 (not 0)                                                                                                                               | Calendar and contacts (DAV) items stored per account, all its collections together (each collection is also capped at 256 MiB / 50 000). Checked in the transaction that stores a batch; a sync that reaches it stops with `DavSync::TooLargeToKeep` (`limit: account`) and keeps what it has. See [DAV (Calendar And Contacts) Base](#dav-calendar-and-contacts-base).                                                                                          |
+| `max_dav_bytes_per_owner` / `max_dav_items_per_owner`                                | 4 GiB / 800 000 (not 0)                                                                                                                               | The same per owner, all accounts together (`limit: owner`).                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 **Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
 (`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,
@@ -4766,7 +4803,7 @@ each host only says which accounts take part and how one is synced.
   after it has been missing from the candidates for `max_backoff` (until then it is
   kept, with its backoff and parking, and not taken); `take_due(now)` hands out the
   due ones and remembers the credential each started with; `finish(now, key,
-  Attempt)` books the result; `manual_synced(key, now)` books a Sync the person
+Attempt)` books the result; `manual_synced(key, now)` books a Sync the person
   pressed that worked; `next_wake()` says when to look again.
 - **Numbers** (`BackgroundSyncConfig`, checked by `validate()`): `DEFAULT_INTERVAL`
   5 minutes, `JITTER_PERCENT` ±10 % (at most 50), a new account's first sync after
@@ -4820,7 +4857,7 @@ each host only says which accounts take part and how one is synced.
   engine's per-account sync lock. `joined(group)` and `is_running(group)` let tests
   wait for a join or a release instead of sleeping.
 - **`BackgroundHost`** (`candidates() -> Result<_, CandidatesUnavailable>`, `sync(key)
-  -> Attempt`) is what a host implements; an unavailable list leaves the schedule as
+-> Attempt`) is what a host implements; an unavailable list leaves the schedule as
   it was. **`BackgroundSync::spawn(host, config, &Handle)`** runs the loop on the
   given runtime: it re-reads the candidates every `refresh`, starts due syncs in a
   `JoinSet`, and sleeps until the next due time, the next refresh, a finished sync, a
@@ -5043,21 +5080,21 @@ variables too) sends one small message with an HTML part and an attachment, to t
 account itself unless `WEMAILIT_TEST_SMTP_TO` is set, and appends it to the Sent folder.
 Use a throwaway test account.
 
-| Variable | Meaning |
-|---|---|
-| `WEMAILIT_TEST_IMAP_HOST` | Server host name or IP |
-| `WEMAILIT_TEST_IMAP_PORT` | Port |
-| `WEMAILIT_TEST_IMAP_USER` | Login name |
-| `WEMAILIT_TEST_IMAP_PASSWORD` | Password |
-| `WEMAILIT_TEST_IMAP_SECURITY` | Optional: `tls` (default), `starttls`, or `plain` (test builds only) |
-| `WEMAILIT_TEST_IMAP_CA_FILE` | Optional: PEM file trusted *instead of* the system trust store, for IMAP and SMTP (test builds only) |
-| `WEMAILIT_TEST_IMAP_VERBOSE` | Optional: `1` prints subjects, snippets and bodies of the first conversations |
-| `WEMAILIT_TEST_SMTP_HOST` | Send test: submission server host name or IP |
-| `WEMAILIT_TEST_SMTP_PORT` | Send test: port (587 or 465 on Mailcow) |
-| `WEMAILIT_TEST_SMTP_USER` | Send test: login name; must equal `WEMAILIT_TEST_IMAP_USER` |
-| `WEMAILIT_TEST_SMTP_PASSWORD` | Send test: password |
-| `WEMAILIT_TEST_SMTP_SECURITY` | Optional: `starttls` (default; `tls` when the port is 465), `tls`, or `plain` (test builds only) |
-| `WEMAILIT_TEST_SMTP_TO` | Optional: recipient of the test message (default: the account's own address) |
+| Variable                      | Meaning                                                                                              |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `WEMAILIT_TEST_IMAP_HOST`     | Server host name or IP                                                                               |
+| `WEMAILIT_TEST_IMAP_PORT`     | Port                                                                                                 |
+| `WEMAILIT_TEST_IMAP_USER`     | Login name                                                                                           |
+| `WEMAILIT_TEST_IMAP_PASSWORD` | Password                                                                                             |
+| `WEMAILIT_TEST_IMAP_SECURITY` | Optional: `tls` (default), `starttls`, or `plain` (test builds only)                                 |
+| `WEMAILIT_TEST_IMAP_CA_FILE`  | Optional: PEM file trusted _instead of_ the system trust store, for IMAP and SMTP (test builds only) |
+| `WEMAILIT_TEST_IMAP_VERBOSE`  | Optional: `1` prints subjects, snippets and bodies of the first conversations                        |
+| `WEMAILIT_TEST_SMTP_HOST`     | Send test: submission server host name or IP                                                         |
+| `WEMAILIT_TEST_SMTP_PORT`     | Send test: port (587 or 465 on Mailcow)                                                              |
+| `WEMAILIT_TEST_SMTP_USER`     | Send test: login name; must equal `WEMAILIT_TEST_IMAP_USER`                                          |
+| `WEMAILIT_TEST_SMTP_PASSWORD` | Send test: password                                                                                  |
+| `WEMAILIT_TEST_SMTP_SECURITY` | Optional: `starttls` (default; `tls` when the port is 465), `tls`, or `plain` (test builds only)     |
+| `WEMAILIT_TEST_SMTP_TO`       | Optional: recipient of the test message (default: the account's own address)                         |
 
 ```sh
 WEMAILIT_TEST_IMAP_HOST=mail.example.org WEMAILIT_TEST_IMAP_PORT=993 \
@@ -5149,7 +5186,7 @@ Rules the adapter applies the same way on both back ends:
   insert that may hit a unique constraint) goes inside `tx.savepoint(|sp| ...)`,
   which undoes only that part.
 - **`read()` refuses writes** (`ErrorClass::ReadOnly`; SQLite via `PRAGMA
-  query_only`). **`write()` does not exclude other writers** on PostgreSQL; code
+query_only`). **`write()` does not exclude other writers** on PostgreSQL; code
   that reads, decides and then writes uses `write_immediate(lock_key("..."))`, and
   only transactions with the same key exclude each other. Its wait is bounded by the
   lock timeout (`PgConfig::with_lock_timeout`, default 60 s; then `Busy`).
@@ -5265,15 +5302,15 @@ the running server's `postmaster.pid` and refuse when this cluster is not runnin
 so they never point at another server. `status` shows whether it runs, `stop` stops
 it, `reset` drops every leftover test schema.
 
-| Variable | Meaning |
-|---|---|
-| `WEMAILIT_TEST_DATABASE_URL` | `postgres://user@host:port/db?sslmode=disable`; unset: PostgreSQL tests print `SKIPPED` and pass |
-| `WEMAILIT_TEST_DATABASE_PASSWORD_FILE` | File holding the password (preferred) |
-| `WEMAILIT_TEST_DATABASE_PASSWORD` | The password itself (CI's throwaway service only) |
-| `WEMAILIT_REQUIRE_PG` | `1`: a missing URL fails the PostgreSQL tests instead of skipping them (CI) |
-| `WEMAILIT_PG_BIN` | Scripts: PostgreSQL's `bin` directory (default `G:\pg18\pgsql\bin`; Linux `/usr/lib/postgresql/18/bin`) |
-| `WEMAILIT_PG_DATA` | Scripts: data directory (default `G:\wmi-tmp\pg18-test`; Linux `${XDG_RUNTIME_DIR:-~/.cache}/wemailit-pg18-test`) |
-| `WEMAILIT_PG_PORT` | Scripts: port for `start` (default `55432`) |
+| Variable                               | Meaning                                                                                                           |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `WEMAILIT_TEST_DATABASE_URL`           | `postgres://user@host:port/db?sslmode=disable`; unset: PostgreSQL tests print `SKIPPED` and pass                  |
+| `WEMAILIT_TEST_DATABASE_PASSWORD_FILE` | File holding the password (preferred)                                                                             |
+| `WEMAILIT_TEST_DATABASE_PASSWORD`      | The password itself (CI's throwaway service only)                                                                 |
+| `WEMAILIT_REQUIRE_PG`                  | `1`: a missing URL fails the PostgreSQL tests instead of skipping them (CI)                                       |
+| `WEMAILIT_PG_BIN`                      | Scripts: PostgreSQL's `bin` directory (default `G:\pg18\pgsql\bin`; Linux `/usr/lib/postgresql/18/bin`)           |
+| `WEMAILIT_PG_DATA`                     | Scripts: data directory (default `G:\wmi-tmp\pg18-test`; Linux `${XDG_RUNTIME_DIR:-~/.cache}/wemailit-pg18-test`) |
+| `WEMAILIT_PG_PORT`                     | Scripts: port for `start` (default `55432`)                                                                       |
 
 The database URL accepts `sslmode=disable`, `require` (encrypted, certificate not
 checked) or `verify-full` (the default when unset: system trust store, or the PEM
@@ -5323,13 +5360,13 @@ engine keeps its store in another schema of the same database (`mail` by default
 Mail Store On PostgreSQL, and **The server's mail store** below). The connection
 comes from these variables (`config.rs`):
 
-| Variable | Meaning |
-|---|---|
-| `WEMAILIT_DATABASE_URL` | Required to serve: `postgres://user@host:port/db` with the options in Testing With PostgreSQL. Logged only without its password |
-| `WEMAILIT_DATABASE_PASSWORD_FILE` | File holding the password (preferred) |
-| `WEMAILIT_DATABASE_PASSWORD` | The password itself |
-| `WEMAILIT_DATABASE_SCHEMA` | Schema name (default `server`; up to 63 lowercase letters, digits and `_`, not starting with a digit or `pg_`, not `public` or `information_schema`) |
-| `WEMAILIT_DATABASE_MAIL_SCHEMA` | The mail store's schema (default `mail`; the same rules, and never the same name as `WEMAILIT_DATABASE_SCHEMA`) |
+| Variable                          | Meaning                                                                                                                                              |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEMAILIT_DATABASE_URL`           | Required to serve: `postgres://user@host:port/db` with the options in Testing With PostgreSQL. Logged only without its password                      |
+| `WEMAILIT_DATABASE_PASSWORD_FILE` | File holding the password (preferred)                                                                                                                |
+| `WEMAILIT_DATABASE_PASSWORD`      | The password itself                                                                                                                                  |
+| `WEMAILIT_DATABASE_SCHEMA`        | Schema name (default `server`; up to 63 lowercase letters, digits and `_`, not starting with a digit or `pg_`, not `public` or `information_schema`) |
+| `WEMAILIT_DATABASE_MAIL_SCHEMA`   | The mail store's schema (default `mail`; the same rules, and never the same name as `WEMAILIT_DATABASE_SCHEMA`)                                      |
 
 At start the server warns when the password is inside the URL, and when
 `sslmode=disable` is used towards a host that is neither loopback nor a
@@ -5372,7 +5409,7 @@ How `store.rs` uses the database:
   proxy's included); on the start screen that answer has its own title, **The
   Server Is Busy**. The desktop app's Server Link tells a busy server apart from
   an unreachable one: a link command that gets a `503` rejects with `503
-  server_busy` (the same words, the server's `Retry-After`), and a check-in
+server_busy` (the same words, the server's `Retry-After`), and a check-in
   answered `503 server_busy` sets `busy` (not `unreachable`) in `link_state`, so
   Settings → WeMailIt Server shows the tag **Server Busy** and **The Server Is
   Busy.** with the same line (see `docs/desktop-link.md`).
@@ -5648,20 +5685,20 @@ deadline and cancel work as on SQLite (`Conn::watch`). Results are ordered by da
 on both back ends (no ranking). Where it differs from SQLite's FTS5, each pinned
 by a test in `store/search_tests.rs`:
 
-| Difference | PostgreSQL | Test |
-|---|---|---|
-| Words over 2047 bytes | Not indexed; searching for one finds nothing (no error) | `postgres_does_not_index_words_over_2047_bytes` |
-| Positions past 16383 | All 16383: single words found, phrases there not | `postgres_phrases_past_position_16383_do_not_match` |
-| A word more than 256 times in a message | Only its first 256 places count for phrases | `postgres_keeps_the_first_256_places_of_a_word` |
-| Long subject or people | Each column cut to its first 128 KiB (`MAX_INDEXED_COLUMN_BYTES`) before it is split into words; later words not found (SQLite indexes all) | `a_message_with_huge_headers_is_stored_and_found`, unit test `each_column_is_cut_before_it_is_tokenized` |
-| A message's document over the limit | PostgreSQL refuses a `tsvector` over 1,048,575 bytes (measured on 18.7: each lexeme costs its bytes, plus, with positions, alignment to 2 bytes, 2 for the count and 2 per position; 104,857 distinct 5-byte words with one position fit, 104,858 fail at 1,048,580). The document is budgeted at 1,000,000 by that count; words or places past it are left out | unit test `tsvectors_stay_within_postgres_document_limit`, `a_message_with_huge_headers_is_stored_and_found` |
-| A document refused anyway | Each batch's documents are written in a savepoint; if one is refused (data, limit or syntax errors), each is written alone and a refused one is replaced by the account lexeme only: the message is stored and listed, its words not found until it is written again (a warning is logged) | `postgres_a_refused_search_document_never_fails_the_write` |
-| Combining marks (Devanagari, Thai, Arabic) | Marks stay inside a word, so a search for the part of a word after a mark (`न्दी` in `हिन्दी`, `าว` in `ข่าว`, `ح` in `مَرْحَبًا`) finds nothing; SQLite's `unicode61` cuts at marks and finds it. Whole words, prefixes and phrases match on both | `words_with_combining_marks_are_searched` |
-| Prefix, punctuation, CJK | Same results as SQLite: a word is the phrase of its tokens, the last token a prefix, a CJK run one token | `postgres_prefix_and_phrases_follow_the_tokens` |
-| Accents | Removed from Latin letters only; Greek and Cyrillic keep theirs, a final sigma stays `ς` | `postgres_accents_are_removed_from_latin_letters_only` |
-| Query syntax | `!`, `&`, `\|`, `<->`, `:*`, quotes and `#` are plain text | `postgres_query_syntax_is_never_tsquery_syntax` |
-| Accounts | Narrowed by `#<id>` lexemes, which no typed word gives | `postgres_index_narrows_to_the_searched_accounts` |
-| Attachment names | Not searched (on SQLite neither) | `attachment_names_are_not_searched` |
+| Difference                                 | PostgreSQL                                                                                                                                                                                                                                                                                                                                                      | Test                                                                                                         |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Words over 2047 bytes                      | Not indexed; searching for one finds nothing (no error)                                                                                                                                                                                                                                                                                                         | `postgres_does_not_index_words_over_2047_bytes`                                                              |
+| Positions past 16383                       | All 16383: single words found, phrases there not                                                                                                                                                                                                                                                                                                                | `postgres_phrases_past_position_16383_do_not_match`                                                          |
+| A word more than 256 times in a message    | Only its first 256 places count for phrases                                                                                                                                                                                                                                                                                                                     | `postgres_keeps_the_first_256_places_of_a_word`                                                              |
+| Long subject or people                     | Each column cut to its first 128 KiB (`MAX_INDEXED_COLUMN_BYTES`) before it is split into words; later words not found (SQLite indexes all)                                                                                                                                                                                                                     | `a_message_with_huge_headers_is_stored_and_found`, unit test `each_column_is_cut_before_it_is_tokenized`     |
+| A message's document over the limit        | PostgreSQL refuses a `tsvector` over 1,048,575 bytes (measured on 18.7: each lexeme costs its bytes, plus, with positions, alignment to 2 bytes, 2 for the count and 2 per position; 104,857 distinct 5-byte words with one position fit, 104,858 fail at 1,048,580). The document is budgeted at 1,000,000 by that count; words or places past it are left out | unit test `tsvectors_stay_within_postgres_document_limit`, `a_message_with_huge_headers_is_stored_and_found` |
+| A document refused anyway                  | Each batch's documents are written in a savepoint; if one is refused (data, limit or syntax errors), each is written alone and a refused one is replaced by the account lexeme only: the message is stored and listed, its words not found until it is written again (a warning is logged)                                                                      | `postgres_a_refused_search_document_never_fails_the_write`                                                   |
+| Combining marks (Devanagari, Thai, Arabic) | Marks stay inside a word, so a search for the part of a word after a mark (`न्दी` in `हिन्दी`, `าว` in `ข่าว`, `ح` in `مَرْحَبًا`) finds nothing; SQLite's `unicode61` cuts at marks and finds it. Whole words, prefixes and phrases match on both                                                                                                                     | `words_with_combining_marks_are_searched`                                                                    |
+| Prefix, punctuation, CJK                   | Same results as SQLite: a word is the phrase of its tokens, the last token a prefix, a CJK run one token                                                                                                                                                                                                                                                        | `postgres_prefix_and_phrases_follow_the_tokens`                                                              |
+| Accents                                    | Removed from Latin letters only; Greek and Cyrillic keep theirs, a final sigma stays `ς`                                                                                                                                                                                                                                                                        | `postgres_accents_are_removed_from_latin_letters_only`                                                       |
+| Query syntax                               | `!`, `&`, `\|`, `<->`, `:*`, quotes and `#` are plain text                                                                                                                                                                                                                                                                                                      | `postgres_query_syntax_is_never_tsquery_syntax`                                                              |
+| Accounts                                   | Narrowed by `#<id>` lexemes, which no typed word gives                                                                                                                                                                                                                                                                                                          | `postgres_index_narrows_to_the_searched_accounts`                                                            |
+| Attachment names                           | Not searched (on SQLite neither)                                                                                                                                                                                                                                                                                                                                | `attachment_names_are_not_searched`                                                                          |
 
 **Tests.** The store's tests (`store/tests.rs`, `store/search_tests.rs`) make
 their store with `test_store()`. Each module's `on_postgres!(...)` list runs the
@@ -5670,6 +5707,7 @@ listed tests a second time on PostgreSQL, each in a schema of its own
 `...::postgres::<test>`: when `WEMAILIT_TEST_DATABASE_URL` is set, and failing
 instead of printing `SKIPPED` when `WEMAILIT_REQUIRE_PG=1`. Only the tests that
 open a SQLite file or migrate an old SQLite database are left out.
+
 #### The Whole Engine Suite On PostgreSQL
 
 `WEMAILIT_TEST_ENGINE_PG=1` also makes every engine that a test opens in memory
@@ -5704,6 +5742,7 @@ store opens it; one that cannot be emptied is dropped. Free schemas are named
 `t…_mailpool`; each test process holds an advisory lock for its process id
 while it runs, and the first test store of a later run drops the free schemas
 of runs that ended (`pg-test.ps1 reset` drops every test schema).
+
 ### Importing An Old server.db
 
 `AppState::open` calls `import::server::import_at_start` before the store is
@@ -5875,16 +5914,16 @@ shape is frozen):
 `renamed_to`, `finished_at`. Written in the import's transaction, it is the marker:
 present means "imported, never again"; its `renamed_to` is the name to finish.
 
-| A crash or failure... | Leaves | Next start |
-|---|---|---|
-| before the transaction (copy, SQLite checks) | schema empty, file untouched, maybe a scratch copy | removes the old copy, imports |
-| inside the transaction (any table, sequences, verification) | rollback: schema empty, file untouched | imports from scratch |
-| the connection lost during the commit | either of the rows above or below | imports, or finds the record and renames |
-| after the commit, before the copy's removal | schema complete, a scratch copy | removes the copy (on every path) |
-| after the commit, before the rename | schema complete with `import_log`, file at its old name | renames (if the SHA-256 matches); never imports again |
-| between the hard link and the removal of the old name | both names, same file | removes the old name |
-| between the main file's rename and its side files' | schema complete, `server.db` renamed, side files at the old names | renames the side files |
-| after the renames | done | the reminder only |
+| A crash or failure...                                       | Leaves                                                            | Next start                                            |
+| ----------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------- |
+| before the transaction (copy, SQLite checks)                | schema empty, file untouched, maybe a scratch copy                | removes the old copy, imports                         |
+| inside the transaction (any table, sequences, verification) | rollback: schema empty, file untouched                            | imports from scratch                                  |
+| the connection lost during the commit                       | either of the rows above or below                                 | imports, or finds the record and renames              |
+| after the commit, before the copy's removal                 | schema complete, a scratch copy                                   | removes the copy (on every path)                      |
+| after the commit, before the rename                         | schema complete with `import_log`, file at its old name           | renames (if the SHA-256 matches); never imports again |
+| between the hard link and the removal of the old name       | both names, same file                                             | removes the old name                                  |
+| between the main file's rename and its side files'          | schema complete, `server.db` renamed, side files at the old names | renames the side files                                |
+| after the renames                                           | done                                                              | the reminder only                                     |
 
 The reminder (`import::server::remind`, after the store opened): while the renamed
 file is there, the start-up log names it; from 30 days after the import on, as a
@@ -6007,15 +6046,15 @@ equal the count of messages.
 **What changes on the way** (each as the PostgreSQL store writes it; the digest is
 taken of the values as written):
 
-| Column kind | Tables and columns | Change |
-|---|---|---|
-| `Flag` | every yes/no column | 0 or 1 stays (`SMALLINT` with a `CHECK`); anything else refuses the import with table, column and row |
-| `Text` | every other text column | U+0000 becomes U+FFFD (`nul_text::clean_str`, what the engine does where text enters) |
-| `Json` | `messages.keywords_json`, `from_json`, `to_json`, `cc_json`; `calendar_events.data`, `details` | as `Text`, then `\u0000` escapes in strings and keys become U+FFFD (`nul_text::clean_json`; a value is written again only when it had one; text that does not parse is kept) |
-| `Key` | `messages.message_id_header`, `message_refs.ref`, `conversations.subject_key` | as `Text`, then cut to 2000 bytes at a character boundary (`PG_MAX_KEY_BYTES`, where the store cuts) |
-| `KeyList` | `messages.in_reply_to_json`, `references_json` | as `Json`, then, when an id is longer than 2000 bytes, each id cut and the list written again as the store serialises it |
-| `Rowid` | `seq` of `send_keys`, `recent_recipients`, `calendar_reminders`, `draft_sent_copies` | SQLite's `rowid` (the order the store trims and lists by) |
-| `Int`, `Blob` | the rest | as they are |
+| Column kind   | Tables and columns                                                                             | Change                                                                                                                                                                       |
+| ------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Flag`        | every yes/no column                                                                            | 0 or 1 stays (`SMALLINT` with a `CHECK`); anything else refuses the import with table, column and row                                                                        |
+| `Text`        | every other text column                                                                        | U+0000 becomes U+FFFD (`nul_text::clean_str`, what the engine does where text enters)                                                                                        |
+| `Json`        | `messages.keywords_json`, `from_json`, `to_json`, `cc_json`; `calendar_events.data`, `details` | as `Text`, then `\u0000` escapes in strings and keys become U+FFFD (`nul_text::clean_json`; a value is written again only when it had one; text that does not parse is kept) |
+| `Key`         | `messages.message_id_header`, `message_refs.ref`, `conversations.subject_key`                  | as `Text`, then cut to 2000 bytes at a character boundary (`PG_MAX_KEY_BYTES`, where the store cuts)                                                                         |
+| `KeyList`     | `messages.in_reply_to_json`, `references_json`                                                 | as `Json`, then, when an id is longer than 2000 bytes, each id cut and the list written again as the store serialises it                                                     |
+| `Rowid`       | `seq` of `send_keys`, `recent_recipients`, `calendar_reminders`, `draft_sent_copies`           | SQLite's `rowid` (the order the store trims and lists by)                                                                                                                    |
+| `Int`, `Blob` | the rest                                                                                       | as they are                                                                                                                                                                  |
 
 Besides: `dav_collections.item_count` and `item_bytes` are counted again on the copy
 from its items before the rows are read (PostgreSQL's triggers keep them from then
@@ -6086,15 +6125,15 @@ naming a file that is there.
 
 **Crash table** (as for `server.db`, in the mail schema):
 
-| Stops at | Leaves | Next start |
-|---|---|---|
-| before the transaction (copy, checks, the copy's migrations) | mail schema empty, `mail.db` untouched, maybe a scratch copy | removes the copy, imports |
-| inside the transaction (any table, the search documents, indexes, verification, just before the commit) | rollback: mail schema empty, file untouched | imports from scratch |
-| the connection lost during the commit | either row above or below | imports, or finds the record and renames |
-| after the commit, before the copy's removal | mail complete, a copy | removes the copy |
-| after the commit, before the rename | mail complete with `import_log`, `mail.db` at its old name | renames (if the SHA-256 matches); never imports again |
-| between the main file's rename and its side files' | `mail.db` renamed, side files at the old names | renames the side files |
-| a different `mail.db` later (going back, a restored backup) | mail complete, another file at the old name | refuses to start, names both ways out (move the file away, or empty the mail schema), changes nothing |
+| Stops at                                                                                                | Leaves                                                       | Next start                                                                                            |
+| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| before the transaction (copy, checks, the copy's migrations)                                            | mail schema empty, `mail.db` untouched, maybe a scratch copy | removes the copy, imports                                                                             |
+| inside the transaction (any table, the search documents, indexes, verification, just before the commit) | rollback: mail schema empty, file untouched                  | imports from scratch                                                                                  |
+| the connection lost during the commit                                                                   | either row above or below                                    | imports, or finds the record and renames                                                              |
+| after the commit, before the copy's removal                                                             | mail complete, a copy                                        | removes the copy                                                                                      |
+| after the commit, before the rename                                                                     | mail complete with `import_log`, `mail.db` at its old name   | renames (if the SHA-256 matches); never imports again                                                 |
+| between the main file's rename and its side files'                                                      | `mail.db` renamed, side files at the old names               | renames the side files                                                                                |
+| a different `mail.db` later (going back, a restored backup)                                             | mail complete, another file at the old name                  | refuses to start, names both ways out (move the file away, or empty the mail schema), changes nothing |
 
 A mail import failure never undoes the `server.db` import of the same start: that one
 committed first. The server refuses to start without its mail store.
@@ -6145,6 +6184,49 @@ old name whose size differs from the recorded `source_bytes` is another file
 or modification time is taken (`TargetTaken`) without reading either; only a file
 that could be the imported one is hashed. A side file whose new name is taken stays,
 with a warning naming both paths, and the outcome is `TargetTaken`.
+
+### Signatures And Templates
+
+Settings → Signatures, Settings → Templates and the composer's Signature and Templates
+menus (`design/mockups/signatures-templates.html`, decisions D1–D29; the user guide is
+[signatures-templates.md](signatures-templates.md)).
+
+- **Storage** (`crates/wemailit-core/src/store/signatures.rs`, one implementation for
+  both databases): SQLite migration 33 and PostgreSQL migration 12 (twins, checked by
+  `the_later_steps_match_by_content`). Tables `signatures` (owner, name unique per owner
+  among the kept ones, format `rich`/`plain`, body, `removed_at`), `signature_pictures`
+  (bytes as stored after cleaning), `signature_defaults` (account and address, the
+  address left empty for now, D3; `new_signature_id`, `replies_signature_id`; a removed
+  signature's defaults read as none while it is removed), `signature_settings`
+  (`dash_line`, per owner),
+  `templates` (owner, optional account for For, subject, HTML, `removed_at`) and
+  `template_files` (bytes, content type, optional Content-ID for a picture of the text).
+  Kept by WeMailIt only: never as drafts or in a mail folder (D21), never in browser
+  storage (D24); each linked desktop app keeps its own (D25).
+- **Rules** (`crates/wemailit-core/src/signatures.rs`): limits D13 (50 signatures, names
+  of 60 characters unique without case, 10,000 characters, 3 pictures, 512 KB) and D23
+  (200 templates, names of 80, 50,000 characters, 5 files and 10 MB per template, 100 MB
+  per owner); the HTML is cleaned with the composer's allow-list on every save (the
+  answer's `cleaned` says what went), only `cid:` pictures that the request carries are
+  kept; pictures are checked by their bytes (PNG, JPEG, GIF, WebP; never SVG), their
+  size and dimensions, and their metadata is removed. Removed items are kept 30 days,
+  then forgotten (D26, the approved exception); a restored signature is the default
+  it was again.
+- **Routes** (`crates/wemailit-server/src/api/signatures.rs`) and the desktop commands
+  (`apps/desktop/src-tauri/src/commands/signatures.rs`) answer the same; see the command
+  table above. Every route checks the owner first (another person's id answers as an
+  unknown one), the saves look the item up before reading the body, and template files
+  are only answered as base64 inside JSON (`nosniff`), never with their own type.
+- **Web** (`web/src/api/signatures.ts`, `SignatureStore`): the HTTP client and the
+  desktop client make one each (`keptOn` says where). The composer keeps the signature
+  apart from the text (`web/src/compose/signatureModel.ts`): the editor's model has no
+  place for a marked block, so the saved HTML puts it back as
+  `<div data-wemailit-signature="">` (bare: the signature's name is private) and a
+  reopened draft is split there. The engine's message writer removes the marker, with
+  any value, from every message that is sent (`signatures::without_signature_marker`,
+  in `compose::build`); only a saved draft keeps it.
+- Template files of an active type (HTML, XML, SVG, scripts, `message/*`,
+  `multipart/*`) are stored as `application/octet-stream`.
 
 ### People And Devices
 
@@ -6322,19 +6404,19 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
 `ApplyRuleDialog.tsx`, `CreateRuleDialog.tsx`, `filtersModel.ts`). The vacation reply
 shares the script and the version; see [Vacation Reply](#vacation-reply).
 
-| File | What it does |
-| --- | --- |
-| `filters.rs` | The filters service: `OwnerHandle::filters` and `save_filters`, the version, the save flow (below). |
-| `sieve/model.rs` | `Rule`, `Condition`, `Action`: exactly what the rule editor offers. |
-| `sieve/writer.rs` | `validate_rules`, `write_script`, `write_section`. |
-| `sieve/reader.rs` | `read_script`: `Ours(rules)` or `MadeElsewhere { script, reason }`. |
-| `managesieve/wire.rs` | RFC 5804 framing: atoms, quoted strings, literals, with limits. |
-| `managesieve/mod.rs` | `ManageSieveConnector` and `ManageSieveSession`. |
-| `managesieve/fake.rs` | The in-process fake ManageSieve server for tests. |
-| `filter_tests.rs` | Tests of the filters service against the fake (see **Tests** below). |
-| `filter_apply.rs` | Apply To Mail Already Here: `OwnerHandle::apply_filter_rule`, checking a rule on the stored Inbox messages and changing them with `set_flags` and `move_messages` (below). |
-| `filter_apply_tests.rs` | Its tests, against the fake IMAP server. |
-| `api/filters.rs` (server) | `GET` and `PUT /mail/accounts/{accountId}/filters` and `POST …/filters/apply`: wire types, limits, validation, outcomes (module docs). |
+| File                      | What it does                                                                                                                                                               |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `filters.rs`              | The filters service: `OwnerHandle::filters` and `save_filters`, the version, the save flow (below).                                                                        |
+| `sieve/model.rs`          | `Rule`, `Condition`, `Action`: exactly what the rule editor offers.                                                                                                        |
+| `sieve/writer.rs`         | `validate_rules`, `write_script`, `write_section`.                                                                                                                         |
+| `sieve/reader.rs`         | `read_script`: `Ours(rules)` or `MadeElsewhere { script, reason }`.                                                                                                        |
+| `managesieve/wire.rs`     | RFC 5804 framing: atoms, quoted strings, literals, with limits.                                                                                                            |
+| `managesieve/mod.rs`      | `ManageSieveConnector` and `ManageSieveSession`.                                                                                                                           |
+| `managesieve/fake.rs`     | The in-process fake ManageSieve server for tests.                                                                                                                          |
+| `filter_tests.rs`         | Tests of the filters service against the fake (see **Tests** below).                                                                                                       |
+| `filter_apply.rs`         | Apply To Mail Already Here: `OwnerHandle::apply_filter_rule`, checking a rule on the stored Inbox messages and changing them with `set_flags` and `move_messages` (below). |
+| `filter_apply_tests.rs`   | Its tests, against the fake IMAP server.                                                                                                                                   |
+| `api/filters.rs` (server) | `GET` and `PUT /mail/accounts/{accountId}/filters` and `POST …/filters/apply`: wire types, limits, validation, outcomes (module docs).                                     |
 
 - **Script format 1.** First line `# WeMailIt filters, format 1. …`, then the `require`
   line, then the rules between `# --- BEGIN WeMailIt rules ---` and
@@ -6503,7 +6585,7 @@ shares the script and the version; see [Vacation Reply](#vacation-reply).
     once more; any difference is `ChangedElsewhere` → **`PUTSCRIPT wemailit`** (refused:
     `NotAccepted { quota }`, nothing has changed, the previous version untouched) →
     **`SETACTIVE wemailit`** unless it is already active → **`PUTSCRIPT
-    wemailit-previous`** with the rules that were in effect before (the active
+wemailit-previous`** with the rules that were in effect before (the active
     `wemailit`'s content; nothing when the active script was empty or there was none,
     and nothing to write when `wemailit-previous` itself was active, since it already is
     that copy; an inactive old `wemailit` is never kept). A failure of that last step is
@@ -6529,7 +6611,7 @@ shares the script and the version; see [Vacation Reply](#vacation-reply).
     id (`api/filters.rs` `forward_changes`, written by
     `MailAccess::audit_filter_forwards` in one transaction). Each entry has the actor
     (person id and address), the client address and `details` `{account, method
-    (local_accounts or mailbox_login), rule, address, change}`. An unchanged save or one
+(local_accounts or mailbox_login), rule, address, change}`. An unchanged save or one
     that wrote nothing records nothing. The save and these entries run in a task of
     their own that the handler awaits, so a client that goes away cannot leave a
     forward saved but not recorded; a save that timed out in the engine (it may have
@@ -6544,7 +6626,7 @@ shares the script and the version; see [Vacation Reply](#vacation-reply).
     (`502`, `504` for a timeout), `mail_busy`, and `mail_authentication_failed` when no
     password is saved.
 - **Apply To Mail Already Here** (`filter_apply.rs`, `OwnerHandle::apply_filter_rule(account,
-  rule, mode)`). The rule need not be saved. It is checked on the messages stored for
+rule, mode)`). The rule need not be saved. It is checked on the messages stored for
   the account's Inbox (at most `SCAN_LIMIT`, 50 000, the newest), never with IMAP SEARCH:
   From, To Or Cc, Subject, Size and Has An Attachment, compared as `i;ascii-casemap`
   and Sieve's `:matches`. A Header is not stored, so a rule with one is
@@ -6577,10 +6659,10 @@ shares the script and the version; see [Vacation Reply](#vacation-reply).
 - **Routes** (`api/filters.rs`, tag `mail`; mail access, so another person's account is
   `404`, and a recovery or single sign-on session is `403`):
 
-  | Route | Body | Result |
-  |---|---|---|
-  | `GET /mail/accounts/{accountId}/filters` | none | `FiltersView`: `status` (`ready`, `unavailable`, `sign_in_refused`, the last two with `200`), `host`, `version`, `editable`, `rules`, `madeElsewhere`, `scripts`, `attachments`, `maxRedirects`, `forwardLimit`, `limits` |
-  | `PUT /mail/accounts/{accountId}/filters` | `{version, rules}` (CSRF; at most 1 MiB, `payload_too_large`) | `FiltersSaveResult`: `outcome` (`saved`, `changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`, `name_taken`, `unavailable`, `sign_in_refused`), `filters` (when saved), `warnings`, `missingExtensions`, `overQuota`, `scriptName` |
+  | Route                                           | Body                                                                                                                   | Result                                                                                                                                                                                                                                                                                            |
+  | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `GET /mail/accounts/{accountId}/filters`        | none                                                                                                                   | `FiltersView`: `status` (`ready`, `unavailable`, `sign_in_refused`, the last two with `200`), `host`, `version`, `editable`, `rules`, `madeElsewhere`, `scripts`, `attachments`, `maxRedirects`, `forwardLimit`, `limits`                                                                         |
+  | `PUT /mail/accounts/{accountId}/filters`        | `{version, rules}` (CSRF; at most 1 MiB, `payload_too_large`)                                                          | `FiltersSaveResult`: `outcome` (`saved`, `changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`, `name_taken`, `unavailable`, `sign_in_refused`), `filters` (when saved), `warnings`, `missingExtensions`, `overQuota`, `scriptName`                                  |
   | `POST /mail/accounts/{accountId}/filters/apply` | `FilterApplyRequest` `{mode: count or apply, rule}` (CSRF; at most 256 KiB, `payload_too_large`; unknown fields `400`) | `FilterApplyResult`: `outcome` (`counted`, `applied`, `cannot_check`, `nothing_to_apply`, `folder_missing`), `folderId`, `folderName`, `total`, `scanned`, `matched`, `changed`, `failed`, `remaining`, `partlyChanged`, `cap`, `notApplied` (`forward_to`, `copy_to`), `header`, `missingFolder` |
 
   `FiltersView` also has `port` (the filter server's port), `customServer` (the account
@@ -6590,12 +6672,12 @@ shares the script and the version; see [Vacation Reply](#vacation-reply).
   `Policies::mail_action` (120 a minute) and takes one of the person's mail action slots
   (`mail_busy` while another change runs). The engine's busy refusals (another count or
   apply of the person, too many in the engine, the 10 s check limit) are `429
-  mail_busy`, nothing changed. An `apply` with outcome `applied` is audited as
+mail_busy`, nothing changed. An `apply` with outcome `applied` is audited as
   `mail.filter_applied` (`MailAccess::audit_filter_apply`): the person, the client's
   address, `account`, `method`, `target` (`trash`, `folder` or `flags_only`) and
   `matched`, `changed`, `failed`, `partlyChanged`, `remaining`; never the rule's text
   or folder names. A failed audit write is logged; the answer still says what changed. A bad rule is `422
-  validation_failed` with fields under `rule` (`rule.conditions[0]`); no Inbox yet is
+validation_failed` with fields under `rule` (`rule.conditions[0]`); no Inbox yet is
   `422` on `rule` with code `no_inbox`; a refused sign-in is `mail_authentication_failed`
   (`password_rejected`).
 
@@ -6608,8 +6690,9 @@ shares the script and the version; see [Vacation Reply](#vacation-reply).
   outcomes with `200`, never its text. Rules are `FilterRule` (`id`, `name`, `enabled`,
   `match` `all` or `any`, `conditions`, `actions`, `stop`), field for field the
   engine's `sieve::Rule`; unknown fields are `400`.
+
 - **Desktop commands** (`mail_filters {accountId}` and `mail_save_filters {accountId,
-  request: {version, rules}}`): the same shapes and the same 30 a minute window;
+request: {version, rules}}`): the same shapes and the same 30 a minute window;
   `mail_apply_filter {accountId, request: {mode, rule}}`: the same shapes as the route,
   its own window of 20 a minute (`Policy::filter_apply`), arguments at most 256 KiB, and
   `apply` runs in a task of its own holding an action slot (as `mail_move`);
@@ -6652,33 +6735,33 @@ uses the filters' ManageSieve client, script names (`wemailit`, `wemailit-previo
 save flow and version (one SHA-256 of the script: saving the filters or the reply
 changes it for both).
 
-| File | What it does |
-| --- | --- |
-| `crates/wemailit-core/src/sieve/vacation.rs` | `Vacation`, the limits, `prepare` / `prepare_keeping` / `precheck` / `check_fields` / `validate_vacation`, `day_offsets`, `write_vacation`, and `read_foreign` (a best-effort reading of a reply in a script made elsewhere). |
-| `crates/wemailit-core/src/vacation.rs` | The service: `OwnerHandle::vacation` and `save_vacation`, read, compare, write on top of the filters' script. |
-| `crates/wemailit-server/src/api/vacation.rs` | `GET` / `PUT /mail/accounts/{accountId}/vacation`, the views, the audit events. |
-| `apps/desktop/src-tauri/src/commands/vacation.rs` | `mail_vacation {accountId}` and `mail_save_vacation {accountId, request}`. |
-| `web/src/settings/VacationPage.tsx`, `vacationModel.ts` | Settings → Vacation Reply and its pure functions (checks, dates, words). |
-| `web/src/settings/vacationSummary.ts`, `VacationBars.tsx` | The mail window's bar, the status bar line, the Settings tag, Turn Off with a 10 s Undo. |
+| File                                                      | What it does                                                                                                                                                                                                                  |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/wemailit-core/src/sieve/vacation.rs`              | `Vacation`, the limits, `prepare` / `prepare_keeping` / `precheck` / `check_fields` / `validate_vacation`, `day_offsets`, `write_vacation`, and `read_foreign` (a best-effort reading of a reply in a script made elsewhere). |
+| `crates/wemailit-core/src/vacation.rs`                    | The service: `OwnerHandle::vacation` and `save_vacation`, read, compare, write on top of the filters' script.                                                                                                                 |
+| `crates/wemailit-server/src/api/vacation.rs`              | `GET` / `PUT /mail/accounts/{accountId}/vacation`, the views, the audit events.                                                                                                                                               |
+| `apps/desktop/src-tauri/src/commands/vacation.rs`         | `mail_vacation {accountId}` and `mail_save_vacation {accountId, request}`.                                                                                                                                                    |
+| `web/src/settings/VacationPage.tsx`, `vacationModel.ts`   | Settings → Vacation Reply and its pure functions (checks, dates, words).                                                                                                                                                      |
+| `web/src/settings/vacationSummary.ts`, `VacationBars.tsx` | The mail window's bar, the status bar line, the Settings tag, Turn Off with a 10 s Undo.                                                                                                                                      |
 
 - **The script.** The block is written first in WeMailIt's section, before every rule,
   so a rule that moves or stops a message cannot hide it from the reply. It is a
   comment line `# wemailit:vacation {json}` (the reply as JSON, which escapes every
   control character) and one `if allof (…) { vacation :days N :subject "…" :addresses
-  […] text: … . ; }`. `require` gains `vacation`, and `date` and `relational` only when
+[…] text: … . ; }`. `require` gains `vacation`, and `date` and `relational` only when
   there are dates. A script with a vacation block is format 2 (`# WeMailIt filters,
-  format 2.`), so an older WeMailIt shows it read-only as newer and never drops it.
+format 2.`), so an older WeMailIt shows it read-only as newer and never drops it.
 - **Never answered.** The tests, in order: `false` when switched off (the text stays and
   never runs), `currentdate :zone "+HHMM" :value "ge"/"le" "date" "YYYY-MM-DD"` for the
   first and last day, then one test per header, so that **any one** of them stops the
-  reply (RFC 5228: `exists` with a list is true only when *all* the headers exist, so
+  reply (RFC 5228: `exists` with a list is true only when _all_ the headers exist, so
   `not exists ["list-id", "list-unsubscribe"]` would answer a message with only one of
   them): `not exists "list-id"`, `not exists "list-unsubscribe"`, `not header :is
-  "precedence" ["bulk", "list", "junk"]`, `Auto-Submitted` absent or `no`, `not header
-  :contains "x-auto-response-suppress" ["all", "oof", "autoreply"]` (Exchange's), `not
-  header :is ["x-spam-flag", "x-spam"] "yes"`, `not header :matches "x-spam-status"
-  "yes*"` (SpamAssassin's `Yes, score=…`), `not header :contains "content-type"
-  "multipart/report"` (bounces and receipts), and `not address :localpart :is "from"`
+"precedence" ["bulk", "list", "junk"]`, `Auto-Submitted` absent or `no`, `not header
+:contains "x-auto-response-suppress" ["all", "oof", "autoreply"]` (Exchange's), `not
+header :is ["x-spam-flag", "x-spam"] "yes"`, `not header :matches "x-spam-status"
+"yes*"` (SpamAssassin's `Yes, score=…`), `not header :contains "content-type"
+"multipart/report"` (bounces and receipts), and `not address :localpart :is "from"`
   the never-answered local parts (`no-reply`, `noreply`, `do-not-reply`, `donotreply`,
   `mailer-daemon`, `postmaster`). The header and list tests match any of their keys, so
   one list per test is right there. A bounce with the empty envelope sender (`<>`) is
@@ -6736,7 +6819,7 @@ changes it for both).
   the reply is on: both days or none (`YYYY-MM-DD`, years 1000 to 9999, a blank day is
   none), last not before first; off, days that cannot be used are dropped and days in
   the wrong order kept. Every problem is reported, in field order. `422
-  validation_failed` with paths such as `vacation.subject` and codes such as
+validation_failed` with paths such as `vacation.subject` and codes such as
   `too_long`, `control_character`, `bad_days`, `no_day`, `bad_date`,
   `last_before_first`, `unknown_zone`, `unknown_address`, `too_many_addresses`, `version`
   `invalid`; nothing typed is echoed. `api/vacation-validation-vectors.json` holds the
@@ -6749,7 +6832,7 @@ changes it for both).
   in its own window `Policies::mail_vacation_read` (60 a minute), so the reads of the
   bar, the status bar and the page cannot use up the saves, and a `PUT` in
   `Policies::mail_filters` (30 a minute, shared with the filters). Over either is `429
-  rate_limited` with `Retry-After`. Refusals by the mail server are `200` outcomes
+rate_limited` with `Retry-After`. Refusals by the mail server are `200` outcomes
   (`changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`,
   `name_taken`, `unavailable`, `sign_in_refused`), never its text. The desktop
   commands have the same shapes and windows (`Policy::vacation_reads`, 60 a minute, and
@@ -7086,16 +7169,16 @@ completion, the sender check. Changes are round two (below).
   same `404 not_found` as a missing one; each request is counted, then the id is
   checked, before the body is read):
 
-  | Route | Body / result | Rate window |
-  |---|---|---|
-  | `GET /mail/address-books` | `AddressBooksView` (passive when asked) | contacts |
-  | `POST /mail/accounts/{id}/contacts/sync` | waits up to 2 s, then `ContactsSyncView` | contacts sync |
-  | `GET /mail/accounts/{id}/contacts/sync` | `ContactsSyncView` (passive when asked) | contacts |
-  | `POST /mail/contacts/query` | `ContactQueryRequest` → `ContactPageView` (default 200) | contacts |
-  | `GET /mail/contacts/{id}` | `ContactView`, the photo as a `data:` URL (passive when asked) | contacts |
-  | `POST /mail/contacts/complete` | `CompleteRequest` → `CompletionView` (default 8) | completion |
-  | `POST /mail/contacts/senders` | `SendersRequest` → `SendersView` (passive when asked) | contacts |
-  | `POST /mail/contacts/recent/forget` | `{address}` or `{all: true}` → `ForgottenView` | contacts |
+  | Route                                    | Body / result                                                  | Rate window   |
+  | ---------------------------------------- | -------------------------------------------------------------- | ------------- |
+  | `GET /mail/address-books`                | `AddressBooksView` (passive when asked)                        | contacts      |
+  | `POST /mail/accounts/{id}/contacts/sync` | waits up to 2 s, then `ContactsSyncView`                       | contacts sync |
+  | `GET /mail/accounts/{id}/contacts/sync`  | `ContactsSyncView` (passive when asked)                        | contacts      |
+  | `POST /mail/contacts/query`              | `ContactQueryRequest` → `ContactPageView` (default 200)        | contacts      |
+  | `GET /mail/contacts/{id}`                | `ContactView`, the photo as a `data:` URL (passive when asked) | contacts      |
+  | `POST /mail/contacts/complete`           | `CompleteRequest` → `CompletionView` (default 8)               | completion    |
+  | `POST /mail/contacts/senders`            | `SendersRequest` → `SendersView` (passive when asked)          | contacts      |
+  | `POST /mail/contacts/recent/forget`      | `{address}` or `{all: true}` → `ForgottenView`                 | contacts      |
 
   Rate windows per person (`throttle.rs`): contacts 300 a minute
   (`mail_contacts`), completion 300 a minute (`mail_contacts_complete`), contacts
@@ -7105,6 +7188,7 @@ completion, the sender check. Changes are round two (below).
   `X-Passive-Request: 1` (`Idle::LookupWhenAsked`, `Routes::mail_lookup`); CSRF is
   still checked. There is no photo route: the photo is embedded in `ContactView`
   (CSP `img-src data:` already allows it).
+
 - **Desktop commands** (`commands/contacts.rs`): `mail_address_books`,
   `mail_contacts_sync`, `mail_contacts_sync_status`, `mail_contacts_query`,
   `mail_contact`, `mail_contacts_complete`, `mail_contacts_senders`,
@@ -7165,7 +7249,7 @@ deleted and restored contacts, Recently Deleted and export. Lists are round thre
     (`edit::merge(base, fields, stored)`: entries matched by value and label; the
     newer version wins where only it changed; a removal of an entry the server
     changed removes nothing). Apply sends `{revision: contact.revision, base:
-    contact.fields, fields: merged}`.
+contact.fields, fields: merged}`.
   - **Line by line** (`edit::apply(raw, base, fields, now)`): the card is split into
     logical lines with their byte spans; only the lines of fields that differ between
     `base` and `fields` are replaced, removed or added (after the last line of their
@@ -7193,7 +7277,7 @@ deleted and restored contacts, Recently Deleted and export. Lists are round thre
     with a new `UID` (`edit::with_new_uid`).
   - **Writes** run under the account's DAV claim (a running sync: wait up to 3 s, then
     `Busy`), with `If-None-Match: *` for a new card or a restore and `If-Match:
-    <stored ETag>` for a change or a delete. A `412` writes nothing: the card is
+<stored ETag>` for a change or a delete. A `412` writes nothing: the card is
     fetched again and stored, and the answer is `Changed` (with the newer contact and
     `merged`). After every write the card is fetched again (`fetch_one` keeps only the
     answer whose href is the one asked) and stored, so what is stored is what the
@@ -7240,15 +7324,15 @@ deleted and restored contacts, Recently Deleted and export. Lists are round thre
   `mail.contact_deleted` (`count`, per account), with account, sign-in method and
   book only.
 
-  | Route | Body / result |
-  |---|---|
-  | `POST /mail/address-books/{bookId}/contacts` | `{fields}` → `ContactSaveView` |
-  | `PUT /mail/contacts/{contactId}` | `{revision, base, fields}` → `ContactSaveView` |
-  | `POST /mail/contacts/{contactId}/copy` | `{bookId}` → `ContactSaveView` |
-  | `POST /mail/contacts/delete` | `{ids}` → `DeleteResultsView` |
-  | `GET /mail/contacts/deleted` | `DeletedContactsView` |
-  | `POST /mail/contacts/deleted/restore` | `{ids}` → `RestoreResultsView` |
-  | `POST /mail/contacts/export` | `{ids}` or `{bookId}` → `ContactsExportView` |
+  | Route                                        | Body / result                                  |
+  | -------------------------------------------- | ---------------------------------------------- |
+  | `POST /mail/address-books/{bookId}/contacts` | `{fields}` → `ContactSaveView`                 |
+  | `PUT /mail/contacts/{contactId}`             | `{revision, base, fields}` → `ContactSaveView` |
+  | `POST /mail/contacts/{contactId}/copy`       | `{bookId}` → `ContactSaveView`                 |
+  | `POST /mail/contacts/delete`                 | `{ids}` → `DeleteResultsView`                  |
+  | `GET /mail/contacts/deleted`                 | `DeletedContactsView`                          |
+  | `POST /mail/contacts/deleted/restore`        | `{ids}` → `RestoreResultsView`                 |
+  | `POST /mail/contacts/export`                 | `{ids}` or `{bookId}` → `ContactsExportView`   |
 
 - **Desktop commands** (`commands/contacts_write.rs`): `mail_contact_create`
   (`{bookId, request}`), `mail_contact_update` and `mail_contact_copy`
@@ -7376,15 +7460,16 @@ operations.
   request with people and lists records `mail.contact_deleted` for the people too);
   account, sign-in method and book only, never a name or an address.
 
-  | Route | Body / result |
-  |---|---|
-  | `POST /mail/address-books/{bookId}/lists` | `{name, members}` → `ListSaveView` |
-  | `PUT /mail/lists/{listId}` | `{revision?, name?, add?, remove?}` → `ListSaveView` |
-  | `POST /mail/list-changes/{changeId}/undo` | → `ListSaveView` |
-  | `POST /mail/lists/{listId}/copy` | `{bookId}` → `ListSaveView` |
-  | `GET /mail/contacts/{contactId}/lists` | `ContactListsView` |
+  | Route                                     | Body / result                                        |
+  | ----------------------------------------- | ---------------------------------------------------- |
+  | `POST /mail/address-books/{bookId}/lists` | `{name, members}` → `ListSaveView`                   |
+  | `PUT /mail/lists/{listId}`                | `{revision?, name?, add?, remove?}` → `ListSaveView` |
+  | `POST /mail/list-changes/{changeId}/undo` | → `ListSaveView`                                     |
+  | `POST /mail/lists/{listId}/copy`          | `{bookId}` → `ListSaveView`                          |
+  | `GET /mail/contacts/{contactId}/lists`    | `ContactListsView`                                   |
 
   `ListSaveView` is `{outcome: saved | changed | gone, contact, kept, undoId}`.
+
 - **Desktop commands** (`commands/contacts_lists.rs`): `mail_list_create`,
   `mail_list_update`, `mail_list_copy`, `mail_list_undo`, `mail_contact_lists`, with
   numeric ids, in the server's order of checks; arguments at most 1 MiB.
@@ -7439,7 +7524,7 @@ pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
   whole-account GET has its own limit, `mail_contacts_duplicates` (20 per 5 minutes,
   desktop the same); the `contactId` GET counts as a contacts read.
 - **Not The Same Person (B11)**: `contact_not_same (account_id, host, key_a, key_b,
-  made_at)`, a pair of the two cards' stable keys (so it survives a sync), at most
+made_at)`, a pair of the two cards' stable keys (so it survives a sync), at most
   `MAX_HIDDEN_PAIRS` = 5,000 per account (the oldest go). Pairs of an account whose
   server host changed are dropped. A hidden pair is left out of the shown groups; the
   hidden groups are made of hidden pairs whose two contacts are not in one shown group.
@@ -7522,18 +7607,19 @@ pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
   (`count`, `lists`, `finished`, `copyOnly` or `retried`) and `mail.merge_undone`
   (`restored`, `left`): account and book, counts only, never a name or an address.
 
-  | Route | Body / result |
-  |---|---|
-  | `GET /mail/accounts/{accountId}/contact-duplicates?hidden=true&contactId=` | `DuplicatesView` |
-  | `POST /mail/contact-duplicates/hidden` | `{contactIds, hide}` → `{changed}` |
-  | `POST /mail/contact-merges/preview` | `{contactIds}` → `MergePreviewView` |
-  | `POST /mail/contact-merges` | `{keepId, otherIds, revisions, choices?, copyOnly?}` → `MergeResultView` |
-  | `POST /mail/contact-merges/{mergeId}/finish` | → `MergeResultView` |
-  | `POST /mail/contact-merges/{mergeId}/undo` | → `{parts}` |
+  | Route                                                                      | Body / result                                                            |
+  | -------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+  | `GET /mail/accounts/{accountId}/contact-duplicates?hidden=true&contactId=` | `DuplicatesView`                                                         |
+  | `POST /mail/contact-duplicates/hidden`                                     | `{contactIds, hide}` → `{changed}`                                       |
+  | `POST /mail/contact-merges/preview`                                        | `{contactIds}` → `MergePreviewView`                                      |
+  | `POST /mail/contact-merges`                                                | `{keepId, otherIds, revisions, choices?, copyOnly?}` → `MergeResultView` |
+  | `POST /mail/contact-merges/{mergeId}/finish`                               | → `MergeResultView`                                                      |
+  | `POST /mail/contact-merges/{mergeId}/undo`                                 | → `{parts}`                                                              |
 
   The choice fields are `nameId`, `nicknameId`, `companyId`, `birthdayId`, `noteId`,
   `photoId` and `bothNotes` (named `…Id` so the desktop contract test turns them into
   numbers). `DeletedContactView` gains `mergeId` and `mergeKept`.
+
 - **Desktop commands** (`commands/contacts_merge.rs`): `mail_contact_duplicates`,
   `mail_hide_duplicates`, `mail_merge_preview`, `mail_merge_contacts`,
   `mail_merge_finish`, `mail_merge_undo`, with numeric ids, in the server's order of
@@ -7630,13 +7716,13 @@ round three, view 4). Nothing about a list is ever written.
 - **Server routes.** `POST /mail/contacts/query` takes `show` (`all` default,
   `people`, `lists`); `ContactSummaryView` gains `list` and `members`;
   `ContactView` gains `list` (`ListView {members: [{contactId, name, address}],
-  notFound, nested, more}`, null for a person); `CompletionView` gains `lists`
+notFound, nested, more}`, null for a person); `CompletionView` gains `lists`
   (`[{contactId, name, members, bookName}]`). New: `POST /mail/contacts/recipients`
   (`{ids}` → `RecipientsView {recipients: [{name, address}], withoutAddress,
-  notFound, nested, more, truncated}`), `Access::Mail`, counted first in a window of
+notFound, nested, more, truncated}`), `Access::Mail`, counted first in a window of
   its own (`mail_contacts_recipients`, 60 a minute: each request may look at 5,000
   members), then the body (`deny_unknown_fields`), then the ids (`422
-  validation_failed` `required` / `too_many`, then `404 not_found` for any foreign
+validation_failed` `required` / `too_many`, then `404 not_found` for any foreign
   id). It changes nothing, so no audit entry. Guards: `tests/routes.rs`, the id sweeps
   in `tests/mail.rs` and `tests/mail_security.rs`.
 - **Desktop command** `mail_contacts_recipients` (`{request: {ids}}`), registered in
@@ -7764,20 +7850,21 @@ is show/hide, kept by WeMailIt. User docs: [Calendar](calendar.md).
   checked (`set_shown` checks the calendar is the person's before the body), and
   another person's id is the same `404` as a missing or malformed one:
 
-  | Route | Body / result | Rate window |
-  |---|---|---|
-  | `GET /mail/calendars` | `CalendarsView` (passive when asked) | calendar |
-  | `POST /mail/accounts/{id}/calendars/sync` | waits up to 2 s, then `CalendarSyncView` | calendar sync |
-  | `GET /mail/accounts/{id}/calendars/sync` | `CalendarSyncView` (passive when asked) | calendar |
-  | `POST /mail/calendars/{id}/shown` | `{shown}` → `CalendarView`; showing a hidden one also starts the account's sync (without waiting) when the calendar sync window allows | calendar (+ calendar sync) |
-  | `GET /mail/calendars/events?from&to&timeZone` | `EventRangeView` (passive when asked) | calendar |
-  | `GET /mail/calendars/events/{id}` | `EventView` (passive when asked) | calendar |
+  | Route                                         | Body / result                                                                                                                          | Rate window                |
+  | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+  | `GET /mail/calendars`                         | `CalendarsView` (passive when asked)                                                                                                   | calendar                   |
+  | `POST /mail/accounts/{id}/calendars/sync`     | waits up to 2 s, then `CalendarSyncView`                                                                                               | calendar sync              |
+  | `GET /mail/accounts/{id}/calendars/sync`      | `CalendarSyncView` (passive when asked)                                                                                                | calendar                   |
+  | `POST /mail/calendars/{id}/shown`             | `{shown}` → `CalendarView`; showing a hidden one also starts the account's sync (without waiting) when the calendar sync window allows | calendar (+ calendar sync) |
+  | `GET /mail/calendars/events?from&to&timeZone` | `EventRangeView` (passive when asked)                                                                                                  | calendar                   |
+  | `GET /mail/calendars/events/{id}`             | `EventView` (passive when asked)                                                                                                       | calendar                   |
 
   Rate windows per person: calendar 300 a minute (`mail_calendar`), calendar sync
   20 in 5 minutes (`mail_calendar_sync`). The events query gives `422` for a
   missing or non-integer `from`/`to`, `to` not after `from` (`invalid`) or more
   than 62 days later (`too_long`), and a `timeZone` that is not a known IANA name of
   at most 64 characters. No event data is logged.
+
 - **Desktop commands** (`commands/calendar.rs`): `mail_calendars`,
   `mail_calendar_sync`, `mail_calendar_sync_status`, `mail_calendar_set_shown`,
   `mail_calendar_events`, `mail_calendar_event`, with the server's shapes and
@@ -7899,17 +7986,17 @@ one occurrence or the series, delete with confirmation and Recently Deleted,
   on every route. Read-only calendars, meetings, cancelled events and unsupported
   series are `422 mail_action_refused`; field problems `422` with `fields`.
 
-  | Route | Answer | Window |
-  |---|---|---|
-  | `GET /mail/calendars/events/{id}/editor?occurrence` | `EventEditorView` | calendar |
-  | `POST /mail/calendars/{id}/events` | `EventSaveView` | calendar write |
-  | `PUT /mail/calendars/events/{id}` | `{occurrence?, revision, base, fields}` → `EventSaveView` (`saved`, `changed` with `current`, `gone`) | calendar write |
-  | `POST /mail/calendars/events/{id}/delete` | `{occurrence?, series, revision}` → `EventDeleteView` (`deleted`, `changed`, `gone`, `unavailable`, `copy_not_kept`) | calendar write |
-  | `GET /mail/calendars/deleted` | `DeletedEventView[]` | calendar |
-  | `POST /mail/calendars/deleted/restore` | `{ids}` (at most 50) → `EventRestoreView[]` | calendar write |
-  | `GET` / `PUT /mail/calendar-settings` | `CalendarSettingsView` | calendar / calendar write |
-  | `GET /mail/calendars/reminders?from&to&timeZone` | `ReminderView[]` (always passive) | calendar |
-  | `POST /mail/calendars/reminders/state` | `{eventId, occurrence, action, until?}` → `204` | calendar write |
+  | Route                                               | Answer                                                                                                               | Window                    |
+  | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+  | `GET /mail/calendars/events/{id}/editor?occurrence` | `EventEditorView`                                                                                                    | calendar                  |
+  | `POST /mail/calendars/{id}/events`                  | `EventSaveView`                                                                                                      | calendar write            |
+  | `PUT /mail/calendars/events/{id}`                   | `{occurrence?, revision, base, fields}` → `EventSaveView` (`saved`, `changed` with `current`, `gone`)                | calendar write            |
+  | `POST /mail/calendars/events/{id}/delete`           | `{occurrence?, series, revision}` → `EventDeleteView` (`deleted`, `changed`, `gone`, `unavailable`, `copy_not_kept`) | calendar write            |
+  | `GET /mail/calendars/deleted`                       | `DeletedEventView[]`                                                                                                 | calendar                  |
+  | `POST /mail/calendars/deleted/restore`              | `{ids}` (at most 50) → `EventRestoreView[]`                                                                          | calendar write            |
+  | `GET` / `PUT /mail/calendar-settings`               | `CalendarSettingsView`                                                                                               | calendar / calendar write |
+  | `GET /mail/calendars/reminders?from&to&timeZone`    | `ReminderView[]` (always passive)                                                                                    | calendar                  |
+  | `POST /mail/calendars/reminders/state`              | `{eventId, occurrence, action, until?}` → `204`                                                                      | calendar write            |
 
   Calendar write: 60 a minute per person (`mail_calendar_write`). Audit:
   `mail.calendar_event_created`, `_changed`, `_deleted` with the person, account and
@@ -7921,6 +8008,7 @@ one occurrence or the series, delete with confirmation and Recently Deleted,
   retrying a create does not make a second event. Tests: `tests/calendar_write.rs`; every route is in the reviewed lists of
   `tests/routes.rs` and the id sweeps of `tests/mail_security.rs` (a second person's
   ids).
+
 - **Desktop commands** (`commands/calendar_write.rs`, table above): the server's
   shapes, checks and order (rate window → engine → id → body; `limits.rs`:
   `calendar_write`, 60 a minute), main window only; `contract_tests.rs` checks the
@@ -8004,13 +8092,13 @@ cancelled, a reply to yours, in Junk). User docs: [Calendar](calendar.md#meeting
   rate windows → path id (`404`) → body → body ids (`calendarId`, `404`) → refusals
   (`422 mail_action_refused`) → field problems → revision (`changed`) → write.
 
-  | Route | Request → answer | Rate windows |
-  | --- | --- | --- |
-  | `POST /mail/calendars/events/{id}/answer` | `{answer, revision, sendReply}` → `EventAnswerView` (`reply`, `replyError`, `sent`) | calendar write; the engine checks the sending limits when WeMailIt sends |
-  | `GET /mail/messages/{id}/invitation?timeZone` | `MessageInvitationView` (never passive; changes nothing) | calendar |
-  | `POST /mail/messages/{id}/invitation/answer` | `{answer, sendReply, comment, calendarId, revision}` → `InvitationActionView` (`reply`, `replyError`, `added`) | calendar write; as above |
-  | `POST /mail/messages/{id}/invitation/update` | `{revision, confirmUnverified}` → `InvitationActionView` | calendar write |
-  | `POST /mail/messages/{id}/invitation/remove` | `{revision, confirmUnverified}` → `InvitationActionView` | calendar write |
+  | Route                                         | Request → answer                                                                                               | Rate windows                                                             |
+  | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+  | `POST /mail/calendars/events/{id}/answer`     | `{answer, revision, sendReply}` → `EventAnswerView` (`reply`, `replyError`, `sent`)                            | calendar write; the engine checks the sending limits when WeMailIt sends |
+  | `GET /mail/messages/{id}/invitation?timeZone` | `MessageInvitationView` (never passive; changes nothing)                                                       | calendar                                                                 |
+  | `POST /mail/messages/{id}/invitation/answer`  | `{answer, sendReply, comment, calendarId, revision}` → `InvitationActionView` (`reply`, `replyError`, `added`) | calendar write; as above                                                 |
+  | `POST /mail/messages/{id}/invitation/update`  | `{revision, confirmUnverified}` → `InvitationActionView`                                                       | calendar write                                                           |
+  | `POST /mail/messages/{id}/invitation/remove`  | `{revision, confirmUnverified}` → `InvitationActionView`                                                       | calendar write                                                           |
 
   `answer` is a string: anything but `accepted`, `tentative`, `declined` is
   `422 validation_failed` on `answer` (server, desktop and fake alike), checked right
@@ -8024,6 +8112,7 @@ cancelled, a reply to yours, in Junk). User docs: [Calendar](calendar.md#meeting
   Tests: `tests/calendar_meeting.rs` (outside invitation, spoofed sender, answering in
   the calendar, delete with `tell`), and every route in `tests/routes.rs`,
   `tests/mail.rs` and `tests/mail_security.rs`.
+
 - **Desktop commands** (`commands/calendar_meeting.rs`): `mail_calendar_event_answer`,
   `mail_message_invitation`, `mail_message_invitation_answer`,
   `mail_message_invitation_update`, `mail_message_invitation_remove`, with the server's
@@ -8152,7 +8241,7 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   (`eventDrag.ts`, `retimedFields`: the clock moves in the event's own zone, a floating
   time by its clock, all-day events by dates, a weekly or monthly repeat follows its
   start's day through `repeatFollowingStart`) and saves with `PUT
-  /mail/calendars/events/{id}` over the revision read, `base` as read: the same
+/mail/calendars/events/{id}` over the revision read, `base` as read: the same
   ETag/If-Match, Changed Elsewhere and meeting rules as the editor. A meeting with
   people whose save `sendsUpdates` asks first; Undo is a second save back over the
   version the first save answered with (a meeting asks again).
@@ -8174,8 +8263,8 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
 - **Open moves**: `GET /mail/calendars/transfers` → `{transfers: OpenTransferView[]}`
   (moves of the person's accounts that ended half done, or were left `running` by an
   earlier run of the program; both calendars are read again for each), and `POST
-  /mail/calendars/transfers/{transferId}` with `{choice: "check" | "remove_original" |
-  "keep_both"}` → `TransferResolvedView` (`outcome`: `moved`, `closed`, `open` with the
+/mail/calendars/transfers/{transferId}` with `{choice: "check" | "remove_original" |
+"keep_both"}` → `TransferResolvedView` (`outcome`: `moved`, `closed`, `open` with the
   `transfer` as read now). `OpenTransferView`: `id`, `account`, `fromCalendarId`,
   `toCalendarId`, `summary`, `why` (`not_removed`, `original_changed`,
   `removal_unanswered`, `not_checked`, `copy_differs`, `copy_unanswered`,
@@ -8190,7 +8279,7 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
 - **Engine** (`calendar/transfer.rs`, `engine/calendar_transfer.rs`,
   `transfer_calendar_event`, `open_calendar_transfers`, `resolve_calendar_transfer`).
   The way a move goes is chosen in one place, `transfer::move_plan(same_account,
-  people)`, with `TRY_SERVER_MOVE`. `people` is `transfer::is_meeting` (any `ATTENDEE`,
+people)`, with `TRY_SERVER_MOVE`. `people` is `transfer::is_meeting` (any `ATTENDEE`,
   or an `ORGANIZER` that is not the account, in any component) or `names_people`; a
   meeting is never copied and removed, and an organizer-only event moved to another
   account loses its `ORGANIZER` (`without_organizer`). Before anything is sent the move
@@ -8405,7 +8494,7 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
 - **Server**: `POST /mail/calendars/search` (`api/calendar.rs`, `search`, CSRF, the
   calendar rate window) with `{q, timeZone, showDeclined?}` → `EventSearchView`
   (`from`, `to`, `now`, `timeZone`, `results: [{occurrence, upcoming, matched,
-  excerpt, rule}]`, `truncated`). A `POST` so the words are never in an address or an
+excerpt, rule}]`, `truncated`). A `POST` so the words are never in an address or an
   access log line; nothing of them is logged. Registered with `Routes::mail_lookup`: a
   search the panel runs again by itself sends `X-Passive-Request` and does not refresh
   the session's idle time. `422` for `q` missing or blank (`required`), too long
@@ -8542,7 +8631,7 @@ imported into one of the person's calendars. Export As Calendar File
 - **Back-off** (`engine/calendar_subscribe.rs`, `retry_wait`): a failed refresh waits
   `RETRY_FIRST_SECS` (6 h, the shortest refresh, so a failing site is never asked more
   often than a working one), doubled for each failure in a row (`calendar_subscriptions.
-  failures`) up to `RETRY_MAX_SECS` (a week), plus up to `RETRY_JITTER_PERCENT` (10 %)
+failures`) up to `RETRY_MAX_SECS` (a week), plus up to `RETRY_JITTER_PERCENT` (10 %)
   at random. A clean read or a `304` resets it. A `429` or `503` is `refused` to the
   person; its `Retry-After` (seconds or an HTTP date in any of its three forms, at most
   `RETRY_AFTER_MAX`, a week) is a floor for the wait and is stored as `not_before`,
@@ -8651,18 +8740,18 @@ imported into one of the person's calendars. Export As Calendar File
 - **Server routes** (`api/calendar_subscribe.rs`; calendar write window, 60 a minute,
   except the list of removed subscriptions, a calendar read, passive when asked):
 
-  | Route | Answer |
-  |---|---|
-  | `POST /mail/accounts/{id}/calendars/subscriptions` | `{address, name?, refresh?}` → `SubscribeView` (`subscribed` or `refused` with `problem` and a fixed `message`; nothing kept) |
-  | `POST /mail/calendars/{id}/subscription/refresh` | `RefreshView` (a failure keeps the events read before) |
-  | `PUT /mail/calendars/{id}/subscription` | `{name?, refresh?}` → `CalendarView` |
-  | `DELETE /mail/calendars/{id}/subscription` | `204` (kept 30 days) |
-  | `POST /mail/calendars/{id}/subscription/restore` | `CalendarView` |
-  | `GET /mail/calendars/subscriptions/removed` | `RemovedSubscriptionsView` |
-  | `POST /mail/calendars/{id}/import` | the file as `text/calendar` (at most 5 MB, else `413`; another type `415`), its name in `X-File-Name` (percent-encoded UTF-8; never in the address, which access logs keep) → `ImportPreviewView` |
-  | `POST /mail/calendars/imports/{token}/preview` | `{calendarId}` → `ImportPreviewView` |
-  | `POST /mail/calendars/imports/{token}/events` | `{calendarId, uids}` (1 to 50) → `ImportAddedView` |
-  | `DELETE /mail/calendars/imports/{token}` | `204` (`404` when not kept) |
+  | Route                                              | Answer                                                                                                                                                                                            |
+  | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `POST /mail/accounts/{id}/calendars/subscriptions` | `{address, name?, refresh?}` → `SubscribeView` (`subscribed` or `refused` with `problem` and a fixed `message`; nothing kept)                                                                     |
+  | `POST /mail/calendars/{id}/subscription/refresh`   | `RefreshView` (a failure keeps the events read before)                                                                                                                                            |
+  | `PUT /mail/calendars/{id}/subscription`            | `{name?, refresh?}` → `CalendarView`                                                                                                                                                              |
+  | `DELETE /mail/calendars/{id}/subscription`         | `204` (kept 30 days)                                                                                                                                                                              |
+  | `POST /mail/calendars/{id}/subscription/restore`   | `CalendarView`                                                                                                                                                                                    |
+  | `GET /mail/calendars/subscriptions/removed`        | `RemovedSubscriptionsView`                                                                                                                                                                        |
+  | `POST /mail/calendars/{id}/import`                 | the file as `text/calendar` (at most 5 MB, else `413`; another type `415`), its name in `X-File-Name` (percent-encoded UTF-8; never in the address, which access logs keep) → `ImportPreviewView` |
+  | `POST /mail/calendars/imports/{token}/preview`     | `{calendarId}` → `ImportPreviewView`                                                                                                                                                              |
+  | `POST /mail/calendars/imports/{token}/events`      | `{calendarId, uids}` (1 to 50) → `ImportAddedView`                                                                                                                                                |
+  | `DELETE /mail/calendars/imports/{token}`           | `204` (`404` when not kept)                                                                                                                                                                       |
 
   A calendar view carries `subscription` (`SubscriptionView`: the host only, never the
   address; how often; when last read; since when failing and why). Audit:
@@ -8682,8 +8771,8 @@ imported into one of the person's calendars. Export As Calendar File
 
   Export As Calendar File (`api/calendar_export.rs`, calendar-export-save-all.html):
 
-  | Route | Body → answer |
-  |---|---|
+  | Route                              | Body → answer                                                                                                                                                                                                                      |
+  | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | `POST /mail/calendars/{id}/export` | `{}` (every event) or `{from, to, timeZone}` (days `YYYY-MM-DD` in that zone, at most 10 years with the last day included; all three or none) → `CalendarExportView` `{fileName, ics, count, skipped}` (`count` 0: an empty `ics`) |
 
   Counted towards `mail_calendar_write`, then the calendar is looked up (another
@@ -8720,6 +8809,7 @@ imported into one of the person's calendars. Export As Calendar File
   components), `tests/calendar_export.rs` (also over 16 MB, a hidden calendar), and the
   route is in `tests/routes.rs`, `tests/mail.rs` and `tests/mail_security.rs` (another
   person's 404, a subscription refused, the body and rate limits). No migration.
+
 - **Desktop commands** (`commands/calendar_subscribe.rs`, table above): the server's
   shapes and order; the file is sent as text in the arguments; `contract_tests.rs`
   checks them against `api/openapi.json` (a `text` argument is the `text/calendar` body).

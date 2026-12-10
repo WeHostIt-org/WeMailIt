@@ -19,6 +19,14 @@ export interface SearchPlace {
   accountAddress?: string | undefined;
 }
 
+/** A person the suggestions can offer (D5). */
+export interface SearchPerson {
+  name: string;
+  address: string;
+  /** Written to by the person: offered as Sent To as well as From. */
+  sentTo?: boolean;
+}
+
 /** The search the box, the chips and saved searches share. */
 export interface MailSearch {
   /** The words searched (typed shortcuts already read into `filters`). */
@@ -36,9 +44,15 @@ export interface MailSearch {
   /** The place shown before searching: This Folder and This Account name it. */
   place: SearchPlace;
   setPlace: (place: SearchPlace) => void;
-  /** People from conversations the window has loaded (suggestions, D5). */
-  people: { name: string; address: string }[];
-  setPeople: (people: { name: string; address: string }[]) => void;
+  /**
+   * People from conversations the window has loaded (suggestions, D5); `sentTo`: one the
+   * person wrote to (a Sent folder conversation), offered as a Sent To filter too.
+   */
+  people: SearchPerson[];
+  setPeople: (people: SearchPerson[]) => void;
+  /** More Filters (D10), or the phone's Filters sheet (D30), is open. */
+  filtersOpen: boolean;
+  setFiltersOpen: (open: boolean) => void;
   /** The saved search shown, if one was chosen in the folder pane. */
   savedId: string | null;
   setSavedId: (id: string | null) => void;

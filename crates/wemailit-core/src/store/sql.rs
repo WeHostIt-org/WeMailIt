@@ -347,7 +347,7 @@ fn search_documents(conn: &Conn, ids: &[i64]) -> Result<Vec<(i64, i64, String)>>
             let names: Option<String> = r.get(8)?;
             let mut body = snippet.unwrap_or_default();
             // As SQLite's `message_search_source`: the preview, the cached
-            // body's text, then the attachment file names (migration 33).
+            // body's text, then the attachment file names (migration 34).
             for more in [text, names].into_iter().flatten() {
                 body.push(' ');
                 body.push_str(&more);

@@ -9,6 +9,8 @@ import type {
   MailLimits,
   PictureListWire,
   ReadOptions,
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
   SaveAgain,
   SaveAllOutcome,
   SaveAttachmentsProgressWire,
@@ -564,6 +566,8 @@ export class ServerMailSource implements MailSource {
         syncedUpTo: a.syncedUpTo ? fromSeconds(a.syncedUpTo) : null,
         lastSynced: a.lastSynced ? fromSeconds(a.lastSynced) : null,
         syncState: a.syncState ?? null,
+        ...(a.storedMessages !== undefined ? { storedMessages: a.storedMessages } : {}),
+        ...(a.serverMessages !== undefined ? { serverMessages: a.serverMessages } : {}),
       }));
     return results;
   }
@@ -571,6 +575,11 @@ export class ServerMailSource implements MailSource {
   async searchServer(params: ServerSearchParamsWire): Promise<ServerSearchWire> {
     if (!this.client.searchServer) throw new Error("This is not available here yet.");
     return this.client.searchServer(params);
+  }
+
+  async openServerHit(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire> {
+    if (!this.client.openServerHit) throw new Error("This is not available here yet.");
+    return this.client.openServerHit(params);
   }
 
   async savedSearches(): Promise<SavedSearchListWire> {
@@ -842,9 +851,15 @@ export class ServerMailSource implements MailSource {
   }
 
   private async rulesOf(folderId: string): Promise<FolderTagRules> {
-    if (!this.client.folderTagRules) return { known: false, anyNew: true, notAccepted: [] };
+    if (!this.client.folderTagRules)
+      return { known: false, readOnly: false, anyNew: true, notAccepted: [] };
     const rules = await this.client.folderTagRules(folderId);
-    return { known: rules.known, anyNew: rules.anyNew, notAccepted: rules.notAcceptedTagIds };
+    return {
+      known: rules.known,
+      readOnly: rules.readOnly,
+      anyNew: rules.anyNew,
+      notAccepted: rules.notAcceptedTagIds,
+    };
   }
 
   private async newTag(name: string): Promise<Tag> {

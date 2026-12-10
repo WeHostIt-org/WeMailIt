@@ -57,6 +57,10 @@ export interface SearchBox {
   controls?: string | undefined;
   /** Mail: the scope button at the box's right end (design/mockups/search.html D1). */
   extra?: ReactNode;
+  /** Mail on a phone: the bar's Filters button opens the Filters sheet (D30). */
+  onFilters?: () => void;
+  /** The Filters sheet is open. */
+  filtersOpen?: boolean;
   /** Mail: the suggestions under the box (D4–D6), shown while it is open. */
   popup?: ReactNode;
   /** The suggestions are open (the box then controls them). */

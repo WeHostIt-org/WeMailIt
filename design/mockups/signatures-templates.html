@@ -1,0 +1,1551 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Signatures And Templates Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as admin-password-reset.html and
+   vacation-reply.html (web/src/styles/tokens.css, "Graphite"), trimmed to
+   what this mockup uses. Composer sizes are tokens.css's (--composer-label-w,
+   --editor-min-h, --editor-max, --menu-min-w, --suggest-w, --suggest-max-h,
+   --dialog-w 420px). "Mockup-only" ones belong to the review strip, the
+   notes and the drawn phones, not to the product. Product tokens added by
+   this mockup are under "Signatures and templates (new)".
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --control-h: 30px;
+  --control-sm-h: 26px;
+  --reader-max: 860px;
+  --editor-max: 860px;
+  --field-max: 440px;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --z-toast: 6;
+  --toast-w: 460px;
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+  --dialog-w: 420px;
+  --dialog-wide-w: 580px;
+  --spin-duration: 900ms;
+  --menu-min-w: 176px;
+  --suggest-w: 380px;
+  --suggest-max-h: 320px;
+  --composer-label-w: 64px;
+  --editor-min-h: 200px;
+  --editor-inline-min-h: 110px;
+  --admin-nav-w: 200px;
+
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --gutter-touch: 16px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* Signatures and templates (new) */
+  --st-content-max: 900px;          /* Settings pages with a list and an editor */
+  --st-preview-lines: 2;            /* lines of text shown per row in a list */
+  --st-sig-pic-h: 40px;             /* a signature picture at Small size, in the drawings */
+  --st-col-w: 220px;                /* the two default columns on Which Signature Goes Where */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled, button[aria-disabled="true"] { cursor: default; color: var(--color-text-faint); }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus { outline: none; }
+
+/* ---------- Buttons ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-secondary.danger { color: var(--color-danger); border-color: var(--color-danger); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn.sm { height: var(--control-sm-h); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tags { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.acct-dot { width: var(--space-4); height: var(--space-4); border-radius: var(--radius-pill); background: var(--color-account-1); flex: none; display: inline-block; }
+.acct-dot.a2 { background: var(--color-account-2); }
+
+/* ---------- Form fields ---------- */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; max-width: var(--field-max); }
+.field.wide { max-width: none; }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.field .opt { font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.input, .select { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: 0 0 0 var(--border-width) var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); line-height: var(--line-height-body); }
+.check .help { grid-column: 2; margin-top: var(--space-1); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.label-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); }
+.counter { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.counter.over { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+
+/* Callouts */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong, .callout b { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b, .callout.warn strong { color: var(--color-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon { color: var(--color-success); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as admin-password-reset.html)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); }
+.decisions li::before { content: "D" counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); margin-top: var(--space-5); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   APP SHELL (as vacation-reply.html)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; overflow: hidden; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; }
+.page.mailbg { padding: var(--space-7); background: var(--color-bg-app); }
+.page-inner { max-width: var(--st-content-max); min-width: 0; }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-head { display: flex; align-items: flex-start; gap: var(--space-6); }
+.page-head > div { flex: 1; min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+.settings-layout { display: grid; grid-template-columns: var(--admin-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.settings-nav { position: sticky; top: var(--space-0); }
+.settings-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.settings-nav ul { display: grid; gap: var(--space-1); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+
+/* Cards */
+.set-card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-6); padding: var(--space-7); }
+.set-head > div:first-child { flex: 1; min-width: 0; }
+.set-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.set-body { padding: var(--space-0) var(--space-7) var(--space-7); display: grid; gap: var(--space-6); }
+.save-state { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.save-state.bad { color: var(--color-danger); }
+
+/* A list of signatures or templates */
+.rows { border-top: var(--border-width) solid var(--color-divider); }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3) var(--space-6); align-items: center; padding: var(--space-6) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.row:last-child { border-bottom: var(--space-0); border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg); }
+.row .nm { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.row .pv { margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); display: -webkit-box; -webkit-line-clamp: var(--st-preview-lines); line-clamp: var(--st-preview-lines); -webkit-box-orient: vertical; overflow: hidden; }
+.row .meta { margin-top: var(--space-2); display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.row-acts { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); }
+.row.gone .nm { color: var(--color-text-muted); }
+.empty { display: grid; justify-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty .icon.lg { color: var(--color-text-faint); }
+.empty h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); }
+.skel { display: grid; gap: var(--space-4); padding: var(--space-7); }
+.skel span { height: var(--space-6); border-radius: var(--radius-xs); background: var(--color-surface-sunken); }
+.skel span:nth-child(2n) { width: 70%; }
+.busy-line { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+
+/* Defaults table */
+.tbl-wrap { overflow-x: auto; }
+table.grid { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.grid th, .grid td { text-align: left; padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); vertical-align: middle; }
+.grid th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); background: var(--color-surface-sunken); white-space: nowrap; }
+.grid td.sel { width: var(--st-col-w); }
+.grid .acct { display: flex; align-items: center; gap: var(--space-4); }
+.grid .acct .sub { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+
+/* The signature or template editor */
+.ed-form { display: grid; gap: var(--space-7); }
+.ed-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-8); align-items: start; }
+.ed-box { border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-raised); }
+.ed-box:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.ed-box[aria-invalid="true"] { border-color: var(--color-danger); }
+.ed-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-2) var(--space-3); border-bottom: var(--border-width) solid var(--color-divider); }
+.ed-tools .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-2) var(--space-2); }
+.ed-tools .spacer { flex: 1; }
+.ed-text { min-height: var(--editor-inline-min-h); padding: var(--space-6) var(--space-7); font-size: var(--font-size-md); line-height: var(--line-height-body); outline: none; }
+.ed-text p + p { margin-top: var(--space-1); }
+.ed-text a { color: var(--color-accent-text); }
+.ed-text.plain { font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre-wrap; }
+.sig-pic { display: inline-grid; place-items: center; height: var(--st-sig-pic-h); aspect-ratio: 3 / 1; border-radius: var(--radius-xs); background: var(--tag-pink-bg); color: var(--tag-pink-fg); font-size: var(--font-size-2xs); font-weight: var(--font-weight-bold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; margin-top: var(--space-3); }
+.sig-pic[aria-selected="true"] { box-shadow: 0 0 0 var(--border-width-strong) var(--color-focus); }
+.pic-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) var(--space-5); border-top: var(--border-width) solid var(--color-divider); background: var(--color-surface-sunken); font-size: var(--font-size-xs); }
+.pic-bar .spacer { flex: 1; }
+.preview { border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); }
+.preview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); }
+.preview-body { padding: var(--space-6) var(--space-7); font-size: var(--font-size-sm); line-height: var(--line-height-body); background: var(--color-surface); border-bottom-left-radius: var(--radius-md); border-bottom-right-radius: var(--radius-md); }
+.preview-body .dim { color: var(--color-text-faint); }
+.preview-body.plain { font-family: var(--font-mono); font-size: var(--font-size-xs); white-space: pre-wrap; }
+.form-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding-top: var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.form-foot .spacer { flex: 1; }
+.ph { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-3); border-radius: var(--radius-xs); background: var(--color-accent-soft); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.ph.unfilled { background: var(--color-warning-soft); color: var(--color-warning-text); box-shadow: inset 0 0 0 var(--border-width) var(--color-warning-text); }
+.file-chip { display: inline-flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--font-size-xs); background: var(--color-surface-raised); }
+.file-chip .sz { color: var(--color-text-muted); }
+.files { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+
+/* =====================================================================
+   COMPOSER (as the built composer, web/src/compose; drawn inline)
+   ===================================================================== */
+.composer { position: relative; max-width: var(--editor-max); margin: var(--space-0) auto; display: flex; flex-direction: column; background: var(--color-surface); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); overflow: visible; }
+.cmp-head { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-5) var(--space-4) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.cmp-title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.cmp-head .spacer { flex: 1; }
+.cmp-fields { border: var(--space-0); margin: var(--space-0); padding: var(--space-0); }
+.frow { display: grid; grid-template-columns: var(--composer-label-w) minmax(0, 1fr) auto; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); min-height: calc(var(--control-h) + var(--space-4)); }
+.frow > label { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.acct-pick { display: inline-flex; align-items: center; gap: var(--space-3); padding: var(--space-1) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); justify-self: start; }
+.acct-pick:hover { background: var(--color-surface-hover); }
+.acct-pick .ad { color: var(--color-text-muted); }
+.chip { display: inline-flex; align-items: center; gap: var(--space-2); height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); background: var(--color-surface-sunken); font-size: var(--font-size-sm); }
+.subj { font-size: var(--font-size-md); }
+.fmt { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-2) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.fmt .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-2) var(--space-2); }
+.fmt .spacer { flex: 1; }
+.fmt .btn { height: var(--control-sm-h); }
+.pop-wrap { position: relative; display: inline-flex; }
+.cmp-scroll { padding: var(--space-6) var(--space-7) var(--space-7); display: grid; gap: var(--space-5); min-height: var(--editor-min-h); align-content: start; }
+.editor { font-size: var(--font-size-md); line-height: var(--line-height-body); outline: none; }
+.editor p { min-height: calc(var(--font-size-md) * 1.5); }
+.editor.plain { font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: pre-wrap; }
+.caret { display: inline-block; width: var(--border-width-strong); height: 1.1em; vertical-align: text-bottom; background: var(--color-text); }
+.sig-block { position: relative; margin-top: var(--space-6); padding-top: var(--space-4); border-top: var(--border-width) dashed var(--color-border); }
+.sig-block .sig-label { position: absolute; top: calc(-1 * var(--space-5)); right: var(--space-0); display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-0) var(--space-3); background: var(--color-surface); color: var(--color-text-faint); font-size: var(--font-size-2xs); }
+.sig-block.changed { border-top-color: var(--color-warning-text); }
+.quote-toggle { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); justify-self: start; padding: var(--space-1) var(--space-3); border-radius: var(--radius-sm); }
+.quote-toggle:hover { background: var(--color-surface-hover); }
+.quoted { margin: var(--space-0); padding: var(--space-2) var(--space-0) var(--space-2) var(--space-6); border-left: var(--border-width-strong) solid var(--color-border); color: var(--color-text-muted); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.cmp-note { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: center; margin: var(--space-0) var(--space-7); margin-top: var(--space-5); padding: var(--space-4) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.cmp-note > .icon { color: var(--color-accent-text); }
+.cmp-note .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.cmp-note.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.cmp-note.warn > .icon { color: var(--color-warning-text); }
+.cmp-note.warn b { color: var(--color-text); }
+.cmp-attach { display: grid; gap: var(--space-3); padding-top: var(--space-5); border-top: var(--border-width) solid var(--color-divider); }
+.cmp-attach h3 { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); display: flex; align-items: center; gap: var(--space-3); }
+.cmp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.cmp-actions .spacer { flex: 1; }
+.draft-ind { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+
+/* Menus and pickers */
+.menu { position: absolute; z-index: var(--z-menu); top: calc(100% + var(--space-2)); left: var(--space-0); min-width: var(--menu-min-w); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.menu.right { left: auto; right: var(--space-0); }
+.menu.wide { width: var(--suggest-w); }
+.menu-cap { padding: var(--space-3) var(--space-4) var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.menu .sep-h { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.opt { display: grid; grid-template-columns: var(--icon-sm) minmax(0, 1fr) auto; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.opt:hover, .opt.active { background: var(--color-surface-hover); }
+.opt[aria-selected="true"] .chk { color: var(--color-accent-text); }
+.opt[aria-selected="false"] .chk { visibility: hidden; }
+.opt .sub2 { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.opt .kbd-hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.pick-list { max-height: var(--suggest-max-h); overflow-y: auto; }
+.pick-search { padding: var(--space-2) var(--space-2) var(--space-3); }
+
+/* Dialogs and toasts */
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; place-items: center; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.toast { position: absolute; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: var(--space-8); margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7)); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: center; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast > .icon { color: var(--color-success); }
+
+/* =====================================================================
+   PHONE (as admin-password-reset.html view 7)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--color-bg-chrome); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: var(--space-0); padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.ph-body { display: grid; gap: var(--space-6); padding: var(--gutter-touch); }
+.ph-body .help { font-size: var(--font-size-touch-xs); }
+.ph-body h3 { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.ph-body .select, .ph-body .input { height: var(--touch-min); font-size: var(--font-size-touch-input); }
+.ph-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-4); min-height: var(--touch-min); padding: var(--space-4) var(--space-0); border-bottom: var(--border-width) solid var(--color-divider); }
+.ph-row b { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.ph-row .sub { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.ph-sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); max-height: 80%; overflow-y: auto; background: var(--color-surface-raised); border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); border-top: var(--border-width) solid var(--color-border-strong); }
+.ph-sheet .dlg-title { font-size: var(--font-size-touch-lg); }
+.ph-sheet .opt { min-height: var(--touch-min); font-size: var(--font-size-touch-sm); }
+.ph-scrim { position: absolute; inset: var(--space-0); background: var(--color-scrim); }
+.ph-cmp { padding: var(--space-0) var(--gutter-touch); }
+.ph-cmp .frow { grid-template-columns: var(--composer-label-w) minmax(0, 1fr); padding: var(--space-4) var(--space-0); font-size: var(--font-size-touch-sm); }
+.ph-cmp .editor { padding: var(--space-6) var(--space-0); font-size: var(--font-size-touch-md); }
+.ph-fab { position: absolute; right: var(--gutter-touch); bottom: var(--gutter-touch); }
+
+/* =====================================================================
+   REFERENCE PAGES (storage view and decisions)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); counter-reset: d; }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .decisions li { font-size: var(--font-size-sm); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.ref table.grid { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); }
+.ref .grid td { vertical-align: top; line-height: var(--line-height-body); }
+.ref .grid tr:first-child th { border-top: var(--space-0); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+  .ed-two { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-sign" viewBox="0 0 24 24"><path d="M3.5 17c2.5 0 3.5-9 6-9s1 7 3.5 7 2-3 3.5-3 1.5 2 4 2"/><path d="M3.5 20.5h17"/></symbol>
+    <symbol id="i-template" viewBox="0 0 24 24"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h8M8 11.5h8M8 15h5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.1M12 12h.1M18 12h.1"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4"/></symbol>
+    <symbol id="i-recent" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/></symbol>
+    <symbol id="i-italic" viewBox="0 0 24 24"><path d="M10 5h8M6 19h8M14 5l-4 14"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 24 24"><path d="M7 4.5V11a5 5 0 0 0 10 0V4.5M5.5 20h13"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17.5 5-4.5 3.5 3 3-2.5 4.5 4"/></symbol>
+    <symbol id="i-clear" viewBox="0 0 24 24"><path d="M6 5h12M12 5l-3 14M4 20l16-16"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.1M4.5 12h.1M4.5 17h.1"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7.4 7.4a4.6 4.6 0 0 1-6.5-6.5l7.8-7.8a3 3 0 0 1 4.3 4.3l-7.7 7.7a1.5 1.5 0 0 1-2.1-2.1l7-7"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.5l7 3 3 7z"/><path d="m20.5 3.5-10 10"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5l-4 2v-7z"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5h8l9 9-8 8z"/><path d="M8 8.5h.1"/></symbol>
+    <symbol id="i-away" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2M3.5 4.5l3 3"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7.5l4 4v13h-11.5z"/><path d="M13.5 3.5V8h4.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-popout" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5l-8 8M17 14v5.5H4.5V7H10"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5a4 4 0 0 1-.6-8 5.5 5.5 0 0 1 10.6-1.5 4.5 4.5 0 0 1 .5 9.5z"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="sigs" aria-pressed="true">1 Signatures</button>
+    <button type="button" data-view="sigedit" aria-pressed="false">2 Edit A Signature</button>
+    <button type="button" data-view="compose" aria-pressed="false">3 Signature In Compose</button>
+    <button type="button" data-view="tpls" aria-pressed="false">4 Templates</button>
+    <button type="button" data-view="insert" aria-pressed="false">5 Template In Compose</button>
+    <button type="button" data-view="phone" aria-pressed="false">6 Phone</button>
+    <button type="button" data-view="storage" aria-pressed="false">7 Storage And Limits</button>
+    <button type="button" data-view="decisions" aria-pressed="false">8 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is saved or sent; all names and addresses are fictional. "Today" is Wednesday 9 December 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Signatures ===================== -->
+  <section class="view fill" data-view="sigs" aria-label="Signatures" hidden>
+    <div class="view-main" data-host="sigs"></div>
+    <aside class="notes" aria-labelledby="n-sg-h">
+      <h2 class="notes-h" id="n-sg-h">About This View</h2>
+      <p class="notes-p">Settings → <b>Signatures</b>, a new page in the Settings menu (web, and the same page in the desktop app's Settings). Two cards: <b>Your Signatures</b>, the list, and <b>Which Signature Goes Where</b>, the defaults for each mail account.</p>
+      <p class="notes-p">The story drawn: Dana Reyes has two mail accounts, Work (Mailcow) and Personal. New work mail gets the full signature with the logo; work replies get a short one; personal replies get none.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-sg">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-sg" data-ctl="sigs">
+          <button type="button" data-v="list">Signatures</button>
+          <button type="button" data-v="empty">None Yet</button>
+          <button type="button" data-v="loading">Loading</button>
+          <button type="button" data-v="error">Could Not Load</button>
+          <button type="button" data-v="removed">Just Removed</button>
+          <button type="button" data-v="saveerr">Default Not Saved</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Each row</b> shows the name, the first lines of the text, whether it has pictures, and where it is used ("Work · New Messages"). <b>Edit</b> opens view 2; <b>…</b> has <b>Duplicate</b> and <b>Remove</b>.</li>
+          <li><b>Which Signature Goes Where</b>: one row per mail account, two choices each, <b>New Messages</b> and <b>Replies And Forwards</b>, each a signature or <b>No Signature</b> (D2). A change is saved at once; the line under the card says "Saved". If it is not saved, the choice goes back and the line says why (Default Not Saved).</li>
+          <li>Aliases: WeMailIt sends only from the mailbox's own address today, so defaults are per account (D3).</li>
+          <li><b>Put “-- ” Above My Signature</b>, on by default, applies to the plain text version only (D7).</li>
+          <li><b>Remove</b> needs no question: the signature goes to <b>Recently Removed</b> for 30 days, and the toast has <b>Undo</b>. Any default that used it becomes No Signature and says so; <b>Restore</b> puts it back, with its defaults if nobody changed them meanwhile (D26).</li>
+          <li><b>Where they are kept</b> is said in one line: on the WeMailIt server for the web; on this computer for the desktop app (D24, D25).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The list is a plain list of rows; each row's buttons are named with the signature: "Edit Work Full", "More Actions For Work Full". The menu is <code>role="menu"</code>: arrow keys, Enter, Escape returns focus to its button.</li>
+          <li>The defaults are a table with column headers; each select is named by its row and column ("Work, New Messages"). The saved line is a polite status.</li>
+          <li>After Remove, focus goes to the next row's Edit (or New Signature when none is left); the toast is read politely and stays while it has focus or the pointer.</li>
+          <li>Loading is announced once ("Loading your signatures"); the error is <code>role="alert"</code> with Try Again.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D1</b>, <b>D2</b>, <b>D3</b>, <b>D7</b>, <b>D24</b>–<b>D26</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Edit A Signature ===================== -->
+  <section class="view fill" data-view="sigedit" aria-label="Edit A Signature" hidden>
+    <div class="view-main" data-host="sigedit"></div>
+    <aside class="notes" aria-labelledby="n-se-h">
+      <h2 class="notes-h" id="n-se-h">About This View</h2>
+      <p class="notes-p">The signature editor, a page of its own under Settings → Signatures (New Signature opens it empty). On the left the name and the text; on the right what recipients get, formatted and as plain text.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-se">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-se" data-ctl="sigedit">
+          <button type="button" data-v="rich">Formatted</button>
+          <button type="button" data-v="picture">Picture Chosen</button>
+          <button type="button" data-v="plain">Plain Text Only</button>
+          <button type="button" data-v="pasted">Pasted From Elsewhere</button>
+          <button type="button" data-v="errors">Checks</button>
+          <button type="button" data-v="saving">Saving</button>
+          <button type="button" data-v="failed">Not Saved</button>
+          <button type="button" data-v="leave">Leaving Unsaved</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Formatted or Plain Text Only</b> (D4). Formatted offers the composer's own formatting (bold, italic, underline, lists, links) and pictures; the plain text version is made from it automatically and shown on the right. Plain Text Only is typed as plain text.</li>
+          <li><b>Pictures</b> (D5): Insert Picture, paste or drop. Only PNG, JPEG, GIF and WebP, kept inside the signature and sent inside each message; nothing is ever loaded from the internet. Up to 3 pictures, 512 KB together. Location and camera details are removed when it is saved. A larger picture offers <b>Make It Smaller</b> (at most 600 pixels wide). Choosing a picture shows the composer's picture bar: sizes, Description…, Remove Picture.</li>
+          <li><b>Pasted From Elsewhere</b> (an Outlook or web signature): formatting the composer does not keep (colours, fonts, tables) is removed, and pictures from the internet are left out. One note says what was removed and how many pictures (D12).</li>
+          <li><b>Checks</b> before saving: a name is needed and must differ from the others; at most 10,000 characters; the error summary links to each field (D13).</li>
+          <li><b>Save</b> keeps the page open and says "Saved"; <b>Back To Signatures</b> with unsaved changes asks: Save, Discard Changes or Keep Editing.</li>
+          <li><b>Not Saved</b>: the server could not be reached or refused; what was typed stays, Try Again. Nothing is half-saved.</li>
+          <li>Editing a signature later does not change messages already written or drafts already saved (D11).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The text box is a labelled multi-line text box ("Signature Text"), described by the counter; the formatting bar is a <code>toolbar</code> with arrow keys between its buttons and the composer's shortcuts (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+K). Ctrl+S saves.</li>
+          <li>The preview is a region named "What Recipients Get", read-only, with a two-button switch (Formatted, Plain Text) that keeps <code>aria-pressed</code>.</li>
+          <li>Pictures are reached with the arrow keys as in the composer; the picture's description is what a screen reader reads, and the bar says so.</li>
+          <li>Saving is a polite status; errors are <code>role="alert"</code> and the fields are described by them.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D4</b>, <b>D5</b>, <b>D7</b>, <b>D11</b>–<b>D13</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Signature In Compose ===================== -->
+  <section class="view fill" data-view="compose" aria-label="Signature In Compose" hidden>
+    <div class="view-main" data-host="compose"></div>
+    <aside class="notes" aria-labelledby="n-cp-h">
+      <h2 class="notes-h" id="n-cp-h">About This View</h2>
+      <p class="notes-p">The composer as built, with one new button in the formatting bar, <b>Signature</b>, and the signature in the text, under a thin dashed line. The line and its small label are not sent.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-cp">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-cp" data-ctl="compose">
+          <button type="button" data-v="new">New Message</button>
+          <button type="button" data-v="reply">Reply</button>
+          <button type="button" data-v="menu">Signature Menu</button>
+          <button type="button" data-v="switched">From Changed</button>
+          <button type="button" data-v="kept">From Changed, Edited</button>
+          <button type="button" data-v="replace">Replace Edited?</button>
+          <button type="button" data-v="plain">Plain Text</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>New Message</b> starts with the account's New Messages signature; <b>Reply</b>, Reply All and Forward with its Replies And Forwards signature (D2).</li>
+          <li><b>Placement</b>: under your text and above the quoted message, which the composer keeps outside the text (D6). The cursor starts above the signature.</li>
+          <li><b>The Signature menu</b> lists the signatures, <b>No Signature</b>, and <b>Edit Signatures…</b> (opens Settings → Signatures; the message stays open). Choosing one replaces only the signature in this message (D8).</li>
+          <li><b>Edit it here</b> for this message only: type in it like any text. The label then says "Signature · Changed".</li>
+          <li><b>Replace Edited?</b> Choosing another signature after editing this one asks first: Replace or Keep Mine.</li>
+          <li><b>From changed</b> (D9): an untouched signature is swapped for the new account's default, and a quiet note says so, with Undo. An edited one stays; the note offers the new account's default.</li>
+          <li><b>Drafts</b> (D10): the signature is saved with the text. A message with nothing but its signature counts as empty: it is not saved to Drafts and closes without asking. A draft reopened from Drafts still knows its signature.</li>
+          <li><b>Plain Text</b>: the signature follows the format of the message; in plain text the “-- ” line comes first (D7). Switching to Plain Text turns its pictures into their descriptions (D4).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>Signature</b> is a menu button in the formatting bar (<code>aria-haspopup="listbox"</code>), named "Signature: Work Full". The list uses arrow keys, Enter and Escape, and typing jumps to a name.</li>
+          <li>In the text, the signature is a group named "Signature, Work Full" (or "…, Changed"); its dashed line and label are hidden from screen readers. Ctrl+Home and Ctrl+End move as usual; nothing traps the cursor.</li>
+          <li>The From note is a polite status; Undo is the next Tab stop and works for 10 seconds, also by Ctrl+Z when the text has not changed since.</li>
+          <li>No new keyboard shortcut (D27).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D2</b>, <b>D4</b>, <b>D6</b>–<b>D10</b>, <b>D27</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Templates ===================== -->
+  <section class="view fill" data-view="tpls" aria-label="Templates" hidden>
+    <div class="view-main" data-host="tpls"></div>
+    <aside class="notes" aria-labelledby="n-tp-h">
+      <h2 class="notes-h" id="n-tp-h">About This View</h2>
+      <p class="notes-p">Settings → <b>Templates</b>, a new page next to Signatures: text you send often, with an optional subject and files, kept for all your accounts unless you limit one to an account.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-tp">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-tp" data-ctl="tpls">
+          <button type="button" data-v="list">Templates</button>
+          <button type="button" data-v="empty">None Yet</button>
+          <button type="button" data-v="loading">Loading</button>
+          <button type="button" data-v="error">Could Not Load</button>
+          <button type="button" data-v="edit">Edit A Template</button>
+          <button type="button" data-v="errors">Checks</button>
+          <button type="button" data-v="recent">Recently Removed</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The list</b>: name, subject, first lines, files, and <b>All Accounts</b> or the one account it is for (D19). Search appears from 8 templates on.</li>
+          <li><b>The editor</b>: Name, <b>For</b> (All Accounts or one), Subject (optional, D16), the text (Formatted or Plain Text, as signatures), and Files (D17).</li>
+          <li><b>Insert Placeholder</b> offers four: First Name, Full Name, My Name and Today (D18). They show as small marked words and are filled when the template goes into a message.</li>
+          <li><b>Checks</b>: a name, unique; at most 50,000 characters; files up to 5 and 10 MB together (D23).</li>
+          <li><b>Remove</b> moves a template to <b>Recently Removed</b> for 30 days, with Restore (D26). Its files go with it and come back with it.</li>
+          <li>Templates are kept by WeMailIt, not in a folder on the mail server, so they are never mistaken for drafts and do not show in other mail programs (D21).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>As view 1 for the list and view 2 for the editor. A placeholder is one unit in the text: the arrow keys step over it, Backspace removes it whole, and it is read as "placeholder: First Name".</li>
+          <li>Insert Placeholder is a menu button in the formatting bar; Escape returns to the text where the cursor was.</li>
+          <li>Files are a list; each Remove button is named with the file ("Remove Payment-Details.pdf").</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D14</b>, <b>D16</b>–<b>D19</b>, <b>D21</b>, <b>D23</b>, <b>D26</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Template In Compose ===================== -->
+  <section class="view fill" data-view="insert" aria-label="Template In Compose" hidden>
+    <div class="view-main" data-host="insert"></div>
+    <aside class="notes" aria-labelledby="n-in-h">
+      <h2 class="notes-h" id="n-in-h">About This View</h2>
+      <p class="notes-p">A second new button in the formatting bar, <b>Templates</b>, next to Signature. It inserts a template and saves the message being written as a new one.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-in">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-in" data-ctl="insert">
+          <button type="button" data-v="picker">Templates Menu</button>
+          <button type="button" data-v="ask">Message Has Text</button>
+          <button type="button" data-v="inserted">Inserted</button>
+          <button type="button" data-v="unfilled">Placeholder Not Filled</button>
+          <button type="button" data-v="sendask">Send With It?</button>
+          <button type="button" data-v="saveas">Save As Template</button>
+          <button type="button" data-v="saved">Saved</button>
+          <button type="button" data-v="loadfail">Could Not Load</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The menu</b> has a search field, the templates for this account (shared ones and its own), <b>Save This Message As A Template…</b> and <b>Manage Templates…</b> (D14).</li>
+          <li><b>Into an empty message</b> (the signature does not count) the template's text goes above the signature, at once. Into a message with text of your own, WeMailIt asks: <b>Insert At Cursor</b> (the main button) or <b>Replace My Text</b>. Neither touches the signature or the quote (D15).</li>
+          <li><b>Subject</b>: used only when the subject is empty; otherwise the note offers <b>Use Its Subject</b> (D16). <b>Files</b> are added to the attachments and count towards the limits (D17).</li>
+          <li><b>Placeholders</b> are filled from the first person in To and from your account: "Hi Maria". One that cannot be filled stays marked; Send then asks first (D18).</li>
+          <li><b>Undo</b> in the note takes the whole insert back (text, subject, files) for 10 seconds; Ctrl+Z undoes the text.</li>
+          <li>Inserting changes the draft like typing does: the next save stores it in Drafts as usual. A template never becomes a draft by itself, and a draft never changes a template (D21).</li>
+          <li><b>Save As Template</b> (D20) takes the text and, if ticked, the subject and files; never the recipients; the signature is left out. The message stays open, unchanged.</li>
+          <li>A formatted template in a Plain Text message goes in as plain text; its pictures become attachments, as when switching to Plain Text (D22).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>Templates</b> opens with focus in the search field; Down moves into the list (<code>role="listbox"</code>), Enter inserts, Escape closes and returns to the text at the cursor. The list says how many match ("3 templates").</li>
+          <li>The question is an <code>alertdialog</code>; focus starts on Insert At Cursor.</li>
+          <li>After inserting, focus goes back to the text, after what was inserted; the note is a polite status, and unfilled placeholders are counted in it ("1 placeholder not filled: First Name").</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D14</b>–<b>D22</b>, <b>D27</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The web client at phone width (390 px), as phone-layout.html: Settings pages are lists, editors are full pages, menus are bottom sheets, and every target is at least 44 px.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Settings → Signatures</b> lists the signatures, then Which Signature Goes Where as one block per account with two selects.</li>
+          <li><b>In the composer</b>, Signature and Templates are in its <b>More</b> menu (the phone composer has no formatting bar); each opens a sheet (D28).</li>
+          <li>The signature sheet shows the current one ticked; the templates sheet has search at the top and Save This Message As A Template at the bottom.</li>
+          <li>Fields use 16 px text so the phone does not zoom.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D28</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Storage And Limits ===================== -->
+  <section class="view" data-view="storage" aria-label="Storage And Limits" hidden>
+    <div class="view-main" data-host="storage"></div>
+    <aside class="notes" aria-labelledby="n-st-h">
+      <h2 class="notes-h" id="n-st-h">About This View</h2>
+      <p class="notes-p">A reference for the builder and the owner, not a screen in the app: where signatures and templates are kept, how a linked desktop app could share them, the limits, and what is cleaned.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D12</b>, <b>D13</b>, <b>D21</b>, <b>D23</b>–<b>D26</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+
+  <!-- ===================== 8. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with its reason. Approve by number ("all as recommended", or "all except D25: sync them"). Two are marked Owner To Decide: D25 (sharing with a linked desktop app) and D26 (the one exception to "nothing is deleted permanently").</p>
+
+        <div class="ref-block">
+          <h2>Signatures</h2>
+          <ol class="decisions">
+            <li><b>Where signatures are managed.</b><span class="opts">Options: a new Settings → Signatures page (web and desktop) with Edit Signatures… in the composer's Signature menu; inside each mail account's settings; only from the composer.</span><span class="rec">A Signatures page in Settings, next to Vacation Reply, reached also from the composer. One page shows all signatures and which goes where; a signature used by two accounts is written once.</span></li>
+            <li><b>Defaults per account, new mail and replies apart.</b><span class="opts">Options: two defaults per account (New Messages; Replies And Forwards), each may be No Signature; one default per account; one for everything.</span><span class="rec">Two per account. Most people want the full signature on first contact and a short one, or none, in a running conversation. Forward counts as a reply, because it carries a quote too.</span></li>
+            <li><b>Aliases and identities.</b><span class="opts">Options: defaults per mail account now, stored so that a default per From address can be added later; per From address now (needs sending from aliases first); not planned.</span><span class="rec">Per account now. WeMailIt sends only from the mailbox's own address today (the server refuses any other, docs/sending.md) and knows no aliases (docs/calendar.md). Each default row also carries an empty "address" column, so when sending from an alias comes, a default for that address slots in without moving data.</span></li>
+            <li><b>Formatted and plain text forms.</b><span class="opts">Options: one signature written formatted, its plain text version made automatically (as the composer makes the plain part of every message), or written as Plain Text Only; two versions each person writes and keeps in step; plain text only.</span><span class="rec">One signature, the plain version made automatically and shown in the preview. Two versions drift apart and nobody checks the second. Pictures become their descriptions in plain text ("[Picture: Example Ltd logo]"), a link keeps its address in brackets.</span></li>
+            <li><b>Pictures.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: pictures kept in the signature and sent inside each message (cid), up to 3 and 512 KB together; pictures by web address (loaded by the reader's program); no pictures.</span><span class="rec">Inside the message, 3 pictures, 512 KB together, PNG, JPEG, GIF and WebP checked by their bytes, location and camera details removed on save, as pictures in the text are. Never a web address: WeMailIt never fetches pictures into a message, and a remote picture would tell the sender's server each time a recipient opens the mail. A larger picture offers Make It Smaller (600 pixels wide at most).</span></li>
+            <li><b>Placement.</b><span class="opts">Options: under your text, above the quoted message; under the quoted message; a setting for either.</span><span class="rec">Above the quote, no setting. The built composer keeps the quote outside the text, below it, and that is where nearly everyone writes; a signature under a long quote is never seen.</span></li>
+            <li><b>The “-- ” line.</b><span class="opts">Options: a setting Put “-- ” Above My Signature, on by default, for the plain text version only; always; never; in both versions.</span><span class="rec">The setting, on, plain text only. The standard line (dash, dash, space) lets the recipient's program grey out the signature and leave it out of its quote. In the formatted version the signature is marked by a wrapper instead (<code>&lt;div data-wemailit-signature&gt;</code>), with no visible dashes, which most people find old-fashioned there.</span></li>
+            <li><b>Choosing and changing it in the composer.</b><span class="opts">Options: a Signature menu button in the formatting bar, and the signature editable in place for this message only; a fixed signature added at Send, not visible while writing; editing allowed only in Settings.</span><span class="rec">The menu button and editing in place. What you see is what is sent; a one-off change ("on leave until Monday") needs no trip to Settings. Choosing another signature after editing asks first.</span></li>
+            <li><b>Changing From while writing.</b><span class="opts">Options: an untouched signature is swapped for the new account's default and an edited one is kept with a note offering the new default; always swap; never swap.</span><span class="rec">Swap when untouched, keep when edited, say so either way with Undo. A work signature on personal mail is the mistake this prevents; overwriting someone's own edit would be worse.</span></li>
+            <li><b>Drafts and autosave.</b><span class="opts">Options: the signature is part of the saved text, marked, and a message with only its signature counts as empty; saved apart from the text and put back on open; added only at Send.</span><span class="rec">Part of the text, marked, and counted as empty. A draft opened on another device or in another program then shows exactly what will be sent; a composer opened and closed without typing does not leave a draft behind. A draft from another program has no mark: its signature is plain text and the menu adds a new one below it.</span></li>
+            <li><b>Changing a signature later.</b><span class="opts">Options: open composers and saved drafts keep the signature they have; they are updated too.</span><span class="rec">They keep what they have. A draft's text belongs to the draft; changing it unseen would change mail already checked. A composer open while the signature changes does nothing until its Signature menu is used again.</span></li>
+            <li><b>Cleaning the HTML.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the composer's own list of what is kept (bold, italic, underline, lists, quotes, links to <code>https</code>, <code>http</code> and <code>mailto</code>, pictures kept inside), checked on save by the server (web) or the shared core (desktop), and again when put into a message; a wider list with colours and font sizes; raw HTML allowed.</span><span class="rec">The composer's list, checked on save and again on insert, with a note saying what was removed. Signatures pasted from other programs carry colours, fonts, tables and tracking pictures; one list for everything written in WeMailIt keeps it to what the composer can show and send safely. Colours and sizes can be a later decision for the composer and signatures together.</span></li>
+            <li><b>Limits for signatures.</b><span class="opts">Options: 50 signatures per person, names up to 60 characters and unique, text up to 10,000 characters, 3 pictures and 512 KB; smaller; none.</span><span class="rec">These. Ample for real use, small enough that adding one to every message costs nothing, and the same numbers on both apps.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Templates</h2>
+          <ol class="decisions">
+            <li><b>Where templates are managed and inserted.</b><span class="opts">Options: a Settings → Templates page, and a Templates menu button in the composer's formatting bar (search, the list, Save This Message As A Template…, Manage Templates…); only in the composer; a folder in the mail list.</span><span class="rec">Both, as drawn. Settings is where they are written and tidied; the composer is where they are used, and saving from a message is the quickest way to make one.</span></li>
+            <li><b>Insert at the cursor or replace.</b><span class="opts">Options: into an empty message at once, otherwise ask Insert At Cursor (main) or Replace My Text; always insert at the cursor; always replace.</span><span class="rec">Ask only when there is text of your own. Neither choice touches the signature, the quote or the recipients, and Undo takes the whole insert back.</span></li>
+            <li><b>A subject in a template.</b><span class="opts">Options: optional, used only when the message's subject is empty, otherwise offered in the note (Use Its Subject); always replaces the subject; no subject in templates.</span><span class="rec">Optional, never overwriting. A reply's "Re:" subject must stay; a new message gets the template's.</span></li>
+            <li><b>Files in a template.</b><span class="opts">Options: up to 5 files and 10 MB per template, added to the message's attachments; none.</span><span class="rec">Allowed, 5 files and 10 MB. A price list or a form sent with the same text is a main use; the files count towards the message limits like any attachment, and are checked when added.</span></li>
+            <li><b>Placeholders.</b><span class="opts">Options: four fixed ones (First Name, Full Name, My Name, Today) filled from the first person in To and from the account; your own named fields asked for on insert; none.</span><span class="rec">The four. They cover greetings and dates without a form to fill. Names come from the contact, else from the name in the address; Today is written out ("9 December 2026") in your language and time zone at insert time. One that cannot be filled stays marked and Send asks first, so "Hi [First Name]" never goes out unseen.</span></li>
+            <li><b>Shared or per account.</b><span class="opts">Options: shared by all your accounts, with For limiting one to a single account; each template belongs to one account; shared only.</span><span class="rec">Shared, with the For choice. Most text is the same whatever account it goes from, and the limit covers the rest. The composer's menu shows shared ones and the From account's own.</span></li>
+            <li><b>Saving the message being written as a template.</b><span class="opts">Options: Save This Message As A Template… with a name and ticks for the subject and the files, never the recipients, the signature left out; save everything; not offered.</span><span class="rec">As drawn. Recipients and the quote belong to one conversation; the signature comes from the account when the template is used.</span></li>
+            <li><b>Where templates are kept, and drafts.</b><span class="opts">Options: kept by WeMailIt (server database or the desktop's own store), apart from drafts; as messages in a Templates folder on the mail server (as Thunderbird does), per account.</span><span class="rec">Kept by WeMailIt. A Templates folder would be per account, show up in other programs and on phones as odd mail, need the drafts machinery again, and cannot hold placeholders or sharing. An Import From A Templates Folder can come later. A template is never a draft: inserting it changes the draft like typing.</span></li>
+            <li><b>A formatted template in a plain text message.</b><span class="opts">Options: put in as plain text, pictures becoming attachments as when switching to Plain Text (with the same note); refuse; switch the message to Formatted.</span><span class="rec">As plain text, the Switch To Plain Text rules. The person chose plain text for this message; the template follows it.</span></li>
+            <li><b>Limits for templates.</b><span class="opts">Options: 200 templates per person, names up to 80 characters, text up to 50,000 characters with the composer's picture rules, files 5 and 10 MB per template, 100 MB of files per person on a WeMailIt server; other numbers.</span><span class="rec">These. 100 MB per person keeps a shared server's database small; the person's page says how much is used.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Both</h2>
+          <ol class="decisions">
+            <li><b>Where they are stored.</b><span class="opts">Options: the web client's on the WeMailIt server (Postgres, per person, with the pictures and files), the desktop app's in its own local store (SQLite); in the browser; on the mail server.</span><span class="rec">As said: the server for the web, the computer for the desktop app. Never in browser storage (as drafts). The server checks every write for the signed-in person only; Mailbox Login, single sign-on and recovery sessions follow the same rules as Settings → Vacation Reply.</span></li>
+            <li><b>Sharing with a linked desktop app.</b> <span class="tag tag-accent sec">Owner To Decide</span><span class="opts">Options: (a) each app keeps its own, with Copy From… later; (b) a linked desktop app syncs them with the server, accounts matched by address, the newer change winning and the other kept under Recently Removed; (c) kept on the mail server (IMAP METADATA or a hidden folder), so every WeMailIt app with that account sees them; (d) export and import a file.</span><span class="rec">(a) for this build, and (b) as its own mockup later. The desktop link today carries only check-ins, the administrator cannot read the app's data, and desktop accounts need not match web accounts; adding the first real data to the link needs its own security review. (c) depends on the mail server (Mailcow's Dovecot offers METADATA only when turned on) and puts pictures in IMAP. The Signatures and Templates pages say where they are kept, so nobody expects them to appear on the other app.</span></li>
+            <li><b>Removing.</b> <span class="tag tag-accent sec">Owner To Decide</span><span class="opts">Options: Remove moves to Recently Removed for 30 days with Restore, then it is forgotten; kept under Recently Removed for ever; removed at once with Undo only.</span><span class="rec">30 days, then forgotten, as approved for vanished address books. This is the one place where something WeMailIt keeps is deleted for good: only after 30 days, only what the person removed themselves, and only WeMailIt's own copy (nothing on the mail server). Remove Now For Good is not offered. A default that used a removed signature becomes No Signature, and Restore brings it back if nobody changed it meanwhile.</span></li>
+            <li><b>Keyboard shortcuts.</b><span class="opts">Options: no new shortcuts, both buttons in the formatting bar's tab order and their menus searchable by typing; Ctrl+Shift+S style shortcuts.</span><span class="rec">None for now. The free combinations in browsers are few (Ctrl+Shift+T reopens a tab, Ctrl+Alt is AltGr on many keyboards); a shortcut can be added once people ask.</span></li>
+            <li><b>Phone.</b><span class="opts">Options: Signature and Templates in the phone composer's More menu as sheets, Settings pages as lists with full-page editors; not on phones.</span><span class="rec">As drawn. Replies from a phone are where a short signature and a quick template help most.</span></li>
+            <li><b>Words.</b><span class="opts">Options: "Signature", "No Signature", "Edit Signatures…", "Which Signature Goes Where", "Templates", "Save This Message As A Template…", "Insert At Cursor", "Replace My Text", "Recently Removed"; or "Recently Deleted" as in Calendar and Contacts.</span><span class="rec">The first set, with "Recently Removed": the button says Remove, and these were never mail or events. If the owner prefers one word everywhere, Recently Deleted works too.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>Whether Mailcow's Dovecot has IMAP METADATA turned on (needed for option (c) of D25). No real mail server was contacted.</li>
+            <li>How the desktop app's Settings frame (accounts/DesktopSettings.tsx) would order the two new pages; the drawing uses the web Settings menu.</li>
+            <li>Whether the built editor (web/src/compose/Editor.tsx) can hold a marked signature block that keeps its mark through editing; the design assumes a block element with an attribute the cleaning keeps.</li>
+            <li>No server, desktop or web code was run: this is a static page. The sizes come from tokens.css and the existing mockups.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>Nothing is deleted at once: Remove goes to Recently Removed for 30 days (D26 is the owner's call on what happens after).</li>
+          <li>No secret is shown or stored: signatures and templates are text the person wrote; no password, key or link is ever put in one.</li>
+          <li>Nothing is loaded from the internet into a message: pictures are kept inside (D5).</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone (the changed signature and unfilled placeholders also say so in words).</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var HOST = 'webmail.example.com';
+  var ME = { n: 'Dana Reyes', ini: 'DR' };
+  var ACCTS = [
+    { id: 'work', label: 'Work', email: 'dana.reyes@example.com', kind: 'Mailcow', dot: '' },
+    { id: 'personal', label: 'Personal', email: 'dana@example.org', kind: 'IMAP', dot: 'a2' }
+  ];
+  var LOGO = '<span class="sig-pic" role="img" aria-label="Example Ltd logo">Example Ltd</span>';
+  var SIGS = [
+    { id: 'full', n: 'Work Full', pics: 1,
+      html: '<p><b>Dana Reyes</b></p><p>Office Manager · Example Ltd</p><p>+44 20 7946 0000 · <a href="#" data-act="noop">example.com</a></p>',
+      plain: 'Dana Reyes\nOffice Manager · Example Ltd\n+44 20 7946 0000 · example.com <https://example.com>\n[Picture: Example Ltd logo]',
+      used: [['Work', 'New Messages']] },
+    { id: 'short', n: 'Work Short', pics: 0, html: '<p>Dana · Example Ltd</p>', plain: 'Dana · Example Ltd', used: [['Work', 'Replies And Forwards']] },
+    { id: 'personal', n: 'Personal', pics: 0, html: '<p>Dana</p>', plain: 'Dana', used: [['Personal', 'New Messages']] }
+  ];
+  function sig(id) { return SIGS.filter(function (x) { return x.id === id; })[0]; }
+  function sigHtml(sg) { return sg.html + (sg.pics ? LOGO : ''); }
+  var TPLS = [
+    { id: 'meet', n: 'Meeting Follow-Up', forA: '', subj: 'Notes From Today’s Meeting', files: [],
+      text: 'Hi [First Name], thank you for your time today. As promised, here are the points we agreed on and the next steps.' },
+    { id: 'inv', n: 'Invoice Reminder', forA: 'work', subj: 'Invoice Reminder', files: [['Payment-Details.pdf', '180 KB']],
+      text: 'Hi [First Name], a friendly reminder that invoice 2026-118 was due on [Today]. The payment details are attached.' },
+    { id: 'stock', n: 'Out Of Stock Reply', forA: '', subj: '', files: [],
+      text: 'Thanks for your order. The item is out of stock until the end of the month; we will write as soon as it ships.' }
+  ];
+
+  /* =====================================================================
+     SHARED PIECES (as vacation-reply.html and admin-password-reset.html)
+     ===================================================================== */
+  var NOOP = ' data-act="noop"';
+  function tag(t, k) { return '<span class="tag' + (k ? ' tag-' + k : '') + '">' + t + '</span>'; }
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="btn ' + cls + '"' + (attrs || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  function callout(kind, ic, html, alert) { return '<div class="callout ' + (kind || '') + '"' + (alert ? ' role="alert"' : '') + '>' + icon(ic) + '<div>' + html + '</div></div>'; }
+  function errLine(id, text) { return '<p class="error" id="' + id + '">' + icon('i-alert', 'sm') + '<span>' + text + '</span></p>'; }
+  function noteP() { return '<p class="mock-note" data-note></p>'; }
+  function acctLabel(a) { return '<span class="acct-dot ' + a.dot + '" aria-hidden="true"></span>'; }
+
+  function railHtml(settings) {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m, i) { return '<li><button type="button" class="rail-btn"' + (!settings && i === 0 ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '"' + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn"' + (settings ? ' aria-current="page"' : '') + ' aria-label="Settings" title="Settings"' + NOOP + '>' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  function navHtml(cur) {
+    var items = [['mail', 'i-refresh', 'Mail'], ['filters', 'i-filter', 'Filters'], ['tags', 'i-tag', 'Tags'], ['calendar', 'i-calendar', 'Calendar'], ['vacation', 'i-away', 'Vacation Reply'], ['sigs', 'i-sign', 'Signatures', 1], ['tpls', 'i-template', 'Templates', 1]];
+    return '<nav class="settings-nav" aria-label="Settings"><p class="sub-head">Settings</p><ul>' + items.map(function (it) {
+      var go = it[0] === 'sigs' ? ' data-go="sigs:list"' : it[0] === 'tpls' ? ' data-go="tpls:list"' : NOOP;
+      return '<li><button type="button" class="nav-item' + (it[3] ? ' is-new' : '') + '"' + go + (it[0] === cur ? ' aria-current="page"' : '') + '>' + icon(it[1], 'sm') + '<span>' + it[2] + '</span></button></li>';
+    }).join('') + '</ul></nav>';
+  }
+  function topbar(title, back) {
+    return '<header class="topbar">' + (back ? btn('Back To Mail', 'btn-ghost', NOOP, 'i-chevron-left') + '<span class="sep" aria-hidden="true"></span>' : '') +
+      '<span class="title">' + title + '</span><span class="spacer"></span><button type="button" class="account-btn" aria-label="Account: ' + ME.n + '" title="' + ME.n + '"' + NOOP + '><span class="avatar">' + ME.ini + '</span></button></header>';
+  }
+  function settingsShell(cur, content, overlay) {
+    return '<div class="shell">' + railHtml(true) + topbar('Settings', true) +
+      '<div class="page"><div class="settings-layout">' + navHtml(cur) + '<div class="page-inner">' + content + noteP() + '</div></div></div>' + (overlay || '') + '</div>';
+  }
+  function mailShell(content, overlay) {
+    return '<div class="shell">' + railHtml(false) + topbar('Mail', false) + '<div class="page mailbg">' + content + noteP() + '</div>' + (overlay || '') + '</div>';
+  }
+  function pageHead(crumb, title, lede, extra) {
+    return '<p class="crumbs">' + crumb + '</p><div class="page-head"><div><h1 class="page-title" tabindex="-1">' + title + '</h1>' + (lede ? '<p class="lede">' + lede + '</p>' : '') + '</div>' + (extra || '') + '</div>';
+  }
+  function toast(text, undo, ic) {
+    return '<div class="toast" role="status">' + icon(ic || 'i-check-circle') + '<span>' + text + '</span>' + (undo ? btn(undo, 'btn-secondary sm', undo === 'Undo' ? ' data-undo' : NOOP) : '<span></span>') + '</div>';
+  }
+  function skeleton(label) {
+    return '<div class="skel" aria-hidden="true"><span></span><span></span><span></span><span></span></div><p class="busy-line" role="status" style="padding: 0 var(--space-7) var(--space-7)">' + icon('i-loader', 'sm spin') + label + '</p>';
+  }
+  function emptyState(ic, title, text, action) {
+    return '<div class="empty">' + icon(ic, 'lg') + '<h3>' + title + '</h3><p class="help">' + text + '</p>' + action + '</div>';
+  }
+  function keptLine(what) {
+    return '<p class="help" style="display:flex;gap:var(--space-3);align-items:flex-start">' + icon('i-server', 'sm') + '<span>Your ' + what + ' are kept on <b>' + HOST + '</b>, for your WeMailIt account. The desktop app keeps its own.</span></p>';
+  }
+
+  /* =====================================================================
+     VIEW 1: Settings → Signatures
+     ===================================================================== */
+  var OPEN_MENU = null;
+  function sigRow(sg, removedShort) {
+    var used = sg.used.map(function (u) { return tag(u[0] + ' · ' + u[1], 'accent'); }).join('');
+    var menu = OPEN_MENU === sg.id ? '<div class="menu right" role="menu" aria-label="More Actions For ' + sg.n + '"><button type="button" class="opt" role="menuitem"' + NOOP + '>' + icon('i-copy', 'sm') + '<span>Duplicate</span><span></span></button>' +
+      '<button type="button" class="opt" role="menuitem" data-set="sigs:removed">' + icon('i-trash', 'sm') + '<span>Remove<span class="sub2">Kept 30 days under Recently Removed</span></span><span></span></button></div>' : '';
+    return '<li class="row"><div><p class="nm">' + sg.n + (sg.pics ? tag(icon('i-image', 'sm') + sg.pics + ' Picture') : '') + '</p>' +
+      '<p class="pv">' + sg.plain.replace(/\n/g, ' · ') + '</p>' + (used ? '<p class="meta">' + used + '</p>' : '<p class="meta">' + tag('Not Used As A Default') + '</p>') + '</div>' +
+      '<div class="row-acts">' + btn('Edit', 'btn-secondary sm', ' aria-label="Edit ' + sg.n + '" data-go="sigedit:rich"', 'i-sign') +
+      '<span class="pop-wrap"><button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="' + (OPEN_MENU === sg.id) + '" aria-label="More Actions For ' + sg.n + '" title="More Actions" data-more="' + sg.id + '">' + icon('i-more') + '</button>' + menu + '</span></div></li>';
+  }
+  function sigSelect(id, label, val, list, err) {
+    var opts = [['none', 'No Signature']].concat(list.map(function (x) { return [x.id, x.n]; }));
+    return '<select class="select is-new" id="' + id + '" aria-label="' + label + '"' + (err ? ' aria-describedby="df-err"' : '') + '>' +
+      opts.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === val ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>';
+  }
+  function defaultsCard(s, list) {
+    var removed = s === 'removed';
+    var rows = ACCTS.map(function (a) {
+      var nw = a.id === 'work' ? 'full' : 'personal', rp = a.id === 'work' ? (removed ? 'none' : 'short') : 'none';
+      if (s === 'empty') { nw = 'none'; rp = 'none'; }
+      return '<tr><th scope="row" style="text-transform:none;letter-spacing:0;font-size:var(--font-size-sm);color:var(--color-text);background:none"><span class="acct">' + acctLabel(a) + '<span>' + a.label + '<span class="sub">' + a.email + '</span></span></span></th>' +
+        '<td class="sel">' + sigSelect('df-' + a.id + '-n', a.label + ', New Messages', nw, list, s === 'saveerr' && a.id === 'personal') + '</td>' +
+        '<td class="sel">' + sigSelect('df-' + a.id + '-r', a.label + ', Replies And Forwards', rp, list) +
+        (removed && a.id === 'work' ? '<p class="help" style="margin-top:var(--space-2)">Was Work Short, now removed.</p>' : '') + '</td></tr>';
+    }).join('');
+    var status = s === 'saveerr' ? errLine('df-err', 'Not saved: the WeMailIt server could not be reached. Personal, New Messages is still Personal. Try again in a moment.') :
+      '<span class="save-state" role="status">' + icon('i-check-circle', 'sm') + 'Saved On ' + HOST + '</span>';
+    return '<section class="set-card is-new" aria-labelledby="df-h"><div class="set-head"><div><h2 class="set-title" id="df-h">Which Signature Goes Where</h2><p class="set-desc">For each mail account: the signature for new messages, and the one for replies and forwards. A change is saved at once.</p></div></div>' +
+      '<div class="tbl-wrap"><table class="grid"><thead><tr><th scope="col">Account</th><th scope="col">New Messages</th><th scope="col">Replies And Forwards</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="set-body" style="padding-top:var(--space-6)">' + status +
+      '<div class="check"><input type="checkbox" id="df-dash" checked aria-describedby="df-dash-h"><label for="df-dash">Put “-- ” Above My Signature</label><p class="help" id="df-dash-h">In the plain text version only. Mail programs then grey out the signature and leave it out when they quote your message.</p></div>' +
+      (s === 'empty' ? '<p class="help">Make a signature first; until then every account sends without one.</p>' : '') + '</div></section>';
+  }
+  function sigsView(s) {
+    var head = pageHead('Settings', 'Signatures', 'A few lines added under what you write: your name, your role, a logo. Choose which one each account uses.');
+    var body;
+    if (s === 'loading') {
+      body = '<section class="set-card" aria-labelledby="sg-h" aria-busy="true"><div class="set-head"><div><h2 class="set-title" id="sg-h">Your Signatures</h2></div></div>' + skeleton('Loading your signatures…') + '</section>';
+    } else if (s === 'error') {
+      body = callout('bad', 'i-alert', '<p><strong>Your Signatures Could Not Be Loaded</strong></p><p>The WeMailIt server could not be reached. Nothing was changed. New messages are still written without a signature until they load.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary sm', ' data-set="sigs:list"', 'i-refresh') + '</div>', true);
+    } else {
+      var list = s === 'empty' ? [] : s === 'removed' ? [SIGS[0], SIGS[2]] : SIGS;
+      var newBtn = btn('New Signature', 'btn-primary is-new', ' data-go="sigedit:rich"', 'i-plus');
+      var card = '<section class="set-card is-new" aria-labelledby="sg-h"><div class="set-head"><div><h2 class="set-title" id="sg-h">Your Signatures</h2><p class="set-desc">' + (list.length ? list.length + ' of at most 50' : 'None yet') + '</p></div>' + (list.length ? newBtn : '') + '</div>' +
+        (list.length ? '<ul class="rows">' + list.map(function (x) { return sigRow(x); }).join('') + '</ul>' :
+          '<div class="rows">' + emptyState('i-sign', 'No Signatures Yet', 'Write one, and choose below which account uses it. Each message can still change or leave it out.', newBtn) + '</div>') + '</section>';
+      var recent = s === 'removed' ?
+        '<section class="set-card is-new" aria-labelledby="rr-h"><div class="set-head"><div><h2 class="set-title" id="rr-h">Recently Removed</h2><p class="set-desc">Kept for 30 days, then forgotten.</p></div></div><ul class="rows"><li class="row gone"><div><p class="nm">Work Short</p><p class="pv">Dana · Example Ltd</p><p class="meta">' + tag('Removed today at 10:14 · kept until 8 January 2027') + '</p></div><div class="row-acts">' + btn('Restore', 'btn-secondary sm', ' aria-label="Restore Work Short" data-set="sigs:list"', 'i-restore') + '</div></li></ul></section>' :
+        '<p><button type="button" class="link-btn is-new"' + NOOP + '>' + icon('i-recent', 'sm') + 'Recently Removed (0)</button></p>';
+      body = card + defaultsCard(s, list) + recent + keptLine('signatures');
+    }
+    var ov = s === 'removed' ? toast('Work Short moved to Recently Removed. Work replies now have no signature.', 'Undo', 'i-check-circle') : '';
+    return settingsShell('sigs', head + '<div class="page-sections">' + body + '</div>', ov);
+  }
+
+  /* =====================================================================
+     VIEW 2: Edit a signature
+     ===================================================================== */
+  var PREVIEW = 'rich';
+  function edTools(off, extra) {
+    var d = off ? ' disabled' : '';
+    return '<div class="ed-tools" role="toolbar" aria-label="Formatting">' +
+      '<button type="button" class="icon-btn" aria-label="Bold" title="Bold (Ctrl+B)" aria-pressed="false"' + d + NOOP + '>' + icon('i-bold') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Italic" title="Italic (Ctrl+I)" aria-pressed="false"' + d + NOOP + '>' + icon('i-italic') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Underline" title="Underline (Ctrl+U)" aria-pressed="false"' + d + NOOP + '>' + icon('i-underline') + '</button><span class="sep" aria-hidden="true"></span>' +
+      '<button type="button" class="icon-btn" aria-label="Bulleted List" title="Bulleted List (Ctrl+Shift+8)"' + d + NOOP + '>' + icon('i-list') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Insert Link" title="Insert Link (Ctrl+K)"' + d + NOOP + '>' + icon('i-link') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Insert Picture" title="Insert Picture"' + d + NOOP + '>' + icon('i-image') + '</button><span class="sep" aria-hidden="true"></span>' +
+      '<button type="button" class="icon-btn" aria-label="Clear Formatting" title="Clear Formatting"' + d + NOOP + '>' + icon('i-clear') + '</button>' +
+      (extra || '') + '<span class="spacer"></span>' + (off ? '<span class="help">Formatting is off for plain text.</span>' : '') + '</div>';
+  }
+  function previewCard(id, plainText, richHtml, lead) {
+    var plain = PREVIEW === 'plain';
+    return '<section class="preview" aria-labelledby="' + id + '-h"><div class="preview-head"><h3 class="field-l" id="' + id + '-h">What Recipients Get</h3>' +
+      '<div class="segmented" role="group" aria-label="Preview Format"><button type="button" data-prev="rich" aria-pressed="' + !plain + '">Formatted</button><button type="button" data-prev="plain" aria-pressed="' + plain + '">Plain Text</button></div></div>' +
+      (plain ? '<div class="preview-body plain"><span class="dim">' + lead + '</span>\n\n-- \n' + plainText + '</div>'
+             : '<div class="preview-body"><p class="dim">' + lead + '</p><div style="margin-top:var(--space-6)">' + richHtml + '</div></div>') + '</section>';
+  }
+  function sigEditView(s) {
+    var sg = SIGS[0];
+    var plainOnly = s === 'plain', busy = s === 'saving', errs = s === 'errors';
+    var dis = busy ? ' disabled' : '';
+    var sum = errs ? '<div class="callout bad" role="alert" tabindex="-1">' + icon('i-alert') + '<div><p><strong>Fix 3 Things Before Saving</strong></p><ul style="margin-top:var(--space-2);display:grid;gap:var(--space-1)">' +
+      '<li><button type="button" class="link-btn"' + NOOP + '>Name:</button> Work Short is already used. Choose another name.</li>' +
+      '<li><button type="button" class="link-btn"' + NOOP + '>Signature Text:</button> 10,412 characters; at most 10,000.</li>' +
+      '<li><button type="button" class="link-btn"' + NOOP + '>Pictures:</button> office-photo.jpg is 1.8 MB; the pictures can be 512 KB together.</li></ul></div></div>' : '';
+    var failed = s === 'failed' ? callout('bad', 'i-alert', '<p><strong>Not Saved</strong></p><p>The WeMailIt server could not be reached. What you typed is still here, and the saved signature has not changed.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary sm', ' data-set="sigedit:rich"', 'i-refresh') + '</div>', true) : '';
+    var pasted = s === 'pasted' ? callout('warn', 'i-info', '<p><strong>Cleaned When Pasted</strong></p><p>Removed: text colours, two fonts and a table. Left out: 2 pictures from the internet; WeMailIt never loads pictures into a message. Save them to your computer and use Insert Picture.</p>') : '';
+    var bigPic = errs ? callout('bad', 'i-alert', '<p><strong>office-photo.jpg Is Too Large</strong></p><p>1.8 MB; a signature’s pictures can be 512 KB together (14 KB used). Make It Smaller fits it to 600 pixels wide.</p><div class="acts-row">' + btn('Make It Smaller', 'btn-secondary sm', NOOP) + btn('Leave It Out', 'btn-ghost sm', NOOP) + '</div>') : '';
+    var nameF = '<div class="field"><label for="se-name">Name</label><input class="input" id="se-name" value="' + (errs ? 'Work Short' : 'Work Full') + '" maxlength="60"' + dis + (errs ? ' aria-invalid="true" aria-describedby="se-name-h se-name-e"' : ' aria-describedby="se-name-h"') + '><p class="help" id="se-name-h">Only you see it, in the Signature menu.</p>' + (errs ? errLine('se-name-e', 'Work Short is already used. Choose another name.') : '') + '</div>';
+    var fmt = '<div class="field"><span class="field-l" id="se-fmt-l">Format</span><div class="segmented is-new" role="group" aria-labelledby="se-fmt-l"><button type="button" aria-pressed="' + !plainOnly + '" data-set="sigedit:rich"' + dis + '>Formatted</button><button type="button" aria-pressed="' + plainOnly + '" data-set="sigedit:plain"' + dis + '>Plain Text Only</button></div><p class="help">Formatted signatures also get a plain text version, made for you (right).</p></div>';
+    var picSel = s === 'picture';
+    var text = plainOnly ? 'Dana Reyes\nOffice Manager · Example Ltd\n+44 20 7946 0000 · https://example.com' :
+      sg.html + '<span class="sig-pic" role="img" aria-label="Example Ltd logo" tabindex="0" aria-selected="' + picSel + '" style="margin-top:var(--space-3)">Example Ltd</span>';
+    var count = errs ? '10,412 Of 10,000 Characters' : (plainOnly ? '86' : '92') + ' Of 10,000 Characters';
+    var picBar = picSel ? '<div class="pic-bar is-new" role="toolbar" aria-label="Picture: Example Ltd logo"><div class="segmented" role="group" aria-label="Picture Size"><button type="button" aria-pressed="true"' + NOOP + '>Small</button><button type="button" aria-pressed="false"' + NOOP + '>Medium</button><button type="button" aria-pressed="false"' + NOOP + '>Original</button></div>' +
+      btn('Description…', 'btn-ghost sm', NOOP) + btn('Remove Picture', 'btn-ghost sm', NOOP, 'i-trash') + '<span class="spacer"></span><span>Read out as “Example Ltd logo” · details removed · 14 KB</span></div>' : '';
+    var textF = '<div class="field wide"><div class="label-row"><span class="field-l" id="se-text-l">Signature Text</span><span class="counter' + (errs ? ' over' : '') + '" id="se-count">' + count + '</span></div>' +
+      '<div class="ed-box is-new"' + (errs ? ' aria-invalid="true"' : '') + '>' + edTools(plainOnly || busy) +
+      '<div class="ed-text' + (plainOnly ? ' plain' : '') + '" contenteditable="' + !busy + '" role="textbox" aria-multiline="true" aria-labelledby="se-text-l" aria-describedby="se-count se-pics">' + text + '</div>' + picBar + '</div>' +
+      '<p class="help" id="se-pics">' + (plainOnly ? 'Plain text has no pictures. Links are shown as their address.' : 'Pictures: 1 of 3 · 14 KB of 512 KB. Kept inside the signature and sent inside each message; never loaded from the internet.') + '</p></div>';
+    var prevPlain = plainOnly ? 'Dana Reyes\nOffice Manager · Example Ltd\n+44 20 7946 0000 · https://example.com' : sg.plain;
+    var prev = previewCard('se-pv', prevPlain, plainOnly ? '<p>Dana Reyes</p><p>Office Manager · Example Ltd</p><p>+44 20 7946 0000 · https://example.com</p>' : sigHtml(sg), 'Your message text…');
+    var foot = '<div class="form-foot"><button type="button" class="btn btn-primary"' + (busy ? ' disabled aria-busy="true"' : ' data-set="sigedit:rich"') + '>' + (busy ? icon('i-loader', 'sm spin') + 'Saving…' : 'Save') + '</button>' +
+      btn('Back To Signatures', 'btn-secondary', busy ? ' disabled' : ' data-set="sigedit:leave"') + '<span class="spacer"></span>' +
+      (busy ? '<span class="save-state" role="status">Saving to ' + HOST + '…</span>' : '<span class="help">Ctrl+S saves. Used by: Work, New Messages.</span>') + '</div>';
+    var content = pageHead('Settings · Signatures', 'Edit Signature', '', '') +
+      '<div class="page-sections"><div class="ed-form">' + sum + failed + pasted + bigPic +
+      '<div class="ed-two"><div class="ed-form">' + nameF + fmt + textF + '</div>' + prev + '</div>' + foot + '</div></div>';
+    var ov = s === 'leave' ? '<div class="scrim"><div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="lv-t" aria-describedby="lv-d"><h2 class="dlg-title" id="lv-t" tabindex="-1">Save Changes To “Work Full”?</h2><p class="dlg-text" id="lv-d">You changed this signature. Messages already written keep the signature they have either way.</p>' +
+      '<div class="acts">' + btn('Keep Editing', 'btn-ghost', ' data-set="sigedit:rich"') + btn('Discard Changes', 'btn-secondary', ' data-go="sigs:list"') + btn('Save', 'btn-primary', ' data-go="sigs:list"') + '</div></div></div>' : '';
+    return settingsShell('sigs', content, ov);
+  }
+
+  /* =====================================================================
+     VIEW 3 and 5: The composer (as built, with Signature and Templates)
+     ===================================================================== */
+  function sigMenu(acct, cur) {
+    var a = ACCTS.filter(function (x) { return x.id === acct; })[0];
+    var opts = SIGS.map(function (x) {
+      var sub = x.id === 'full' ? 'Default for new messages' : x.id === 'short' ? 'Default for replies and forwards' : x.id === 'personal' ? 'Personal’s default' : '';
+      return '<li class="opt" role="option" tabindex="-1" aria-selected="' + (x.id === cur) + '">' + icon('i-check', 'sm chk') + '<span>' + x.n + '<span class="sub2">' + sub + '</span></span><span></span></li>';
+    }).join('');
+    return '<div class="menu wide is-new"><div class="menu-cap" id="sm-cap">Signature For ' + a.label + '</div><ul role="listbox" aria-labelledby="sm-cap" class="pick-list">' + opts +
+      '<li class="opt" role="option" tabindex="-1" aria-selected="' + (cur === 'none') + '">' + icon('i-check', 'sm chk') + '<span>No Signature</span><span></span></li></ul>' +
+      '<div class="sep-h"></div><button type="button" class="opt"' + NOOP + '>' + icon('i-settings', 'sm') + '<span>Edit Signatures…<span class="sub2">Opens Settings; this message stays open</span></span><span></span></button></div>';
+  }
+  function tplMenu(s) {
+    var inner;
+    if (s === 'loadfail') {
+      inner = '<div style="padding:var(--space-4)">' + callout('bad', 'i-alert', '<p><strong>Templates Could Not Be Loaded</strong></p><p>The WeMailIt server could not be reached. Your message is not changed.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary sm', ' data-set="insert:picker"', 'i-refresh') + '</div>', true) + '</div>';
+    } else {
+      inner = '<div class="pick-search"><input class="input" type="search" id="tm-q" role="combobox" aria-expanded="true" aria-controls="tm-list" aria-autocomplete="list" placeholder="Search Templates" aria-label="Search Templates"></div>' +
+        '<div class="menu-cap" id="tm-cap">For dana.reyes@example.com</div><ul role="listbox" id="tm-list" aria-labelledby="tm-cap" class="pick-list">' +
+        TPLS.map(function (t, i) {
+          var sub = (t.subj ? t.subj + ' · ' : '') + (t.forA ? 'Work only · ' : '') + (t.files.length ? t.files.length + ' file · ' : '') + t.text.replace(/\[First Name\]/g, '…').slice(0, 40) + '…';
+          return '<li class="opt' + (i === 1 ? ' active' : '') + '" role="option" tabindex="-1" aria-selected="' + (i === 1) + '" data-set="insert:ask">' + icon('i-template', 'sm') + '<span>' + t.n + '<span class="sub2">' + sub + '</span></span><span></span></li>';
+        }).join('') + '</ul><p class="visually-hidden" role="status">3 templates</p>';
+    }
+    return '<div class="menu wide right is-new">' + inner + '<div class="sep-h"></div>' +
+      '<button type="button" class="opt" data-set="insert:saveas">' + icon('i-plus', 'sm') + '<span>Save This Message As A Template…</span><span></span></button>' +
+      '<button type="button" class="opt" data-go="tpls:list">' + icon('i-settings', 'sm') + '<span>Manage Templates…</span><span></span></button></div>';
+  }
+  function composer(o) {
+    /* o: { acct, kind ('new'|'reply'), plain, sig (id|'none'), changed, sigMenuOpen, tplMenu (state|null), body (html), subj, to (bool), files, note } */
+    var a = ACCTS.filter(function (x) { return x.id === o.acct; })[0];
+    var sg = o.sig === 'none' ? null : sig(o.sig);
+    var title = o.kind === 'reply' ? 'Re: Quarterly figures' : 'New Message';
+    var fields = '<fieldset class="cmp-fields"><legend class="visually-hidden">Sender, Recipients And Subject</legend>' +
+      '<div class="frow"><label for="cf-from">From</label><button type="button" class="acct-pick" id="cf-from" aria-haspopup="listbox" aria-expanded="false"' + NOOP + '>' + acctLabel(a) + '<span>Dana Reyes</span><span class="ad">' + a.email + '</span>' + icon('i-chevron-down', 'sm') + '</button><span></span></div>' +
+      '<div class="frow"><label for="cf-to">To</label><div>' + (o.to === false ? '<input class="input" id="cf-to" style="border:0;padding:0" placeholder="Add Recipients">' : '<span class="chip">Maria Lopez</span> <input class="visually-hidden" id="cf-to" aria-label="Add More Recipients">') + '</div>' +
+        '<span>' + btn('Cc', 'btn-ghost sm', NOOP) + btn('Bcc', 'btn-ghost sm', NOOP) + '</span></div>' +
+      '<div class="frow"><label for="cf-subj">Subject</label><input class="input subj" id="cf-subj" style="border:0;padding:0" placeholder="Add A Subject" value="' + (o.subj != null ? o.subj : (o.kind === 'reply' ? 'Re: Quarterly figures' : 'Quarterly figures')) + '"><span></span></div></fieldset>';
+    var sigLbl = 'Signature: ' + (sg ? sg.n : 'None');
+    var tools = '<div class="fmt" role="toolbar" aria-label="Formatting">' +
+      ['i-bold|Bold', 'i-italic|Italic', 'i-underline|Underline'].map(function (b) { var p = b.split('|'); return '<button type="button" class="icon-btn" aria-label="' + p[1] + '" title="' + p[1] + '"' + (o.plain ? ' disabled' : '') + NOOP + '>' + icon(p[0]) + '</button>'; }).join('') +
+      '<span class="sep" aria-hidden="true"></span><button type="button" class="icon-btn" aria-label="Bulleted List"' + (o.plain ? ' disabled' : '') + NOOP + '>' + icon('i-list') + '</button><button type="button" class="icon-btn" aria-label="Insert Link"' + (o.plain ? ' disabled' : '') + NOOP + '>' + icon('i-link') + '</button><button type="button" class="icon-btn" aria-label="Insert Picture"' + (o.plain ? ' disabled' : '') + NOOP + '>' + icon('i-image') + '</button>' +
+      '<span class="sep" aria-hidden="true"></span>' +
+      '<span class="pop-wrap"><button type="button" class="btn btn-ghost is-new" aria-haspopup="listbox" aria-expanded="' + !!o.sigMenuOpen + '" aria-label="' + sigLbl + '" title="Choose The Signature For This Message" data-set="compose:menu">' + icon('i-sign', 'sm') + 'Signature' + icon('i-chevron-down', 'sm') + '</button>' + (o.sigMenuOpen ? sigMenu(o.acct, o.sig) : '') + '</span>' +
+      '<span class="pop-wrap"><button type="button" class="btn btn-ghost is-new" aria-haspopup="dialog" aria-expanded="' + !!o.tplMenu + '" title="Insert A Template" data-set="insert:picker">' + icon('i-template', 'sm') + 'Templates' + icon('i-chevron-down', 'sm') + '</button>' + (o.tplMenu ? tplMenu(o.tplMenu) : '') + '</span>' +
+      '<span class="spacer"></span><div class="segmented" role="group" aria-label="Message Format"><button type="button" aria-pressed="' + !o.plain + '"' + NOOP + '>Formatted</button><button type="button" aria-pressed="' + !!o.plain + '" data-set="compose:plain">Plain Text</button></div></div>';
+    var sigBlock = '';
+    if (sg) {
+      var lbl = '<span class="sig-label" aria-hidden="true">' + icon('i-sign', 'sm') + 'Signature · ' + sg.n + (o.changed ? ' · Changed' : '') + '</span>';
+      var inner = o.plain ? '-- \n' + sg.plain.replace(/\n\[Picture: Example Ltd logo\]/, '\n[Picture: Example Ltd logo]') :
+        (o.changed ? '<p><b>Dana Reyes</b> · on leave until Monday 14 December</p><p>Office Manager · Example Ltd</p>' : sigHtml(sg));
+      sigBlock = '<div class="sig-block is-new' + (o.changed ? ' changed' : '') + '" role="group" aria-label="Signature, ' + sg.n + (o.changed ? ', Changed' : '') + '">' + lbl + inner + '</div>';
+    }
+    var body = o.body != null ? o.body : (o.plain ? 'Hi Maria,\n\nThanks for the figures. I will go through them tonight.<span class="caret"></span>\n' : '<p>Hi Maria,</p><p>Thanks for the figures. I will go through them tonight.<span class="caret"></span></p>');
+    var editor = '<span class="visually-hidden" id="cf-bodylbl">Message Body</span><div class="editor' + (o.plain ? ' plain' : '') + '" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="cf-bodylbl">' + body + sigBlock + '</div>';
+    var quote = o.kind === 'reply' ? '<button type="button" class="quote-toggle" aria-expanded="true" aria-controls="cf-quoted"' + NOOP + '>' + icon('i-chevron-down', 'sm') + '<span>Hide Quoted Message</span><span aria-hidden="true">· Maria Lopez</span></button>' +
+      '<blockquote class="quoted" id="cf-quoted"><p>On Tuesday 8 December 2026 at 16:02, Maria Lopez wrote:</p><p>Hi Dana, here are the quarterly figures we talked about…</p></blockquote>' : '';
+    var files = o.files ? '<section class="cmp-attach" aria-labelledby="cf-atth"><h3 id="cf-atth">' + icon('i-clip', 'sm') + 'Attachments</h3><ul class="files" aria-label="Attached Files">' + o.files.map(function (f) { return '<li class="file-chip">' + icon('i-file', 'sm') + f[0] + '<span class="sz">' + f[1] + '</span><button type="button" class="icon-btn" style="width:var(--control-sm-h);height:var(--control-sm-h)" aria-label="Remove ' + f[0] + '"' + NOOP + '>' + icon('i-x', 'sm') + '</button></li>'; }).join('') + '</ul></section>' : '';
+    var actions = '<footer class="cmp-actions"><button type="button" class="btn btn-primary"' + (o.sendTo ? ' data-set="' + o.sendTo + '"' : NOOP) + '>' + icon('i-send', 'sm') + 'Send</button>' + btn('Attach', 'btn-secondary', NOOP, 'i-clip') +
+      '<span class="spacer"></span><span class="draft-ind" tabindex="0">' + icon('i-check-circle', 'sm') + 'Saved To Drafts · 10:24</span>' + btn('Discard', 'btn-ghost', NOOP, 'i-trash') + '</footer>';
+    return '<section class="composer" role="region" aria-labelledby="cf-title"><header class="cmp-head"><h2 class="cmp-title" id="cf-title">' + title + '</h2><span class="spacer"></span>' +
+      '<button type="button" class="icon-btn" aria-label="Open In Separate Window" title="Open In Separate Window (Shift+Ctrl+O)"' + NOOP + '>' + icon('i-popout') + '</button><button type="button" class="icon-btn" aria-label="Close" title="Close (Escape)"' + NOOP + '>' + icon('i-x') + '</button></header>' +
+      fields + tools + (o.note || '') + '<div class="cmp-scroll">' + editor + quote + files + '</div>' + actions + (o.overlay || '') + '</section>';
+  }
+  function cmpNote(kind, ic, html, acts) {
+    return '<div class="cmp-note is-new' + (kind ? ' ' + kind : '') + '" role="status">' + icon(ic) + '<div>' + html + '</div><div class="acts-row">' + acts + '</div></div>';
+  }
+  function cmpDialog(id, title, text, acts) {
+    return '<div class="scrim" style="border-radius:var(--radius-lg)"><div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="' + id + '-t" aria-describedby="' + id + '-d"><h3 class="dlg-title" id="' + id + '-t" tabindex="-1">' + title + '</h3><p class="dlg-text" id="' + id + '-d">' + text + '</p><div class="acts">' + acts + '</div></div></div>';
+  }
+  function composeView(s) {
+    var o = { acct: 'work', kind: 'new', sig: 'full' };
+    if (s === 'reply') { o.kind = 'reply'; o.sig = 'short'; }
+    if (s === 'menu') { o.sigMenuOpen = true; }
+    if (s === 'plain') { o.plain = true; }
+    if (s === 'switched') {
+      o.acct = 'personal'; o.sig = 'personal';
+      o.note = cmpNote('', 'i-info', '<p>Signature changed to <b>Personal</b>, the default for dana@example.org.</p>', btn('Undo', 'btn-secondary sm', ' data-set="compose:new"'));
+    }
+    if (s === 'kept' || s === 'replace') { o.changed = true; }
+    if (s === 'kept') {
+      o.acct = 'personal';
+      o.note = cmpNote('warn', 'i-info', '<p><b>Your changed signature was kept.</b> dana@example.org usually sends “Personal”.</p>', btn('Use Personal', 'btn-secondary sm', ' data-set="compose:switched"') + btn('Keep Mine', 'btn-ghost sm', NOOP));
+    }
+    if (s === 'replace') {
+      o.overlay = cmpDialog('rp', 'Replace Your Changed Signature?', 'You changed the signature in this message. Work Short replaces it, and your changes to it are lost. The rest of the message stays as it is.',
+        btn('Keep Mine', 'btn-secondary', ' data-set="compose:kept"') + btn('Replace', 'btn-primary', ' data-set="compose:reply"'));
+    }
+    return mailShell(composer(o));
+  }
+
+  /* =====================================================================
+     VIEW 4: Settings → Templates
+     ===================================================================== */
+  function phText(t) { return t.replace(/\[(First Name|Full Name|My Name|Today)\]/g, '<span class="ph">$1</span>'); }
+  function tplRow(t) {
+    var forTag = t.forA ? tag(acctLabel(ACCTS[0]) + 'Work Only') : tag('All Accounts');
+    return '<li class="row"><div><p class="nm">' + t.n + '</p>' + (t.subj ? '<p class="help" style="margin-top:var(--space-1)">Subject: ' + t.subj + '</p>' : '') +
+      '<p class="pv">' + phText(t.text) + '</p><p class="meta">' + forTag + (t.files.length ? tag(icon('i-clip', 'sm') + t.files.length + ' File') : '') + '</p></div>' +
+      '<div class="row-acts">' + btn('Edit', 'btn-secondary sm', ' aria-label="Edit ' + t.n + '" data-set="tpls:edit"', 'i-template') +
+      '<button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-label="More Actions For ' + t.n + '" title="More Actions"' + NOOP + '>' + icon('i-more') + '</button></div></li>';
+  }
+  function tplEditor(s) {
+    var t = TPLS[1], errs = s === 'errors';
+    var sum = errs ? '<div class="callout bad" role="alert" tabindex="-1">' + icon('i-alert') + '<div><p><strong>Fix 2 Things Before Saving</strong></p><ul style="margin-top:var(--space-2);display:grid;gap:var(--space-1)">' +
+      '<li><button type="button" class="link-btn"' + NOOP + '>Name:</button> Enter a name.</li>' +
+      '<li><button type="button" class="link-btn"' + NOOP + '>Files:</button> Price-List-Full.pdf is 14.2 MB; a template’s files can be 10 MB together.</li></ul></div></div>' : '';
+    var phMenu = s === 'edit' ? '<div class="menu is-new" role="menu" aria-label="Insert Placeholder">' +
+      [['First Name', 'Maria'], ['Full Name', 'Maria Lopez'], ['My Name', 'Dana Reyes'], ['Today', '9 December 2026']].map(function (p) {
+        return '<button type="button" class="opt" role="menuitem"' + NOOP + '><span class="ph" aria-hidden="true" style="grid-column:1/3">' + p[0] + '</span><span class="sub2" style="margin:0">for example ' + p[1] + '</span></button>';
+      }).join('') + '<p class="help" style="padding:var(--space-3) var(--space-4)">Filled from the first person in To, and your account, when the template is used.</p></div>' : '';
+    var phBtn = '<span class="sep" aria-hidden="true"></span><span class="pop-wrap"><button type="button" class="btn btn-ghost sm is-new" aria-haspopup="menu" aria-expanded="' + (s === 'edit') + '"' + NOOP + '>Insert Placeholder' + icon('i-chevron-down', 'sm') + '</button>' + phMenu + '</span>';
+    var files = errs ? t.files.concat([['Price-List-Full.pdf', '14.2 MB']]) : t.files;
+    var form = sum +
+      '<div class="ed-two"><div class="ed-form">' +
+      '<div class="field"><label for="te-name">Name</label><input class="input" id="te-name" value="' + (errs ? '' : t.n) + '" maxlength="80"' + (errs ? ' aria-invalid="true" aria-describedby="te-name-e"' : '') + '>' + (errs ? errLine('te-name-e', 'Enter a name.') : '') + '</div>' +
+      '<div class="field"><label for="te-for">For</label><select class="select is-new" id="te-for" aria-describedby="te-for-h"><option>All Accounts</option><option selected>Work (dana.reyes@example.com)</option><option>Personal (dana@example.org)</option></select><p class="help" id="te-for-h">Shown in the Templates menu only when writing from this account.</p></div>' +
+      '<div class="field"><label for="te-subj">Subject <span class="opt">(Optional)</span></label><input class="input" id="te-subj" value="' + t.subj + '" aria-describedby="te-subj-h"><p class="help" id="te-subj-h">Used only when the message has no subject yet.</p></div>' +
+      '<div class="field wide"><div class="label-row"><span class="field-l" id="te-text-l">Text</span><span class="counter" id="te-count">118 Of 50,000 Characters</span></div>' +
+      '<div class="ed-box is-new">' + edTools(false, phBtn) + '<div class="ed-text" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="te-text-l" aria-describedby="te-count">' +
+      '<p>Hi ' + phText('[First Name]') + ',</p><p>A friendly reminder that invoice 2026-118 was due on ' + phText('[Today]') + '. The payment details are attached.</p><p>Thank you,<br>' + phText('[My Name]') + '</p></div></div></div>' +
+      '<div class="field wide"><span class="field-l" id="te-files-l">Files</span><ul class="files" aria-labelledby="te-files-l">' + files.map(function (f) { return '<li class="file-chip">' + icon('i-file', 'sm') + f[0] + '<span class="sz">' + f[1] + '</span><button type="button" class="icon-btn" style="width:var(--control-sm-h);height:var(--control-sm-h)" aria-label="Remove ' + f[0] + '"' + NOOP + '>' + icon('i-x', 'sm') + '</button></li>'; }).join('') + '</ul>' +
+      '<div>' + btn('Attach Files', 'btn-secondary sm is-new', NOOP, 'i-clip') + '</div>' + (errs ? errLine('te-files-e', 'Price-List-Full.pdf is 14.2 MB; a template’s files can be 10 MB together.') : '') + '<p class="help">Up to 5 files, 10 MB together. Added to the message’s attachments when the template is used. 180 KB of your 100 MB used.</p></div>' +
+      '</div>' + previewCard('te-pv', 'Hi Maria,\n\nA friendly reminder that invoice 2026-118 was due on 9 December 2026. The payment details are attached.\n\nThank you,\nDana Reyes',
+        '<p>Hi Maria,</p><p>A friendly reminder that invoice 2026-118 was due on 9 December 2026. The payment details are attached.</p><p>Thank you,<br>Dana Reyes</p>', 'Subject: Invoice Reminder · to Maria Lopez · Payment-Details.pdf').replace('<section class="preview"', '<section class="preview" title="Filled as if sent to Maria Lopez"').replace('What Recipients Get', 'Filled For Maria Lopez') + '</div>' +
+      '<div class="form-foot">' + btn('Save', 'btn-primary', ' data-set="tpls:list"') + btn('Back To Templates', 'btn-secondary', ' data-set="tpls:list"') + '<span class="spacer"></span><span class="help">The signature is not part of a template: the account adds its own.</span></div>';
+    return pageHead('Settings · Templates', 'Edit Template', '', '') + '<div class="page-sections"><div class="ed-form">' + form + '</div></div>';
+  }
+  function tplsView(s) {
+    if (s === 'edit' || s === 'errors') return settingsShell('tpls', tplEditor(s));
+    var head = pageHead('Settings', 'Templates', 'Text you send often, ready to put into a message. A template can bring a subject and files too.');
+    var body;
+    if (s === 'loading') body = '<section class="set-card" aria-labelledby="tp-h" aria-busy="true"><div class="set-head"><div><h2 class="set-title" id="tp-h">Your Templates</h2></div></div>' + skeleton('Loading your templates…') + '</section>';
+    else if (s === 'error') body = callout('bad', 'i-alert', '<p><strong>Your Templates Could Not Be Loaded</strong></p><p>The WeMailIt server could not be reached. Nothing was changed.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary sm', ' data-set="tpls:list"', 'i-refresh') + '</div>', true);
+    else {
+      var empty = s === 'empty';
+      var newBtn = btn('New Template', 'btn-primary is-new', ' data-set="tpls:edit"', 'i-plus');
+      body = '<section class="set-card is-new" aria-labelledby="tp-h"><div class="set-head"><div><h2 class="set-title" id="tp-h">Your Templates</h2><p class="set-desc">' + (empty ? 'None yet' : '3 of at most 200 · files 180 KB of 100 MB') + '</p></div>' + (empty ? '' : newBtn) + '</div>' +
+        (empty ? '<div class="rows">' + emptyState('i-template', 'No Templates Yet', 'Write one here, or use Save This Message As A Template in the composer’s Templates menu.', newBtn) + '</div>'
+               : '<ul class="rows">' + TPLS.map(tplRow).join('') + '</ul>') + '</section>' +
+        (s === 'recent' ? '<section class="set-card is-new" aria-labelledby="tr-h"><div class="set-head"><div><h2 class="set-title" id="tr-h">Recently Removed</h2><p class="set-desc">Kept for 30 days with their files, then forgotten.</p></div></div><ul class="rows"><li class="row gone"><div><p class="nm">Price List 2025</p><p class="pv">Hi, please find our price list for 2025 attached…</p><p class="meta">' + tag('Removed 2 December · kept until 1 January 2027') + tag(icon('i-clip', 'sm') + '1 File') + '</p></div><div class="row-acts">' + btn('Restore', 'btn-secondary sm', ' aria-label="Restore Price List 2025" data-set="tpls:list"', 'i-restore') + '</div></li></ul></section>'
+                         : '<p><button type="button" class="link-btn is-new" data-set="tpls:recent">' + icon('i-recent', 'sm') + 'Recently Removed (1)</button></p>') +
+        keptLine('templates');
+    }
+    return settingsShell('tpls', head + '<div class="page-sections">' + body + '</div>');
+  }
+
+  /* =====================================================================
+     VIEW 5: Template in compose
+     ===================================================================== */
+  function insertView(s) {
+    var o = { acct: 'work', kind: 'new', sig: 'full', subj: '' };
+    var mine = '<p>Hi Maria,</p><p>One more thing before the weekend.<span class="caret"></span></p>';
+    if (s === 'picker' || s === 'loadfail') { o.tplMenu = s; o.body = '<p><span class="caret"></span></p>'; }
+    if (s === 'ask') {
+      o.body = mine;
+      o.overlay = cmpDialog('ia', 'Insert “Invoice Reminder”?', 'Your message already has text. The template can go where the cursor is, or replace your text. The signature, the recipients and the quoted message stay either way.',
+        btn('Cancel', 'btn-ghost', ' data-set="insert:picker"') + btn('Replace My Text', 'btn-secondary', ' data-set="insert:inserted"') + btn('Insert At Cursor', 'btn-primary', ' data-set="insert:inserted"'));
+    }
+    if (s === 'inserted') {
+      o.subj = 'Invoice Reminder'; o.files = [['Payment-Details.pdf', '180 KB']];
+      o.body = '<p>Hi Maria,</p><p>A friendly reminder that invoice 2026-118 was due on 9 December 2026. The payment details are attached.</p><p>Thank you,<br>Dana Reyes<span class="caret"></span></p>';
+      o.note = cmpNote('', 'i-check-circle', '<p>Inserted <b>Invoice Reminder</b>: its text, subject and 1 file. Placeholders filled for Maria Lopez.</p>', btn('Undo', 'btn-secondary sm', ' data-set="insert:picker"'));
+    }
+    if (s === 'unfilled' || s === 'sendask') {
+      o.to = false; o.subj = 'Notes From Today’s Meeting';
+      o.body = '<p>Hi <span class="ph unfilled"><span class="visually-hidden">placeholder not filled: </span>First Name</span>,</p><p>Thank you for your time today. As promised, here are the points we agreed on and the next steps.<span class="caret"></span></p>';
+      o.note = cmpNote('warn', 'i-alert', '<p><b>1 placeholder not filled: First Name.</b> Add someone to To and it is filled, or type over it.</p>', btn('Go To It', 'btn-secondary sm', NOOP));
+      o.sendTo = 'insert:sendask';
+      if (s === 'sendask') o.overlay = cmpDialog('sa', 'Send With A Placeholder Not Filled?', '“First Name” is still in the text, so it would be sent as “[First Name]”.', btn('Send Anyway', 'btn-ghost', NOOP) + btn('Go To It', 'btn-primary', ' data-set="insert:unfilled"'));
+    }
+    if (s === 'saveas' || s === 'saved') {
+      o.kind = 'reply'; o.sig = 'short'; o.subj = 'Re: Quarterly figures'; o.files = [['Q4-Figures.xlsx', '64 KB']];
+      o.body = '<p>Hi Maria,</p><p>Thanks for the figures. I will go through them tonight and send my notes tomorrow morning.<span class="caret"></span></p>';
+    }
+    var ov = '';
+    if (s === 'saveas') {
+      ov = '<div class="scrim"><div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="sv-t"><h2 class="dlg-title" id="sv-t" tabindex="-1">Save This Message As A Template</h2>' +
+        '<p class="dlg-text">Your message stays open and is not changed. <b>Never saved:</b> the recipients, the quoted message and the signature.</p>' +
+        '<div class="dlg-body"><div class="field"><label for="sv-n">Name</label><input class="input" id="sv-n" value="Quarterly Figures Reply" maxlength="80"></div>' +
+        '<div class="field"><label for="sv-for">For</label><select class="select" id="sv-for"><option>All Accounts</option><option>Work (dana.reyes@example.com)</option><option>Personal (dana@example.org)</option></select></div>' +
+        '<div class="check"><input type="checkbox" id="sv-subj" checked aria-describedby="sv-subj-h"><label for="sv-subj">Include The Subject</label><p class="help" id="sv-subj-h">Saved as “Quarterly figures”: Re: and Fwd: are taken off.</p></div>' +
+        '<div class="check"><input type="checkbox" id="sv-files" checked aria-describedby="sv-files-h"><label for="sv-files">Include The File</label><p class="help" id="sv-files-h">Q4-Figures.xlsx, 64 KB.</p></div></div>' +
+        '<div class="acts">' + btn('Cancel', 'btn-secondary', ' data-set="insert:picker"') + btn('Save Template', 'btn-primary', ' data-set="insert:saved"') + '</div></div></div>';
+    }
+    if (s === 'saved') ov = toast('Template “Quarterly Figures Reply” saved, for all accounts.', 'Open Templates');
+    return mailShell(composer(o), ov);
+  }
+
+  /* =====================================================================
+     VIEW 6: Phone
+     ===================================================================== */
+  function phone(cap, sub, inner) {
+    return '<div class="device"><div class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></div><div class="phone"><div class="sys-top" aria-hidden="true"><span>10:41</span><span class="sys-batt"></span></div><div class="screen">' + inner + '</div><div class="sys-bottom" aria-hidden="true"><span class="home-ind"></span></div></div></div>';
+  }
+  function phCmp(title) {
+    return '<div class="appbar"><button type="button" class="tap" aria-label="Close"' + NOOP + '>' + icon('i-x') + '</button><div class="ab-title"><h2>' + title + '</h2></div>' +
+      '<button type="button" class="tap" aria-label="More"' + NOOP + '>' + icon('i-more') + '</button><button type="button" class="tap" aria-label="Send"' + NOOP + '>' + icon('i-send') + '</button></div>' +
+      '<div class="scroll"><div class="ph-cmp"><div class="frow"><span>From</span><span>dana.reyes@example.com</span></div><div class="frow"><span>To</span><span><span class="chip">Maria Lopez</span></span></div><div class="frow"><span>Subject</span><span>Re: Quarterly figures</span></div>' +
+      '<div class="editor"><p>Hi Maria,</p><p>Thanks, will do.</p><div class="sig-block"><span class="sig-label" aria-hidden="true">' + icon('i-sign', 'sm') + 'Signature · Work Short</span><p>Dana · Example Ltd</p></div></div></div></div>';
+  }
+  function phoneView() {
+    var a = '<div class="appbar"><button type="button" class="tap" aria-label="Back To Settings"' + NOOP + '>' + icon('i-chevron-left') + '</button><div class="ab-title"><h2>Signatures</h2></div></div>' +
+      '<div class="scroll"><div class="ph-body"><h3>Your Signatures</h3><div>' +
+      SIGS.map(function (x) { return '<div class="ph-row"><span><b>' + x.n + '</b><span class="sub">' + x.plain.split('\n')[0] + (x.pics ? ' · 1 picture' : '') + '</span></span><button type="button" class="tap" aria-label="Edit ' + x.n + '"' + NOOP + '>' + icon('i-chevron-right') + '</button></div>'; }).join('') + '</div>' +
+      '<h3>Which Signature Goes Where</h3>' +
+      ACCTS.map(function (ac) {
+        var nw = ac.id === 'work' ? 'full' : 'personal', rp = ac.id === 'work' ? 'short' : 'none';
+        var opts = function (v) { return [['none', 'No Signature']].concat(SIGS.map(function (x) { return [x.id, x.n]; })).map(function (o2) { return '<option' + (o2[0] === v ? ' selected' : '') + '>' + o2[1] + '</option>'; }).join(''); };
+        return '<div class="ed-form" style="gap:var(--space-4)"><p class="field-l">' + acctLabel(ac) + ' ' + ac.label + ' <span class="help">' + ac.email + '</span></p>' +
+          '<div class="field"><label for="pp-' + ac.id + '-n">New Messages</label><select class="select" id="pp-' + ac.id + '-n">' + opts(nw) + '</select></div>' +
+          '<div class="field"><label for="pp-' + ac.id + '-r">Replies And Forwards</label><select class="select" id="pp-' + ac.id + '-r">' + opts(rp) + '</select></div></div>';
+      }).join('') +
+      '<p class="help">Kept on ' + HOST + '. The desktop app keeps its own.</p></div></div>' +
+      '<div class="ph-body" style="border-top:var(--border-width) solid var(--color-divider);padding-top:var(--space-5);padding-bottom:var(--space-5)"><button type="button" class="btn-touch primary block is-new"' + NOOP + '>' + icon('i-plus') + 'New Signature</button></div>';
+    var b = phCmp('Reply') + '<div class="ph-scrim"></div><div class="ph-sheet is-new" role="dialog" aria-modal="true" aria-labelledby="ps-t"><div class="ph-body"><h2 class="dlg-title" id="ps-t">Signature</h2>' +
+      '<ul role="listbox" aria-labelledby="ps-t">' + SIGS.map(function (x) { return '<li class="opt" role="option" tabindex="-1" aria-selected="' + (x.id === 'short') + '">' + icon('i-check', 'sm chk') + '<span>' + x.n + '</span><span></span></li>'; }).join('') +
+      '<li class="opt" role="option" tabindex="-1" aria-selected="false">' + icon('i-check', 'sm chk') + '<span>No Signature</span><span></span></li></ul>' +
+      '<button type="button" class="btn-touch secondary block"' + NOOP + '>' + icon('i-settings') + 'Edit Signatures…</button></div></div>';
+    var c = phCmp('Reply') + '<div class="ph-scrim"></div><div class="ph-sheet is-new" role="dialog" aria-modal="true" aria-labelledby="pt-t"><div class="ph-body"><h2 class="dlg-title" id="pt-t">Templates</h2>' +
+      '<input class="input" type="search" placeholder="Search Templates" aria-label="Search Templates">' +
+      '<ul role="listbox" aria-labelledby="pt-t">' + TPLS.map(function (t) { return '<li class="opt" role="option" tabindex="-1" aria-selected="false">' + icon('i-template', 'sm') + '<span>' + t.n + '<span class="sub2">' + (t.subj || 'No subject') + (t.files.length ? ' · 1 file' : '') + '</span></span><span></span></li>'; }).join('') + '</ul>' +
+      '<button type="button" class="btn-touch secondary block"' + NOOP + '>' + icon('i-plus') + 'Save This Message As A Template…</button></div></div>';
+    return '<div class="devices">' + phone('Settings → Signatures', 'List, then the defaults', a) + phone('Signature Sheet', 'Composer → More → Signature', b) + phone('Templates Sheet', 'Composer → More → Templates', c) + '</div>';
+  }
+
+  /* =====================================================================
+     VIEW 7: Storage and limits (reference)
+     ===================================================================== */
+  function table(head, rows) {
+    return '<div class="tbl-wrap"><table class="grid"><thead><tr>' + head.map(function (h) { return '<th scope="col">' + h + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr>' + r.map(function (c, i) { return i === 0 ? '<th scope="row" style="text-transform:none;letter-spacing:0;font-size:var(--font-size-sm);color:var(--color-text);background:none;white-space:normal">' + c + '</th>' : '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>';
+  }
+  function storageView() {
+    return '<div class="ref"><h1>Storage And Limits</h1><p class="lede">Where each piece lives, the options for sharing with a linked desktop app, the limits, and what the cleaning keeps. The numbers are the recommendations of D13, D23 and D24–D26.</p>' +
+      '<div class="ref-block"><h2>Where They Are Kept (D24)</h2>' + table(['What', 'Web Client: The WeMailIt Server (Postgres)', 'Desktop App: This Computer (SQLite)'], [
+        ['Signatures', '<code>signatures</code>: person, name, cleaned HTML, made and changed times, <code>removed_at</code>. The plain text version is made when needed, not stored.', 'The same table in the app’s own store, in the shared core.'],
+        ['Pictures in signatures', '<code>signature_pictures</code>: the picture’s bytes (details already removed), type, size, description, Content-ID.', 'Same.'],
+        ['Defaults', '<code>signature_defaults</code>: person, mail account, address (empty until aliases, D3), new-messages signature, replies signature. Each is a signature or none.', 'Same, for the app’s own accounts.'],
+        ['“-- ” setting', 'One column in the person’s mail settings.', 'App setting.'],
+        ['Templates', '<code>templates</code>: person, name, for (account or all), subject, cleaned HTML, <code>removed_at</code>; <code>template_files</code> with the files’ bytes.', 'Same.'],
+        ['Recently Removed', 'The same rows with <code>removed_at</code> set; a daily task forgets them after 30 days (D26).', 'Same, when the app runs.']
+      ]) + '</div>' +
+      '<div class="ref-block"><h2>Sharing With A Linked Desktop App (D25, Owner To Decide)</h2>' + table(['Option', 'What It Gives', 'What It Costs'], [
+        ['(a) Each app keeps its own <span class="tag tag-accent">Recommended Now</span>', 'Nothing new on the link; works for standalone apps; simple.', 'Written twice when both apps are used. Said plainly on both pages.'],
+        ['(b) The linked app syncs with the server', 'Write once, both apps have them; the server is the copy that counts.', 'First real data on the link: new routes, a security review, conflict rules (newer wins, the other kept under Recently Removed), accounts matched by address because desktop accounts need not be the web’s.'],
+        ['(c) Kept on the mail server (IMAP METADATA or a hidden folder)', 'Every WeMailIt app with that mail account sees them, linked or not.', 'Depends on the mail server (METADATA must be turned on in Dovecot); per account, so no sharing across accounts; pictures in IMAP; other programs may show a hidden folder.'],
+        ['(d) Export and import a file', 'Simple and explicit; a backup too.', 'By hand, and it goes stale.']
+      ]) + '</div>' +
+      '<div class="ref-block"><h2>Limits (D13, D23)</h2>' + table(['Limit', 'Signatures', 'Templates'], [
+        ['Per person', '50', '200'], ['Name', '60 characters, unique', '80 characters, unique'], ['Text', '10,000 characters', '50,000 characters'],
+        ['Pictures', '3, 512 KB together; larger ones offer Make It Smaller (600 px wide)', 'As pictures in the text: 10 MB each, counted in the files’ total'],
+        ['Files', 'None', '5 files, 10 MB per template; 100 MB per person on a WeMailIt server'],
+        ['Writes', 'With the Settings limits for the person (saves count like other settings)', 'Same; inserting reads only']
+      ]) + '</div>' +
+      '<div class="ref-block"><h2>What The Cleaning Keeps (D12)</h2>' + table(['Kept', 'Removed'], [
+        ['Paragraphs, line breaks, bold, italic, underline, bulleted and numbered lists, quotes', 'Colours, fonts, sizes, styles, classes, tables, scripts, forms, frames, comments'],
+        ['Links to <code>https</code>, <code>http</code> and <code>mailto</code>', 'Any other kind of link (<code>javascript:</code>, <code>data:</code>, <code>file:</code>)'],
+        ['Pictures kept inside (PNG, JPEG, GIF, WebP by their bytes), with a description', 'Pictures by web address (left out, with a count), SVG, tracking pixels'],
+        ['The signature’s own wrapper <code>data-wemailit-signature</code> and template placeholders', 'Every other attribute']
+      ]) + '<p class="help" style="margin-top:var(--space-4)">The same rules as text pasted into the composer, in the shared core (crates/wemailit-core/src/html.rs), checked on save by the server or the desktop app, and again when put into a message.</p></div>' +
+      '<div class="ref-block"><h2>What A Saved Draft Holds (D10)</h2><ul class="notes-list">' +
+        '<li>Formatted: the text, then <code>&lt;div data-wemailit-signature="Work Full"&gt;…&lt;/div&gt;</code>; the name lets the Signature menu tick it again. The attribute is not sent with the message: Send keeps the block and drops the attribute.</li>' +
+        '<li>Plain text: the text, then the line <code>-- </code> (when the setting is on) and the signature.</li>' +
+        '<li>Whether it was changed by hand is worked out by comparing it with the saved signature, so nothing extra is stored in the draft.</li>' +
+        '<li>A message whose text is only its signature is empty: no save, and Close closes without asking.</li></ul></div>' +
+      noteP() + '</div>';
+  }
+
+  /* =====================================================================
+     VIEWS AND STATE
+     ===================================================================== */
+  var CTL = { sigs: 'list', sigedit: 'rich', compose: 'new', tpls: 'list', insert: 'picker' };
+  var RENDER = { sigs: sigsView, sigedit: sigEditView, compose: composeView, tpls: tplsView, insert: insertView, phone: phoneView, storage: storageView };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) { var host = hostOf(v); if (host && RENDER[v]) host.innerHTML = RENDER[v](CTL[v]); }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+  function setState(v, s) { CTL[v] = s; OPEN_MENU = null; pressCtl(v); render(v); }
+
+  /* =====================================================================
+     EVENTS (delegated)
+     ===================================================================== */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var go = e.target.closest('[data-go]');
+    if (go) { var g = go.getAttribute('data-go').split(':'); CTL[g[0]] = g[1]; setView(g[0]); return; }
+    var st = e.target.closest('[data-set]');
+    if (st) { var t = st.getAttribute('data-set').split(':'); if (t[0] !== v) { CTL[t[0]] = t[1]; setView(t[0]); } else setState(t[0], t[1]); return; }
+    var more = e.target.closest('[data-more]');
+    if (more) { var id = more.getAttribute('data-more'); OPEN_MENU = OPEN_MENU === id ? null : id; render(v); var b = $('[data-more="' + id + '"]', hostOf(v)); if (b) b.focus(); return; }
+    var pv = e.target.closest('[data-prev]');
+    if (pv) { PREVIEW = pv.getAttribute('data-prev'); render(v); return; }
+    if (e.target.closest('[data-undo]')) { setState(v, v === 'sigs' ? 'list' : CTL[v]); note(v, 'Undo: the signature is back, with its default.'); return; }
+    var a = e.target.closest('[data-act="noop"]');
+    if (a) { e.preventDefault(); note(v, 'Not part of this mockup.'); }
+  });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (b) setState(g.getAttribute('data-ctl'), b.getAttribute('data-v')); });
+  });
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    /* Only the shown view keeps its drawing, so ids and labels never repeat. */
+    $$('[data-host]').forEach(function (h) { if (h.getAttribute('data-host') !== v) h.innerHTML = ''; });
+    OPEN_MENU = null;
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    pressCtl(v); render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'sigs');
+})();
+</script>
+</body>
+</html>

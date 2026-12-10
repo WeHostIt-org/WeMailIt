@@ -27,6 +27,7 @@
 import { parseMailSettingsLookup } from "./lookup.ts";
 import { HttpMailcowClient } from "./mailcow.ts";
 import { HttpPasswordLinksClient } from "./passwordLinks.ts";
+import { type SignatureOp, SignatureStore, signatureRoute } from "./signatures.ts";
 import {
   ApiError,
   type ImportAddedWire,
@@ -220,6 +221,8 @@ import {
   type SearchParamsWire,
   type ServerSearchParamsWire,
   type ServerSearchWire,
+  type OpenServerHitParamsWire,
+  type OpenedServerHitWire,
   type SavedSearchListWire,
   type SavedSearchQueryWire,
   type SavedSearchWire,
@@ -296,6 +299,12 @@ export const FILE_NAME_HEADER = "X-File-Name";
  * server then does not count them as the person being active.
  */
 export const PASSIVE_HEADER = "X-Passive-Request";
+
+/**
+ * The tag menu's Read-Only Folder state (design/mockups/tags.html), word for word the
+ * server's `folder_read_only` text: Tag greyed with this as its reason, and the strip.
+ */
+export const FOLDER_READ_ONLY = "This folder is read-only, so tags cannot be changed here.";
 
 /**
  * Which CSRF token a request needs: the setup session's, the session's, the pending
@@ -2641,6 +2650,7 @@ export interface MailExchange {
   search(request: SearchParamsWire): Promise<Reply>;
   /** Search On The Mail Server and saved searches; exchanges without them answer `501`. */
   searchServer?(request: ServerSearchParamsWire): Promise<Reply>;
+  openServerHit?(request: OpenServerHitParamsWire): Promise<Reply>;
   savedSearches?(): Promise<Reply>;
   createSavedSearch?(request: { name: string; query: SavedSearchQueryWire }): Promise<Reply>;
   changeSavedSearch?(
@@ -2681,6 +2691,8 @@ export interface MailExchange {
   folderTagRules?(folderId: string): Promise<Reply>;
   tagConversations?(tagId: string, page: { offset: number; limit: number }): Promise<Reply>;
   tagPlaces?(tagId: string): Promise<Reply>;
+  /** Signatures and templates (`api/signatures.ts`); exchanges without them have none. */
+  signatures?(op: SignatureOp): Promise<Reply>;
   limits(): Promise<Reply>;
   /** Throws when the request may or may not have reached the engine. */
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
@@ -2832,6 +2844,10 @@ class HttpMailExchange implements MailExchange {
     return this.http.request("POST", "/mail/search/server", "session", request);
   }
 
+  openServerHit(request: OpenServerHitParamsWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/search/server/open", "session", request);
+  }
+
   savedSearches(): Promise<Reply> {
     return this.http.request("GET", "/mail/saved-searches", "session");
   }
@@ -2958,6 +2974,11 @@ class HttpMailExchange implements MailExchange {
 
   tags(): Promise<Reply> {
     return this.http.request("GET", "/mail/tags", "session");
+  }
+
+  signatures(op: SignatureOp): Promise<Reply> {
+    const route = signatureRoute(op);
+    return this.http.request(route.method, route.path, "session", route.body);
   }
 
   createTag(request: { name: string; color?: TagColorWire }): Promise<Reply> {
@@ -3682,6 +3703,8 @@ export interface ReplyMailClientOptions {
   /** The frame document's address; null when the client cannot serve one (text is shown). */
   htmlUrl: (messageId: string, withImages: boolean, options?: FrameOptions) => string | null;
   texts?: MailTexts;
+  /** Where signatures and templates are kept (D24, D25): the server unless said. */
+  keptOn?: "server" | "computer";
 }
 
 /**
@@ -3690,12 +3713,17 @@ export interface ReplyMailClientOptions {
  */
 export class ReplyMailClient implements MailClient {
   private readonly texts: MailTexts;
+  /** Signatures and templates, when the exchange has them. */
+  readonly signatureStore?: SignatureStore;
 
   constructor(
     private readonly exchange: MailExchange,
     private readonly options: ReplyMailClientOptions,
   ) {
     this.texts = options.texts ?? SERVER_MAIL_TEXTS;
+    const signatures = exchange.signatures?.bind(exchange);
+    if (signatures)
+      this.signatureStore = new SignatureStore(signatures, options.keptOn ?? "server");
   }
 
   private async get(request: Promise<Reply>, what: string): Promise<unknown> {
@@ -3852,6 +3880,30 @@ export class ReplyMailClient implements MailClient {
     )
       throw new ApiError("Unexpected answer from the mail server search", 200);
     return body as unknown as ServerSearchWire;
+  }
+
+  /**
+   * POST /mail/search/server/open `OpenServerHitRequest` → 200 `OpenedServerHitView`: a hit
+   * that is not downloaded is fetched from the mail server and stored, so it opens (D22).
+   */
+  async openServerHit(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire> {
+    const reply = await (this.exchange.openServerHit?.(params) ?? notAvailable());
+    if (reply.status === 404)
+      throw new ApiError(
+        "This folder is no longer available. Sync to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200 || reply.body === null)
+      throw mailFailure(reply, "Opening this message from the mail server", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.messageId !== "string" ||
+      typeof body.conversationId !== "string"
+    )
+      throw new ApiError("Unexpected answer from the mail server", 200);
+    return { messageId: body.messageId, conversationId: body.conversationId };
   }
 
   /** GET /mail/saved-searches → 200 `SavedSearchListView`. */
@@ -4266,7 +4318,9 @@ export class ReplyMailClient implements MailClient {
 
   /**
    * POST /mail/folders/{id}/tags `TagMailRequest` → 200 `ActionReportView`, read like a
-   * flag change. A folder that keeps no new tags is `422 mail_action_refused`.
+   * flag change. A folder that keeps no new tags is `422 mail_action_refused`; one the
+   * mail server opens read-only is `422 folder_read_only` (its error says
+   * `FOLDER_READ_ONLY`).
    */
   async tagMail(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire> {
     return this.action(
@@ -4284,12 +4338,14 @@ export class ReplyMailClient implements MailClient {
     if (
       !isObject(body) ||
       typeof body.known !== "boolean" ||
+      typeof body.readOnly !== "boolean" ||
       typeof body.anyNew !== "boolean" ||
       !Array.isArray(body.notAcceptedTagIds)
     )
       throw new ApiError("Unexpected answer from the server", 200);
     return {
       known: body.known,
+      readOnly: body.readOnly,
       anyNew: body.anyNew,
       notAcceptedTagIds: body.notAcceptedTagIds.filter((s): s is string => typeof s === "string"),
     };
@@ -4384,6 +4440,9 @@ export class ReplyMailClient implements MailClient {
       );
     if (reply.status === 422 && code === "mail_action_refused")
       throw new ApiError(errorMessage(reply.body) || `${what} was refused.`, 422, code);
+    // Tags in a folder the mail server opens read-only (the Read-Only Folder state).
+    if (reply.status === 422 && code === "folder_read_only")
+      throw new ApiError(FOLDER_READ_ONLY, 422, code);
     if (reply.status === 422 && code === "validation_failed")
       throw new ApiError(
         errorFields(reply.body)[0]?.message ?? `${what} failed: the server refused the request.`,

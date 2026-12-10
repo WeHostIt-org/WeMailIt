@@ -763,6 +763,10 @@ pub struct SearchedAccountView {
     pub synced_up_to: Option<i64>,
     /// Newest last sync.
     pub last_synced: Option<i64>,
+    /// Messages stored in the searched folders.
+    pub stored_messages: u64,
+    /// About how many the mail server holds in them; `None` while unknown.
+    pub server_messages: Option<u64>,
     /// `connected`, `password_needed` or `cannot_connect`.
     pub sync_state: Option<String>,
     /// When `sync_state` was recorded.
@@ -824,6 +828,8 @@ impl From<wemailit_core::SearchPage> for SearchPageView {
                     unsynced_folders: a.unsynced_folders,
                     synced_up_to: a.synced_up_to,
                     last_synced: a.last_synced,
+                    stored_messages: a.stored_messages,
+                    server_messages: a.server_messages,
                     sync_state: a.outcome.map(|o| o.outcome.as_str().to_owned()),
                     sync_state_at: a.outcome.map(|o| o.at),
                 })

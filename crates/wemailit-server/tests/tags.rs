@@ -633,6 +633,104 @@ async fn a_folder_that_keeps_no_new_keywords_is_refused_before_anything_changes(
     assert_eq!(rules["notAcceptedTagIds"], json!([id]), "{rules}");
 }
 
+/// The Read-Only Folder state: a folder the mail server opens read-only is
+/// reported as such by `tag-rules` once a sync saw it, and putting a tag on
+/// or taking one off there is refused with `folder_read_only` and the
+/// approved wording, before anything changes. Writable again, the next sync
+/// clears it.
+#[tokio::test]
+async fn a_read_only_folder_is_reported_and_refused_with_its_own_code() {
+    let (fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let (inbox, conversation, message) = inbox_message(&mut c).await;
+    let uid = fake.uids("INBOX")[0];
+    let r = create(&mut c, "Legal").await;
+    let id = r.json()["tagId"].as_str().unwrap().to_owned();
+    let rules_path = format!("/api/v1/mail/folders/{inbox}/tag-rules");
+    let rules = c.get(&rules_path).await.json();
+    assert_eq!(rules["readOnly"], false, "{rules}");
+
+    fake.set_mailbox_read_only("INBOX", true);
+    sync(&mut c).await;
+    let rules = c.get(&rules_path).await.json();
+    assert_eq!(
+        rules,
+        json!({ "known": true, "readOnly": true, "anyNew": true, "notAcceptedTagIds": [] }),
+        "{rules}"
+    );
+    for (body, what) in [
+        (
+            json!({ "messageIds": [message], "tagId": id, "add": true }),
+            "on",
+        ),
+        (
+            json!({ "conversationIds": [conversation], "tagId": id, "add": false }),
+            "off",
+        ),
+    ] {
+        let r = c
+            .post(&format!("/api/v1/mail/folders/{inbox}/tags"), &body)
+            .await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{what}: {}",
+            r.body
+        );
+        assert_eq!(r.code(), "folder_read_only", "{what}: {}", r.body);
+        assert_eq!(
+            r.json()["message"],
+            "This folder is read-only, so tags cannot be changed here.",
+            "{what}"
+        );
+    }
+    assert!(!fake
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|f| f == "legal"));
+
+    // Writable again: the next sync clears the state, and tags work.
+    fake.set_mailbox_read_only("INBOX", false);
+    sync(&mut c).await;
+    let rules = c.get(&rules_path).await.json();
+    assert_eq!(rules["readOnly"], false, "{rules}");
+    let r = c
+        .post(
+            &format!("/api/v1/mail/folders/{inbox}/tags"),
+            &json!({ "messageIds": [message], "tagId": id, "add": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(fake
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|f| f == "legal"));
+}
+
+/// Without a sync in between, the first refused change makes the folder
+/// known read-only (the engine notes it before refusing).
+#[tokio::test]
+async fn a_refused_change_makes_a_read_only_folder_known() {
+    let (fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let (inbox, _, message) = inbox_message(&mut c).await;
+    let r = create(&mut c, "Legal").await;
+    let id = r.json()["tagId"].as_str().unwrap().to_owned();
+    fake.set_mailbox_read_only("INBOX", true);
+    let rules_path = format!("/api/v1/mail/folders/{inbox}/tag-rules");
+    assert_eq!(c.get(&rules_path).await.json()["readOnly"], false);
+    let r = c
+        .post(
+            &format!("/api/v1/mail/folders/{inbox}/tags"),
+            &json!({ "messageIds": [message], "tagId": id, "add": true }),
+        )
+        .await;
+    assert_eq!(r.code(), "folder_read_only", "{}", r.body);
+    assert_eq!(c.get(&rules_path).await.json()["readOnly"], true);
+}
+
 #[tokio::test]
 async fn keywords_from_other_programs_can_be_added_to_the_list() {
     let (fake, s) = mailfake::start().await;

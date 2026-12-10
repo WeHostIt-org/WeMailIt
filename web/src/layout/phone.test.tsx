@@ -7,6 +7,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { LONG_PRESS_MS } from "../mail/MessageList.tsx";
+import { forgetAllRecentSearches } from "../mail/recentSearches.ts";
 import { fakeWindow, resizeWindow, restoreWindow } from "../test/media.ts";
 import { renderApp } from "../test/renderApp.tsx";
 import { TOUCH_TIP_MS } from "../ui/inertProps.ts";
@@ -394,6 +395,43 @@ describe("search on a phone", () => {
     await waitFor(() => {
       expect(listTitle()).toHaveTextContent("All Inboxes");
     });
+  });
+
+  it("shows suggestions under the bar and filters in a Filters sheet (search.html D30)", async () => {
+    await phone();
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    const box = await screen.findByRole("searchbox", { name: "Search All Mail" });
+    // The suggestions open under the bar, as in the wide window: here a recent search.
+    fireEvent.change(box, { target: { value: "invoice" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "" } });
+    const pop = screen.getByRole("listbox", { name: "Search Suggestions" });
+    expect(within(pop).getByRole("option", { name: /invoice/ })).toBeInTheDocument();
+    expect(box).toHaveAttribute("aria-controls", "search-pop");
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "Search Suggestions" })).toBeNull();
+
+    const bar = screen.getByRole("search");
+    fireEvent.click(within(bar).getByRole("button", { name: "Filters" }));
+    const sheet = await screen.findByRole("dialog", { name: "Filters" });
+    expect(sheet).toHaveAttribute("aria-modal", "true");
+    expect(within(sheet).getByLabelText("Sent To")).toBeInTheDocument();
+    fireEvent.change(within(sheet).getByLabelText("From"), { target: { value: "priya" } });
+    fireEvent.click(within(sheet).getByLabelText("Unread"));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Show Results" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+    });
+    const chips = screen.getByRole("toolbar", { name: "Search Filters" });
+    expect(
+      within(chips).getByRole("button", { name: "From: priya, Remove Filter" }),
+    ).toBeInTheDocument();
+    expect(within(chips).getByRole("button", { name: "Unread" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    forgetAllRecentSearches();
   });
 });
 

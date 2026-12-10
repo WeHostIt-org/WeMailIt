@@ -76,6 +76,7 @@ pub mod password_links;
 pub mod people;
 pub mod send;
 pub mod setup;
+pub mod signatures;
 pub mod sso_admin;
 pub mod sync_settings;
 pub mod two_step;
@@ -1178,6 +1179,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             mail_search::search_server,
         )
         .mail(
+            Method::POST,
+            "/mail/search/server/open",
+            mail_search::open_server_hit,
+        )
+        .mail(
             Method::GET,
             "/mail/saved-searches",
             mail_search::list_saved_searches,
@@ -1582,6 +1588,70 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::GET,
             "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
             send::sent_copy,
+        )
+        // Signatures and templates (see `signatures`).
+        .mail(Method::GET, "/mail/signatures", signatures::list_signatures)
+        .mail(
+            Method::POST,
+            "/mail/signatures",
+            signatures::create_signature,
+        )
+        .mail(
+            Method::GET,
+            "/mail/signatures/{signatureId}",
+            signatures::get_signature,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/signatures/{signatureId}",
+            signatures::save_signature,
+        )
+        .mail(
+            Method::POST,
+            "/mail/signatures/{signatureId}/remove",
+            signatures::remove_signature,
+        )
+        .mail(
+            Method::POST,
+            "/mail/signatures/{signatureId}/restore",
+            signatures::restore_signature,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/signature-defaults",
+            signatures::set_signature_defaults,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/signature-settings",
+            signatures::set_signature_settings,
+        )
+        .mail(Method::GET, "/mail/templates", signatures::list_templates)
+        .mail(Method::POST, "/mail/templates", signatures::create_template)
+        .mail(
+            Method::GET,
+            "/mail/templates/{templateId}",
+            signatures::get_template,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/templates/{templateId}",
+            signatures::save_template,
+        )
+        .mail(
+            Method::GET,
+            "/mail/templates/{templateId}/files/{fileId}",
+            signatures::template_file,
+        )
+        .mail(
+            Method::POST,
+            "/mail/templates/{templateId}/remove",
+            signatures::remove_template,
+        )
+        .mail(
+            Method::POST,
+            "/mail/templates/{templateId}/restore",
+            signatures::restore_template,
         )
         // Tags on mail (see `mail_tags`). Before the flag and move routes: the
         // route sweep in `tests/mail.rs` tags a message before it is moved, and
@@ -2087,6 +2157,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_pictures::remove_trusted_sender,
         mail::search,
         mail_search::search_server,
+        mail_search::open_server_hit,
         mail_search::list_saved_searches,
         mail_search::create_saved_search,
         mail_search::change_saved_search,
@@ -2094,6 +2165,21 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_search::restore_saved_search,
         mail_actions::set_flags,
         mail_actions::move_messages,
+        signatures::list_signatures,
+        signatures::create_signature,
+        signatures::get_signature,
+        signatures::save_signature,
+        signatures::remove_signature,
+        signatures::restore_signature,
+        signatures::set_signature_defaults,
+        signatures::set_signature_settings,
+        signatures::list_templates,
+        signatures::create_template,
+        signatures::get_template,
+        signatures::save_template,
+        signatures::template_file,
+        signatures::remove_template,
+        signatures::restore_template,
         mail_tags::list_tags,
         mail_tags::create_tag,
         mail_tags::adopt_tag,

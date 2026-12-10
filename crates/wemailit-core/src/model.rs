@@ -581,7 +581,8 @@ pub struct SavedSearch {
     pub created_at: i64,
     /// When it was last renamed or changed.
     pub updated_at: i64,
-    /// When it was removed (kept 30 days for Undo), `None` while listed.
+    /// When it was removed (kept for Undo, never deleted), `None` while
+    /// listed.
     pub removed_at: Option<i64>,
 }
 
@@ -670,6 +671,13 @@ pub struct SearchedAccount {
     pub synced_up_to: Option<i64>,
     /// The newest last sync among them: when the account last synced.
     pub last_synced: Option<i64>,
+    /// Messages stored in the searched folders (design/mockups/search.html
+    /// D20: "12,400 of about 30,000 messages listed").
+    pub stored_messages: u64,
+    /// Messages the mail server reported in the searched folders when each
+    /// was last opened (`EXISTS`); `None` while no folder was opened since
+    /// this was kept. "About": the server's count may have changed since.
+    pub server_messages: Option<u64>,
     /// What the host last recorded about syncing it (a refused password, a
     /// server that cannot be reached), if anything.
     pub outcome: Option<RecordedSyncOutcome>,
@@ -964,6 +972,16 @@ pub struct ServerSearchHit {
     pub has_attachments: bool,
     /// Start of the text, for a preview.
     pub snippet: Option<String>,
+}
+
+/// A server search hit, stored so it opens
+/// ([`OwnerHandle::open_server_hit`](crate::OwnerHandle::open_server_hit)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ServerHitOpened {
+    /// The stored copy.
+    pub message: MessageId,
+    /// Its conversation.
+    pub conversation: ConversationId,
 }
 
 /// What a server search found.

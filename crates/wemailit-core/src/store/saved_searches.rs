@@ -1,4 +1,4 @@
-//! Saved searches (`saved_searches`, migration 34; design/mockups/
+//! Saved searches (`saved_searches`, migration 35; design/mockups/
 //! search.html D24): a person's named searches, words, filters and scope
 //! only (never results or counts, so nothing runs in the background).
 //!

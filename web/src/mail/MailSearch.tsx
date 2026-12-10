@@ -7,11 +7,13 @@
  * folder pane's saved searches change the same search.
  */
 
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import type { ServerSearchHitWire, ServerSearchWire } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { Sheet } from "../ui/Sheet.tsx";
 import { filterContextOf, noteTime, scopeLabel, useMailSearch } from "./mailSearchContext.ts";
 import type { Conversation, MailboxOverview, SearchedAccount } from "./model.ts";
 import {
@@ -137,11 +139,13 @@ interface ChipsProps {
 /** The chips row under the results heading: each change searches again at once. */
 export function SearchChips({ overview, sort, onSort, onSave }: ChipsProps) {
   const ms = useMailSearch();
-  const [more, setMore] = useState(false);
   const [help, setHelp] = useState(false);
   if (!ms) return null;
   const f = ms.filters;
   const context = filterContextOf(overview);
+  // More Filters is the mail view's (one panel, also from Ctrl+Shift+F).
+  const setMore = ms.setFiltersOpen;
+  const more = ms.filtersOpen;
   const set = (change: Partial<SearchFilters>) => {
     ms.setFilters({ ...f, ...change });
   };
@@ -299,14 +303,6 @@ export function SearchChips({ overview, sort, onSort, onSave }: ChipsProps) {
           </button>
         )}
       </div>
-      {more && (
-        <MoreFilters
-          overview={overview}
-          onClose={() => {
-            setMore(false);
-          }}
-        />
-      )}
       {help && (
         <ShortcutHelp
           onClose={() => {
@@ -318,22 +314,44 @@ export function SearchChips({ overview, sort, onSort, onSave }: ChipsProps) {
   );
 }
 
-/** More Filters (D10): every filter at once; Search fills the chips and closes it. */
+/**
+ * More Filters (D10): every filter at once in a panel under the search box (not a modal:
+ * the box and the results stay usable); Search fills the chips and closes it. On a phone it
+ * is the Filters sheet (D30) with the fields the phone shows, and Show Results.
+ */
 export function MoreFilters({
   overview,
+  phone = false,
   onClose,
 }: {
   overview: MailboxOverview;
+  /** The phone's Filters sheet instead of the panel. */
+  phone?: boolean;
   onClose: () => void;
 }) {
   const ms = useMailSearch();
   const uid = useId();
+  const panel = useRef<HTMLDivElement>(null);
   const [words, setWords] = useState(ms?.text ?? "");
   const [f, setF] = useState<SearchFilters>(ms?.filters ?? NO_FILTERS);
+  const [scope, setScope] = useState<ScopeChoice>(ms?.scope ?? { scope: "all" });
   const [problem, setProblem] = useState<string | null>(null);
+  // Under the search box when there is one (the app shell); in place otherwise.
+  const [host] = useState<HTMLElement | null>(() =>
+    phone ? null : document.querySelector<HTMLElement>(".topbar .search-wrap"),
+  );
+  useLayoutEffect(() => {
+    if (phone) return;
+    panel.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  }, [phone]);
   if (!ms) return null;
   const set = (change: Partial<SearchFilters>) => {
     setF((x) => ({ ...x, ...change }));
+  };
+  // Closing gives the focus back to the search box (the panel opened from it or the chips).
+  const close = () => {
+    onClose();
+    if (!phone) document.getElementById("search-input")?.focus();
   };
   const apply = () => {
     const p = filtersProblem(f);
@@ -341,11 +359,15 @@ export function MoreFilters({
       setProblem(p);
       return;
     }
-    ms.run(words, ms.scope, f);
-    onClose();
+    ms.run(phone ? ms.text : words, scope, f);
+    close();
   };
-  const text = (key: "from" | "sentTo" | "subject", label: string) => (
-    <div className="field">
+  const clearAll = () => {
+    setF({ ...NO_FILTERS, tagIds: [], folderIds: [] });
+    setProblem(null);
+  };
+  const text = (key: "from" | "sentTo" | "subject", label: string, hint: string, wide = false) => (
+    <div className={wide ? "field wide" : "field"}>
       <label htmlFor={`${uid}-${key}`}>{label}</label>
       <input
         className="input"
@@ -353,6 +375,7 @@ export function MoreFilters({
         value={f[key]}
         maxLength={200}
         autoComplete="off"
+        placeholder={hint}
         onChange={(e) => {
           set({ [key]: e.target.value });
         }}
@@ -363,26 +386,197 @@ export function MoreFilters({
     key: "hasAttachment" | "unread" | "flagged" | "includeJunkAndTrash",
     label: string,
   ) => (
-    <div className="check">
+    <label className="check" key={key}>
       <input
         type="checkbox"
-        id={`${uid}-${key}`}
         checked={f[key]}
         onChange={(e) => {
           set({ [key]: e.target.checked });
         }}
       />
-      <label htmlFor={`${uid}-${key}`}>{label}</label>
-    </div>
+      {label}
+    </label>
   );
   const folders = overview.folders.filter((x) => !x.cannotHoldMail);
-  return (
-    <Modal titleId={`${uid}-title`} onClose={onClose}>
-      <h2 className="dlg-title" id={`${uid}-title`} tabIndex={-1}>
-        More Filters
-      </h2>
-      <div className="dlg-body">
-        <div className="field">
+  const date = (
+    <>
+      <div className="field">
+        <label htmlFor={`${uid}-date`}>Date</label>
+        <select
+          className="select"
+          id={`${uid}-date`}
+          value={f.date}
+          onChange={(e) => {
+            set({ date: e.target.value as DatePreset });
+          }}
+        >
+          {DATE_PRESETS.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {f.date === "between" && (
+        <div className="field wide">
+          <label htmlFor={`${uid}-after`}>First Day</label>
+          <input
+            className="input"
+            type="date"
+            id={`${uid}-after`}
+            value={f.after}
+            onChange={(e) => {
+              set({ after: e.target.value });
+            }}
+          />
+          <label htmlFor={`${uid}-before`}>Last Day</label>
+          <input
+            className="input"
+            type="date"
+            id={`${uid}-before`}
+            value={f.before}
+            onChange={(e) => {
+              set({ before: e.target.value });
+            }}
+          />
+        </div>
+      )}
+    </>
+  );
+  const tag = (
+    <div className="field">
+      <label htmlFor={`${uid}-tag`}>Tag</label>
+      <select
+        className="select"
+        id={`${uid}-tag`}
+        value={f.tagIds[0] ?? ""}
+        onChange={(e) => {
+          set({ tagIds: e.target.value === "" ? [] : [e.target.value] });
+        }}
+      >
+        <option value="">Any Or None</option>
+        {overview.tags.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.name}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+  const folder = (
+    <div className="field">
+      <label htmlFor={`${uid}-folder`}>Folder</label>
+      <select
+        className="select"
+        id={`${uid}-folder`}
+        value={f.folderIds[0] ?? ""}
+        onChange={(e) => {
+          set({ folderIds: e.target.value === "" ? [] : [e.target.value] });
+        }}
+      >
+        <option value="">Any Folder</option>
+        {folders.map((x) => (
+          <option key={x.id} value={x.id}>
+            {x.name}
+            {overview.accounts.length > 1
+              ? ` · ${overview.accounts.find((a) => a.id === x.accountId)?.address ?? ""}`
+              : ""}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+  const problemLine = problem && (
+    <p className="help wide" role="alert">
+      {problem}
+    </p>
+  );
+
+  if (phone)
+    return (
+      <Sheet title="Filters" onClose={onClose} full className="sheet--filters">
+        {text("from", "From", "Name or address")}
+        {text("sentTo", "Sent To", "Name or address")}
+        {date}
+        <div className="ph-2col">
+          {tag}
+          {folder}
+        </div>
+        {check("hasAttachment", "Has Attachment")}
+        {check("unread", "Unread")}
+        {check("includeJunkAndTrash", "Include Junk And Trash")}
+        {problemLine}
+        <div className="ph-foot">
+          <button type="button" className="btn btn-secondary" onClick={clearAll}>
+            Clear All
+          </button>
+          <button type="button" className="btn btn-primary" onClick={apply}>
+            Show Results
+          </button>
+        </div>
+      </Sheet>
+    );
+
+  // Search In: All Accounts, one account, or the folder searched now.
+  const scopeValue =
+    scope.scope === "all"
+      ? "all"
+      : scope.scope === "folder"
+        ? "folder"
+        : `a:${scope.accountId ?? ""}`;
+  const folderScope =
+    scope.scope === "folder"
+      ? scope
+      : ms.place.folderId
+        ? { scope: "folder" as const, folderId: ms.place.folderId, accountId: ms.place.accountId }
+        : null;
+  const searchIn = (
+    <div className="field">
+      <label htmlFor={`${uid}-in`}>Search In</label>
+      <select
+        className="select"
+        id={`${uid}-in`}
+        value={scopeValue}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === "all") setScope({ scope: "all" });
+          else if (v === "folder" && folderScope) setScope(folderScope);
+          else setScope({ scope: "account", accountId: v.slice(2) });
+        }}
+      >
+        <option value="all">All Accounts</option>
+        {overview.accounts.map((a) => (
+          <option key={a.id} value={`a:${a.id}`}>
+            {a.address}
+          </option>
+        ))}
+        {folderScope && <option value="folder">{scopeLabel(folderScope, overview)}</option>}
+      </select>
+    </div>
+  );
+  const body = (
+    <div
+      ref={panel}
+      className={host ? "adv" : "adv adv--inline"}
+      role="dialog"
+      aria-labelledby={`${uid}-title`}
+      onKeyDown={(e) => {
+        // Keys meant for the panel never reach the mail window's shortcuts.
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          close();
+        }
+      }}
+    >
+      <div className="adv-head">
+        <h2 id={`${uid}-title`}>More Filters</h2>
+        <button type="button" className="icon-btn" aria-label="Close" onClick={close}>
+          <Icon name="x" />
+        </button>
+      </div>
+      <div className="adv-body">
+        <div className="field wide">
           <label htmlFor={`${uid}-words`}>Words</label>
           <input
             className="input"
@@ -394,114 +588,35 @@ export function MoreFilters({
             onChange={(e) => {
               setWords(e.target.value);
             }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                apply();
+              }
+            }}
           />
         </div>
-        {text("from", "From")}
-        {text("sentTo", "Sent To")}
-        {text("subject", "Subject Has")}
-        <div className="field">
-          <label htmlFor={`${uid}-date`}>Date</label>
-          <select
-            className="select"
-            id={`${uid}-date`}
-            value={f.date}
-            onChange={(e) => {
-              set({ date: e.target.value as DatePreset });
-            }}
-          >
-            {DATE_PRESETS.map((p) => (
-              <option key={p.value} value={p.value}>
-                {p.label.replace("…", "")}
-              </option>
-            ))}
-          </select>
+        {text("from", "From", "Name or address")}
+        {text("sentTo", "Sent To", "Name or address")}
+        {text("subject", "Subject Has", "Words in the subject only", true)}
+        {date}
+        {tag}
+        {searchIn}
+        {folder}
+        <div className="wide checks">
+          {check("hasAttachment", "Has Attachment")}
+          {check("unread", "Unread")}
+          {check("flagged", "Flagged")}
+          {check("includeJunkAndTrash", "Include Junk And Trash")}
         </div>
-        {f.date === "between" && (
-          <div className="field">
-            <label htmlFor={`${uid}-after`}>First Day</label>
-            <input
-              className="input"
-              type="date"
-              id={`${uid}-after`}
-              value={f.after}
-              onChange={(e) => {
-                set({ after: e.target.value });
-              }}
-            />
-            <label htmlFor={`${uid}-before`}>Last Day</label>
-            <input
-              className="input"
-              type="date"
-              id={`${uid}-before`}
-              value={f.before}
-              onChange={(e) => {
-                set({ before: e.target.value });
-              }}
-            />
-          </div>
-        )}
-        {overview.tags.length > 0 && (
-          <div className="field">
-            <label htmlFor={`${uid}-tag`}>Tag</label>
-            <select
-              className="select"
-              id={`${uid}-tag`}
-              value={f.tagIds[0] ?? ""}
-              onChange={(e) => {
-                set({ tagIds: e.target.value === "" ? [] : [e.target.value] });
-              }}
-            >
-              <option value="">Any Tag</option>
-              {overview.tags.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-        <div className="field">
-          <label htmlFor={`${uid}-folder`}>Folder</label>
-          <select
-            className="select"
-            id={`${uid}-folder`}
-            value={f.folderIds[0] ?? ""}
-            onChange={(e) => {
-              set({ folderIds: e.target.value === "" ? [] : [e.target.value] });
-            }}
-          >
-            <option value="">Any Folder</option>
-            {folders.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-                {overview.accounts.length > 1
-                  ? ` · ${overview.accounts.find((a) => a.id === x.accountId)?.address ?? ""}`
-                  : ""}
-              </option>
-            ))}
-          </select>
-        </div>
-        {check("hasAttachment", "Has Attachment")}
-        {check("unread", "Unread")}
-        {check("flagged", "Flagged")}
-        {check("includeJunkAndTrash", "Include Junk And Trash")}
-        {problem && (
-          <p className="help" role="alert">
-            {problem}
-          </p>
-        )}
+        {problemLine}
       </div>
-      <div className="acts">
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => {
-            setF({ ...NO_FILTERS, tagIds: [], folderIds: [] });
-          }}
-        >
-          Clear Filters
+      <div className="adv-foot">
+        <button type="button" className="link-btn" onClick={clearAll}>
+          Clear All
         </button>
-        <button type="button" className="btn btn-secondary" onClick={onClose}>
+        <span className="spacer" />
+        <button type="button" className="btn btn-ghost" onClick={close}>
           Cancel
         </button>
         <button type="button" className="btn btn-primary" onClick={apply}>
@@ -509,8 +624,9 @@ export function MoreFilters({
           Search
         </button>
       </div>
-    </Modal>
+    </div>
   );
+  return host ? createPortal(body, host) : body;
 }
 
 function ShortcutHelp({ onClose }: { onClose: () => void }) {
@@ -589,6 +705,23 @@ export function SearchNotes({
           id: a.accountId,
           alert: true,
           text: `${address}: the mail server could not be reached. Results may be missing newer mail${a.lastSynced ? ` (synced up to ${time(a.lastSynced)})` : ""}.`,
+        },
+      ];
+    // How much is listed while the mail server holds more (D20): its count from SELECT.
+    const stored = a.storedMessages ?? 0;
+    const onServer = a.serverMessages ?? null;
+    // A few messages apart (marked deleted, arriving now) is not worth a note once synced.
+    const missing = onServer === null ? 0 : onServer - stored;
+    if (
+      onServer !== null &&
+      missing > 0 &&
+      (a.unsyncedFolders > 0 || missing > Math.max(20, onServer * 0.02))
+    )
+      return [
+        {
+          id: a.accountId,
+          alert: false,
+          text: `${address}${a.unsyncedFolders > 0 ? " is still on its first sync" : ""}: ${stored.toLocaleString("en-US")} of about ${onServer.toLocaleString("en-US")} messages listed. Older mail from this account is not found yet.`,
         },
       ];
     if (a.unsyncedFolders > 0)
@@ -685,6 +818,29 @@ type ServerRun =
       stopped: boolean;
     };
 
+/** A hit as the reader opens it: its stored conversation, shown with what the hit says. */
+function hitConversation(h: ServerSearchHitWire, conversationId: string): Conversation {
+  const people = h.from.map((a) => ({
+    name: a.name?.trim() || a.address,
+    address: a.address,
+    avatarColor: 1 as const,
+  }));
+  return {
+    id: conversationId,
+    accountId: h.accountId,
+    folderId: h.folderId,
+    subject: h.subject ?? "(No Subject)",
+    participants: people,
+    lastDate: new Date((h.date ?? h.received ?? 0) * 1000),
+    snippet: h.snippet ?? "",
+    messageCount: 1,
+    unread: h.unread,
+    flagged: h.flagged,
+    hasAttachments: h.hasAttachments,
+    tagIds: [],
+  };
+}
+
 /** One account after another in the scope, never by itself; Stop ends it at once. */
 export function ServerSearch({
   source,
@@ -694,6 +850,7 @@ export function ServerSearch({
   filters,
   offline,
   listed,
+  onOpen,
 }: {
   source: MailSource;
   overview: MailboxOverview;
@@ -703,11 +860,63 @@ export function ServerSearch({
   offline: boolean;
   /** Conversation ids already in the results (their hits join them). */
   listed: ReadonlySet<string>;
+  /** Opens a hit's conversation in the reader (one not downloaded is fetched first). */
+  onOpen?: ((conversation: Conversation) => void) | undefined;
 }) {
   const [run, setRun] = useState<ServerRun>({ kind: "idle" });
   // Stop: the account being searched finishes, no other starts.
   const stopped = useRef(false);
+  // The hit being fetched from the mail server, and why the last one could not open.
+  const [opening, setOpening] = useState<string | null>(null);
+  const [openProblem, setOpenProblem] = useState<string | null>(null);
   if (!source.searchServer) return null;
+  const openHit = async (h: ServerSearchHitWire, key: string) => {
+    if (!onOpen || opening !== null) return;
+    setOpenProblem(null);
+    let conversationId = h.conversationId ?? null;
+    if (!h.messageId || !conversationId) {
+      const fetchHit = source.openServerHit?.bind(source);
+      if (!fetchHit) return;
+      setOpening(key);
+      try {
+        const opened = await fetchHit({
+          folderId: h.folderId,
+          uidvalidity: h.uidvalidity,
+          uid: h.uid,
+        });
+        conversationId = opened.conversationId;
+        // Stored now: the row loses its On Server tag.
+        setRun((r) =>
+          r.kind === "done"
+            ? {
+                ...r,
+                found: r.found.map((f) => ({
+                  ...f,
+                  result: {
+                    ...f.result,
+                    hits: f.result.hits.map((x) =>
+                      x === h
+                        ? {
+                            ...x,
+                            messageId: opened.messageId,
+                            conversationId: opened.conversationId,
+                          }
+                        : x,
+                    ),
+                  },
+                })),
+              }
+            : r,
+        );
+      } catch (err) {
+        setOpenProblem(err instanceof Error ? err.message : String(err));
+        return;
+      } finally {
+        setOpening(null);
+      }
+    }
+    onOpen(hitConversation(h, conversationId));
+  };
   const problem = offline
     ? "Search On The Mail Server needs a connection."
     : serverSearchProblem(filters);
@@ -830,25 +1039,60 @@ export function ServerSearch({
           ))}
           {fresh.length > 0 && (
             <ul className="server-hits">
-              {fresh.map((h, i) => (
-                <li
-                  key={`${h.folderId}-${h.messageId ?? String(i)}`}
-                  aria-label={`${h.subject ?? "(No Subject)"}, from ${h.from[0]?.name ?? h.from[0]?.address ?? "unknown"}, in ${folderName(h.folderId)}${h.messageId ? "" : ", on the mail server, not downloaded yet"}`}
-                >
-                  <span className="server-hits__subject">{h.subject ?? "(No Subject)"}</span>
-                  <span className="meta">
-                    {h.from[0]?.name ?? h.from[0]?.address ?? ""} · {folderName(h.folderId)}
-                    {h.date ? ` · ${new Date(h.date * 1000).toLocaleDateString()}` : ""}
-                  </span>
-                  {!h.messageId && <span className="pill-warn">On Server</span>}
-                </li>
-              ))}
+              {fresh.map((h) => {
+                const key = `${h.folderId}-${String(h.uidvalidity)}-${String(h.uid)}`;
+                const label = `${h.subject ?? "(No Subject)"}, from ${h.from[0]?.name ?? h.from[0]?.address ?? "unknown"}, in ${folderName(h.folderId)}${h.messageId ? "" : ", on the mail server, not downloaded yet"}`;
+                const body = (
+                  <>
+                    <span className="server-hits__subject">{h.subject ?? "(No Subject)"}</span>
+                    <span className="meta">
+                      {h.from[0]?.name ?? h.from[0]?.address ?? ""} · {folderName(h.folderId)}
+                      {h.date ? ` · ${new Date(h.date * 1000).toLocaleDateString()}` : ""}
+                    </span>
+                    {!h.messageId && (
+                      <span className="pill-warn">
+                        <Icon name="server" size="sm" />
+                        On Server
+                      </span>
+                    )}
+                    {opening === key && (
+                      <span className="meta" role="status">
+                        <Icon name="loader" size="sm" className="spin" /> Fetching…
+                      </span>
+                    )}
+                  </>
+                );
+                return (
+                  <li key={key}>
+                    {onOpen && (h.messageId || source.openServerHit) ? (
+                      <button
+                        type="button"
+                        className="server-hits__open"
+                        aria-label={label}
+                        disabled={opening !== null || (offline && !h.messageId)}
+                        onClick={() => {
+                          void openHit(h, key);
+                        }}
+                      >
+                        {body}
+                      </button>
+                    ) : (
+                      <div aria-label={label}>{body}</div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
+          )}
+          {openProblem && (
+            <p className="help" role="alert">
+              {openProblem}
+            </p>
           )}
           {fresh.some((h) => !h.messageId) && (
             <p className="help">
-              Mail marked On Server is not downloaded yet: the next sync stores it, and it then
-              shows in the results.
+              Those marked On Server are not downloaded yet; they open after a short fetch and are
+              stored at the next sync.
             </p>
           )}
         </div>

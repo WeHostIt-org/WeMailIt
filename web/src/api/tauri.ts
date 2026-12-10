@@ -72,6 +72,7 @@ import {
   type SaveOutcome,
   type SearchParamsWire,
   type ServerSearchParamsWire,
+  type OpenServerHitParamsWire,
   type SavedSearchQueryWire,
   type SenderQueryWire,
   type SendRequestWire,
@@ -79,6 +80,7 @@ import {
   type SubscriptionRefresh,
   type SyncChoice,
 } from "./types.ts";
+import { type SignatureOp, signatureCommand } from "./signatures.ts";
 import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
 import { TauriLinkClient, type DesktopLinkClient } from "./tauriLink.ts";
 
@@ -223,6 +225,16 @@ export class TauriMailExchange implements MailExchange {
         },
       };
     });
+  }
+
+  openServerHit(request: OpenServerHitParamsWire): Promise<Reply> {
+    return this.call("mail_search_server_open", () => ({
+      request: {
+        folderId: id(request.folderId),
+        uidvalidity: request.uidvalidity,
+        uid: request.uid,
+      },
+    }));
   }
 
   // Saved searches (D24): kept on this computer, not synced with a linked server.
@@ -372,6 +384,13 @@ export class TauriMailExchange implements MailExchange {
 
   removeTrustedSender(senderId: string): Promise<Reply> {
     return this.call("mail_remove_trusted_sender", () => ({ senderId: id(senderId) }));
+  }
+
+  // Signatures and templates (D24, D25): kept on this computer, not synced with a server.
+
+  signatures(op: SignatureOp): Promise<Reply> {
+    const command = signatureCommand(op);
+    return this.call(command.name, () => command.args as Record<string, unknown>);
   }
 
   // Tags (D5): the list is kept on this computer, not synced with a linked server.
@@ -1170,6 +1189,7 @@ export class TauriMailClient extends ReplyMailClient {
       htmlUrl: (messageId, withImages, options) =>
         mailFrameUrl(messageId, convert, withImages, options),
       texts: DESKTOP_MAIL_TEXTS,
+      keptOn: "computer",
     });
     this.desktop = exchange;
   }

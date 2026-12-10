@@ -9,6 +9,8 @@
  */
 
 import type {
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
   SavedSearchListWire,
   SavedSearchQueryWire,
   SavedSearchWire,
@@ -19,6 +21,8 @@ import type {
 
 /** Saved searches and Search On The Mail Server, as the sources hand them over. */
 export type {
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
   SavedSearchListWire,
   SavedSearchQueryWire,
   SavedSearchWire,
@@ -346,6 +350,10 @@ export interface SearchedAccount {
   lastSynced: Date | null;
   /** `connected`, `password_needed`, `cannot_connect`, or null when unknown. */
   syncState: string | null;
+  /** Messages stored in the searched folders (0 from older servers). */
+  storedMessages?: number;
+  /** About how many the mail server holds there; null while unknown (D20). */
+  serverMessages?: number | null;
 }
 
 /** What a search found. */
@@ -403,10 +411,12 @@ export interface MessageResult {
   wasTagged?: boolean;
 }
 
-/** What is known of whether a folder keeps new tags (tags.html D8). */
+/** What is known of whether a folder keeps new tags (tags.html D8, Read-Only Folder). */
 export interface FolderTagRules {
-  /** The mail server said, when the folder was last opened to change tags. */
+  /** The mail server said, when the folder was last opened to change mail or synced. */
   known: boolean;
+  /** The mail server opens the folder read-only: no tag can be put on or taken off. */
+  readOnly: boolean;
   /** New tags (keywords not used there yet) can be put on its mail. */
   anyNew: boolean;
   /** The listed tags this folder does not accept. */

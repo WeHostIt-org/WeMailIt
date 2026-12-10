@@ -86,6 +86,7 @@ pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
 mod saved_searches;
 mod server_search;
+mod signatures;
 mod tag_list;
 mod tags;
 pub use drafts::{
@@ -4948,7 +4949,13 @@ impl Scope {
             )
             .await
             {
-                Ok(r) => report.folders.push(r),
+                Ok(r) => {
+                    // What the read-write open said about tags (read-only, D8).
+                    self.inner()
+                        .keyword_rules
+                        .note_synced(folder.id, session.keyword_rules());
+                    report.folders.push(r);
+                }
                 // A broken connection fails all remaining folders; stop early.
                 Err(err) if err.breaks_connection() => return Err(err),
                 Err(err) => {
@@ -5010,6 +5017,9 @@ impl Scope {
                 limits.max_messages_per_account,
             )
             .await?;
+            self.inner()
+                .keyword_rules
+                .note_synced(folder, session.keyword_rules());
             session.logout().await;
             Ok(report)
         };
@@ -7035,6 +7045,23 @@ owner_operations! {
     /// errors of a sync.
     SearchServer => fn search_server(query: ServerSearch) -> ServerSearchResults;
 
+    /// Opens a hit of [`OwnerHandle::search_server`] that is not downloaded
+    /// (search.html D22, "opens after a short fetch"): message `uid` of the
+    /// owner's `folder`, while the folder's `UIDVALIDITY` on the server is
+    /// still `uidvalidity` (and the stored one), is fetched as a sync fetches
+    /// a new message and stored, so it opens like any other. One that is
+    /// stored already is only looked up. Read-only on the server
+    /// (`EXAMINE`, `BODY.PEEK`); within the account's message limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a folder that is not the owner's;
+    /// [`ErrorCode::Refused`] when the folder changed (its `UIDVALIDITY`),
+    /// was not synced yet, the message is gone, or the account is full;
+    /// [`ErrorCode::Busy`] at the connection limits; the connection and
+    /// sign-in errors of a sync.
+    OpenServerHit => fn open_server_hit(folder: FolderId, uidvalidity: u32, uid: u32) -> crate::model::ServerHitOpened;
+
     /// A conversation with all its messages (across folders), oldest first.
     ///
     /// # Errors
@@ -8357,12 +8384,15 @@ owner_operations! {
     /// # Errors
     ///
     /// As [`OwnerHandle::set_flags`]; [`ErrorCode::Refused`] also for a folder
-    /// that keeps no new keywords.
+    /// that keeps no new keywords, and for one opened read-only (then
+    /// [`OwnerHandle::keyword_rules`] says `read_only` afterwards).
     SetKeyword => fn set_keyword(selection: ActionSelection, change: crate::tags::KeywordChange) -> ActionReport;
 
     /// What `folder`'s mail server said about keeping keywords the last time
-    /// WeMailIt opened it to change tags (D8); `None` when not known yet.
-    /// Never connects.
+    /// WeMailIt opened it to change tags (D8), or to change other mail and
+    /// found it read-only, or synced it and found it limiting tags (read-only,
+    /// or keeping no new keywords); `None` when not known, or when the last
+    /// sync found no limit. Never connects.
     ///
     /// # Errors
     ///
@@ -8487,7 +8517,7 @@ owner_operations! {
     RestoreTag => fn restore_tag(id: i64) -> crate::tags::TagChange;
 
     /// The owner's saved searches (design/mockups/search.html D24): the
-    /// listed ones by name, then those removed in the last 30 days, the
+    /// listed ones by name, then the removed ones (kept, never deleted), the
     /// latest removal first. Words, filters and scope only; nothing runs.
     /// Only reads. Never connects.
     ///
@@ -8515,21 +8545,141 @@ owner_operations! {
     /// As [`OwnerHandle::create_saved_search`].
     ChangeSavedSearch => fn change_saved_search(id: i64, name: Option<String>, query: Option<crate::model::SavedSearchQuery>) -> crate::model::SavedSearchChange;
 
-    /// Removes the owner's listed saved search `id` (kept 30 days for Undo,
-    /// then deleted; no mail is touched).
+    /// Removes the owner's listed saved search `id` (kept for Undo, never
+    /// deleted; no mail is touched).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Internal`] if the store fails.
     RemoveSavedSearch => fn remove_saved_search(id: i64) -> crate::model::SavedSearchChange;
 
-    /// Puts the owner's saved search `id`, removed in the last 30 days, back
-    /// on the list (Undo).
+    /// Puts the owner's removed saved search `id` back on the list
+    /// (Undo).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::Internal`] if the store fails.
     RestoreSavedSearch => fn restore_saved_search(id: i64) -> crate::model::SavedSearchChange;
+
+    /// The owner's signatures (design/mockups/signatures-templates.html),
+    /// listed by name then those removed in the last 30 days; the two
+    /// defaults of each account this handle sees (a removed signature reads
+    /// as No Signature); the "-- " setting. One list for all the owner's
+    /// accounts. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SignatureList => fn signature_list() -> crate::signatures::SignatureList;
+
+    /// The owner's signature `id` with its pictures; `None` for any other id.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SignatureOf => fn signature(id: i64) -> Option<crate::signatures::Signature>;
+
+    /// Creates a signature: checked and cleaned first (D4, D5, D12, D13).
+    /// Field problems and refusals (full list, taken name) are the `Err` of
+    /// the result.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateSignature => fn create_signature(input: crate::signatures::SignatureInput) -> crate::signatures::ItemSave<crate::signatures::Signature>;
+
+    /// Saves the owner's listed signature `id` (its pictures replaced by the
+    /// ones sent). As [`OwnerHandle::create_signature`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SaveSignature => fn save_signature(id: i64, input: crate::signatures::SignatureInput) -> crate::signatures::ItemSave<crate::signatures::Signature>;
+
+    /// Moves the owner's listed signature `id` to Recently Removed (D26).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveSignature => fn remove_signature(id: i64) -> crate::signatures::ItemChange<crate::signatures::Signature>;
+
+    /// Puts the owner's signature `id`, removed in the last 30 days, back.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreSignature => fn restore_signature(id: i64) -> crate::signatures::ItemChange<crate::signatures::Signature>;
+
+    /// Sets the two defaults of `account` (D2): each a listed signature of
+    /// the owner, or `None` for No Signature. An account this handle does
+    /// not see is [`crate::signatures::ItemRefusal::AccountNotFound`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetSignatureDefaults => fn set_signature_defaults(account: AccountId, new_messages: Option<i64>, replies: Option<i64>) -> crate::signatures::ItemChange<()>;
+
+    /// Turns the "-- " line above the plain text signature on or off (D7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetSignatureDashLine => fn set_signature_dash_line(on: bool) -> ();
+
+    /// The owner's templates (listed by name, then those removed in the last
+    /// 30 days) and the bytes their files take. One list for all accounts
+    /// (D19). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateList => fn template_list() -> crate::signatures::TemplateList;
+
+    /// The owner's template `id`; `None` for any other id.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateOf => fn template(id: i64) -> Option<crate::signatures::Template>;
+
+    /// One file of the owner's template `id`, with its bytes; `None` for any
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateFileOf => fn template_file(id: i64, file: i64) -> Option<crate::signatures::TemplateFileData>;
+
+    /// Creates a template: checked and cleaned first (D12, D23), its files
+    /// within the owner's 100 MB. A For account this handle does not see is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateTemplate => fn create_template(input: crate::signatures::TemplateInput) -> crate::signatures::ItemSave<crate::signatures::Template>;
+
+    /// Saves the owner's listed template `id`: its files become the kept
+    /// ones, then the new ones. As [`OwnerHandle::create_template`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SaveTemplate => fn save_template(id: i64, input: crate::signatures::TemplateInput) -> crate::signatures::ItemSave<crate::signatures::Template>;
+
+    /// Moves the owner's listed template `id` to Recently Removed (D26).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveTemplate => fn remove_template(id: i64) -> crate::signatures::ItemChange<crate::signatures::Template>;
+
+    /// Puts the owner's template `id`, removed in the last 30 days, back.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreTemplate => fn restore_template(id: i64) -> crate::signatures::ItemChange<crate::signatures::Template>;
 
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT

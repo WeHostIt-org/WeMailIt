@@ -36,7 +36,10 @@
 //!   tags on mail and the tag list kept on this computer (`mail_tags`,
 //!   `mail_tag_create`, `_change`, `_remove`, `_restore`, `_adopt`,
 //!   `mail_tags_common`, `mail_tag_mail`, `mail_folder_tag_rules`,
-//!   `mail_tag_conversations`, `mail_tag_places`) in [`tags`].
+//!   `mail_tag_conversations`, `mail_tag_places`) in [`tags`]; signatures
+//!   and templates kept on this computer (`mail_signatures`,
+//!   `mail_signature*`, `mail_templates`, `mail_template*`) in
+//!   [`signatures`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -82,6 +85,7 @@ pub mod save_all;
 pub mod search;
 pub mod send;
 pub mod sent_copies;
+pub mod signatures;
 pub mod tags;
 pub mod vacation;
 pub mod window;
@@ -212,11 +216,27 @@ pub const COMMANDS: &[&str] = &[
     "mail_tag_conversations",
     "mail_tag_places",
     "mail_search_server",
+    "mail_search_server_open",
     "mail_saved_searches",
     "mail_saved_search_create",
     "mail_saved_search_change",
     "mail_saved_search_remove",
     "mail_saved_search_restore",
+    "mail_signatures",
+    "mail_signature",
+    "mail_signature_create",
+    "mail_signature_save",
+    "mail_signature_remove",
+    "mail_signature_restore",
+    "mail_signature_defaults",
+    "mail_signature_settings",
+    "mail_templates",
+    "mail_template",
+    "mail_template_file",
+    "mail_template_create",
+    "mail_template_save",
+    "mail_template_remove",
+    "mail_template_restore",
     "account_list",
     "account_detect",
     "account_lookup",
@@ -420,11 +440,27 @@ mail_commands!(
     mail_tag_conversations,
     mail_tag_places,
     mail_search_server,
+    mail_search_server_open,
     mail_saved_searches,
     mail_saved_search_create,
     mail_saved_search_change,
     mail_saved_search_remove,
     mail_saved_search_restore,
+    mail_signatures,
+    mail_signature,
+    mail_signature_create,
+    mail_signature_save,
+    mail_signature_remove,
+    mail_signature_restore,
+    mail_signature_defaults,
+    mail_signature_settings,
+    mail_templates,
+    mail_template,
+    mail_template_file,
+    mail_template_create,
+    mail_template_save,
+    mail_template_remove,
+    mail_template_restore,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

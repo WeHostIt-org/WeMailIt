@@ -330,6 +330,66 @@ async fn flags_and_moves_reach_the_mail_server() {
     assert_eq!(f.mail.in_flight().count(), 0);
 }
 
+/// The tag menu's Read-Only Folder state (design/mockups/tags.html): a sync
+/// that finds the Inbox read-only makes `mail_folder_tag_rules` say so, and a
+/// tag change there is refused with the server's `folder_read_only` and the
+/// approved wording, with nothing sent; writable again, the next sync clears
+/// it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_folder_is_shown_and_refused_like_on_the_server() {
+    let f = fixture().await;
+    f.synced().await;
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let conversation = num(&page["items"][0]["id"]);
+    let made = f
+        .call("mail_tag_create", json!({ "request": { "name": "Legal" } }))
+        .await;
+    let tag = num(&made["tagId"]);
+    let rules = || f.call("mail_folder_tag_rules", json!({ "folderId": inbox }));
+
+    f.imap.set_mailbox_read_only("INBOX", true);
+    f.synced().await;
+    assert_eq!(
+        rules().await,
+        json!({ "known": true, "readOnly": true, "anyNew": true, "notAcceptedTagIds": [] })
+    );
+    let before: Vec<_> = f
+        .imap
+        .uids("INBOX")
+        .iter()
+        .map(|u| f.imap.flags("INBOX", *u))
+        .collect();
+    for add in [true, false] {
+        let err = f
+            .fail(
+                "mail_tag_mail",
+                json!({ "folderId": inbox, "request": {
+                    "conversationIds": [conversation], "tagId": tag, "add": add } }),
+            )
+            .await;
+        assert_eq!(err.status, 422, "{err:?}");
+        assert_eq!(err.code.as_str(), "folder_read_only", "{err:?}");
+        assert_eq!(
+            err.message,
+            "This folder is read-only, so tags cannot be changed here."
+        );
+    }
+    let after: Vec<_> = f
+        .imap
+        .uids("INBOX")
+        .iter()
+        .map(|u| f.imap.flags("INBOX", *u))
+        .collect();
+    assert_eq!(before, after, "nothing changed");
+
+    f.imap.set_mailbox_read_only("INBOX", false);
+    f.synced().await;
+    assert_eq!(rules().await["readOnly"], false);
+}
+
 /// Tags (design/mockups/tags.html D5): a tag from the list kept on this
 /// computer goes on real mail and off again with the Undo answer; removing
 /// the tag from the list never touches the mail; a removed tag can only be
@@ -464,6 +524,25 @@ async fn tags_go_on_mail_and_removing_one_from_the_list_leaves_the_mail() {
         assert_eq!(err.status, 404, "{err:?}");
     }
     assert_eq!(f.mail.in_flight().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sent_message_never_carries_the_signature_marker_or_its_name() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let mut args = send_args(account, "sig-1", BEA);
+    args["request"]["html"] = json!(
+        "<p>Hi Bea</p><div data-wemailit-signature=\"Private Sig Name\">\
+         <div><b>Ada</b></div></div>"
+    );
+    let sent = f.call("mail_send", args).await;
+    assert_eq!(sent["accepted"], json!([BEA]), "{sent}");
+    let messages = f.smtp.messages();
+    assert_eq!(messages.len(), 1);
+    let data = String::from_utf8_lossy(&messages[0].data);
+    assert!(data.contains("<div><div><b>Ada</b></div></div>"), "{data}");
+    assert!(!data.contains("wemailit-signature"), "{data}");
+    assert!(!data.contains("Private Sig Name"), "{data}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

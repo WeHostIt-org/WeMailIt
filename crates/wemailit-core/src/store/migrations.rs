@@ -1076,7 +1076,77 @@ CREATE UNIQUE INDEX tag_list_listed_name ON tag_list (owner, lower(name))
     r"
 ALTER TABLE dav_collections ADD COLUMN gone_at INTEGER;
 ",
-    // 33: attachment file names in the search index (design/mockups/
+    // 33: signatures and templates (`store/signatures.rs`, design/mockups/
+    //    signatures-templates.html D24). Per owner, one list for all the
+    //    owner's accounts; the defaults per account, with an address column
+    //    left empty for now so a default per sending address can come later
+    //    (D3). The HTML is cleaned before it is written (D12); pictures are
+    //    kept inside with their details removed (D5). `removed_at` is set
+    //    by Remove (Recently Removed, D26); a row removed more than 30 days
+    //    ago is deleted with its pictures or files (the approved exception
+    //    to "nothing is deleted"). The same tables on PostgreSQL (12).
+    r"
+CREATE TABLE signatures (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+    format     TEXT    NOT NULL CHECK (format IN ('rich', 'plain')),
+    body       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX signatures_owner ON signatures (owner, removed_at);
+CREATE UNIQUE INDEX signatures_listed_name ON signatures (owner, lower(name))
+    WHERE removed_at IS NULL;
+CREATE TABLE signature_pictures (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    signature_id INTEGER NOT NULL REFERENCES signatures(id) ON DELETE CASCADE,
+    content_id   TEXT    NOT NULL,
+    content_type TEXT    NOT NULL,
+    filename     TEXT    NOT NULL,
+    data         BLOB    NOT NULL
+);
+CREATE UNIQUE INDEX signature_pictures_content_id
+    ON signature_pictures (signature_id, content_id);
+CREATE TABLE signature_defaults (
+    account_id          INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address             TEXT    NOT NULL DEFAULT '',
+    new_signature_id    INTEGER REFERENCES signatures(id) ON DELETE SET NULL,
+    replies_signature_id INTEGER REFERENCES signatures(id) ON DELETE SET NULL,
+    PRIMARY KEY (account_id, address)
+);
+CREATE TABLE signature_settings (
+    owner     TEXT    NOT NULL PRIMARY KEY,
+    dash_line INTEGER NOT NULL CHECK (dash_line IN (0, 1))
+);
+CREATE TABLE templates (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+    account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    subject    TEXT    NOT NULL,
+    html       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX templates_owner ON templates (owner, removed_at);
+CREATE UNIQUE INDEX templates_listed_name ON templates (owner, lower(name))
+    WHERE removed_at IS NULL;
+CREATE TABLE template_files (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id  INTEGER NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    filename     TEXT    NOT NULL,
+    content_type TEXT    NOT NULL,
+    content_id   TEXT,
+    size         INTEGER NOT NULL,
+    data         BLOB    NOT NULL
+);
+CREATE INDEX template_files_template ON template_files (template_id, position);
+",
+    // 34: attachment file names in the search index (design/mockups/
     //    search.html D29). `messages.attachment_names` holds the file names
     //    of a message's parts, one per line (from `BODYSTRUCTURE` at sync,
     //    or from the parsed message once it is opened; never the files'
@@ -1084,9 +1154,13 @@ ALTER TABLE dav_collections ADD COLUMN gone_at INTEGER;
     //    to the `body` column, and the update trigger follows the column.
     //    Existing rows have none, so the index stays as it is and nothing
     //    is indexed again; an older message gets its names once it is
-    //    opened. The import (`import_desc`) runs only the column.
+    //    opened, or when a sync fills them in (`sync::fill_attachment_names`).
+    //    `folders.server_messages` keeps the server's message count of the
+    //    folder as a sync last opened it (D20: "of about 30,000"). The import
+    //    (`import_desc`) runs only the two columns.
     r"
 ALTER TABLE messages ADD COLUMN attachment_names TEXT;
+ALTER TABLE folders ADD COLUMN server_messages INTEGER;
 
 DROP TRIGGER message_search_update;
 DROP VIEW message_search_source;
@@ -1115,7 +1189,7 @@ ON messages BEGIN
         WHERE id = new.id;
 END;
 ",
-    // 34: saved searches (design/mockups/search.html D24): a name for a
+    // 35: saved searches (design/mockups/search.html D24): a name for a
     //    search's words, filters and scope (`query_json`, checked by the
     //    store, never results), at most 20 listed per owner. Removing one
     //    sets `removed_at` (Undo clears it); the row is never deleted
@@ -1135,10 +1209,11 @@ CREATE INDEX saved_searches_owner ON saved_searches (owner, removed_at);
 ",
 ];
 
-/// The part of migration 33 the import runs (no search index there).
+/// The part of migration 34 the import runs (no search index there).
 #[cfg(feature = "postgres")]
 pub(super) const ATTACHMENT_NAMES_COLUMN: &str =
-    "ALTER TABLE messages ADD COLUMN attachment_names TEXT;";
+    "ALTER TABLE messages ADD COLUMN attachment_names TEXT;
+ALTER TABLE folders ADD COLUMN server_messages INTEGER;";
 
 /// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):
 /// before it runs, a store with two open rows for one item is refused by

@@ -1097,7 +1097,7 @@ fn attachment_names_are_searched_not_their_contents() {
         .unwrap();
     assert_eq!(f.find("contract"), ["Paperwork"]);
     assert_eq!(f.find("harbour map"), ["Paperwork"]);
-    // A message stored without its names (before migration 33): its cached
+    // A message stored without its names (before migration 34): its cached
     // body's text is searched, the names only once they are recorded.
     let raw = b"From: a@example.org\r\nSubject: Plans\r\nMIME-Version: 1.0\r\n\
         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\

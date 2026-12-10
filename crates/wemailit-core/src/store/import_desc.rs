@@ -130,6 +130,9 @@ pub const TABLES: &[Table] = &[
             c("uidnext", Int),
             c("highestmodseq", Int),
             c("last_synced_at", Int),
+            // Migration 34 (PostgreSQL 13): the server's message count as a
+            // sync last opened the folder.
+            c("server_messages", Int),
         ],
         key: &["id"],
         identity: &["id"],
@@ -170,7 +173,7 @@ pub const TABLES: &[Table] = &[
             c("has_attachments", Flag),
             c("snippet", Text),
             c("has_invitation", Flag),
-            // Migration 33 (PostgreSQL 12): attachment file names, one per
+            // Migration 34 (PostgreSQL 13): attachment file names, one per
             // line, NULL while not known.
             c("attachment_names", Text),
         ],
@@ -632,7 +635,91 @@ pub const TABLES: &[Table] = &[
         identity: &["id"],
         autoincrement: true,
     },
-    // Migration 34 (PostgreSQL 13): saved searches. Carried as they are.
+    // Migration 33 (PostgreSQL 12): signatures and templates. Carried as
+    // they are (an old server store never has rows in them).
+    Table {
+        name: "signatures",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("name", Text),
+            c("format", Text),
+            c("body", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+            c("removed_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "signature_pictures",
+        columns: &[
+            c("id", Int),
+            c("signature_id", Int),
+            c("content_id", Text),
+            c("content_type", Text),
+            c("filename", Text),
+            c("data", Blob),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "signature_defaults",
+        columns: &[
+            c("account_id", Int),
+            c("address", Text),
+            c("new_signature_id", Int),
+            c("replies_signature_id", Int),
+        ],
+        key: &["account_id", "address"],
+        identity: &[],
+        autoincrement: false,
+    },
+    Table {
+        name: "signature_settings",
+        columns: &[c("owner", Text), c("dash_line", Int)],
+        key: &["owner"],
+        identity: &[],
+        autoincrement: false,
+    },
+    Table {
+        name: "templates",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("name", Text),
+            c("account_id", Int),
+            c("subject", Text),
+            c("html", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+            c("removed_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    Table {
+        name: "template_files",
+        columns: &[
+            c("id", Int),
+            c("template_id", Int),
+            c("position", Int),
+            c("filename", Text),
+            c("content_type", Text),
+            c("content_id", Text),
+            c("size", Int),
+            c("data", Blob),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    // Migration 35 (PostgreSQL 14): saved searches. Carried as they are.
     Table {
         name: "saved_searches",
         columns: &[
@@ -714,8 +801,15 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     // An owner id, as `accounts.owner`.
     ("saved_searches", "owner"),
     ("send_keys", "key"),
-    // An owner id, as `accounts.owner`.
+    // A sending address (empty for now, D3), and a Content-ID of 42
+    // characters (`new_content_id_ok`).
+    ("signature_defaults", "address"),
+    ("signature_pictures", "content_id"),
+    // Owner ids, as `accounts.owner`.
+    ("signature_settings", "owner"),
+    ("signatures", "owner"),
     ("tag_list", "owner"),
+    ("templates", "owner"),
 ];
 
 /// The largest value the engine stores: a cached message body is at most
@@ -763,7 +857,7 @@ pub fn sqlite_migrations() -> &'static [&'static str] {
 }
 
 /// [`sqlite_migrations`] without the search index: migration 4 only adds
-/// `message_bodies.search_text`, migration 5 does nothing, migration 33 only
+/// `message_bodies.search_text`, migration 5 does nothing, migration 34 only
 /// adds `messages.attachment_names`. A store brought
 /// up to date with these has every table and index of one brought up with
 /// the real ones, without the FTS5 table, its view and its triggers (tested).
@@ -776,7 +870,7 @@ pub fn import_sqlite_migrations() -> Vec<&'static str> {
         .map(|(i, sql)| match i + 1 {
             4 => "ALTER TABLE message_bodies ADD COLUMN search_text TEXT;",
             5 => "",
-            33 => migrations::ATTACHMENT_NAMES_COLUMN,
+            34 => migrations::ATTACHMENT_NAMES_COLUMN,
             _ => *sql,
         })
         .collect()

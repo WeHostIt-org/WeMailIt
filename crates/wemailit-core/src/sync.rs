@@ -223,6 +223,10 @@ async fn sync_folder_steps(
     let uidvalidity = selected
         .uidvalidity
         .ok_or_else(|| Error::protocol("SELECT did not report UIDVALIDITY"))?;
+    // How much there is to list, for the search's "of about N" (D20).
+    let exists = selected.exists;
+    db.call(move |s| s.set_server_messages(folder, exists))
+        .await?;
 
     let use_modseq = session.condstore() && selected.highestmodseq.is_some();
     let strategy = if use_modseq && session.qresync_enabled() {
@@ -288,6 +292,12 @@ async fn sync_folder_steps(
         progress.first_missing = fetched.first_missing;
     }
 
+    // 3b. File names of messages stored before they were kept (D29), a
+    //     bounded batch per sync while there is time.
+    if !budget.exhausted() {
+        fill_attachment_names(session, db, folder).await?;
+    }
+
     // 4. Unsolicited changes and the expunge check.
     let flags_dropped = check_expunges(session, db, folder, selected.exists, &mut report).await?;
 
@@ -323,6 +333,48 @@ async fn sync_folder_steps(
         "folder synced"
     );
     Ok(report)
+}
+
+/// Messages whose attachment file names one sync of a folder fills in.
+pub(crate) const ATTACHMENT_NAMES_PER_SYNC: u32 = 200;
+
+/// Step 3b (search.html D29): the file names of up to
+/// [`ATTACHMENT_NAMES_PER_SYNC`] stored messages that have attachments but no
+/// names yet (stored before the names were kept), newest first, from their
+/// `BODYSTRUCTURE` only (never the files). A structure that cannot be read is
+/// recorded as no names, so it is not asked for again.
+async fn fill_attachment_names(session: &mut Session, db: &Db, folder: FolderId) -> Result<()> {
+    let uids = db
+        .call(move |s| s.uids_missing_attachment_names(folder, ATTACHMENT_NAMES_PER_SYNC))
+        .await?;
+    if uids.is_empty() {
+        return Ok(());
+    }
+    let mut sorted = uids.clone();
+    sorted.sort_unstable();
+    let (fetched, too_deep) = session
+        .uid_fetch_partial(&uid_set(&sorted), "UID BODYSTRUCTURE", None)
+        .await?;
+    let mut found: Vec<(u32, Vec<String>)> = fetched
+        .into_iter()
+        .filter(|f| sorted.binary_search(&f.uid).is_ok())
+        .filter_map(|f| f.attachment_names.map(|names| (f.uid, names)))
+        .collect();
+    found.extend(
+        too_deep
+            .into_iter()
+            .filter(|u| sorted.binary_search(u).is_ok())
+            .map(|u| (u, Vec::new())),
+    );
+    found.sort_unstable_by_key(|(uid, _)| *uid);
+    found.dedup_by_key(|(uid, _)| *uid);
+    let filled = db
+        .call(move |s| s.fill_attachment_names_by_uid(folder, &found))
+        .await?;
+    if filled > 0 {
+        tracing::debug!(folder = %folder, filled, "attachment names filled in");
+    }
+    Ok(())
 }
 
 /// Step 2: flag changes (and, without mod-sequences, expunges) of messages with UIDs
