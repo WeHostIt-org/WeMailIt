@@ -17840,7 +17840,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "What WeMailIt knows of whether a folder keeps new tags (D8), for greying\ntags \"Not Accepted Here\" in the tag list.",
+        "summary": "What WeMailIt knows of whether a folder keeps new tags (D8), for greying\ntags \"Not Accepted Here\" in the tag list, and whether it is read-only (the\nRead-Only Folder state: Tag greyed with the reason). Known after a tag\nchange in the folder, after any change refused because it is read-only,\nor after a sync that found it read-only or keeping no new keywords, since\nthe server started.",
         "operationId": "folder_tag_rules",
         "parameters": [
           {
@@ -17907,7 +17907,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "Puts a tag on messages or takes it off, on the mail server first and in\nthe stored copy after the server confirmed it. The answer gives each\nmessage's earlier state (`wasTagged`) for Undo (D15). A folder that keeps\nno new keywords is refused before anything changes (D8,\n`mail_action_refused`).",
+        "summary": "Puts a tag on messages or takes it off, on the mail server first and in\nthe stored copy after the server confirmed it. The answer gives each\nmessage's earlier state (`wasTagged`) for Undo (D15). A folder that keeps\nno new keywords is refused before anything changes (D8,\n`mail_action_refused`); so is a folder the mail server opens read-only\n(`folder_read_only`, the tag menu's Read-Only Folder state).",
         "operationId": "tag_mail",
         "parameters": [
           {
@@ -17992,7 +17992,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (no messages, too many), `mail_action_refused` (the folder takes no new tags, read-only folder, no permission) or `mail_authentication_failed`",
+            "description": "`validation_failed` (no messages, too many), `folder_read_only` (the mail server opens the folder read-only), `mail_action_refused` (the folder takes no new tags, no permission) or `mail_authentication_failed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -29350,6 +29350,7 @@
           "recipients_refused",
           "mail_busy",
           "mail_action_refused",
+          "folder_read_only",
           "send_outcome_unknown",
           "send_sign_in_rejected",
           "invalid_code",
@@ -31059,9 +31060,10 @@
       },
       "FolderTagRulesView": {
         "type": "object",
-        "description": "What WeMailIt knows of a folder's tags (D8).",
+        "description": "What WeMailIt knows of a folder's tags (D8, Read-Only Folder).",
         "required": [
           "known",
+          "readOnly",
           "anyNew",
           "notAcceptedTagIds"
         ],
@@ -31072,7 +31074,7 @@
           },
           "known": {
             "type": "boolean",
-            "description": "Whether WeMailIt has opened the folder to change tags since it\nstarted; until then the rest says nothing."
+            "description": "Whether WeMailIt knows what the folder allows: it opened the folder to\nchange tags since it started, or found it read-only or keeping no new\nkeywords (on a change or a sync); until then the rest says nothing."
           },
           "notAcceptedTagIds": {
             "type": "array",
@@ -31080,6 +31082,10 @@
               "type": "string"
             },
             "description": "Tags on the list that this folder does not keep (shown greyed, \"Not\nAccepted Here\")."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "The mail server opens the folder read-only: no tag can be put on or\ntaken off there (the tag menu's Read-Only Folder state; changing tags\nis refused with `folder_read_only`). Then `notAcceptedTagIds` is empty."
           }
         }
       },

@@ -28,6 +28,7 @@
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
 
+use axum::http::StatusCode;
 use axum::{
     extract::{Path, RawQuery},
     Json,
@@ -36,10 +37,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wemailit_core::tags::{
     check_tag_name, name_for_keyword, Keyword, KeywordChange, KeywordCount, TagColor,
-    TagNameProblem, MAX_TAGS, MAX_TAG_NAME_CHARS, MAX_TAG_ROWS, RECENTLY_REMOVED_SECONDS,
+    TagNameProblem, MAX_TAGS, MAX_TAG_NAME_CHARS, MAX_TAG_ROWS, READ_ONLY_FOLDER,
+    RECENTLY_REMOVED_SECONDS,
 };
+use wemailit_core::ErrorCode as MailCode;
 
-use super::error::{ApiError, ApiResult, AppError};
+use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::mail::{mail_error, not_found, MailAccess, SearchPageView};
 use super::mail_actions::{action_error, own_folder, selection, ActionReportView};
 use crate::store::tags::{OwnTags, Tag, TagRefusal};
@@ -228,13 +231,18 @@ pub struct TagMailRequest {
     pub add: bool,
 }
 
-/// What WeMailIt knows of a folder's tags (D8).
+/// What WeMailIt knows of a folder's tags (D8, Read-Only Folder).
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderTagRulesView {
-    /// Whether WeMailIt has opened the folder to change tags since it
-    /// started; until then the rest says nothing.
+    /// Whether WeMailIt knows what the folder allows: it opened the folder to
+    /// change tags since it started, or found it read-only or keeping no new
+    /// keywords (on a change or a sync); until then the rest says nothing.
     pub known: bool,
+    /// The mail server opens the folder read-only: no tag can be put on or
+    /// taken off there (the tag menu's Read-Only Folder state; changing tags
+    /// is refused with `folder_read_only`). Then `notAcceptedTagIds` is empty.
+    pub read_only: bool,
     /// The folder keeps new keywords.
     pub any_new: bool,
     /// Tags on the list that this folder does not keep (shown greyed, "Not
@@ -683,7 +691,8 @@ pub async fn add_common_tags(mail: MailAccess) -> ApiResult<Json<TagListChangeVi
 /// the stored copy after the server confirmed it. The answer gives each
 /// message's earlier state (`wasTagged`) for Undo (D15). A folder that keeps
 /// no new keywords is refused before anything changes (D8,
-/// `mail_action_refused`).
+/// `mail_action_refused`); so is a folder the mail server opens read-only
+/// (`folder_read_only`, the tag menu's Read-Only Folder state).
 #[utoipa::path(
     post,
     path = "/mail/folders/{folderId}/tags",
@@ -698,7 +707,7 @@ pub async fn add_common_tags(mail: MailAccess) -> ApiResult<Json<TagListChangeVi
         (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such folder of yours, a message or conversation not in it, or no such tag of yours (to put on: on your list)", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (no messages, too many), `mail_action_refused` (the folder takes no new tags, read-only folder, no permission) or `mail_authentication_failed`", body = ApiError),
+        (status = 422, description = "`validation_failed` (no messages, too many), `folder_read_only` (the mail server opens the folder read-only), `mail_action_refused` (the folder takes no new tags, no permission) or `mail_authentication_failed`", body = ApiError),
         (status = 429, description = "`rate_limited` or `mail_busy`", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
@@ -735,12 +744,42 @@ pub async fn tag_mail(
     };
     match mail.mail().set_keyword(selection, change).await {
         Ok(report) => Ok(Json(ActionReportView::of(report))),
+        // The engine refused because the server opened the folder read-only
+        // (it remembered that before refusing): the Read-Only Folder answer.
+        Err(e) if e.code == MailCode::Refused && read_only(&mail, folder_id).await => {
+            Err(folder_read_only())
+        }
         Err(e) => Err(action_error(&mail, account, &e).await),
     }
 }
 
+/// Whether the engine knows `folder` as read-only on the mail server.
+async fn read_only(mail: &MailAccess, folder: wemailit_core::FolderId) -> bool {
+    matches!(
+        mail.mail().keyword_rules(folder).await,
+        Ok(Some(rules)) if rules.read_only
+    )
+}
+
+/// `422 folder_read_only`, with the approved wording.
+fn folder_read_only() -> AppError {
+    AppError::Api {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        body: ApiError {
+            code: ErrorCode::FolderReadOnly,
+            message: READ_ONLY_FOLDER.to_owned(),
+            fields: None,
+            retry_after_seconds: None,
+        },
+    }
+}
+
 /// What WeMailIt knows of whether a folder keeps new tags (D8), for greying
-/// tags "Not Accepted Here" in the tag list.
+/// tags "Not Accepted Here" in the tag list, and whether it is read-only (the
+/// Read-Only Folder state: Tag greyed with the reason). Known after a tag
+/// change in the folder, after any change refused because it is read-only,
+/// or after a sync that found it read-only or keeping no new keywords, since
+/// the server started.
 #[utoipa::path(
     get,
     path = "/mail/folders/{folderId}/tag-rules",
@@ -767,13 +806,23 @@ pub async fn folder_tag_rules(
     let Some(rules) = rules else {
         return Ok(Json(FolderTagRulesView {
             known: false,
+            read_only: false,
             any_new: true,
             not_accepted_tag_ids: Vec::new(),
         }));
     };
+    if rules.read_only {
+        return Ok(Json(FolderTagRulesView {
+            known: true,
+            read_only: true,
+            any_new: rules.any_new,
+            not_accepted_tag_ids: Vec::new(),
+        }));
+    }
     let tags = mail.read_own_tags(listed).await?;
     Ok(Json(FolderTagRulesView {
         known: true,
+        read_only: false,
         any_new: rules.any_new,
         not_accepted_tag_ids: tags
             .iter()

@@ -1235,6 +1235,12 @@ export class FakeServer implements ApiClients {
    * keywords is full, D8): putting on a tag not used there yet is refused.
    */
   readonly fullKeywordFolders = new Set<string>();
+  /**
+   * Tests: folders the mail server opens read-only, known as such at once (as after a
+   * sync): `tag-rules` says `readOnly`, a tag change is refused with `folder_read_only`
+   * and every other change with `mail_action_refused`.
+   */
+  readonly readOnlyFolders = new Set<string>();
   /** Folders opened to change tags, whose keyword rules are known (`tag-rules`). */
   private readonly tagRulesKnown = new Set<string>();
   /** Each person's tag list, by email (`mail_tags`). */
@@ -6681,6 +6687,10 @@ export class FakeServer implements ApiClients {
       for (const m of conv.messages) chosen.add(m.meta.id);
     }
 
+    // A folder the mail server opens read-only: refused before anything changes, once the
+    // request itself is in order.
+    const readOnly = this.readOnlyFolders.has(folder.id);
+
     let target: FakeMailbox["folders"][number] | undefined;
     let seen: boolean | null = null;
     let flagged: boolean | null = null;
@@ -6693,6 +6703,12 @@ export class FakeServer implements ApiClients {
       seen = s;
       flagged = f;
     } else if (kind === "tags") {
+      if (readOnly)
+        return err(
+          422,
+          "folder_read_only",
+          "This folder is read-only, so tags cannot be changed here.",
+        );
       // The folder is opened to change tags: what it keeps is known from now on (D8).
       this.tagRulesKnown.add(folder.id);
       const keyword = tag?.keyword ?? "";
@@ -6738,6 +6754,8 @@ export class FakeServer implements ApiClients {
             : "These messages are already in this folder.",
         );
     }
+    if (readOnly)
+      return err(422, "mail_action_refused", "This folder is read-only on the mail server.");
 
     const trouble = this.nextActions.shift();
     if (trouble === "refused")
@@ -7806,6 +7824,8 @@ export class FakeServer implements ApiClients {
         return this.mailAction(box, folder, "tags", body, session.email);
       case "GET folders/{id}/tag-rules": {
         if (!folder) return notFound;
+        if (this.readOnlyFolders.has(folder.id))
+          return ok({ known: true, readOnly: true, anyNew: true, notAcceptedTagIds: [] });
         const known = this.tagRulesKnown.has(folder.id);
         const full = known && this.fullKeywordFolders.has(folder.id);
         const used = new Set(
@@ -7816,6 +7836,7 @@ export class FakeServer implements ApiClients {
         );
         return ok({
           known,
+          readOnly: false,
           anyNew: !full,
           notAcceptedTagIds: full
             ? this.tagsOf(session.email)

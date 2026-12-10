@@ -3775,6 +3775,7 @@ fn tags_results() -> Vec<(&'static str, u16, Value, bool)> {
                 200,
                 to_value(tg::FolderTagRulesView {
                     known: full,
+                    read_only: full,
                     any_new: !full,
                     not_accepted_tag_ids: if full { vec!["4".into()] } else { Vec::new() },
                 }),
@@ -4647,6 +4648,7 @@ fn errors() -> Vec<CommandError> {
         ] {
             all.push(tg::refusal(refusal));
         }
+        all.push(tg::folder_read_only());
     }
     for code in [
         C::NotFound,

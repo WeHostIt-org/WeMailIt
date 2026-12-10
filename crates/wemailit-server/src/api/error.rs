@@ -97,6 +97,11 @@ pub enum ErrorCode {
     /// messages safely (it supports neither `MOVE` nor `UIDPLUS`). Nothing was
     /// changed; retrying does not help (422).
     MailActionRefused,
+    /// Tags: the mail server opened the folder read-only, so no tag can be put
+    /// on or taken off there (422). Nothing was changed; retrying does not
+    /// help. `GET /mail/folders/{folderId}/tag-rules` says `readOnly` from
+    /// then on (the tag menu's Read-Only Folder state).
+    FolderReadOnly,
     /// Sending: the connection to the mail server broke after the whole message
     /// was handed over, so it **may have been sent** (502). Do not send it again:
     /// repeating the request with the same idempotency key returns this answer

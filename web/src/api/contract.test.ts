@@ -585,6 +585,7 @@ describe("contract with api/openapi.json", () => {
     const inbox = (await mail.folders(accountId)).find((f) => f.role === "inbox")?.id ?? "";
     expect(await mail.folderTagRules(inbox)).toEqual({
       known: false,
+      readOnly: false,
       anyNew: true,
       notAcceptedTagIds: [],
     });
@@ -616,6 +617,26 @@ describe("contract with api/openapi.json", () => {
       mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add: true }),
     ).rejects.toThrow(/does not accept new tags/);
     expect((await mail.folderTagRules(inbox)).known).toBe(true);
+    fake.fullKeywordFolders.delete(inbox);
+
+    // A folder the mail server opens read-only (the Read-Only Folder state): the rules say
+    // so, and a tag change there is `folder_read_only` with the approved wording.
+    fake.readOnlyFolders.add(inbox);
+    expect(await mail.folderTagRules(inbox)).toEqual({
+      known: true,
+      readOnly: true,
+      anyNew: true,
+      notAcceptedTagIds: [],
+    });
+    for (const add of [true, false])
+      await expect(
+        mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add }),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: "folder_read_only",
+        message: "This folder is read-only, so tags cannot be changed here.",
+      });
+    fake.readOnlyFolders.delete(inbox);
 
     // Removed (kept 30 days) and put back.
     const removed = await mail.removeTag(tagId);

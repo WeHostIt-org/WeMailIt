@@ -294,6 +294,12 @@ export const FILE_NAME_HEADER = "X-File-Name";
 export const PASSIVE_HEADER = "X-Passive-Request";
 
 /**
+ * The tag menu's Read-Only Folder state (design/mockups/tags.html), word for word the
+ * server's `folder_read_only` text: Tag greyed with this as its reason, and the strip.
+ */
+export const FOLDER_READ_ONLY = "This folder is read-only, so tags cannot be changed here.";
+
+/**
  * Which CSRF token a request needs: the setup session's, the session's, the pending
  * sign-in's (after the password, before the second step), or none.
  */
@@ -4077,7 +4083,9 @@ export class ReplyMailClient implements MailClient {
 
   /**
    * POST /mail/folders/{id}/tags `TagMailRequest` → 200 `ActionReportView`, read like a
-   * flag change. A folder that keeps no new tags is `422 mail_action_refused`.
+   * flag change. A folder that keeps no new tags is `422 mail_action_refused`; one the
+   * mail server opens read-only is `422 folder_read_only` (its error says
+   * `FOLDER_READ_ONLY`).
    */
   async tagMail(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire> {
     return this.action(
@@ -4095,12 +4103,14 @@ export class ReplyMailClient implements MailClient {
     if (
       !isObject(body) ||
       typeof body.known !== "boolean" ||
+      typeof body.readOnly !== "boolean" ||
       typeof body.anyNew !== "boolean" ||
       !Array.isArray(body.notAcceptedTagIds)
     )
       throw new ApiError("Unexpected answer from the server", 200);
     return {
       known: body.known,
+      readOnly: body.readOnly,
       anyNew: body.anyNew,
       notAcceptedTagIds: body.notAcceptedTagIds.filter((s): s is string => typeof s === "string"),
     };
@@ -4195,6 +4205,9 @@ export class ReplyMailClient implements MailClient {
       );
     if (reply.status === 422 && code === "mail_action_refused")
       throw new ApiError(errorMessage(reply.body) || `${what} was refused.`, 422, code);
+    // Tags in a folder the mail server opens read-only (the Read-Only Folder state).
+    if (reply.status === 422 && code === "folder_read_only")
+      throw new ApiError(FOLDER_READ_ONLY, 422, code);
     if (reply.status === 422 && code === "validation_failed")
       throw new ApiError(
         errorFields(reply.body)[0]?.message ?? `${what} failed: the server refused the request.`,

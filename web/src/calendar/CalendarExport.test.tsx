@@ -3,6 +3,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { mondayOf } from "../api/fakeCalendar.ts";
+import type { CalendarExportWire, CalendarWire } from "../api/types.ts";
+import { ExportDialog, type ExportCalendar } from "./CalendarExport.tsx";
 import { calendarClient, type CalendarClient } from "./calendarClient.ts";
 import { CalendarView } from "./CalendarView.tsx";
 import { exportedText, plannedExportName, syncedWords } from "./feedWords.ts";
@@ -240,5 +242,176 @@ describe("Export As Calendar File", () => {
     });
     expect(item.disabled).toBe(true);
     expect(item.title).toBe("Needs A Connection");
+  });
+});
+
+describe("Export As Calendar File on a phone", () => {
+  const WORK: CalendarWire = {
+    id: "c-work",
+    accountId: "a1",
+    name: "Work",
+    colorIndex: 1,
+    readOnly: false,
+    shown: true,
+    events: 3,
+    lastSyncedAt: null,
+  };
+
+  function phoneForm(
+    exportCalendar: ExportCalendar,
+    opts: { online?: boolean; name?: string } = {},
+  ) {
+    const onClose = vi.fn();
+    const onDone = vi.fn();
+    const opener = document.createElement("button");
+    opener.textContent = "More For Work";
+    document.body.append(opener);
+    opener.focus();
+    const view = render(
+      <ExportDialog
+        cal={{ ...WORK, name: opts.name ?? WORK.name }}
+        exportCalendar={exportCalendar}
+        desktop={false}
+        online={opts.online ?? true}
+        phone
+        zone={ZONE}
+        hour12={false}
+        onClose={onClose}
+        onDone={onDone}
+      />,
+    );
+    return { onClose, onDone, opener, view };
+  }
+  const bar = (dialog: HTMLElement) => {
+    const header = dialog.querySelector<HTMLElement>("header.appbar");
+    if (!header) throw new Error("no app bar");
+    return header;
+  };
+
+  afterEach(() => {
+    for (const b of document.querySelectorAll("body > button")) b.remove();
+  });
+
+  it("has Cancel, the title and Export in the bar at the top, as the mockup", () => {
+    const file = vi.fn<ExportCalendar>();
+    phoneForm(file);
+    const dialog = screen.getByRole("dialog", { name: "Export “Work”" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    // A full-screen page, not a sheet: no handle, no Close (X).
+    expect(dialog.classList.contains("ev-page")).toBe(true);
+    expect(dialog.querySelector(".sheet-handle")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    const header = bar(dialog);
+    expect(header.classList.contains("ev-bar")).toBe(true);
+    // Left to right: Cancel, the title (a heading), Export.
+    expect(Array.from(header.children).map((c) => c.textContent)).toEqual([
+      "Cancel",
+      "Export “Work”",
+      "Export",
+    ]);
+    const heading = within(header).getByRole("heading", { level: 2, name: "Export “Work”" });
+    expect(heading.classList.contains("appbar-name")).toBe(true);
+    expect(heading.classList.contains("export-bar-title")).toBe(true);
+    expect(dialog.getAttribute("aria-labelledby")).toBe(heading.id);
+    // Cancel and Export appear once each: none at the bottom of the form.
+    expect(within(dialog).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
+    expect(within(dialog).getAllByRole("button", { name: "Export" })).toHaveLength(1);
+    expect(dialog.querySelector(".acts")).toBeNull();
+    // The warning is the description; the focus starts on All Events.
+    const warn = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
+    expect(warn?.textContent).toMatch(/^The file holds everything in these events:/);
+    expect(document.activeElement).toBe(within(dialog).getByRole("radio", { name: /All Events/ }));
+  });
+
+  it("exports from the bar's Export, and says Exporting… while it works", async () => {
+    let finish: (v: CalendarExportWire) => void = () => undefined;
+    const file = vi.fn<ExportCalendar>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { onDone } = phoneForm(file);
+    const dialog = screen.getByRole("dialog", { name: "Export “Work”" });
+    const action = within(bar(dialog)).getByRole<HTMLButtonElement>("button", { name: "Export" });
+    expect(action.type).toBe("submit");
+    fireEvent.click(action);
+    expect(file).toHaveBeenCalledWith("c-work", {});
+    const busy = within(bar(dialog)).getByRole("button", { name: "Exporting…" });
+    expect(busy.getAttribute("aria-busy")).toBe("true");
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    finish({
+      kind: "file",
+      fileName: "Work.ics",
+      ics: "BEGIN:VCALENDAR\r\n",
+      count: 3,
+      skipped: 0,
+    });
+    await waitFor(() => {
+      expect(onDone).toHaveBeenCalledWith("Work.ics downloaded: 3 events.");
+    });
+    expect(downloads.map((d) => d.name)).toEqual(["Work.ics"]);
+  });
+
+  it("keeps Export off in the bar while offline or the dates are wrong", () => {
+    const file = vi.fn<ExportCalendar>();
+    phoneForm(file, { online: false });
+    const dialog = screen.getByRole("dialog", { name: "Export “Work”" });
+    const action = within(bar(dialog)).getByRole<HTMLButtonElement>("button", { name: "Export" });
+    expect(action.disabled).toBe(true);
+    expect(action.title).toBe("Needs A Connection");
+    fireEvent.click(action);
+    expect(file).not.toHaveBeenCalled();
+  });
+
+  it("closes with Cancel and with Escape, and gives the focus back", () => {
+    const file = vi.fn<ExportCalendar>();
+    const first = phoneForm(file);
+    fireEvent.click(
+      within(bar(screen.getByRole("dialog"))).getByRole("button", { name: "Cancel" }),
+    );
+    expect(first.onClose).toHaveBeenCalledTimes(1);
+    first.view.unmount();
+    expect(document.activeElement).toBe(first.opener);
+
+    const second = phoneForm(file);
+    const outside = vi.fn();
+    document.addEventListener("keydown", outside);
+    fireEvent.keyDown(within(screen.getByRole("dialog")).getByRole("radio", { name: /All/ }), {
+      key: "Escape",
+    });
+    document.removeEventListener("keydown", outside);
+    expect(second.onClose).toHaveBeenCalledTimes(1);
+    // The calendar's own shortcuts never see the key.
+    expect(outside).not.toHaveBeenCalled();
+    expect(file).not.toHaveBeenCalled();
+  });
+
+  it("keeps Tab inside the page", () => {
+    phoneForm(vi.fn<ExportCalendar>());
+    const dialog = screen.getByRole("dialog", { name: "Export “Work”" });
+    const cancel = within(bar(dialog)).getByRole("button", { name: "Cancel" });
+    const focusable = dialog.querySelectorAll<HTMLElement>(
+      "button:not(:disabled), input:not(:disabled)",
+    );
+    const last = focusable[focusable.length - 1];
+    if (!last) throw new Error("nothing to focus");
+    // Shift+Tab from Cancel (the first) goes round to the last, and Tab from the last back.
+    cancel.focus();
+    fireEvent.keyDown(cancel, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: "Tab" });
+    expect(document.activeElement).toBe(cancel);
+  });
+
+  it("shortens a long name with … and keeps both buttons", () => {
+    const long = "A Very Long Calendar Name That Will Never Fit On One Phone Line";
+    phoneForm(vi.fn<ExportCalendar>(), { name: long });
+    const dialog = screen.getByRole("dialog", { name: `Export “${long}”` });
+    const header = bar(dialog);
+    // The title is the shrinking part (min-width 0, one line, "…" from .appbar-name).
+    expect(within(header).getByRole("heading").classList.contains("export-bar-title")).toBe(true);
+    expect(within(header).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(within(header).getByRole("button", { name: "Export" })).toBeTruthy();
   });
 });

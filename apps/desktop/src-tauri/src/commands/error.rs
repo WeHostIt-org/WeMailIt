@@ -55,6 +55,8 @@ pub enum ErrorCode {
     MailBusy,
     /// The mail server refuses the change for good.
     MailActionRefused,
+    /// Tags: the mail server opens the folder read-only.
+    FolderReadOnly,
     /// The message may have been sent.
     SendOutcomeUnknown,
     /// The outgoing server refused the sign-in.
@@ -99,6 +101,7 @@ impl ErrorCode {
             Self::RecipientsRefused => "recipients_refused",
             Self::MailBusy => "mail_busy",
             Self::MailActionRefused => "mail_action_refused",
+            Self::FolderReadOnly => "folder_read_only",
             Self::SendOutcomeUnknown => "send_outcome_unknown",
             Self::SendSignInRejected => "send_sign_in_rejected",
             Self::FilterServiceFailed => "filter_service_failed",

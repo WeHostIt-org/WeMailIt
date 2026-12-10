@@ -3,9 +3,10 @@
 // comes whole), as one .ics file made from WeMailIt's stored copy. The web client downloads
 // it; the desktop app asks where to save with its own Save dialog (and works offline from
 // the copy on the computer). The private-details warning is shown every time. On a phone it
-// is a full-screen form.
+// is a full-screen form with Cancel, the title and Export in the bar at the top (D11).
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import {
   ApiError,
@@ -14,10 +15,11 @@ import {
   type CalendarExportWire,
   type CalendarWire,
 } from "../api/types.ts";
+import { useBackStep } from "../layout/hooks.ts";
 import { saveFile } from "../mail/saveFile.ts";
+import { trapTab } from "../ui/focusTrap.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
-import { Sheet } from "../ui/Sheet.tsx";
 import { clean, timeText } from "./calendarModel.ts";
 import { exportedText, leftOutText, plannedExportName, syncedWords } from "./feedWords.ts";
 import { writeErrorText } from "./writeHelpers.ts";
@@ -133,9 +135,20 @@ export function ExportDialog({
 
   const title = `Export “${name}”`;
   const warnId = `${id}-warn`;
+  const formId = `${id}-form`;
   const primary = busy ? "Exporting…" : desktop ? "Export…" : "Export";
+  const submitProps = {
+    type: "submit",
+    form: formId,
+    className: "btn btn-primary",
+    disabled: !can && !busy,
+    "aria-disabled": busy || undefined,
+    "aria-busy": busy || undefined,
+    title: offline ? "Needs A Connection" : undefined,
+  } as const;
   const body = (
     <form
+      id={formId}
       className="feed-form export-form"
       onSubmit={(e) => {
         e.preventDefault();
@@ -313,36 +326,30 @@ export function ExportDialog({
           </div>
         </div>
       )}
-      <div className="acts">
-        <button type="button" className="btn btn-ghost" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          type="submit"
-          className="btn btn-primary"
-          disabled={!can && !busy}
-          aria-disabled={busy || undefined}
-          aria-busy={busy || undefined}
-          title={offline ? "Needs A Connection" : undefined}
-        >
-          {!busy && <Icon name="download" size="sm" />}
-          {primary}
-        </button>
-      </div>
+      {/* On a phone Cancel and Export are in the bar at the top (D11). */}
+      {!phone && (
+        <div className="acts">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button {...submitProps}>
+            {!busy && <Icon name="download" size="sm" />}
+            {primary}
+          </button>
+        </div>
+      )}
     </form>
   );
   if (phone)
     return (
-      <Sheet
+      <ExportPage
         title={title}
-        onClose={onClose}
-        closeButton
-        full
-        className="feed-sheet"
         describedBy={warnId}
+        onClose={onClose}
+        action={<button {...submitProps}>{primary}</button>}
       >
-        <div className="feed-body">{body}</div>
-      </Sheet>
+        {body}
+      </ExportPage>
     );
   return (
     <Modal titleId={`${id}-h`} onClose={onClose} wide describedBy={warnId}>
@@ -351,5 +358,86 @@ export function ExportDialog({
       </h2>
       {body}
     </Modal>
+  );
+}
+
+/**
+ * The phone's full-screen form (D11), like the event editor on a phone: a bar at the top
+ * with Cancel at the left, the title, and the form's action at the right. The focus moves
+ * in (to the form's first control) and back when it closes; Tab stays inside; Escape and
+ * the phone's Back close it, as Cancel does.
+ */
+function ExportPage({
+  title,
+  describedBy,
+  onClose,
+  action,
+  children,
+}: {
+  title: string;
+  describedBy: string;
+  onClose: () => void;
+  action: ReactNode;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const titleId = `${id}-title`;
+  const page = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  });
+  useBackStep(true, () => {
+    closeRef.current();
+  });
+  useLayoutEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const box = page.current;
+    (
+      box?.querySelector<HTMLElement>("[data-autofocus]") ?? document.getElementById(titleId)
+    )?.focus();
+    return () => {
+      if (before?.isConnected) before.focus();
+    };
+    // Only when the page opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return createPortal(
+    <div
+      ref={page}
+      className="ev-page export-page"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={describedBy}
+      onKeyDown={(e) => {
+        // Keys meant for the form never reach the calendar's shortcuts.
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeRef.current();
+          return;
+        }
+        trapTab(e, page.current);
+      }}
+    >
+      <header className="appbar ev-bar">
+        <button
+          type="button"
+          className="btn btn-ghost tap"
+          onClick={() => {
+            closeRef.current();
+          }}
+        >
+          Cancel
+        </button>
+        <h2 className="appbar-name ev-bar-title export-bar-title" id={titleId} tabIndex={-1}>
+          {title}
+        </h2>
+        {action}
+      </header>
+      <div className="ev-scroll export-scroll">{children}</div>
+    </div>,
+    document.body,
   );
 }

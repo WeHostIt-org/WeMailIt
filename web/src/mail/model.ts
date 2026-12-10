@@ -350,10 +350,12 @@ export interface MessageResult {
   wasTagged?: boolean;
 }
 
-/** What is known of whether a folder keeps new tags (tags.html D8). */
+/** What is known of whether a folder keeps new tags (tags.html D8, Read-Only Folder). */
 export interface FolderTagRules {
-  /** The mail server said, when the folder was last opened to change tags. */
+  /** The mail server said, when the folder was last opened to change mail or synced. */
   known: boolean;
+  /** The mail server opens the folder read-only: no tag can be put on or taken off. */
+  readOnly: boolean;
   /** New tags (keywords not used there yet) can be put on its mail. */
   anyNew: boolean;
   /** The listed tags this folder does not accept. */

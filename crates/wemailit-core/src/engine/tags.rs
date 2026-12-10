@@ -16,6 +16,13 @@
 //!   off is always tried. What each folder said is remembered (in memory,
 //!   per engine) so the tag list can grey tags a folder will not take
 //!   ([`Scope::keyword_rules`]).
+//! - **Read-Only Folder.** A folder the server opens read-only
+//!   (`[READ-ONLY]` on `SELECT`) is refused before anything is sent (as
+//!   every change, [`Scope::open_source`]), and remembered as read-only, so
+//!   the tag menu shows the folder's Read-Only Folder state instead of
+//!   failing after the click. A sync opens each folder with `SELECT` too:
+//!   what it saw is remembered when the folder limits tags (read-only, or
+//!   keeping no new keywords) and forgotten when it does not.
 //! - **D15.** Each message's earlier state (whether it had the keyword just
 //!   before, read with `UID FETCH (FLAGS)` right before the `UID STORE`) is
 //!   returned in [`crate::model::FlagState::keyword`], so Undo puts every
@@ -90,6 +97,40 @@ impl KeywordRulesMemory {
             map.order.push_back(folder);
         }
         map.rules.insert(folder, rules);
+    }
+
+    fn forget(&self, folder: FolderId) {
+        let mut map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.rules.remove(&folder).is_some() {
+            map.order.retain(|f| *f != folder);
+        }
+    }
+
+    /// What a sync's read-write open of `folder` said (the Read-Only Folder
+    /// state and D8). Only a folder that limits tags is remembered; one that
+    /// allows every tag is forgotten, so a folder that became writable again
+    /// is no longer shown read-only, and folders without limits take no room.
+    pub(crate) fn note_synced(&self, folder: FolderId, rules: Option<&KeywordRules>) {
+        match rules {
+            Some(rules) if rules.limits_tags() => self.put(folder, rules.clone()),
+            Some(_) => self.forget(folder),
+            None => {}
+        }
+    }
+
+    /// A folder the server opened read-only when WeMailIt meant to change
+    /// mail in it.
+    pub(crate) fn note_read_only(&self, folder: FolderId, rules: Option<&KeywordRules>) {
+        let mut rules = rules.cloned().unwrap_or(KeywordRules {
+            read_only: true,
+            any_new: true,
+            keywords: Vec::new(),
+        });
+        rules.read_only = true;
+        self.put(folder, rules);
     }
 }
 
@@ -289,7 +330,8 @@ impl Scope {
     }
 
     /// What `folder`'s mail server said about keeping keywords the last time
-    /// WeMailIt opened it to change tags (D8); `None` when not known yet.
+    /// WeMailIt opened it read-write (D8, Read-Only Folder; see the module
+    /// docs); `None` when not known, or when the last sync found no limit.
     pub(crate) async fn keyword_rules(&self, folder: FolderId) -> Result<Option<KeywordRules>> {
         let owner = self.owner.clone();
         let info = self
