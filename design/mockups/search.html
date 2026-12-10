@@ -1,0 +1,1796 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Searching Mail Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css ("Graphite"), as
+   tags.html and admin-password-reset.html, trimmed to what this mockup
+   uses. Tokens this mockup proposes are grouped under "Search (new)";
+   "Mockup-only" ones belong to the review strip, the notes and the drawn
+   phones, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags (tokens.css) */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --content-max: 780px;
+  --menu-min-w: 176px;
+  --toast-w: 460px;
+  --dialog-w: 440px;
+  --field-max: 440px;
+  --z-sticky: 1;
+  --z-toast: 6;
+  --z-menu: 10;
+  --z-scrim: 19;
+  --z-sheet: 20;
+  --spin-duration: 900ms;
+
+  /* Phone layout (tokens.css, as phone-layout.html) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --row-touch-pad-y: 12px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* Search (new) */
+  --search-pop-max-h: 520px;            /* the suggestion panel under the box; scrolls beyond */
+  --search-adv-w: 560px;                /* More Filters panel */
+  --search-chip-max-w: 180px;           /* a long filter value is cut with an ellipsis */
+  --search-menu-w: 280px;               /* a filter chip's menu (From, Date, Tag, Folder) */
+  --search-skel-h: 10px;                /* one skeleton text line */
+  --search-hit-bg: var(--color-warning-soft); /* found words in the reading pane (as Search Events) */
+  --search-busy-duration: 1200ms;       /* the thin busy line while words change */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-folders-w: 200px;
+  --mock-list-w: 380px;
+  --mock-shell-min-w: 1080px;
+  --mock-shell-min-h: 660px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled, button[aria-disabled="true"] { cursor: default; color: var(--color-text-faint); }
+input, select { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-sm { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); flex: none; }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"], .segmented button[aria-checked="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); border: var(--border-width) solid var(--color-border); color: var(--color-text-faint); white-space: nowrap; }
+
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-cyan { background: var(--tag-cyan-bg); color: var(--tag-cyan-fg); }
+.tag-green { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.tag-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.tag-amber { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.tag-pink { background: var(--tag-pink-bg); color: var(--tag-pink-fg); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-new { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.sw { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; display: inline-block; }
+.sw-cyan { background: var(--tag-cyan-fg); } .sw-green { background: var(--tag-green-fg); } .sw-amber { background: var(--tag-amber-fg); } .sw-pink { background: var(--tag-pink-fg); } .sw-blue { background: var(--tag-blue-fg); }
+
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); } .av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); } .av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); } .av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+
+/* Callouts */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout b { font-weight: var(--font-weight-semibold); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon { color: var(--color-danger); }
+
+/* Form fields */
+.field { display: grid; gap: var(--space-2); min-width: 0; }
+.field > label, .field .lbl { font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); }
+.input, .select { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-raised); font-size: var(--font-size-sm); color: var(--color-text); }
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); }
+.check input { margin: var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as the other mockups)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); }
+.decisions li { padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: "D" attr(data-n) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.mock-note { position: absolute; left: var(--space-7); bottom: calc(var(--statusbar-h) + var(--space-4)); z-index: var(--z-toast); font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; background: var(--color-surface-raised); border: var(--border-width) dashed var(--color-border-strong); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-5); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   MAIL WINDOW (as tags.html and web/src/mail/mail.css)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--mock-shell-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top" "rail main" "status status"; overflow: hidden; }
+.workspace { grid-area: main; display: grid; min-height: 0; grid-template-columns: var(--mock-folders-w) var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed); }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.topbar { grid-area: top; position: relative; z-index: var(--z-menu); display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .new-msg { min-width: calc(var(--mock-folders-w) - var(--space-9)); }
+.topbar .spacer { flex: 1; }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.sync-chip.off .icon { color: var(--color-warning-text); }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+/* The search box (TopBar.tsx) with the new scope button */
+.search-wrap { position: relative; flex: 0 1 var(--search-w); min-width: 0; }
+.search { display: flex; align-items: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-2) var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); }
+.search.focus { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.scope-btn { display: inline-flex; align-items: center; gap: var(--space-2); height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-3) var(--space-0) var(--space-4); border-radius: var(--radius-xs); background: var(--color-surface-sunken); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.scope-btn:hover { color: var(--color-text); }
+.op-chip { display: inline-flex; align-items: center; gap: var(--space-1); height: calc(var(--control-h) - var(--space-4)); padding: var(--space-0) var(--space-1) var(--space-0) var(--space-3); border-radius: var(--radius-xs); background: var(--color-accent-soft); color: var(--color-accent-text); font-size: var(--font-size-xs); white-space: nowrap; flex: none; }
+.op-chip .x { display: inline-grid; place-items: center; width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-xs); }
+
+/* Suggestion panel under the box (new) */
+.search-pop { position: absolute; top: calc(100% + var(--space-2)); left: var(--space-0); right: var(--space-0); z-index: var(--z-menu); max-height: var(--search-pop-max-h); overflow-y: auto; display: flex; flex-direction: column; background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); color: var(--color-text); }
+.pop-sec { padding: var(--space-4) var(--space-4) var(--space-3); }
+.pop-sec + .pop-sec { border-top: var(--border-width) solid var(--color-divider); }
+.pop-h { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-1) var(--space-4) var(--space-3); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.pop-h .spacer { flex: 1; }
+.pop-h .link-btn { text-transform: none; letter-spacing: normal; font-size: var(--font-size-xs); }
+.opt { display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: var(--control-h); padding: var(--space-2) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.opt > .icon { color: var(--color-text-muted); }
+.opt .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opt .nm b { font-weight: var(--font-weight-bold); }
+.opt .hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); white-space: nowrap; }
+.opt:hover, .opt.hot { background: var(--color-surface-hover); }
+.opt.hot { box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.opt .rm { display: inline-grid; place-items: center; width: var(--avatar-sm); height: var(--avatar-sm); border-radius: var(--radius-xs); color: var(--color-text-muted); }
+.opt .rm:hover { background: var(--color-surface-sunken); color: var(--color-text); }
+.pop-scope { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-5) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.pop-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-6); padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); background: var(--color-surface-sunken); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.pop-foot .spacer { flex: 1; }
+.pop-empty { padding: var(--space-6) var(--space-6) var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* Folder pane */
+.folders { background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); overflow-y: auto; padding: var(--space-5) var(--space-4) var(--space-8); }
+.folder-section + .folder-section { margin-top: var(--space-7); }
+.folder-heading { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-4); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); color: var(--color-text-faint); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); }
+.folder-heading .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; background: var(--color-account-1); }
+.folder-heading .acct-dot.a2 { background: var(--color-account-2); }
+.folder-heading .acct-addr { font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: left; text-transform: none; letter-spacing: normal; }
+.folder { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--folder-pad-y) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); text-align: left; }
+.folder .icon { color: var(--color-text-muted); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected-strong); font-weight: var(--font-weight-semibold); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+.folder .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder.manage { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+
+/* Message list */
+.list-pane { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--space-5) var(--space-2) var(--row-pad-x); display: flex; align-items: flex-start; gap: var(--space-4); min-width: 0; }
+.list-header .ttl { flex: 1; min-width: 0; }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-header .meta { display: block; margin-top: var(--space-1); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-toolbar { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-border); }
+.list-toolbar .spacer { flex: 1; }
+.chip-filter { display: inline-flex; align-items: center; gap: var(--space-2); max-width: var(--search-chip-max-w); height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border-strong); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.chip-filter .v { overflow: hidden; text-overflow: ellipsis; }
+.tag-x { display: inline-grid; place-items: center; width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-xs); color: inherit; margin-right: calc(-1 * var(--space-2)); }
+.tag-x:hover { background: var(--color-surface-hover); }
+.chip-filter:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.chip-filter[aria-pressed="true"], .chip-filter.on { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.chip-filter[aria-disabled="true"] { border-style: dashed; color: var(--color-text-faint); background: none; }
+.chip-filter[aria-expanded="true"] { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.list-note { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); padding: var(--space-4) var(--space-5) var(--space-4) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); line-height: var(--line-height-body); color: var(--color-text-muted); background: var(--color-surface-sunken); }
+.list-note > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.list-note.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.list-note.warn > .icon { color: var(--color-warning-text); }
+.list-note.warn b { color: var(--color-text); }
+.list-note.bad { background: var(--color-danger-soft); color: var(--color-text); }
+.list-note.bad > .icon { color: var(--color-danger); }
+.list-note b { font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.list-note .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin-top: var(--space-2); }
+.list-note .link-btn { font-size: var(--font-size-xs); }
+.busy-bar { height: var(--border-width-strong); background: linear-gradient(90deg, var(--color-accent) 0 30%, transparent 30% 100%); background-size: 200% 100%; animation: slide var(--search-busy-duration) linear infinite; }
+@keyframes slide { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg-scroll.stale .msg { opacity: 0.6; }
+.msg { position: relative; display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); width: 100%; padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width)); text-align: left; border-bottom: var(--border-width) solid var(--color-divider); }
+.msg:hover { background: var(--color-surface-hover); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.msg.acct-2::before { background: var(--color-account-2); }
+.msg .avatar { grid-row: 1 / span 4; grid-column: 1; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.msg .ind { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg .ind .flag { color: var(--color-flag); }
+.msg .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.msg .count-m { font-size: var(--font-size-2xs); color: var(--color-text-faint); white-space: nowrap; }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.msg.unread .subject { font-weight: var(--font-weight-semibold); }
+.msg.unread .time { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+/* Searched words in results: bold, no fill (as built, mail.css .msg mark) */
+.msg mark, .opt mark { background: none; color: var(--color-text); font-weight: var(--font-weight-bold); }
+.msg .tag { max-width: var(--search-chip-max-w); }
+.group-h { position: sticky; top: var(--space-0); z-index: var(--z-sticky); display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--row-pad-x); background: var(--color-surface-sunken); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; color: var(--color-text-muted); }
+.list-foot { padding: var(--space-6) var(--row-pad-x) var(--space-8); display: grid; gap: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.list-foot .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.list-empty { padding: var(--space-10) var(--space-8); text-align: center; color: var(--color-text-muted); font-size: var(--font-size-sm); line-height: var(--line-height-body); display: grid; justify-items: center; gap: var(--space-4); }
+.list-empty > .icon { color: var(--color-text-faint); }
+.list-empty h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.list-empty .acts-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); }
+.list-empty ul { text-align: left; display: grid; gap: var(--space-2); }
+.list-empty li { display: flex; gap: var(--space-3); align-items: baseline; }
+/* Skeleton rows while searching */
+.skel { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width)); border-bottom: var(--border-width) solid var(--color-divider); }
+.skel .b { height: var(--search-skel-h); border-radius: var(--radius-xs); background: var(--color-surface-sunken); }
+.skel .b + .b { margin-top: var(--space-4); }
+.skel .c { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); background: var(--color-surface-sunken); }
+
+/* Filter chip menu and More Filters panel (new) */
+.menu { position: absolute; z-index: var(--z-menu); width: var(--search-menu-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.menu .search { flex: none; margin-bottom: var(--space-2); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; width: 100%; }
+.menu-item > .icon { color: var(--color-text-muted); }
+.menu-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-item .hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-item:hover, .menu-item.hot { background: var(--color-surface-hover); }
+.menu-item[aria-checked="true"] { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.menu-h { padding: var(--space-2) var(--space-4); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.menu .dates { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); padding: var(--space-2) var(--space-4) var(--space-3); }
+.menu-foot { display: flex; justify-content: flex-end; gap: var(--space-3); padding: var(--space-3) var(--space-2) var(--space-1); border-top: var(--border-width) solid var(--color-divider); margin-top: var(--space-2); }
+.adv { position: absolute; z-index: var(--z-menu); top: calc(100% + var(--space-2)); left: var(--space-0); width: var(--search-adv-w); max-width: calc(100vw - var(--space-10)); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); color: var(--color-text); }
+.adv-head { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-6) var(--space-7) var(--space-2); }
+.adv-head h2 { flex: 1; font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.adv-body { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6) var(--space-7); padding: var(--space-5) var(--space-7) var(--space-7); }
+.adv-body .wide { grid-column: 1 / -1; }
+.adv-body .checks { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-7); }
+.adv-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.adv-foot .spacer { flex: 1; }
+.ops { width: 100%; border-collapse: collapse; font-size: var(--font-size-xs); }
+.ops th, .ops td { text-align: left; padding: var(--space-2) var(--space-4); border-top: var(--border-width) solid var(--color-divider); vertical-align: top; }
+.ops th { color: var(--color-text-muted); font-weight: var(--font-weight-semibold); }
+.ops td:first-child { white-space: nowrap; }
+
+/* Reading pane */
+.reader { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar { display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); }
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.res-nav { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; display: grid; gap: var(--space-5); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.conv-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.card { background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail { padding: var(--msg-card-pad); }
+.mail.collapsed { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-5) var(--msg-card-pad); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.mail.collapsed .name { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.mail.collapsed .snip { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail.hit { box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: 0; }
+.mail-head .name { display: block; font-weight: var(--font-weight-semibold); }
+.mail-head .to { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); line-height: var(--line-height-body); }
+.mail-body p + p { margin-top: var(--space-5); }
+.mail-body mark, .conv-head mark { background: var(--search-hit-bg); color: var(--color-text); font-weight: var(--font-weight-semibold); border-radius: var(--radius-xs); padding: var(--space-0) var(--space-1); }
+.found-in { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.att { display: inline-flex; align-items: center; gap: var(--space-3); margin-top: var(--space-6); margin-left: calc(var(--avatar-md) + var(--space-5)); padding: var(--space-3) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--font-size-xs); }
+.reader-empty { margin: auto; text-align: center; display: grid; justify-items: center; gap: var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-sm); line-height: var(--line-height-body); max-width: var(--field-max); padding: var(--space-9); }
+.reader-empty > .icon { color: var(--color-text-faint); }
+.reader-empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.sidebar { background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; align-items: center; padding: var(--toolbar-pad-y) var(--space-0); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.statusbar .item { display: inline-flex; align-items: center; gap: var(--space-3); }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); }
+.statusbar .ok.off { background: var(--color-warning-text); }
+.statusbar .spacer { flex: 1; }
+
+/* Toast and dialog */
+.toast { position: absolute; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: calc(var(--statusbar-h) + var(--space-8)); margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-8)); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: start; padding: var(--space-5) var(--space-4) var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+.toast .btn-undo { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); display: grid; place-items: center; padding: var(--space-9); }
+.dialog { width: var(--dialog-w); max-width: 100%; background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); display: grid; gap: var(--space-6); padding: var(--space-8); }
+.dialog h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dialog .help b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dialog-acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); }
+.sum { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* =====================================================================
+   PHONE (pieces as phone-layout.html and admin-password-reset.html)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--color-bg-chrome); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-2); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.field-search { flex: 1; min-width: 0; height: var(--touch-min); display: flex; align-items: center; gap: var(--space-3); padding: var(--space-0) var(--space-2) var(--space-0) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-focus); border-radius: var(--radius-md); box-shadow: var(--shadow-focus); font-size: var(--font-size-touch-input); }
+.field-search .val { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.field-search .ph { flex: 1; color: var(--color-text-faint); }
+.caret { display: inline-block; width: var(--border-width-strong); height: var(--font-size-touch-input); background: var(--color-accent); vertical-align: text-bottom; margin-left: var(--space-1); }
+.ph-chips { flex: none; display: flex; gap: var(--space-3); overflow-x: auto; padding: var(--space-4) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); }
+.ph-chips .chip-filter { height: calc(var(--touch-min) - var(--space-5)); font-size: var(--font-size-touch-xs); flex: none; max-width: none; }
+.ph-scope { flex: none; padding: var(--space-4) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); }
+.ph-scope .segmented { display: flex; }
+.ph-scope .segmented button { flex: 1; min-height: calc(var(--touch-min) - var(--space-4)); font-size: var(--font-size-touch-xs); }
+.ph-meta { flex: none; padding: var(--space-4) var(--gutter-touch); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); border-bottom: var(--border-width) solid var(--color-divider); }
+.ph-sec { padding: var(--space-4) var(--space-4) var(--space-2); }
+.ph-sec .pop-h { padding-left: var(--space-5); }
+.ph-sec .opt { min-height: var(--sheet-item-h); font-size: var(--font-size-touch-sm); padding: var(--space-2) var(--space-5); }
+.ph-row { position: relative; display: grid; grid-template-columns: var(--avatar-touch) minmax(0, 1fr); column-gap: var(--space-6); width: 100%; padding: var(--row-touch-pad-y) var(--gutter-touch) var(--row-touch-pad-y) calc(var(--gutter-touch) + var(--stripe-width)); border-bottom: var(--border-width) solid var(--color-divider); text-align: left; }
+.ph-row::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.ph-row.acct-2::before { background: var(--color-account-2); }
+.ph-row .avatar { width: var(--avatar-touch); height: var(--avatar-touch); grid-row: 1 / span 4; }
+.ph-row .msg-line { grid-column: 2; display: flex; gap: var(--space-3); align-items: center; min-width: 0; }
+.ph-row .msg-line + .msg-line { margin-top: var(--space-1); }
+.ph-row .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-touch-md); }
+.ph-row .time { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); white-space: nowrap; }
+.ph-row .subject, .ph-row .snippet, .ph-row .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-touch-sm); }
+.ph-row .snippet { color: var(--color-text-muted); }
+.ph-row .where { font-size: var(--font-size-touch-xs); color: var(--color-text-faint); }
+.ph-row.unread .sender { font-weight: var(--font-weight-bold); }
+.ph-row mark { background: none; color: var(--color-text); font-weight: var(--font-weight-bold); }
+.ph-note { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); padding: var(--space-5) var(--gutter-touch); font-size: var(--font-size-touch-xs); line-height: var(--line-height-body); background: var(--color-warning-soft); color: var(--color-warning-text); border-bottom: var(--border-width) solid var(--color-divider); }
+.ph-note b { color: var(--color-text); }
+.ph-empty { padding: var(--space-10) var(--gutter-touch); display: grid; justify-items: center; gap: var(--space-5); text-align: center; font-size: var(--font-size-touch-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ph-empty h3 { font-size: var(--font-size-touch-lg); color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.ph-scrim { position: absolute; inset: var(--space-0); background: var(--color-scrim); }
+.ph-sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); max-height: 88%; overflow-y: auto; background: var(--color-surface-raised); border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); border-top: var(--border-width) solid var(--color-border-strong); }
+.ph-handle { width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) auto var(--space-0); }
+.ph-body { display: grid; gap: var(--space-7); padding: var(--gutter-touch); }
+.ph-body h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); }
+.ph-body .input, .ph-body .select { height: var(--touch-min); font-size: var(--font-size-touch-input); }
+.ph-body .field > label { font-size: var(--font-size-touch-sm); }
+.ph-body .check { font-size: var(--font-size-touch-sm); min-height: var(--touch-min); }
+.ph-body .check input { width: var(--icon-lg); height: var(--icon-lg); }
+.ph-2col { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-5); }
+.ph-foot { flex: none; display: flex; gap: var(--space-4); padding: var(--space-5) var(--gutter-touch); border-top: var(--border-width) solid var(--color-divider); background: var(--color-surface); }
+.ph-foot .btn-touch { flex: 1; }
+
+/* =====================================================================
+   REFERENCE PAGE (Today and Decisions)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.ref table { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); line-height: var(--line-height-body); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); }
+.ref th, .ref td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.ref thead th { font-size: var(--font-size-2xs); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref tbody th { font-weight: var(--font-weight-semibold); white-space: nowrap; }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13.5 6.5 5h11L20 13.5V19H4z"/><path d="M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.5l7 3 3 7z"/><path d="m10.5 13.5 4-4"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5 8.5V19h14V8.5M10 12h4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5"/></symbol>
+    <symbol id="i-junk" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8 8l8 8"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7V18.5h17V8.5h-8L10.5 6h-7z"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 20.5V4M5.5 4.5h11l-2 4 2 4h-11"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7.2 7.2a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.7-6.7"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1 1 0 0 1 0 1.4l-7.3 7.3a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.3"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 4 2.4 5 5.4.7-4 3.8 1 5.4-4.8-2.6-4.8 2.6 1-5.4-4-3.8 5.4-.7z"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 5v14M8 19l-3-3M8 19l3-3M16 19V5M16 5l-3 3M16 5l3 3"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5h10a4 4 0 0 0 .6-8 5.5 5.5 0 0 0-10.6 1.5A3.3 3.3 0 0 0 7 18.5z"/></symbol>
+    <symbol id="i-offline" viewBox="0 0 24 24"><path d="M7 18.5h10a4 4 0 0 0 .6-8 5.5 5.5 0 0 0-10.6 1.5A3.3 3.3 0 0 0 7 18.5z"/><path d="m4 4 16 16"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m14.5 5.5 4 4L8.5 19.5h-4v-4z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 7 4.5 12l5 5M4.5 12h9a6 6 0 0 1 6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="today" aria-pressed="true">1 What Exists Today</button>
+    <button type="button" data-view="box" aria-pressed="false">2 Search Box</button>
+    <button type="button" data-view="results" aria-pressed="false">3 Results</button>
+    <button type="button" data-view="filters" aria-pressed="false">4 Filters</button>
+    <button type="button" data-view="open" aria-pressed="false">5 Open And Return</button>
+    <button type="button" data-view="server" aria-pressed="false">6 On The Mail Server</button>
+    <button type="button" data-view="saved" aria-pressed="false">7 Saved Searches</button>
+    <button type="button" data-view="desktop" aria-pressed="false">8 Desktop App</button>
+    <button type="button" data-view="phone" aria-pressed="false">9 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">10 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is searched or sent; all names and mail are fictional. "Today" is Wednesday 9 December 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. What Exists Today ===================== -->
+  <section class="view" data-view="today" aria-label="What Exists Today" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Searching Mail: What Exists Today</h1>
+        <p class="lede">Read from the code on <code>claude/next-wave</code> (December 2026) and <code>docs/mail-window.md</code> · Searching. This mockup keeps everything that is built and adds only what the table calls missing. Controls this mockup adds are outlined in magenta.</p>
+
+        <div class="ref-block">
+          <h2>Built And Working</h2>
+          <table>
+            <thead><tr><th scope="col">Part</th><th scope="col">What it does today</th><th scope="col">Where</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">The index</th><td>Each stored message's subject, sender and recipient names and addresses (To, Cc), its preview, and the text of messages that were opened (up to 64 KB each, while the full message is kept). Updated with every sync. Bcc, attachment names and contents are not indexed. The whole message list of every folder is synced, so every message's header is searchable; the body only once opened.</td><td><code>wemailit-core</code> <code>search.rs</code>, <code>store/mod.rs</code></td></tr>
+              <tr><th scope="row">Web (server)</th><td>PostgreSQL full text: a <code>tsvector</code> built in Rust (no database dictionary), with the account as a lexeme so the index narrows to the person's own accounts. No pgvector, no meaning-based search.</td><td><code>POST /mail/search</code></td></tr>
+              <tr><th scope="row">Desktop app</th><td>The same engine on SQLite FTS5, on the computer. Linking the app to a WeMailIt server changes nothing here: mail never goes to the server.</td><td><code>mail_search</code> command</td></tr>
+              <tr><th scope="row">Matching</th><td>Plain words only, never query syntax; every word must match; the last word also as a prefix; case and Latin accents ignored; at most 200 characters and 10 words.</td><td><code>searchText.ts</code></td></tr>
+              <tr><th scope="row">Scope</th><td>Always every account and every folder except Junk and Trash. From inside Junk or Trash, only that folder. The API already takes <code>accountId</code> and <code>folderId</code>; the screen never sends <code>accountId</code>.</td><td><code>MailView.tsx</code></td></tr>
+              <tr><th scope="row">Results</th><td>Conversations, newest matching message first, at most 100 ("Newest 100 Of 340 Conversations"). Words found shown bold in sender, subject and preview; the folder name in each row. All, Unread, Flagged, Files and the sort work on the 100 returned, in the browser.</td><td><code>MessageList.tsx</code>, <code>serverSource.ts</code></td></tr>
+              <tr><th scope="row">Keys and phone</th><td>Ctrl+K to the box, Enter searches now, Escape ends the search. On a phone, Search opens its own screen; Back ends it; Sync Now under No Results.</td><td><code>TopBar.tsx</code>, <code>PhoneBars.tsx</code></td></tr>
+              <tr><th scope="row">Limits and privacy</th><td>2 searches at once and 120 a minute per person; 2 at once on the whole server; "This search takes too long". Words go in the request body, never the address, and are never logged.</td><td><code>api/mail.rs</code></td></tr>
+              <tr><th scope="row">Mail server search (engine only)</th><td><code>OwnerHandle::search_server</code>: IMAP <code>UID SEARCH</code> on one account's server, read-only, fields All/Subject/From/To/Body, since/before (received date), unread, flagged; 25 folders, 50 hits (100 most), 20 s per folder, 60 s in all; no "has attachment"; non-ASCII text can be refused. <b>No route, no desktop command, no screen.</b></td><td><code>engine/server_search.rs</code></td></tr>
+              <tr><th scope="row">Search Events</th><td>Calendar has its own search (title, place, notes, people), 2 years either way, panel over the week. Contacts has its own filter box.</td><td><code>EventSearch.tsx</code>, <code>ContactsView.tsx</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="ref-block">
+          <h2>Missing (What This Mockup Designs)</h2>
+          <ul class="notes-list">
+            <li><b>Scope:</b> no This Folder or This Account; no way to search Junk and Trash together with the rest.</li>
+            <li><b>Filters:</b> no From, To, Subject only, date range, tag, folder; Unread, Flagged and Files filter only the 100 returned. <b>More Filters</b> is a disabled placeholder.</li>
+            <li><b>Suggestions and recent searches:</b> none.</li>
+            <li><b>Result navigation:</b> no "Result 3 Of 12", no next/previous result, no marking of the words inside the opened message.</li>
+            <li><b>More than 100:</b> no way to see older results.</li>
+            <li><b>Freshness:</b> nothing says how current the index is, or that an account is still on its first sync or failing to sign in.</li>
+            <li><b>Mail server search:</b> built in the engine, not reachable.</li>
+            <li><b>Saved searches:</b> none.</li>
+            <li><b>Attachment names:</b> not searched.</li>
+            <li><b>Contacts and events</b> from the mail box: not offered.</li>
+          </ul>
+        </div>
+
+        <div class="ref-block">
+          <h2>Reports Read</h2>
+          <ul class="notes-list">
+            <li><code>G:\wmi-tmp\orch\imapsearch-report.md</code> and <code>imapsearch-sec-report.md</code>: the mail server search engine and its review fixes.</li>
+            <li><code>calsearch-report.md</code> and <code>calsearch-review-report.md</code>: Search Events; its states and wording are reused here.</li>
+            <li><code>searchmerge-*.txt</code>: check logs of the merge only.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-td-h">
+      <h2 class="notes-h" id="n-td-h">About This View</h2>
+      <p class="notes-p">A reference, not a screen. It lists what this mockup builds on, so every later view is read as "today plus the outlined parts".</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Sample Story</h3>
+        <ul class="notes-list">
+          <li><b>Sam Okafor</b> has two accounts: <b>sam@example.com</b> (work, cyan stripe) and <b>sam.home@example.net</b> (personal, magenta stripe).</li>
+          <li>Sam searches <b>budget</b>: 12 conversations match in the synced mail.</li>
+          <li>The personal account is still on its first sync in some states, and its sign-in fails in others.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Search Box ===================== -->
+  <section class="view fill" data-view="box" aria-label="Search Box" hidden>
+    <div class="view-main" data-host="box"></div>
+    <aside class="notes" aria-labelledby="n-bx-h">
+      <h2 class="notes-h" id="n-bx-h">About This View</h2>
+      <p class="notes-p">The search box in the top bar, as built, with two additions: a <b>scope button</b> at its right end, and a <b>suggestion panel</b> under it while it has focus.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-bx">Box</span>
+        <div class="segmented" role="group" aria-labelledby="c-bx" data-ctl="box">
+          <button type="button" data-v="recent">Focused, Recent</button>
+          <button type="button" data-v="typing">Typing</button>
+          <button type="button" data-v="scope">Scope Menu</button>
+          <button type="button" data-v="norecent">Recent Off</button>
+          <button type="button" data-v="nothing">Nothing To Suggest</button>
+          <button type="button" data-v="toolong">Too Long</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Scope</b> (D1): This Folder (named: "Inbox · sam@example.com"), This Account, All Accounts. All Accounts is the default, as today. The choice lasts until the search ends; a new search starts at All Accounts again.</li>
+          <li><b>Junk and Trash</b> stay out unless the scope is that folder, or Include Junk And Trash is ticked in More Filters (D2).</li>
+          <li><b>Recent searches</b> (D4): the last 8, on this device only, cleared at Sign Out. Each has a Remove button; Clear Recent Searches removes all. Off in Settings → Mail → Search.</li>
+          <li><b>While typing</b> (D5): first row runs the search; then up to 4 people from your contacts and Recently Written To, each as <b>From</b> or <b>Sent To</b> filters; then <b>Search Contacts</b> and <b>Search Events</b> with the same words (D6). Suggestions come from what the window already holds: nothing is sent per key press.</li>
+          <li>The search itself still runs when typing pauses, as built (D3). The panel closes when results arrive and the focus stays in the box.</li>
+          <li><b>Too long:</b> the box refuses more than 200 characters (as built); 11 words shows the line under the box and sends nothing.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The input is a <code>combobox</code> with <code>aria-expanded</code> and <code>aria-controls</code> on the suggestion <code>listbox</code>; Down and Up move <code>aria-activedescendant</code>, Enter chooses, Escape closes the panel, a second Escape ends the search (as built).</li>
+          <li><b>Alt+Down</b> opens the scope menu; it is a <code>menu</code> of three <code>menuitemradio</code>. Its button's name says the scope: "Search In: All Accounts".</li>
+          <li>Section headings are <code>group</code> labels. Remove buttons are reached with Right from a recent row ("Remove Recent Search budget").</li>
+          <li>A polite status announces "3 suggestions" after the pause, never per key.</li>
+          <li><b>Ctrl+K</b> or <b>/</b> (not while typing in a field) goes to the box, as Calendar.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D1</b>–<b>D6</b>, <b>D25</b>, <b>D26</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Results ===================== -->
+  <section class="view fill" data-view="results" aria-label="Results" hidden>
+    <div class="view-main" data-host="results"></div>
+    <aside class="notes" aria-labelledby="n-rs-h">
+      <h2 class="notes-h" id="n-rs-h">About This View</h2>
+      <p class="notes-p">The message list becomes the results, as today. New: the filter chips row (view 4), the match count and folder per row, Save Search, the freshness line at the end, and every waiting and failing state.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-rs">Results</span>
+        <div class="segmented" role="group" aria-labelledby="c-rs" data-ctl="results">
+          <button type="button" data-v="ok">Results</button>
+          <button type="button" data-v="loading">Searching</button>
+          <button type="button" data-v="refine">Typing More</button>
+          <button type="button" data-v="first">First Sync</button>
+          <button type="button" data-v="signin">Account Failing</button>
+          <button type="button" data-v="many">More Than 100</button>
+          <button type="button" data-v="none">No Results</button>
+          <button type="button" data-v="broad">Too Broad</button>
+          <button type="button" data-v="busy">Busy</button>
+          <button type="button" data-v="error">Could Not Search</button>
+          <button type="button" data-v="offline">Web Offline</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Conversations</b>, as today (D12). A row says how many of its messages match ("2 of 5 match") when not all do.</li>
+          <li><b>Where:</b> the folder of the newest matching message and the account (stripe colour <i>and</i> address), "+1 folder" when it spans more (D14).</li>
+          <li><b>Sort</b> (D15): Newest First and Oldest First, as built. No Best Match.</li>
+          <li><b>Searching:</b> three skeleton rows and a polite "Searching…". <b>Typing More:</b> the old results stay, dimmed, under a thin busy line, until the new answer (D18).</li>
+          <li><b>First Sync / Account Failing</b> (D19, D20): results show; a note names the account and what is missing, with Sync Now or Sign In Again. Never silent.</li>
+          <li><b>More Than 100</b> (D17): "Newest 100 Of 340"; Show 100 More at the end, up to 1,000.</li>
+          <li><b>No Results</b> (D21): what was searched, where, and what is not searched; Search On The Mail Server; Search Junk And Trash Too; Clear Filters when any are set.</li>
+          <li><b>Too Broad, Busy, Could Not Search, Offline:</b> the server's existing messages, with Try Again where it helps. Busy retries by itself after the stated wait, as Search Events.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The heading "Results For "budget"" is the list's label; its meta line is read with it. A polite status says "12 conversations found" or "No results" once per answer.</li>
+          <li><b>Down</b> from the search box moves into the results (as Search Events); <b>Up</b> on the first row goes back to the box.</li>
+          <li>Each row's name ends with where it is and how many match: "… in Inbox, sam@example.com, 2 of 5 messages match". Found words are <code>mark</code>, bold, not colour alone.</li>
+          <li>The notes are <code>role="status"</code> (First Sync) or <code>role="alert"</code> (Could Not Search) and are not focused by themselves.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D12</b>–<b>D21</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Filters ===================== -->
+  <section class="view fill" data-view="filters" aria-label="Filters" hidden>
+    <div class="view-main" data-host="filters"></div>
+    <aside class="notes" aria-labelledby="n-fl-h">
+      <h2 class="notes-h" id="n-fl-h">About This View</h2>
+      <p class="notes-p">Filters live in one row of chips under the results heading. More Filters (today a disabled placeholder) opens the full form under the search box. Typed shortcuts become the same chips.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-fl">Filters</span>
+        <div class="segmented" role="group" aria-labelledby="c-fl" data-ctl="filters">
+          <button type="button" data-v="set">Filters Set</button>
+          <button type="button" data-v="from">From Menu</button>
+          <button type="button" data-v="date">Date Menu</button>
+          <button type="button" data-v="tag">Tag And Folder</button>
+          <button type="button" data-v="adv">More Filters</button>
+          <button type="button" data-v="typed">Typed Shortcuts</button>
+          <button type="button" data-v="help">Shortcut Help</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Chips</b> (D7): From, Sent To, Date, Attachment, Unread, Flagged, Tag, Folder, More Filters. A set chip shows its value and an X; a toggle chip is pressed. Each change searches again at once.</li>
+          <li><b>Filters run in the index</b>, over every match, not only the 100 returned (D7). With filters and no words, the search is "everything that matches the filters".</li>
+          <li><b>Sent To</b> matches To or Cc (D11). <b>From</b> and <b>Sent To</b> accept any address or name; the menu suggests people.</li>
+          <li><b>Date</b> (D9): Any Time, Last 7 Days, Last 30 Days, Last 12 Months, or Between two days. The message's date, in your time zone.</li>
+          <li><b>Attachment</b> (D8): from the list's attachment marker. File names are searched once D29 is built.</li>
+          <li><b>More Filters</b> (D10): Words, From, Sent To, Subject Has, Date, Tag, Folder, Has Attachment, Unread, Flagged, Include Junk And Trash. Search fills the chips and closes it.</li>
+          <li><b>Typed shortcuts</b> (D10): <code>from:</code> <code>to:</code> <code>subject:</code> <code>tag:</code> <code>in:</code> <code>after:</code> <code>before:</code> <code>has:attachment</code> <code>is:unread</code> <code>is:flagged</code>. Space or Enter after one turns it into a chip in the box. Anything else stays plain words: no OR, NOT, quotes or wildcards, as today.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The chip row is a <code>toolbar</code> (Left and Right move, Tab leaves it). A menu chip has <code>aria-haspopup</code> and <code>aria-expanded</code>; a toggle chip <code>aria-pressed</code>. A set chip's name is "From: Priya Nair, Remove Filter" on its X.</li>
+          <li><b>Ctrl+Shift+F</b> opens More Filters; it is a non-modal <code>dialog</code> named by its title; Escape closes it and returns focus to the box.</li>
+          <li>A typed-shortcut chip in the box is announced ("Filter added: from Priya Nair"); Backspace at the start of the text turns the last chip back into text.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D7</b>–<b>D11</b>, <b>D29</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Open And Return ===================== -->
+  <section class="view fill" data-view="open" aria-label="Open And Return" hidden>
+    <div class="view-main" data-host="open"></div>
+    <aside class="notes" aria-labelledby="n-op-h">
+      <h2 class="notes-h" id="n-op-h">About This View</h2>
+      <p class="notes-p">A result opens in the reading pane, as today. The results stay in the list; the reading pane says which result it is and marks the words inside the conversation.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-op">Reading Pane</span>
+        <div class="segmented" role="group" aria-labelledby="c-op" data-ctl="open">
+          <button type="button" data-v="opened">Result Opened</button>
+          <button type="button" data-v="next">Next Result</button>
+          <button type="button" data-v="moved">Moved Away</button>
+          <button type="button" data-v="ended">Search Ended</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Result 1 Of 12</b> with Previous and Next in the reading pane toolbar (D16). The conversation opens on its first matching message, expanded; messages that do not match stay collapsed.</li>
+          <li><b>Marked words</b> in the opened messages: highlighted and semibold, as Search Events (D13). "Found in: subject, text" under the heading. Words inside a quoted earlier message are marked too.</li>
+          <li><b>Moved Away:</b> archiving or moving the open result keeps it in the results, now showing its new folder, and the toast's Undo works as built. A result moved to Trash leaves the results (Junk and Trash are not in scope), and Next opens the next one.</li>
+          <li><b>Search Ended</b> (Escape in the box, or choosing a folder): the folder comes back with its scroll and the conversation that was open before searching, as built.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>Up and Down</b> in the list move between results and open them, as in a folder. <b>Ctrl+.</b> and <b>Ctrl+,</b> go to the next and previous result from the reading pane.</li>
+          <li><b>Escape</b> in the reading pane returns focus to the result's row; a second Escape returns to the search box.</li>
+          <li>"Result 1 Of 12" is the reading pane region's description; marks are <code>mark</code> elements, so screen readers that report highlights say so.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D13</b>, <b>D16</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. On The Mail Server ===================== -->
+  <section class="view fill" data-view="server" aria-label="On The Mail Server" hidden>
+    <div class="view-main" data-host="server"></div>
+    <aside class="notes" aria-labelledby="n-sv-h">
+      <h2 class="notes-h" id="n-sv-h">About This View</h2>
+      <p class="notes-p">The engine's mail server search (IMAP SEARCH), made reachable. It finds words in the whole text of messages that were never opened, which the index cannot. Never automatic: you ask for it.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-sv">Mail Server Search</span>
+        <div class="segmented" role="group" aria-labelledby="c-sv" data-ctl="server">
+          <button type="button" data-v="offer">Offered</button>
+          <button type="button" data-v="running">Searching</button>
+          <button type="button" data-v="done">New Found</button>
+          <button type="button" data-v="part">Partly Searched</button>
+          <button type="button" data-v="charset">Cannot Search Text</button>
+          <button type="button" data-v="attach">Attachment Set</button>
+          <button type="button" data-v="failed">Could Not Reach</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Search On The Mail Server</b> at the end of the results and under No Results (D22). It runs for each account in the scope, one after the other, with the same words, From, Sent To, Subject, Date, Unread, Flagged and folder.</li>
+          <li><b>New Found:</b> hits that are already stored join the list as normal results. Hits not stored yet show with <b>On Server</b> and open after a short fetch; the next sync stores them (engine D3).</li>
+          <li><b>Partly Searched:</b> the engine stops at 25 folders, 50 hits per account, 20 seconds per folder and 60 in all. The note names what was left out.</li>
+          <li><b>Has Attachment</b> cannot be asked of the mail server (engine D2): with it set, the button is disabled and says why.</li>
+          <li>Dates on the mail server are the day it <b>received</b> the message (engine D4); the note says so when a date filter is set.</li>
+          <li><b>Stop</b> ends it at once; what was found stays.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>Progress is a polite status ("Searching sam@example.com on the mail server, folder 6 of 14"), updated at most every 2 seconds.</li>
+          <li>The On Server tag is text, not only an icon; the row's name ends "on the mail server, not downloaded yet".</li>
+          <li>When it ends, focus stays where it was; the status says "4 more conversations found on the mail server".</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D21</b>, <b>D22</b>, <b>D23</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Saved Searches ===================== -->
+  <section class="view fill" data-view="saved" aria-label="Saved Searches" hidden>
+    <div class="view-main" data-host="saved"></div>
+    <aside class="notes" aria-labelledby="n-sd-h">
+      <h2 class="notes-h" id="n-sd-h">About This View</h2>
+      <p class="notes-p">A saved search is a name for words, filters and scope. It shows under <b>Saved Searches</b> in the folder pane, under Tags, and runs again each time it is chosen.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-sd">Saved Searches</span>
+        <div class="segmented" role="group" aria-labelledby="c-sd" data-ctl="saved">
+          <button type="button" data-v="dialog">Save Search</button>
+          <button type="button" data-v="list">In The Folder Pane</button>
+          <button type="button" data-v="removed">Removed, Undo</button>
+          <button type="button" data-v="full">Twenty Saved</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Save Search</b> (bookmark button by the results heading) asks only for a name, suggested from the words and filters (D24).</li>
+          <li>Stored with your WeMailIt settings: on the server for the web, on the computer for the desktop app. Only words, filters and scope; never results.</li>
+          <li>Up to 20. Rename and Remove from the row's right-click menu. Remove has Undo (8 seconds) and removes no mail.</li>
+          <li>No counts in the folder pane: a count would run every saved search after each sync.</li>
+          <li>A saved search whose account or tag is gone shows "Account no longer here" and runs on what is left.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The section is a list like Tags; each item's name is "Saved search: Budget From Priya". <b>Shift+F10</b> opens its menu.</li>
+          <li>The dialog is modal, named by its title; the name field has focus; Enter saves.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D24</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. Desktop App ===================== -->
+  <section class="view fill" data-view="desktop" aria-label="Desktop App" hidden>
+    <div class="view-main" data-host="desktop"></div>
+    <aside class="notes" aria-labelledby="n-dk-h">
+      <h2 class="notes-h" id="n-dk-h">About This View</h2>
+      <p class="notes-p">The desktop app searches the copy on the computer (SQLite), with the same screens. Whether it is linked to a WeMailIt server makes no difference: linking never sends mail or searches to the server (D27).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-dk">Desktop App</span>
+        <div class="segmented" role="group" aria-labelledby="c-dk" data-ctl="desktop">
+          <button type="button" data-v="local">Not Linked</button>
+          <button type="button" data-v="linked">Linked</button>
+          <button type="button" data-v="offline">Offline</button>
+          <button type="button" data-v="locked">Locked By Administrator</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Not Linked / Linked:</b> identical results. The end line says "Searched the mail stored on this computer".</li>
+          <li><b>Offline</b> (D28): the search runs anyway; the line says "Offline: searched the mail stored on this computer (synced 08:12)". Search On The Mail Server is disabled with the reason.</li>
+          <li><b>Locked:</b> the lock screen covers everything, search included (as built). Nothing new.</li>
+          <li>Recent and saved searches stay on the computer.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D27</b>, <b>D28</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 9. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The phone keeps the built search screen (phone-layout.html, view 7) and adds the same pieces in touch sizes.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>A:</b> the search screen opens with the keyboard, the scope as three buttons, and recent searches and suggestions above the keyboard.</li>
+          <li><b>B:</b> the results, with the chips row scrolling sideways; the line under it is the meta line; notes and the end line as on the desktop.</li>
+          <li><b>C:</b> Filters opens a sheet with the More Filters form; Show Results applies it.</li>
+          <li><b>D:</b> No Results with what was searched and the same ways on; an account that is failing shows its note above.</li>
+          <li>Back closes the sheet, then the opened result, then the search (as built). Open results show "1 Of 12" with arrows in the conversation's app bar.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>Every target is at least 44 px. The chip row scrolls but is also reachable by swiping through items with a screen reader.</li>
+          <li>The sheet is a modal dialog; Show Results announces the count.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 10: <b>D30</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 10. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with its reason. Approve by number ("all as recommended", or "all except D24: no saved searches"). Items marked Privacy change what is kept about what you search for; items marked Engine need work below the screens.</p>
+
+        <div class="ref-block">
+          <h2>The Box And Its Scope</h2>
+          <ol class="decisions">
+            <li data-n="1"><b>Scope.</b><span class="opts">Options: a scope button in the box (This Folder, This Account, All Accounts), All Accounts by default; scope follows the open folder by default; All Accounts only, as today.</span><span class="rec">The button, All Accounts by default, lasting until the search ends. It keeps today's behaviour and makes narrowing one press away; following the folder by default surprises people who search for something they do not know the place of. The API already takes the account and folder.</span></li>
+            <li data-n="2"><b>Junk and Trash.</b><span class="opts">Options: left out unless the scope is that folder, plus Include Junk And Trash in More Filters and under No Results; always included; left out, as today, with no way to add them.</span><span class="rec">Left out, with the tick and the No Results button. Spam does not fill results, and a deleted message can still be found when it is wanted. Results from them show Junk or Trash in the row.</span></li>
+            <li data-n="3"><b>When the search runs.</b><span class="opts">Options: when typing pauses and on Enter, as built; only on Enter.</span><span class="rec">As built. The limits (2 at once, 120 a minute) already hold it, and the old results stay on screen while new words are typed (D18).</span></li>
+            <li data-n="4"><b>Recent searches.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: kept on this device only, the last 8, cleared at Sign Out, each removable, with an off switch; kept on the server and shared between devices; not kept at all.</span><span class="rec">On this device only, 8, cleared at Sign Out, removable one by one, off switch in Settings → Mail → Search. What you search for can be as private as the mail; it never leaves the device, and a shared browser forgets it at Sign Out. On the web it is kept in the browser's storage under the signed-in person.</span></li>
+            <li data-n="5"><b>Suggestions while typing.</b><span class="opts">Options: people from your contacts and Recently Written To, as From and Sent To filters, from data the window already holds; also subjects and words from the index (a request per pause); none.</span><span class="rec">People only, from what is already loaded, at most 4. No request per key press, so no extra load on the limits, and nothing typed leaves the device before the search itself.</span></li>
+            <li data-n="6"><b>Contacts and events from the same box.</b><span class="opts">Options: two rows in the suggestions, Search Contacts and Search Events with the same words, which open those modules' own search; mixed results in one list; mail only.</span><span class="rec">The two rows. Each module already has its own search with its own layout (Search Events, the contacts filter); one mixed list would need a new ranking and would make mail results harder to scan. Inside Calendar, the box stays Search Events, as built.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Filters</h2>
+          <ol class="decisions">
+            <li data-n="7"><b>Filters in the index, over every match.</b> <span class="tag tag-new sec">Engine</span><span class="opts">Options: From, Sent To, Date, Attachment, Unread, Flagged, Tag and Folder as fields of the search request, applied by the store before the 100 are cut; keep filtering only the 100 returned, in the browser, as today.</span><span class="rec">In the index. Today "Unread" on a broad search can say No Results while older unread matches exist; that is a silent wrong answer. The columns are already in the store (flags, attachment marker, tags, dates); the PostgreSQL and SQLite queries gain conditions, never user syntax. A search with filters and no words is allowed.</span></li>
+            <li data-n="8"><b>Has Attachment.</b><span class="opts">Options: from the attachment marker the list already stores; from file names (D29); left out.</span><span class="rec">The marker. It is what the list's paperclip shows, so the filter and the row always agree. It is not available on the mail server (D23).</span></li>
+            <li data-n="9"><b>Date range.</b><span class="opts">Options: presets (Any Time, Last 7 Days, Last 30 Days, Last 12 Months) plus Between two days, by the message's date in your time zone; presets only; free text dates.</span><span class="rec">Presets plus Between. The message's date is what the list shows and sorts by; the mail server search uses the received day, said where it applies.</span></li>
+            <li data-n="10"><b>Advanced form and typed shortcuts.</b><span class="opts">Options: both: More Filters as a form, and ten typed shortcuts (from:, to:, subject:, tag:, in:, after:, before:, has:attachment, is:unread, is:flagged) that turn into chips; the form only; full query syntax with OR, NOT and quotes.</span><span class="rec">Both, with shortcuts only as a quicker way to fill the same fields. They are parsed in the window into chips before anything is sent, so the server still receives fields and plain words, never syntax (the existing safety rule stands). OR, NOT, quotes and wildcards stay ordinary text, as documented today.</span></li>
+            <li data-n="11"><b>What Sent To matches.</b><span class="opts">Options: To or Cc; To only; To, Cc and Bcc (Bcc is only known for your own sent mail).</span><span class="rec">To or Cc, as the words already match today. Bcc stays out of the index, as today.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Results</h2>
+          <ol class="decisions">
+            <li data-n="12"><b>Conversations or messages.</b><span class="opts">Options: conversations, as built, with "2 of 5 match" when not every message matches; a Messages switch; messages only.</span><span class="rec">Conversations with the count. It matches every other list in WeMailIt; the opened conversation starts on the first matching message (D16), so a long thread still lands where the words are.</span></li>
+            <li data-n="13"><b>Marking the words.</b><span class="opts">Options: bold in the list (as built) and highlighted plus semibold in the opened messages; bold in the list only; a Find bar in the reading pane.</span><span class="rec">Bold in the list, highlighted in the reading pane, as Search Events does. Never colour alone (semibold too). A Find bar can come later; it is a different task (finding in one message).</span></li>
+            <li data-n="14"><b>Where each result is.</b><span class="opts">Options: folder of the newest matching message, account address and stripe, "+1 folder" when it spans more; folder only, as built; nothing.</span><span class="rec">Folder, account and the +N. With two accounts, "Inbox" alone is ambiguous; the stripe alone is colour only.</span></li>
+            <li data-n="15"><b>Sorting.</b><span class="opts">Options: Newest First and Oldest First, as built; add Best Match (ranking by how well the words fit).</span><span class="rec">Newest and Oldest only. Ranking would differ between the server (PostgreSQL) and the desktop (SQLite FTS5) and is hard to explain; mail is usually found by when.</span></li>
+            <li data-n="16"><b>Opening a result and coming back.</b><span class="opts">Options: the list stays, the reading pane shows "Result 1 Of 12" with Previous and Next, opens on the first matching message, Escape returns to the row; open in a separate page with Back To Results.</span><span class="rec">The first. Nothing is lost when reading, and Escape and the folder return already work this way. On a phone the result opens over the list and Back returns to it (as built).</span></li>
+            <li data-n="17"><b>More than 100.</b> <span class="tag tag-new sec">Engine</span><span class="opts">Options: Show 100 More, up to 1,000 in all; keep the 100 cap with "add words"; endless scrolling.</span><span class="rec">Show 100 More to 1,000. The paging is in the API already (offset); a hard 1,000 keeps the work bounded and the heading honest ("Newest 1,000 Of 4,210: add words or filters").</span></li>
+            <li data-n="18"><b>While a search runs.</b><span class="opts">Options: skeleton rows for a new search; old results dimmed under a busy line while words change; always the skeleton.</span><span class="rec">Both as described, as Search Events. No flashing while typing, and the busy line says something is coming.</span></li>
+            <li data-n="19"><b>One account not fully searchable.</b> <span class="tag tag-new sec">Engine</span><span class="opts">Options: show results with a note naming the account and what is missing (first sync still running, sign-in failing since a time), with Sync Now or Sign In Again; hide the account's results; say nothing.</span><span class="rec">Results with the note. The local search over all accounts is one query and does not fail per account; what can be wrong is that an account's copy is incomplete or old. Saying so is the only honest answer. Needs the sync status per account in the search answer.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Freshness, Limits And The Mail Server</h2>
+          <ol class="decisions">
+            <li data-n="20"><b>How fresh the index is.</b><span class="opts">Options: an end line "Searched mail synced up to 10:35" and a note while an account's first sync runs ("12,400 of about 30,000 messages listed"); only the note; nothing.</span><span class="rec">Both. The index is updated in the same step as each sync, so the last sync time is exactly how fresh it is; during a first sync, older mail is missing and the note says how much.</span></li>
+            <li data-n="21"><b>What No Results says.</b><span class="opts">Options: the words, the scope, what is searched (subject, people, the start of each message, whole text of opened ones) and three ways on (Search On The Mail Server, Search Junk And Trash Too, Clear Filters); a short "Nothing found" as today.</span><span class="rec">The full version. The index does not hold the text of messages never opened; people should learn that from the screen, not from a missing email.</span></li>
+            <li data-n="22"><b>Mail server search in the screens.</b> <span class="tag tag-new sec">Engine</span><span class="opts">Options: a Search On The Mail Server button at the end of results and under No Results, one account after another in the scope, never automatic; automatic when the index finds few; not offered.</span><span class="rec">The button, never automatic. It costs the mail server real work (Dovecot without full text search reads every message) and takes up to a minute per account; the engine is built and bounded, it only needs a route, a desktop command and these screens. Hits not stored yet open after a short fetch.</span></li>
+            <li data-n="23"><b>What the mail server cannot do.</b><span class="opts">Options: disable the button with the reason when Has Attachment or Tag is set, and say when text with non-Latin letters was refused; quietly drop those filters.</span><span class="rec">Disable and say. Dropping a filter would show results the person excluded. Tags are WeMailIt keywords the server could match, but the engine does not take them yet.</span></li>
+            <li data-n="24"><b>Saved searches.</b><span class="opts">Options: yes, up to 20, under Saved Searches in the folder pane, stored with the person's WeMailIt settings (server for the web, computer for the desktop app), words, filters and scope only, no counts; no saved searches (tags cover it).</span><span class="rec">Yes, as described. Tags mark conversations by hand; a saved search finds new mail by itself ("from the bank, with attachment, last 30 days"). No counts, so nothing runs in the background.</span></li>
+            <li data-n="25"><b>Limits shown on screen.</b><span class="opts">Options: keep today's limits and wording (200 characters, 10 words, 2 at once, 120 a minute, "takes too long"), add the 1,000 results cap; raise them.</span><span class="rec">Keep them. They were set with the security review; the screens only need to say them where they bite.</span></li>
+            <li data-n="26"><b>Keyboard shortcuts.</b><span class="opts">Options: Ctrl+K and / to the box; Alt+Down scope; Down into suggestions or results; Ctrl+Shift+F More Filters; Ctrl+. and Ctrl+, next and previous result; Escape steps back; fewer.</span><span class="rec">All of them, listed in the shortcut help. None collides with the built ones (Ctrl+K in the composer stays Insert Link; / is ignored while typing).</span></li>
+            <li data-n="27"><b>Desktop app linked or not.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: always search the computer's copy, linked or not; when linked, also search on the WeMailIt server.</span><span class="rec">Always the computer's copy. Linking promises that mail never goes to the WeMailIt server; a search there would break that promise and the server holds none of the app's mail anyway.</span></li>
+            <li data-n="28"><b>Offline.</b><span class="opts">Options: the desktop app searches its copy and says it is offline, Search On The Mail Server disabled; the web shows Search Needs A Connection and sends nothing, as Search Events.</span><span class="rec">As described: the same rule Search Events already uses.</span></li>
+            <li data-n="29"><b>Attachment file names.</b> <span class="tag tag-new sec">Engine</span><span class="opts">Options: add file names to the index from what the sync already reads (BODYSTRUCTURE), with a re-index on upgrade; leave out, as today. Contents are never indexed.</span><span class="rec">Add them. "contract.pdf" is a common thing to search for, the names are already downloaded, and the index grows little. Contents stay out (cost, and files can be hostile).</span></li>
+            <li data-n="30"><b>Phone.</b><span class="opts">Options: the built search screen plus the scope buttons, a sideways chip row and a Filters sheet; filters only in the sheet.</span><span class="rec">Scope buttons, chips and the sheet. The chips show what is applied at a glance; the sheet is for setting several at once.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>How fast filtered searches are on a large PostgreSQL index (D7): the conditions are on columns already in the table, but no plan was measured.</li>
+            <li>Whether the sync status can name "about 30,000" before a first sync ends (D20): I assumed the folder's EXISTS count is known from SELECT.</li>
+            <li>How Dovecot on a real Mailcow answers the mail server search, or how long it takes; never contacted, by the rules (also open in the engine report).</li>
+            <li>No product code was run: this is a static page.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>No secret is shown. Search words stay out of addresses and logs, as built.</li>
+          <li>Nothing is deleted: removing a recent or saved search removes no mail; Trash results are only shown.</li>
+          <li>Never silent: an incomplete or old copy, a limit or a refused filter is always said.</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var WORK = 'sam@example.com', HOME = 'sam.home@example.net';
+  var RESULTS = [
+    { id: 'r1', who: 'Priya Nair', ini: 'PN', av: 5, a: 1, time: '09:42', unread: true, clip: true, subj: 'Q1 [Budget] review: final numbers', snip: 'I attached the [budget] sheet with the changes we agreed on Monday…', where: 'Inbox', m: '2 of 5 match' },
+    { id: 'r2', who: 'Lee Chen', ini: 'LC', av: 4, a: 1, time: 'Yesterday', subj: 'Re: [Budget] for the offsite', snip: 'Venue is within [budget] if we skip the second dinner.', where: 'Projects / Offsite', plus: '+1 folder' },
+    { id: 'r3', who: 'Ravi Mehta', ini: 'RM', av: 2, a: 1, time: 'Mon', flag: true, subj: '[Budget] approval needed by Friday', snip: 'Can you sign off the travel [budget] before the board meeting?', where: 'Archive' },
+    { id: 'r4', who: 'Alex Moreno', ini: 'AM', av: 3, a: 2, time: '4 Dec', subj: 'Holiday [budget]', snip: 'Flights are up again. Shall we cap the [budget] at 1,800?', where: 'Inbox' },
+    { id: 'r5', who: 'Supplier Billing', ini: 'SB', av: 6, a: 1, time: '28 Nov', clip: true, subj: 'Invoice 2291', snip: 'This order is over the agreed [budget] by 4%. Details in the PDF.', where: 'Archive', m: '1 of 2 match' },
+    { id: 'r6', who: 'Dana Whitfield', ini: 'DW', av: 1, a: 1, time: '21 Nov', tag: ['Finance', 'amber'], subj: 'Team [budget] 2027 draft', snip: 'First draft attached, comments welcome until the 30th.', where: 'Inbox' }
+  ];
+  var NOOP = ' data-act="noop"';
+
+  function hl(s) { return s.replace(/\[([^\]]+)\]/g, '<mark>$1</mark>'); }
+  function plain(s) { return s.replace(/\[([^\]]+)\]/g, '$1'); }
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="btn ' + cls + '"' + (attrs || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  function av(ini, n, cls) { return '<span class="avatar av-' + n + (cls ? ' ' + cls : '') + '" aria-hidden="true">' + ini + '</span>'; }
+  function callout(kind, ic, html, role) { return '<div class="callout ' + (kind || '') + '"' + (role ? ' role="' + role + '"' : '') + '>' + icon(ic) + '<div>' + html + '</div></div>'; }
+  function note(kind, ic, html, role) { return '<div class="list-note ' + (kind || '') + '"' + (role ? ' role="' + role + '"' : '') + '>' + icon(ic, 'sm') + '<div>' + html + '</div></div>'; }
+
+  /* =====================================================================
+     MAIL WINDOW PIECES
+     ===================================================================== */
+  function railHtml() {
+    var mods = [['Mail', 'i-mail', true], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m) { return '<li><button type="button" class="rail-btn" aria-label="' + m[0] + '" title="' + m[0] + '"' + (m[2] ? ' aria-current="page"' : '') + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-label="Settings" title="Settings"' + NOOP + '>' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+
+  /* o: { value, chips (html), focus, scope, pop (html), adv (html), placeholder } */
+  function searchBox(o) {
+    var scope = o.scope || 'All Accounts';
+    var inner = icon('i-search') + (o.chips || '') +
+      '<label class="visually-hidden" for="q">Search Mail</label>' +
+      '<input id="q" type="search" role="combobox" aria-autocomplete="list" aria-expanded="' + (o.listbox ? 'true' : 'false') + '"' + (o.listbox ? ' aria-controls="sugg"' : '') + ' placeholder="Search Mail" value="' + (o.value || '') + '" maxlength="200">' +
+      (o.value || o.chips ? '<button type="button" class="icon-btn" aria-label="Clear Search" title="Clear Search"' + NOOP + '>' + icon('i-x', 'sm') + '</button>' : '') +
+      '<button type="button" class="scope-btn is-new" aria-haspopup="menu" aria-expanded="' + (o.scopeOpen ? 'true' : 'false') + '" aria-label="Search In: ' + scope + '" data-set="box:scope">' + scope + icon('i-chevron-down', 'sm') + '</button>' +
+      (o.value || o.chips ? '' : '<span class="kbd" aria-hidden="true">Ctrl K</span>');
+    return '<div class="search-wrap"><div class="search' + (o.focus ? ' focus' : '') + '" role="search">' + inner + '</div>' + (o.pop || '') + (o.adv || '') + '</div>';
+  }
+
+  function topbar(o) {
+    return '<header class="topbar">' + btn('New Message', 'btn-primary new-msg', NOOP, 'i-pencil') + searchBox(o) +
+      '<span class="spacer"></span><span class="sync-chip' + (o.offline ? ' off' : '') + '">' + icon(o.offline ? 'i-offline' : 'i-check', 'sm') + (o.offline ? 'Offline' : 'Synced 10:35') + '</span>' +
+      '<button type="button" class="account-btn" aria-label="Account: Sam Okafor" title="Sam Okafor"' + NOOP + '>' + av('SO', 1) + '</button></header>';
+  }
+
+  function foldersHtml(o) {
+    o = o || {};
+    function f(ic, label, count, cur, unread) { return '<li><button type="button" class="folder"' + (cur ? ' aria-current="page"' : '') + NOOP + '>' + icon(ic) + '<span class="label">' + label + '</span>' + (count ? '<span class="count' + (unread ? ' unread' : '') + '">' + count + '</span>' : '') + '</button></li>'; }
+    var saved = '';
+    if (o.saved) {
+      saved = '<div class="folder-section is-new"><p class="folder-heading">' + icon('i-bookmark', 'sm') + 'Saved Searches</p><ul>' +
+        o.saved.map(function (s) { return '<li><button type="button" class="folder"' + (s[1] ? ' aria-current="page"' : '') + ' aria-label="Saved search: ' + s[0] + '"' + NOOP + '>' + icon('i-search') + '<span class="label">' + s[0] + '</span></button></li>'; }).join('') +
+        '</ul></div>';
+    }
+    return '<nav class="folders" aria-label="Folders">' +
+      '<div class="folder-section"><ul>' + f('i-inbox', 'All Inboxes', '3', false, true) + f('i-flag', 'Flagged', '4') + '</ul></div>' +
+      '<div class="folder-section"><p class="folder-heading"><span class="acct-dot" aria-hidden="true"></span><span class="acct-addr">' + WORK + '</span></p><ul>' +
+        f('i-inbox', 'Inbox', '2', !o.noCurrent, true) + f('i-send', 'Sent') + f('i-archive', 'Archive') + f('i-folder', 'Projects') + f('i-junk', 'Junk', '1') + f('i-trash', 'Trash') + '</ul></div>' +
+      '<div class="folder-section"><p class="folder-heading"><span class="acct-dot a2" aria-hidden="true"></span><span class="acct-addr">' + HOME + '</span></p><ul>' +
+        f('i-inbox', 'Inbox', '1', false, true) + f('i-send', 'Sent') + f('i-archive', 'Archive') + f('i-trash', 'Trash') + '</ul></div>' +
+      '<div class="folder-section"><p class="folder-heading">' + icon('i-tag', 'sm') + 'Tags</p><ul>' +
+        '<li><button type="button" class="folder"' + NOOP + '><span class="sw sw-amber" aria-hidden="true"></span><span class="label">Finance</span></button></li>' +
+        '<li><button type="button" class="folder"' + NOOP + '><span class="sw sw-green" aria-hidden="true"></span><span class="label">Travel</span></button></li></ul></div>' +
+      saved + '</nav>';
+  }
+
+  function row(r, i, o) {
+    o = o || {};
+    var sel = o.sel === r.id;
+    var acct = r.a === 2 ? HOME : WORK;
+    var label = r.who + ', ' + plain(r.subj) + ', ' + r.time + ', in ' + r.where + ', ' + acct + (r.m ? ', ' + r.m.replace('match', 'messages match') : '') + (r.server ? ', on the mail server, not downloaded yet' : '');
+    return '<button type="button" class="msg' + (r.unread ? ' unread' : '') + (r.a === 2 ? ' acct-2' : '') + '" role="option" aria-selected="' + sel + '" aria-label="' + label.replace(/"/g, '') + '" data-set="' + (o.go || 'open:opened') + '">' +
+      av(r.ini, r.av) +
+      '<span class="msg-line"><span class="sender">' + r.who + '</span>' + (r.flag || r.clip ? '<span class="ind">' + (r.flag ? icon('i-flag', 'sm flag') : '') + (r.clip ? icon('i-clip', 'sm') : '') + '</span>' : '') + '<span class="time">' + r.time + '</span></span>' +
+      '<span class="msg-line"><span class="subject">' + hl(r.subj) + '</span>' + (r.tag ? '<span class="tag tag-' + r.tag[1] + '">' + r.tag[0] + '</span>' : '') + '</span>' +
+      '<span class="msg-line"><span class="snippet">' + hl(r.snip) + '</span></span>' +
+      '<span class="msg-line is-new"><span class="where">' + (r.server ? '<span class="tag tag-new">' + icon('i-server', 'sm') + 'On Server</span> ' : '') + r.where + ' · ' + acct + (r.plus ? ' · ' + r.plus : '') + '</span>' + (r.m ? '<span class="count-m">' + r.m + '</span>' : '') + '</span>' +
+      '</button>';
+  }
+
+  function chipsRow(o) {
+    o = o || {};
+    function chip(label, on, menu, val, extra) {
+      var a = menu ? ' aria-haspopup="menu" aria-expanded="' + (o.open === label ? 'true' : 'false') + '"' : ' aria-pressed="' + (on ? 'true' : 'false') + '"';
+      if (val) return '<span class="chip-filter on is-new"><span class="v">' + label + ': ' + val + '</span><button type="button" class="tag-x" aria-label="' + label + ': ' + val + ', Remove Filter"' + NOOP + '>' + icon('i-x', 'sm') + '</button></span>';
+      return '<button type="button" class="chip-filter' + (extra || '') + '"' + a + NOOP + '>' + (label === 'Attachment' ? icon('i-clip', 'sm') : label === 'Flagged' ? icon('i-flag', 'sm') : '') + '<span class="v">' + label + '</span>' + (menu ? icon('i-chevron-down', 'sm') : '') + '</button>';
+    }
+    var v = o.vals || {};
+    return '<div class="list-toolbar" role="toolbar" aria-label="Search Filters">' +
+      chip('From', false, true, v.from, ' is-new') + chip('Sent To', false, true, v.to, ' is-new') + chip('Date', false, true, v.date, ' is-new') +
+      chip('Attachment', v.att) + chip('Unread', v.unread) + chip('Flagged') +
+      chip('Tag', false, true, v.tag, ' is-new') + chip('Folder', false, true, v.folder, ' is-new') +
+      '<button type="button" class="chip-filter is-new" aria-haspopup="dialog" aria-expanded="' + (o.open === 'More' ? 'true' : 'false') + '" data-set="filters:adv">' + icon('i-filter', 'sm') + 'More Filters</button>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="btn btn-ghost btn-sm" aria-label="Sort: Newest First" title="Sort: Newest First"' + NOOP + '>' + icon('i-sort', 'sm') + 'Newest</button>' +
+      (o.menu || '') + '</div>';
+  }
+
+  function listHeader(title, meta, o) {
+    o = o || {};
+    return '<div class="list-header"><div class="ttl"><h2 id="res-h">' + title + '</h2><span class="meta">' + meta + '</span></div>' +
+      (o.nosave ? '' : '<button type="button" class="icon-btn is-new" aria-label="Save Search" title="Save Search" data-set="saved:dialog">' + icon('i-bookmark') + '</button>') + '</div>';
+  }
+
+  function listPane(head, chips, body, o) {
+    o = o || {};
+    return '<section class="list-pane" aria-labelledby="res-h">' + head + chips + (o.busy ? '<div class="busy-bar" aria-hidden="true"></div>' : '') + (o.notes || '') +
+      '<div class="msg-scroll' + (o.stale ? ' stale' : '') + '" role="listbox" aria-labelledby="res-h"' + (o.stale ? ' aria-busy="true"' : '') + '>' + body + '</div>' +
+      (o.status ? '<p class="visually-hidden" role="status">' + o.status + '</p>' : '') + '</section>';
+  }
+
+  function endLine(o) {
+    o = o || {};
+    var where = o.where || 'All Accounts';
+    return '<div class="list-foot is-new"><p>' + (o.text || ('Searched mail synced up to <b>10:35</b> in ' + where + ': subjects, people and the start of each message, and the whole text of messages you opened. Junk and Trash are not included.')) + '</p>' +
+      '<div class="acts-row">' + (o.noServer ? '' : btn('Search On The Mail Server', 'btn-secondary btn-sm', o.serverOff ? ' aria-disabled="true" aria-describedby="srv-why"' + NOOP : ' data-go="server:running"', 'i-server')) + btn('Search Junk And Trash Too', 'btn-ghost btn-sm', NOOP) + '</div>' +
+      (o.serverOff ? '<p id="srv-why">' + o.serverOff + '</p>' : '') + '</div>';
+  }
+
+  function results(list, o) { o = o || {}; return list.map(function (r, i) { return row(r, i, o); }).join(''); }
+
+  function readerEmpty(t, s) { return '<section class="reader" aria-label="Reading Pane"><div class="reader-empty">' + icon('i-mail', 'lg') + '<h2>' + t + '</h2><p>' + s + '</p></div></section>'; }
+
+  function reader(o) {
+    o = o || {};
+    var n = o.n || 1;
+    var tb = '<div class="reader-toolbar">' + btn('Reply', 'btn-ghost', NOOP, 'i-reply') + btn('Archive', 'btn-ghost', NOOP, 'i-archive') + btn('Delete', 'btn-ghost', NOOP, 'i-trash') + '<span class="spacer"></span>' +
+      '<span class="res-nav is-new" role="group" aria-label="Search Results">' +
+      '<button type="button" class="icon-btn" aria-label="Previous Result" title="Previous Result (Ctrl+,)"' + (n === 1 ? ' disabled' : ' data-set="open:opened"') + '>' + icon('i-chevron-up') + '</button>' +
+      '<span>Result ' + n + ' Of 12</span>' +
+      '<button type="button" class="icon-btn" aria-label="Next Result" title="Next Result (Ctrl+.)" data-set="open:next">' + icon('i-chevron-down') + '</button></span></div>';
+    var body;
+    if (n === 1) {
+      body = '<div class="conv-head"><h1>Q1 <mark>Budget</mark> review: final numbers</h1><p class="conv-meta"><span>5 messages</span><span>·</span><span>' + (o.moved ? 'Archive' : 'Inbox') + ' · ' + WORK + '</span><span class="found-in is-new">' + icon('i-search', 'sm') + 'Found in: subject, text · 2 of 5 messages</span></p></div>' +
+        '<div class="card mail collapsed">' + av('PN', 5, 'sm') + '<span class="name">Priya Nair</span><span class="snip">Kicking off the Q1 review. Numbers by Friday please.</span><span>2 Dec</span></div>' +
+        '<div class="card mail collapsed">' + av('SO', 1, 'sm') + '<span class="name">You</span><span class="snip">Thanks, I will have them by Thursday.</span><span>2 Dec</span></div>' +
+        '<div class="card mail hit is-new"><div class="mail-head">' + av('PN', 5) + '<div class="who"><span class="name">Priya Nair</span><span class="to">To Sam Okafor, Lee Chen</span></div><span class="when">Today 09:42</span></div>' +
+        '<div class="mail-body"><p>Hi Sam,</p><p>I attached the <mark>budget</mark> sheet with the changes we agreed on Monday. Travel is down 12% and the offsite now sits inside the <mark>budget</mark>.</p><p>Can you check the hiring line before I send it to Ravi?</p></div>' +
+        '<span class="att">' + icon('i-clip', 'sm') + 'Q1-budget-final.xlsx · 84 KB</span></div>' +
+        '<div class="card mail collapsed">' + av('LC', 4, 'sm') + '<span class="name">Lee Chen</span><span class="snip">Looks good from my side.</span><span>09:58</span></div>';
+    } else {
+      body = '<div class="conv-head"><h1>Re: <mark>Budget</mark> for the offsite</h1><p class="conv-meta"><span>3 messages</span><span>·</span><span>Projects / Offsite and Sent · ' + WORK + '</span><span class="found-in is-new">' + icon('i-search', 'sm') + 'Found in: subject, text</span></p></div>' +
+        '<div class="card mail hit is-new"><div class="mail-head">' + av('LC', 4) + '<div class="who"><span class="name">Lee Chen</span><span class="to">To Sam Okafor</span></div><span class="when">Yesterday 16:20</span></div>' +
+        '<div class="mail-body"><p>Venue is within <mark>budget</mark> if we skip the second dinner. I can book on Thursday.</p></div></div>';
+    }
+    return '<section class="reader" aria-label="Reading Pane" aria-description="Result ' + n + ' Of 12">' + tb + '<div class="reader-scroll"><div class="reader-inner">' + body + '</div></div>' + (o.toast || '') + '</section>';
+  }
+
+  function statusbar(o) {
+    o = o || {};
+    return '<footer class="statusbar"><span class="item"><span class="ok' + (o.off ? ' off' : '') + '" aria-hidden="true"></span>' + (o.text || 'Last Sync 10:35 · Next 10:40') + '</span><span class="spacer"></span><span class="item">' + (o.right || '2 Accounts') + '</span></footer>';
+  }
+
+  function shell(o) {
+    return '<div class="shell">' + railHtml() + topbar(o.top || {}) +
+      '<div class="workspace">' + foldersHtml(o.folders) + o.list + o.reader + '<aside class="sidebar" aria-label="Contact Sidebar (Collapsed)"><button type="button" class="icon-btn" aria-label="Show Contact Sidebar"' + NOOP + '>' + icon('i-contacts') + '</button></aside></div>' +
+      statusbar(o.status) + (o.overlay || '') + '<p class="mock-note" data-note></p></div>';
+  }
+
+  function standardList(o) {
+    o = o || {};
+    return listPane(listHeader('Results For “budget”', o.meta || '12 Conversations · All Accounts'), chipsRow(o.chips), (o.before || '') + results(RESULTS, { sel: o.sel }) + endLine(o.end), o);
+  }
+
+  /* =====================================================================
+     VIEW 2: SEARCH BOX
+     ===================================================================== */
+  function opt(id, ic, html, hint, o) {
+    o = o || {};
+    return '<li role="option" id="' + id + '" class="opt' + (o.hot ? ' hot' : '') + '" aria-selected="' + (o.hot ? 'true' : 'false') + '"' + (o.go ? ' data-go="' + o.go + '"' : '') + '>' + (o.avatar || icon(ic)) + '<span class="nm">' + html + '</span>' + (hint ? '<span class="hint">' + hint + '</span>' : '') +
+      (o.rm ? '<button type="button" class="rm" aria-label="Remove Recent Search ' + o.rm + '" title="Remove"' + NOOP + '>' + icon('i-x', 'sm') + '</button>' : '') + '</li>';
+  }
+  function popFoot() {
+    return '<div class="pop-foot"><span>↑ ↓ Move · Enter Choose · Esc Close</span><span class="spacer"></span><button type="button" class="link-btn" data-go="filters:help">Typed Shortcuts</button><button type="button" class="link-btn" data-go="filters:adv">More Filters</button></div>';
+  }
+  function boxView(s) {
+    var pop, val = '', scopeOpen = false;
+    var recentList = [['budget', 'All Accounts'], ['from:Priya Nair', 'All Accounts'], ['invoice 2291', 'This Account'], ['flight confirmation', 'All Accounts']];
+    if (s === 'recent' || s === 'scope') {
+      pop = '<div class="search-pop is-new"><div class="pop-sec"><div class="pop-h" id="g-rec"><span>Recent Searches</span><span class="spacer"></span><button type="button" class="link-btn"' + NOOP + '>Clear Recent Searches</button></div>' +
+        '<ul role="listbox" id="sugg" aria-labelledby="g-rec">' + recentList.map(function (r, i) { return opt('rec-' + i, 'i-clock', r[0], r[1], { hot: i === 0, rm: r[0], go: 'results:ok' }); }).join('') + '</ul></div>' +
+        '<div class="pop-foot"><span>Kept on this device only, cleared at Sign Out.</span><span class="spacer"></span><button type="button" class="link-btn"' + NOOP + '>Search Settings</button></div></div>';
+      if (s === 'scope') {
+        scopeOpen = true;
+        pop = '<div class="menu is-new" role="menu" aria-label="Search In" style="right: var(--space-0); top: calc(100% + var(--space-2));">' +
+          '<p class="menu-h">Search In</p>' +
+          '<button type="button" class="menu-item" role="menuitemradio" aria-checked="false"' + NOOP + '>' + icon('i-inbox') + '<span class="nm">This Folder</span><span class="hint">Inbox · ' + WORK + '</span></button>' +
+          '<button type="button" class="menu-item" role="menuitemradio" aria-checked="false"' + NOOP + '>' + icon('i-mail') + '<span class="nm">This Account</span><span class="hint">' + WORK + '</span></button>' +
+          '<button type="button" class="menu-item hot" role="menuitemradio" aria-checked="true"' + NOOP + '>' + icon('i-check') + '<span class="nm">All Accounts</span><span class="hint">2 accounts</span></button>' +
+          '<div class="menu-sep"></div><p class="help" style="padding: var(--space-2) var(--space-4);">Junk and Trash are searched only from inside them, or with Include Junk And Trash in More Filters.</p></div>';
+      }
+    } else if (s === 'typing') {
+      val = 'pri';
+      pop = '<div class="search-pop is-new"><ul role="listbox" id="sugg" aria-label="Suggestions">' +
+        '<li role="presentation" class="pop-sec"><ul role="group" aria-label="Search">' + opt('s-0', 'i-search', 'Search for “<b>pri</b>”', 'Enter', { hot: true, go: 'results:ok' }) + '</ul></li>' +
+        '<li role="presentation" class="pop-sec"><div class="pop-h" id="g-ppl">People</div><ul role="group" aria-labelledby="g-ppl">' +
+          opt('s-1', '', 'From <mark>Pri</mark>ya Nair', 'priya@example.com', { avatar: av('PN', 5, 'sm'), go: 'filters:set' }) +
+          opt('s-2', '', 'Sent To <mark>Pri</mark>ya Nair', 'priya@example.com', { avatar: av('PN', 5, 'sm'), go: 'filters:set' }) +
+          opt('s-3', '', 'From <mark>Pri</mark>ce Watch', 'alerts@pricewatch.example', { avatar: av('PW', 6, 'sm'), go: 'filters:set' }) + '</ul></li>' +
+        '<li role="presentation" class="pop-sec"><div class="pop-h" id="g-oth">Other Places</div><ul role="group" aria-labelledby="g-oth">' +
+          opt('s-4', 'i-contacts', 'Search Contacts for “pri”', '2 contacts', { go: 'box:typing' }) +
+          opt('s-5', 'i-calendar', 'Search Events for “pri”', 'Opens Calendar', { go: 'box:typing' }) + '</ul></li></ul>' +
+        popFoot() + '<p class="visually-hidden" role="status">6 suggestions</p></div>';
+    } else if (s === 'norecent') {
+      pop = '<div class="search-pop is-new"><p class="pop-empty">Type words to search subjects, people and message text. Recent searches are off.</p>' +
+        '<div class="pop-sec"><div class="pop-h">Try</div><ul role="listbox" id="sugg" aria-label="Examples">' + opt('ex-0', 'i-filter', '<code>from:dana has:attachment</code>', 'Typed shortcut') + opt('ex-1', 'i-filter', '<code>is:unread after:2026-12-01</code>', 'Typed shortcut') + '</ul></div>' +
+        '<div class="pop-foot"><span>Turned off in Settings → Mail → Search.</span><span class="spacer"></span><button type="button" class="link-btn"' + NOOP + '>Turn On</button></div></div>';
+    } else if (s === 'nothing') {
+      val = 'kvq';
+      pop = '<div class="search-pop is-new"><ul role="listbox" id="sugg" aria-label="Suggestions"><li role="presentation" class="pop-sec"><ul role="group" aria-label="Search">' + opt('s-0', 'i-search', 'Search for “<b>kvq</b>”', 'Enter', { hot: true, go: 'results:none' }) + '</ul></li></ul>' +
+        '<p class="pop-empty">No people match. Search runs on the whole index when you press Enter or pause.</p>' + popFoot() + '</div>';
+    } else {
+      val = 'budget offsite venue travel hotel dinner flights train taxi lunch';
+      pop = '<div class="search-pop is-new"><p class="pop-empty" role="alert"><span class="error" style="color: var(--color-danger); display: inline-flex; gap: var(--space-2); align-items: center;">' + icon('i-alert', 'sm') + 'Use at most 200 characters and 10 words.</span><br>11 words: nothing was searched. Remove a word, or use a filter instead (for example From).</p>' + popFoot() + '</div>';
+    }
+    var list = listPane(listHeader('Inbox', WORK + ' · 2 Unread', { nosave: true }),
+      '<div class="list-toolbar" role="toolbar" aria-label="Filter"><button type="button" class="chip-filter on" aria-pressed="true"' + NOOP + '>All</button><button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>Unread</button><button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>' + icon('i-flag', 'sm') + 'Flagged</button><button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>' + icon('i-clip', 'sm') + 'Files</button><span class="spacer"></span></div>',
+      results([RESULTS[0], { id: 'i2', who: 'Mailcow', ini: 'MC', av: 6, a: 1, time: '08:15', subj: 'Quota warning: 80% used', snip: 'Your mailbox is 80% full.', where: 'Inbox' }, RESULTS[5]], { go: 'box:recent' }).replace(/<span class="msg-line is-new"><span class="where">[^]*?<\/span><\/span>/g, ''));
+    return shell({ top: { value: val, focus: true, pop: pop, scopeOpen: scopeOpen, listbox: s !== 'scope' && s !== 'toolong' }, list: list, reader: readerEmpty('No Conversation Open', 'Choose a conversation to read it.') });
+  }
+
+  /* =====================================================================
+     VIEW 3: RESULTS
+     ===================================================================== */
+  function skeleton(n) { var s = ''; for (var i = 0; i < n; i++) s += '<div class="skel" aria-hidden="true"><span class="c"></span><span><span class="b" style="width: 55%;"></span><span class="b" style="width: 85%;"></span><span class="b" style="width: 70%;"></span></span></div>'; return s; }
+  function emptyBox(ic, h, body, acts, role) { return '<div class="list-empty"' + (role ? ' role="' + role + '"' : '') + '>' + icon(ic, 'lg') + '<h3>' + h + '</h3>' + body + (acts ? '<div class="acts-row">' + acts + '</div>' : '') + '</div>'; }
+
+  function resultsView(s) {
+    var rd = readerEmpty('Choose A Result', '12 conversations match “budget”. Up and Down move through them.');
+    var list;
+    if (s === 'ok') list = standardList({ status: '12 conversations found' });
+    else if (s === 'loading') {
+      list = listPane(listHeader('Results For “budget”', 'Searching · All Accounts', { nosave: true }), chipsRow(), skeleton(3) + '<p class="visually-hidden">Searching…</p>', { status: 'Searching…' });
+      rd = readerEmpty('Searching', 'Results appear in the list as soon as they arrive.');
+    } else if (s === 'refine') {
+      list = listPane(listHeader('Results For “budget”', '12 Conversations · All Accounts · Updating for “budget q1”'), chipsRow(), results(RESULTS) + endLine(), { busy: true, stale: true });
+    } else if (s === 'first') {
+      list = standardList({ notes: note('warn is-new', 'i-refresh', '<b>' + HOME + ' is still on its first sync:</b> 12,400 of about 30,000 messages listed. Older mail from this account is not found yet.<div class="acts-row"><button type="button" class="link-btn"' + NOOP + '>Show Sync Progress</button></div>', 'status') });
+    } else if (s === 'signin') {
+      list = standardList({ notes: note('bad is-new', 'i-alert', '<b>' + HOME + ' has not synced since Monday 14:10:</b> the mail server refuses its password. Mail that arrived after that is not searched.<div class="acts-row"><button type="button" class="link-btn"' + NOOP + '>Sign In Again</button></div>', 'status') });
+    } else if (s === 'many') {
+      list = listPane(listHeader('Results For “meeting”', 'Newest 100 Of 340 Conversations · All Accounts'), chipsRow(),
+        results(RESULTS.slice(0, 4).map(function (r) { return Object.assign({}, r, { subj: r.subj.replace('[Budget]', '[Meeting]').replace('[budget]', '[meeting]'), snip: r.snip.replace('[budget]', '[meeting]') }); })) +
+        '<div class="list-foot is-new"><p>Showing the newest 100 of 340. Add words or a filter to find fewer, or show more (up to 1,000).</p><div class="acts-row">' + btn('Show 100 More', 'btn-secondary btn-sm', NOOP) + '</div></div>');
+    } else if (s === 'none') {
+      list = listPane(listHeader('No Results', 'For “bugdet” · All Accounts'), chipsRow({ vals: { date: 'Last 30 Days' } }),
+        emptyBox('i-search', 'Nothing Found', '<p>Nothing in your synced mail matches “bugdet” with <b>Date: Last 30 Days</b>.</p><ul><li>' + icon('i-check', 'sm') + 'Searched: subjects, people, the start of each message, and the whole text of messages you opened.</li><li>' + icon('i-x', 'sm') + 'Not searched: the rest of messages never opened, attachments, Junk and Trash.</li></ul>',
+          btn('Clear Filters', 'btn-secondary', NOOP) + btn('Search On The Mail Server', 'btn-secondary', ' data-go="server:running"', 'i-server') + btn('Search Junk And Trash Too', 'btn-ghost', NOOP), 'status'), { status: 'No results' });
+      rd = readerEmpty('No Results', 'Check the spelling, remove a filter, or search on the mail server.');
+    } else if (s === 'broad') {
+      list = listPane(listHeader('Results For “re”', 'Stopped · All Accounts', { nosave: true }), chipsRow(),
+        emptyBox('i-alert', 'Search Did Not Finish', '<p>This search takes too long. Add more words, or longer ones, or a filter such as From or Date.</p>', btn('Try Again', 'btn-secondary', NOOP, 'i-refresh'), 'alert'));
+    } else if (s === 'busy') {
+      list = listPane(listHeader('Results For “budget”', 'Waiting · All Accounts', { nosave: true }), chipsRow(),
+        emptyBox('i-clock', 'Searching Is Busy', '<p>Other searches of yours are still running. Trying again in 2 seconds…</p>', btn('Try Now', 'btn-secondary', NOOP), 'status'));
+    } else if (s === 'error') {
+      list = listPane(listHeader('Results For “budget”', 'All Accounts', { nosave: true }), chipsRow(),
+        emptyBox('i-alert', 'Could Not Search', '<p>The WeMailIt server did not answer. Nothing was changed.</p>', btn('Try Again', 'btn-secondary', NOOP, 'i-refresh'), 'alert'));
+    } else {
+      list = listPane(listHeader('Results For “budget”', 'All Accounts', { nosave: true }), chipsRow(),
+        emptyBox('i-offline', 'Search Needs A Connection', '<p>The web client searches on the WeMailIt server. Nothing was sent. It searches again when the connection is back.</p>', btn('Try Again', 'btn-secondary', NOOP, 'i-refresh'), 'status'));
+      return shell({ top: { value: 'budget', offline: true }, list: list, reader: readerEmpty('Offline', 'Mail already open stays readable.'), status: { off: true, text: 'Offline · Last Sync 10:35' } });
+    }
+    return shell({ top: { value: 'budget' }, list: list, reader: rd, folders: { noCurrent: true } });
+  }
+
+  /* =====================================================================
+     VIEW 4: FILTERS
+     ===================================================================== */
+  function filtersView(s) {
+    var vals = { from: 'Priya Nair', date: 'Last 30 Days', att: true };
+    var sub = RESULTS.filter(function (r) { return r.id === 'r1'; });
+    var meta = '1 Conversation · All Accounts';
+    var top = { value: 'budget' };
+    var menu = '', open = '';
+    if (s === 'from') {
+      open = 'From'; vals = { date: 'Last 30 Days', att: true };
+      menu = '<div class="menu is-new" role="dialog" aria-label="From" style="left: var(--row-pad-x); top: calc(100% - var(--space-2));">' +
+        '<div class="search focus">' + icon('i-search', 'sm') + '<label class="visually-hidden" for="from-q">From</label><input id="from-q" type="text" value="pri" placeholder="Name or address"></div>' +
+        '<p class="menu-h">People</p>' +
+        '<button type="button" class="menu-item hot"' + NOOP + '>' + av('PN', 5, 'sm') + '<span class="nm">Priya Nair</span><span class="hint">priya@example.com</span></button>' +
+        '<button type="button" class="menu-item"' + NOOP + '>' + av('PW', 6, 'sm') + '<span class="nm">Price Watch</span><span class="hint">alerts@pricewatch.example</span></button>' +
+        '<div class="menu-sep"></div><button type="button" class="menu-item"' + NOOP + '>' + icon('i-search') + '<span class="nm">Any sender containing “pri”</span></button></div>';
+    } else if (s === 'date') {
+      open = 'Date'; vals = { from: 'Priya Nair', att: true };
+      menu = '<div class="menu is-new" role="menu" aria-label="Date" style="left: calc(var(--row-pad-x) + var(--search-chip-max-w)); top: calc(100% - var(--space-2));">' +
+        ['Any Time', 'Last 7 Days', 'Last 30 Days', 'Last 12 Months'].map(function (d, i) { return '<button type="button" class="menu-item" role="menuitemradio" aria-checked="' + (i === 2) + '"' + NOOP + '>' + icon(i === 2 ? 'i-check' : 'i-calendar') + '<span class="nm">' + d + '</span></button>'; }).join('') +
+        '<div class="menu-sep"></div><p class="menu-h">Between</p><div class="dates"><div class="field"><label for="d-from">From</label><input class="input" id="d-from" type="date" value="2026-11-01"></div><div class="field"><label for="d-to">To</label><input class="input" id="d-to" type="date" value="2026-12-09"></div></div>' +
+        '<div class="menu-foot">' + btn('Apply', 'btn-primary btn-sm', NOOP) + '</div></div>';
+    } else if (s === 'tag') {
+      open = 'Tag'; vals = { from: 'Priya Nair', tag: 'Finance', folder: 'Inbox (' + WORK + ')' };
+      menu = '<div class="menu is-new" role="menu" aria-label="Tag" style="right: var(--space-10); top: calc(100% - var(--space-2));">' +
+        '<button type="button" class="menu-item" role="menuitemradio" aria-checked="true"' + NOOP + '><span class="sw sw-amber" aria-hidden="true"></span><span class="nm">Finance</span>' + icon('i-check', 'sm') + '</button>' +
+        '<button type="button" class="menu-item" role="menuitemradio" aria-checked="false"' + NOOP + '><span class="sw sw-green" aria-hidden="true"></span><span class="nm">Travel</span></button>' +
+        '<div class="menu-sep"></div><button type="button" class="menu-item" role="menuitemradio" aria-checked="false"' + NOOP + '>' + icon('i-tag') + '<span class="nm">Any Tag</span></button>' +
+        '<button type="button" class="menu-item" role="menuitemradio" aria-checked="false"' + NOOP + '>' + icon('i-x') + '<span class="nm">No Tag</span></button></div>';
+      sub = [RESULTS[5]]; meta = '1 Conversation · All Accounts';
+    } else if (s === 'adv') {
+      open = 'More';
+      top.adv = '<div class="adv is-new" role="dialog" aria-labelledby="adv-h"><div class="adv-head"><h2 id="adv-h">More Filters</h2><button type="button" class="icon-btn" aria-label="Close" data-set="filters:set">' + icon('i-x') + '</button></div>' +
+        '<div class="adv-body">' +
+          '<div class="field wide"><label for="a-w">Words</label><input class="input" id="a-w" type="text" value="budget"></div>' +
+          '<div class="field"><label for="a-f">From</label><input class="input" id="a-f" type="text" value="Priya Nair"></div>' +
+          '<div class="field"><label for="a-t">Sent To</label><input class="input" id="a-t" type="text" placeholder="Name or address"></div>' +
+          '<div class="field wide"><label for="a-s">Subject Has</label><input class="input" id="a-s" type="text" placeholder="Words in the subject only"></div>' +
+          '<div class="field"><label for="a-d">Date</label><select class="select" id="a-d"><option>Any Time</option><option>Last 7 Days</option><option selected>Last 30 Days</option><option>Last 12 Months</option><option>Between…</option></select></div>' +
+          '<div class="field"><label for="a-tag">Tag</label><select class="select" id="a-tag"><option>Any Or None</option><option>Finance</option><option>Travel</option><option>No Tag</option></select></div>' +
+          '<div class="field"><label for="a-in">Search In</label><select class="select" id="a-in"><option>All Accounts</option><option>' + WORK + '</option><option>' + HOME + '</option></select></div>' +
+          '<div class="field"><label for="a-fd">Folder</label><select class="select" id="a-fd"><option>Any Folder</option><option>Inbox</option><option>Sent</option><option>Archive</option><option>Projects</option></select></div>' +
+          '<div class="wide checks"><label class="check"><input type="checkbox" checked>Has Attachment</label><label class="check"><input type="checkbox">Unread</label><label class="check"><input type="checkbox">Flagged</label><label class="check"><input type="checkbox">Include Junk And Trash</label></div>' +
+        '</div><div class="adv-foot"><button type="button" class="link-btn"' + NOOP + '>Clear All</button><span class="spacer"></span>' + btn('Cancel', 'btn-ghost', ' data-set="filters:set"') + btn('Search', 'btn-primary', ' data-set="filters:set"') + '</div></div>';
+    } else if (s === 'typed') {
+      top = { value: 'budget', chips: '<span class="op-chip is-new">from: Priya Nair<button type="button" class="x" aria-label="Remove Filter From Priya Nair"' + NOOP + '>' + icon('i-x', 'sm') + '</button></span><span class="op-chip is-new">has: attachment<button type="button" class="x" aria-label="Remove Filter Has Attachment"' + NOOP + '>' + icon('i-x', 'sm') + '</button></span>', focus: true };
+      vals = { from: 'Priya Nair', att: true };
+    } else if (s === 'help') {
+      top.adv = '<div class="adv is-new" role="dialog" aria-labelledby="ops-h"><div class="adv-head"><h2 id="ops-h">Typed Shortcuts</h2><button type="button" class="icon-btn" aria-label="Close" data-set="filters:set">' + icon('i-x') + '</button></div>' +
+        '<div class="adv-body"><p class="help wide">Type one in the search box and press Space: it becomes a filter. Everything else is searched as plain words. OR, NOT, quotes and * are ordinary text.</p><div class="wide"><table class="ops"><thead><tr><th scope="col">Type</th><th scope="col">Same As</th></tr></thead><tbody>' +
+        [['from:priya', 'From: Priya (name or address)'], ['to:lee', 'Sent To: Lee (To or Cc)'], ['subject:invoice', 'Subject Has: invoice'], ['tag:finance', 'Tag: Finance'], ['in:archive', 'Folder: Archive'], ['after:2026-11-01', 'Date: on or after 1 November 2026'], ['before:2026-12-01', 'Date: before 1 December 2026'], ['has:attachment', 'Attachment'], ['is:unread', 'Unread'], ['is:flagged', 'Flagged']].map(function (r) { return '<tr><td><code>' + r[0] + '</code></td><td>' + r[1] + '</td></tr>'; }).join('') +
+        '</tbody></table></div></div><div class="adv-foot"><span>Ctrl+Shift+F opens More Filters.</span><span class="spacer"></span>' + btn('Close', 'btn-secondary', ' data-set="filters:set"') + '</div></div>';
+    }
+    var list = listPane(listHeader('Results For “budget”', meta), chipsRow({ vals: vals, open: open, menu: menu }), results(sub) + endLine({ text: 'Searched mail synced up to <b>10:35</b> in All Accounts. Filters apply to every match, not only the newest 100.' }));
+    return shell({ top: top, list: list, reader: readerEmpty('Choose A Result', '1 conversation matches.') });
+  }
+
+  /* =====================================================================
+     VIEW 5: OPEN AND RETURN
+     ===================================================================== */
+  function openView(s) {
+    if (s === 'ended') {
+      var list = listPane(listHeader('Inbox', WORK + ' · 2 Unread', { nosave: true }),
+        '<div class="list-toolbar" role="toolbar" aria-label="Filter"><button type="button" class="chip-filter on" aria-pressed="true"' + NOOP + '>All</button><button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>Unread</button><span class="spacer"></span></div>',
+        results([RESULTS[0], RESULTS[5]], { sel: 'r6', go: 'open:ended' }).replace(/<span class="msg-line is-new"><span class="where">[^]*?<\/span><\/span>/g, '').replace(/<mark>|<\/mark>/g, ''));
+      return shell({ top: {}, list: list, reader: '<section class="reader" aria-label="Reading Pane"><div class="reader-scroll"><div class="reader-inner"><div class="conv-head"><h1>Team budget 2027 draft</h1><p class="conv-meta"><span>Inbox · ' + WORK + '</span></p></div><div class="card mail"><div class="mail-head">' + av('DW', 1) + '<div class="who"><span class="name">Dana Whitfield</span><span class="to">To Team</span></div><span class="when">21 Nov</span></div><div class="mail-body"><p>First draft attached, comments welcome until the 30th.</p></div></div></div></div></section>' });
+    }
+    var sel = s === 'next' ? 'r2' : 'r1';
+    var rr = RESULTS.slice();
+    if (s === 'moved') rr[0] = Object.assign({}, rr[0], { where: 'Archive' });
+    var toast = s === 'moved' ? '<div class="toast" role="status">' + icon('i-check') + '<div><b>Archived.</b> It stays in the results, now in Archive.</div><button type="button" class="btn btn-ghost btn-undo"' + NOOP + '>Undo</button></div>' : '';
+    var list2 = listPane(listHeader('Results For “budget”', '12 Conversations · All Accounts'), chipsRow(), results(rr, { sel: sel }) + endLine());
+    return shell({ top: { value: 'budget' }, list: list2, reader: reader({ n: s === 'next' ? 2 : 1, moved: s === 'moved', toast: toast }), folders: { noCurrent: true } });
+  }
+
+  /* =====================================================================
+     VIEW 6: ON THE MAIL SERVER
+     ===================================================================== */
+  function serverView(s) {
+    var rr = RESULTS.slice(0, 4);
+    var top = { value: 'budget' };
+    var notes = '', foot, vals;
+    if (s === 'offer') foot = endLine();
+    else if (s === 'running') {
+      notes = note('is-new', 'i-loader', '<b>Searching on the mail server:</b> ' + WORK + ', folder 6 of 14. ' + HOME + ' is next. What is found joins the list.<div class="acts-row"><button type="button" class="link-btn" data-set="server:done">Stop</button></div>', 'status');
+      foot = '<div class="list-foot"><p>Searched mail synced up to <b>10:35</b>. The mail server search is running; it can take up to a minute per account.</p></div>';
+    } else if (s === 'done') {
+      rr = [
+        { id: 's1', who: 'Ravi Mehta', ini: 'RM', av: 2, a: 1, time: '3 Mar', subj: 'Board pack', snip: 'Page 14 has the revised [budget] table.', where: 'Archive', server: true },
+        { id: 's2', who: 'Lee Chen', ini: 'LC', av: 4, a: 1, time: '17 Feb', clip: true, subj: 'Offsite options', snip: 'Option B is the cheapest and within [budget].', where: 'Projects / Offsite', server: true }
+      ].concat(RESULTS.slice(0, 3));
+      notes = note('is-new', 'i-check', '<b>4 more conversations found on the mail server.</b> Those marked On Server are not downloaded yet; they open after a short fetch and are stored at the next sync.', 'status');
+      foot = '<div class="list-foot"><p>Searched mail synced up to <b>10:35</b>, and on the mail server of both accounts at 10:41.</p></div>';
+    } else if (s === 'part') {
+      notes = note('warn is-new', 'i-alert', '<b>The mail server search did not finish everywhere.</b> ' + WORK + ': 14 folders searched. ' + HOME + ': stopped after 60 seconds; Archive 2019 and 8 more folders were not searched. Only the newest 50 matches per account are listed.<div class="acts-row"><button type="button" class="link-btn"' + NOOP + '>Search Archive 2019 Only</button></div>', 'status');
+      foot = '<div class="list-foot"><p>Add words or a date to make the mail server search faster.</p></div>';
+    } else if (s === 'charset') {
+      top = { value: 'Müller budget' };
+      notes = note('bad is-new', 'i-alert', '<b>' + HOME + '’s mail server cannot search for this text</b> (letters outside A to Z). Its synced mail was searched as usual. ' + WORK + ' was searched on its mail server.', 'status');
+      foot = '<div class="list-foot"><p>Try the words without accents: “Muller budget”.</p></div>';
+    } else if (s === 'attach') {
+      vals = { att: true };
+      foot = endLine({ serverOff: 'Has Attachment cannot be asked of the mail server. Remove the Attachment filter to search there.' });
+    } else {
+      notes = note('bad is-new', 'i-alert', '<b>Could not reach the mail server of ' + HOME + '.</b> Nothing was searched there; its synced mail was searched as usual.<div class="acts-row"><button type="button" class="link-btn"' + NOOP + '>Try Again</button></div>', 'alert');
+      foot = '<div class="list-foot"><p>' + WORK + ' was searched on its mail server: nothing more found.</p></div>';
+    }
+    var list = listPane(listHeader('Results For “' + (top.value === 'budget' ? 'budget' : 'Müller budget') + '”', (s === 'done' ? '16 Conversations' : '12 Conversations') + ' · All Accounts'), chipsRow({ vals: vals }), results(rr) + foot, { notes: notes });
+    return shell({ top: top, list: list, reader: readerEmpty('Choose A Result', s === 'done' ? 'Results marked On Server are fetched from the mail server when opened.' : '12 conversations match.') });
+  }
+
+  /* =====================================================================
+     VIEW 7: SAVED SEARCHES
+     ===================================================================== */
+  function savedView(s) {
+    var saved = [['Budget From Priya', false], ['Bank, With Attachment, 30 Days', false], ['Unread Invoices', false]];
+    var overlay = '', listHtml, rd = readerEmpty('Choose A Result', '');
+    if (s === 'dialog') {
+      overlay = '<div class="scrim"><div class="dialog is-new" role="dialog" aria-modal="true" aria-labelledby="sv-h"><h2 id="sv-h">Save Search</h2>' +
+        '<p class="help">It appears under Saved Searches in the folder pane and searches again each time you choose it.</p>' +
+        '<div class="sum"><span class="tag tag-new">Words: budget</span><span class="tag tag-new">From: Priya Nair</span><span class="tag tag-new">All Accounts</span></div>' +
+        '<div class="field"><label for="sv-n">Name</label><input class="input" id="sv-n" type="text" value="Budget From Priya" maxlength="60"></div>' +
+        '<p class="help">Only the words, filters and scope are saved, with your WeMailIt settings. Never the results.</p>' +
+        '<div class="dialog-acts">' + btn('Cancel', 'btn-ghost', ' data-set="saved:list"') + btn('Save', 'btn-primary', ' data-set="saved:list"') + '</div></div></div>';
+      saved = [['Bank, With Attachment, 30 Days', false], ['Unread Invoices', false]];
+      listHtml = listPane(listHeader('Results For “budget”', '1 Conversation · All Accounts'), chipsRow({ vals: { from: 'Priya Nair' } }), results([RESULTS[0]]));
+    } else if (s === 'list' || s === 'removed') {
+      if (s === 'list') saved[0][1] = true; else saved = saved.slice(1);
+      listHtml = listPane(listHeader('Budget From Priya', 'Saved Search · “budget”, From: Priya Nair · All Accounts', { nosave: true }), chipsRow({ vals: { from: 'Priya Nair' } }), results([RESULTS[0]]) + endLine({ text: 'Searched mail synced up to <b>10:35</b>. Change a filter to search differently; the saved search stays as it is until you save again.' }));
+      if (s === 'removed') {
+        listHtml = listPane(listHeader('Inbox', WORK + ' · 2 Unread', { nosave: true }), '', results([RESULTS[0], RESULTS[5]]).replace(/<span class="msg-line is-new"><span class="where">[^]*?<\/span><\/span>/g, '').replace(/<mark>|<\/mark>/g, ''));
+        overlay = '<div class="toast" role="status">' + icon('i-check') + '<div><b>Saved search removed.</b> No mail was changed.</div><button type="button" class="btn btn-ghost btn-undo" data-set="saved:list">Undo</button></div>';
+      }
+    } else {
+      saved = [];
+      for (var i = 1; i <= 6; i++) saved.push(['Saved Search ' + i, false]);
+      saved.push(['… And 14 More', false]);
+      listHtml = listPane(listHeader('Results For “budget”', '12 Conversations · All Accounts'), chipsRow(), results(RESULTS.slice(0, 3)));
+      overlay = '<div class="toast" role="alert">' + icon('i-info') + '<div><b>20 saved searches is the most.</b> Remove one to save this search.</div><button type="button" class="btn btn-ghost btn-undo"' + NOOP + '>Manage</button></div>';
+    }
+    return shell({ top: { value: s === 'removed' ? '' : 'budget' }, list: listHtml, reader: rd, folders: { saved: saved, noCurrent: s !== 'removed' }, overlay: overlay });
+  }
+
+  /* =====================================================================
+     VIEW 8: DESKTOP APP
+     ===================================================================== */
+  function desktopView(s) {
+    var top = { value: 'budget' };
+    var status = { text: 'Last Sync 10:35 · Next 10:40', right: s === 'linked' ? 'Linked To webmail.example.com' : 'On This Computer Only' };
+    var end = endLine({ text: 'Searched the mail stored on this computer, synced up to <b>10:35</b>: subjects, people, the start of each message, and the whole text of messages you opened.' });
+    var notes = '';
+    if (s === 'linked') notes = note('is-new', 'i-link', 'This app is linked to a WeMailIt server. Searches still run on this computer only; nothing you search for goes to that server.');
+    if (s === 'offline') {
+      top.offline = true; status = { off: true, text: 'Offline · Last Sync 08:12', right: 'On This Computer Only' };
+      end = endLine({ text: '<b>Offline:</b> searched the mail stored on this computer (synced 08:12).', serverOff: 'Search On The Mail Server needs a connection.' });
+    }
+    if (s === 'locked') {
+      return '<div class="shell">' + railHtml() + '<header class="topbar"><span class="spacer"></span></header><div class="workspace" style="grid-template-columns: minmax(0, 1fr);"><div class="reader-empty">' + icon('i-laptop', 'lg') + '<h2>This App Is Locked</h2><p>Your administrator locked WeMailIt on this computer. Your mail stays on the computer, locked, not deleted. Search is not available while locked.</p></div></div>' + statusbar({ off: true, text: 'Locked', right: 'Linked To webmail.example.com' }) + '<p class="mock-note" data-note></p></div>';
+    }
+    var list = listPane(listHeader('Results For “budget”', '12 Conversations · All Accounts'), chipsRow(), results(RESULTS) + end, { notes: notes });
+    return shell({ top: top, list: list, reader: readerEmpty('Choose A Result', 'The same screens as the web client.'), status: status });
+  }
+
+  /* =====================================================================
+     VIEW 9: PHONE
+     ===================================================================== */
+  function phone(cap, sub, body) {
+    return '<figure class="device" style="margin: var(--space-0);"><figcaption class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></figcaption><div class="phone"><div class="sys-top"><span>9:41</span><span class="sys-batt" aria-hidden="true"></span></div><div class="screen">' + body + '</div><div class="sys-bottom"><span class="home-ind"></span></div></div></figure>';
+  }
+  function phBar(val, caret, pfx) {
+    return '<header class="appbar" role="search"><button type="button" class="tap" aria-label="End Search"' + NOOP + '>' + icon('i-back', 'lg') + '</button>' +
+      '<div class="field-search">' + (val ? '<span class="val">' + val + (caret ? '<span class="caret"></span>' : '') + '</span>' : '<span class="ph">Search Mail<span class="caret"></span></span>') +
+      (val ? '<button type="button" class="tap" aria-label="Clear"' + NOOP + '>' + icon('i-x') + '</button>' : '') + '</div>' +
+      '<button type="button" class="tap is-new" aria-label="Filters" data-set="phone:sheet">' + icon('i-filter', 'lg') + '</button></header>';
+  }
+  function phRow(r) {
+    return '<button type="button" class="ph-row' + (r.unread ? ' unread' : '') + (r.a === 2 ? ' acct-2' : '') + '"' + NOOP + '>' + av(r.ini, r.av) +
+      '<span class="msg-line"><span class="sender">' + r.who + '</span><span class="time">' + r.time + '</span></span>' +
+      '<span class="msg-line"><span class="subject">' + hl(r.subj) + '</span></span>' +
+      '<span class="msg-line"><span class="snippet">' + hl(r.snip) + '</span></span>' +
+      '<span class="msg-line is-new"><span class="where">' + r.where + ' · ' + (r.a === 2 ? HOME : WORK) + (r.m ? ' · ' + r.m : '') + '</span></span></button>';
+  }
+  function phChips(vals) {
+    vals = vals || {};
+    return '<div class="ph-chips is-new" role="toolbar" aria-label="Search Filters">' +
+      (vals.from ? '<span class="chip-filter on">From: ' + vals.from + '</span>' : '<button type="button" class="chip-filter"' + NOOP + '>From' + icon('i-chevron-down', 'sm') + '</button>') +
+      '<button type="button" class="chip-filter"' + NOOP + '>Date' + icon('i-chevron-down', 'sm') + '</button>' +
+      '<button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>' + icon('i-clip', 'sm') + 'Attachment</button>' +
+      '<button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>Unread</button>' +
+      '<button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>' + icon('i-flag', 'sm') + 'Flagged</button>' +
+      '<button type="button" class="chip-filter"' + NOOP + '>Tag' + icon('i-chevron-down', 'sm') + '</button></div>';
+  }
+  function phScope(id) {
+    return '<div class="ph-scope is-new"><div class="segmented" role="group" aria-label="Search In">' +
+      '<button type="button" aria-pressed="false"' + NOOP + '>This Folder</button><button type="button" aria-pressed="false"' + NOOP + '>This Account</button><button type="button" aria-pressed="true"' + NOOP + '>All Accounts</button></div></div>';
+  }
+  function phoneView(s) {
+    var a = phBar('', true) + phScope() + '<div class="scroll">' +
+      '<div class="ph-sec is-new"><div class="pop-h"><span>Recent Searches</span><span class="spacer"></span><button type="button" class="link-btn"' + NOOP + '>Clear</button></div><ul role="listbox" aria-label="Recent Searches">' +
+        [['budget', 'pa-0'], ['from:Priya Nair', 'pa-1'], ['invoice 2291', 'pa-2']].map(function (r) { return opt(r[1], 'i-clock', r[0], '', { rm: r[0] }); }).join('') + '</ul></div>' +
+      '<p class="help" style="padding: var(--space-4) var(--gutter-touch);">Kept on this phone only, cleared at Sign Out. Searches subjects, people and the start of each message in your synced mail. Junk and Trash are left out.</p></div>';
+    var b = phBar('budget') + phChips() + '<p class="ph-meta">12 Conversations · All Accounts</p>' +
+      '<div class="scroll">' + RESULTS.slice(0, 4).map(phRow).join('') +
+      '<div class="list-foot"><p>Searched mail synced up to 10:35.</p><button type="button" class="btn-touch secondary block"' + NOOP + '>' + icon('i-server') + 'Search On The Mail Server</button></div></div>';
+    var c = phBar('budget') + phChips({ from: 'Priya Nair' }) + '<p class="ph-meta">1 Conversation · All Accounts</p><div class="scroll">' + phRow(RESULTS[0]) + '</div>' +
+      '<div class="ph-scrim"></div><div class="ph-sheet is-new" role="dialog" aria-modal="true" aria-labelledby="phs-h"><div class="ph-handle" aria-hidden="true"></div><div class="ph-body">' +
+        '<h2 id="phs-h">Filters</h2>' +
+        '<div class="field"><label for="phs-f">From</label><input class="input" id="phs-f" type="text" value="Priya Nair"></div>' +
+        '<div class="field"><label for="phs-t">Sent To</label><input class="input" id="phs-t" type="text" placeholder="Name or address"></div>' +
+        '<div class="field"><label for="phs-d">Date</label><select class="select" id="phs-d"><option>Any Time</option><option>Last 7 Days</option><option>Last 30 Days</option><option>Last 12 Months</option><option>Between…</option></select></div>' +
+        '<div class="ph-2col"><div class="field"><label for="phs-tag">Tag</label><select class="select" id="phs-tag"><option>Any Or None</option><option>Finance</option></select></div><div class="field"><label for="phs-fd">Folder</label><select class="select" id="phs-fd"><option>Any Folder</option><option>Inbox</option></select></div></div>' +
+        '<label class="check"><input type="checkbox">Has Attachment</label><label class="check"><input type="checkbox">Unread</label><label class="check"><input type="checkbox">Include Junk And Trash</label>' +
+      '</div><div class="ph-foot"><button type="button" class="btn-touch secondary"' + NOOP + '>Clear All</button><button type="button" class="btn-touch primary"' + NOOP + '>Show Results</button></div></div>';
+    var d = phBar('bugdet') + phChips() + '<p class="ph-meta">No Results · All Accounts</p>' +
+      '<div class="ph-note is-new" role="status">' + icon('i-alert', 'sm') + '<span><b>' + HOME + ' has not synced since Monday:</b> its password is refused. Newer mail is not searched.</span></div>' +
+      '<div class="scroll"><div class="ph-empty">' + icon('i-search', 'lg') + '<h3>Nothing Found</h3><p>Nothing in your synced mail matches “bugdet”. The rest of messages never opened, attachments, Junk and Trash are not searched.</p>' +
+      '<button type="button" class="btn-touch secondary block"' + NOOP + '>' + icon('i-server') + 'Search On The Mail Server</button><button type="button" class="btn-touch secondary block"' + NOOP + '>Search Junk And Trash Too</button><button type="button" class="btn-touch secondary block"' + NOOP + '>Sync Now</button></div></div>';
+    return '<div class="devices">' + phone('A · Search Opened', 'Scope, Recent Searches', a) + phone('B · Results', 'Chips Scroll Sideways', b) + phone('C · Filters Sheet', 'From The Filters Button', c) + phone('D · No Results', 'With An Account Failing', d) + '</div>';
+  }
+
+  /* =====================================================================
+     VIEWS AND STATE
+     ===================================================================== */
+  var CTL = { box: 'recent', results: 'ok', filters: 'set', open: 'opened', server: 'offer', saved: 'dialog', desktop: 'local', phone: '' };
+  var RENDER = { box: boxView, results: resultsView, filters: filtersView, open: openView, server: serverView, saved: savedView, desktop: desktopView, phone: phoneView };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) { var host = hostOf(v); if (host && RENDER[v]) host.innerHTML = RENDER[v](CTL[v]); }
+  function mockNote(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+  function setState(v, s) { CTL[v] = s; pressCtl(v); render(v); }
+
+  /* =====================================================================
+     EVENTS (delegated)
+     ===================================================================== */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var go = e.target.closest('[data-go]');
+    if (go) { var g = go.getAttribute('data-go').split(':'); CTL[g[0]] = g[1]; setView(g[0]); return; }
+    var st = e.target.closest('[data-set]');
+    if (st) {
+      var t = st.getAttribute('data-set').split(':');
+      if (t[0] === v) setState(t[0], t[1]); else { CTL[t[0]] = t[1]; setView(t[0]); }
+      return;
+    }
+    if (e.target.closest('[data-act="noop"]')) mockNote(v, 'Not part of this mockup.');
+  });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (b) setState(g.getAttribute('data-ctl'), b.getAttribute('data-v')); });
+  });
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    /* Only the shown view keeps its drawing, so ids and labels never repeat. */
+    $$('[data-host]').forEach(function (h) { if (h.getAttribute('data-host') !== v) h.innerHTML = ''; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    pressCtl(v); render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'today');
+})();
+</script>
+</body>
+</html>
