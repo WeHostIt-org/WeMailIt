@@ -909,6 +909,9 @@ for Recently Deleted.
 - A hidden calendar is not synced, so show it first to export it.
 
 On a phone, Subscribe, Change Subscription, Import and Export are full-screen forms.
+Export has a bar at the top, as the event editor does: **Cancel** at the left, the title
+in the middle (a long calendar name ends in "…"), and **Export** at the right. Escape and
+the phone's Back close it, like Cancel.
 
 ## Settings → Calendar
 
