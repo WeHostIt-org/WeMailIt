@@ -66,6 +66,7 @@ pub mod mail_actions;
 pub mod mail_html;
 pub mod mail_images;
 pub mod mail_pictures;
+pub mod mail_search;
 pub mod mail_tags;
 pub mod mailbox_login;
 pub mod mailcow;
@@ -1172,6 +1173,36 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .mail(Method::POST, "/mail/search", mail::search)
         .mail(
+            Method::POST,
+            "/mail/search/server",
+            mail_search::search_server,
+        )
+        .mail(
+            Method::GET,
+            "/mail/saved-searches",
+            mail_search::list_saved_searches,
+        )
+        .mail(
+            Method::POST,
+            "/mail/saved-searches",
+            mail_search::create_saved_search,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/saved-searches/{savedSearchId}",
+            mail_search::change_saved_search,
+        )
+        .mail(
+            Method::POST,
+            "/mail/saved-searches/{savedSearchId}/remove",
+            mail_search::remove_saved_search,
+        )
+        .mail(
+            Method::POST,
+            "/mail/saved-searches/{savedSearchId}/restore",
+            mail_search::restore_saved_search,
+        )
+        .mail(
             Method::GET,
             "/mail/messages/{messageId}/attachments/{index}",
             download::attachment,
@@ -2055,6 +2086,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_pictures::trusted_senders,
         mail_pictures::remove_trusted_sender,
         mail::search,
+        mail_search::search_server,
+        mail_search::list_saved_searches,
+        mail_search::create_saved_search,
+        mail_search::change_saved_search,
+        mail_search::remove_saved_search,
+        mail_search::restore_saved_search,
         mail_actions::set_flags,
         mail_actions::move_messages,
         mail_tags::list_tags,

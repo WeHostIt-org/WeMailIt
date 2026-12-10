@@ -21021,6 +21021,441 @@
         ]
       }
     },
+    "/mail/saved-searches": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Your saved searches (listed by name) and those removed in the last 30\ndays.",
+        "operationId": "list_saved_searches",
+        "responses": {
+          "200": {
+            "description": "Your saved searches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchListView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Saves a search: a name, the words, filters and scope. At most 20.",
+        "operationId": "create_saved_search",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSavedSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: the account or a folder it names is not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name` `invalid` (1 to 60 characters), `too_many` (20 saved already) or `too_many_kept`; `query` `invalid` or `too_many`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/saved-searches/{savedSearchId}": {
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Renames a saved search, or changes what it searches for.",
+        "operationId": "change_saved_search",
+        "parameters": [
+          {
+            "name": "savedSearchId",
+            "in": "path",
+            "description": "Saved search id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSavedSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such listed saved search of yours (or the account or a folder it names is not yours)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name` or `query` `invalid`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/saved-searches/{savedSearchId}/remove": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Removes a saved search from the list. It is kept for Undo\n(`.../restore`) and never deleted. No mail is touched.",
+        "operationId": "remove_saved_search",
+        "parameters": [
+          {
+            "name": "savedSearchId",
+            "in": "path",
+            "description": "Saved search id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed (kept for Undo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such listed saved search of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/saved-searches/{savedSearchId}/restore": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Puts a removed saved search back on the list (Undo).",
+        "operationId": "restore_saved_search",
+        "parameters": [
+          {
+            "name": "savedSearchId",
+            "in": "path",
+            "description": "Saved search id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Back on the list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSearchView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such saved search of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `name` `too_many` (20 saved already)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/search": {
       "post": {
         "tags": [
@@ -21081,7 +21516,7 @@
             }
           },
           "404": {
-            "description": "`not_found`: no such account or folder of yours",
+            "description": "`not_found`: no such account or folder of yours (also one named in `folderIds`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -21101,7 +21536,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `limit`",
+            "description": "`validation_failed`: `q` is missing with no filter set (`required`), `q`, `from`, `sentTo` or `subject` too long or with too many words (`too_long`), `after` not before `before` (`invalid`), too many `keywords` or `folderIds` (`too_many`), an `offset` of 1,000 or more (`too_far`), or the search takes too long (`too_broad`); or a bad `limit`",
             "content": {
               "application/json": {
                 "schema": {
@@ -21112,6 +21547,133 @@
           },
           "429": {
             "description": "`rate_limited` (too many searches) or `mail_busy` (other searches of yours, or too many on the server, are still running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/search/server": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Searches one of your accounts **on the mail server** (IMAP `UID\nSEARCH`), for mail that is not downloaded too. Only when you press\nSearch On The Mail Server: never by itself. Read-only on the mail server;\nnothing is stored (the folder's next sync stores new mail as usual).\nTakes up to a minute. A tag or attachment filter cannot be asked of the\nmail server.",
+        "operationId": "search_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the mail server found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSearchView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account or folder of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `accountId` `required`; nothing to search for (`required` on `q`); `q`, `from`, `sentTo` or `subject` too long, with too many words or with characters the mail server cannot take (`too_long`, `invalid`); `since` or `before` not a day (`invalid`); a bad `limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`, or `mail_busy` while another search on the mail server of yours runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The mail server could not be reached, refused the sign-in or refused the search (as for a sync)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`timeout`: no folder could be searched in time",
             "content": {
               "application/json": {
                 "schema": {
@@ -25261,6 +25823,31 @@
           "done",
           "already"
         ]
+      },
+      "ChangeSavedSearchRequest": {
+        "type": "object",
+        "description": "The body of `PUT /mail/saved-searches/{savedSearchId}`: what changes.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name."
+          },
+          "query": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SavedSearchQueryView",
+                "description": "What it searches for now."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "ChangeTagRequest": {
         "type": "object",
@@ -33509,6 +34096,25 @@
           "administrator_added_only"
         ]
       },
+      "NewSavedSearchRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/saved-searches`.",
+        "required": [
+          "name",
+          "query"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name: 1 to 60 characters."
+          },
+          "query": {
+            "$ref": "#/components/schemas/SavedSearchQueryView",
+            "description": "What it searches for."
+          }
+        },
+        "additionalProperties": false
+      },
       "NewTagRequest": {
         "type": "object",
         "description": "The body of `POST /mail/tags`.",
@@ -36975,6 +37581,210 @@
         },
         "additionalProperties": false
       },
+      "SavedSearchListView": {
+        "type": "object",
+        "description": "The person's saved searches.",
+        "required": [
+          "items",
+          "removed",
+          "max"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedSearchView"
+            },
+            "description": "Listed, by name."
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most that can be listed (20).",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedSearchView"
+            },
+            "description": "Removed ones (each can be put back), the latest removal first."
+          }
+        }
+      },
+      "SavedSearchQueryView": {
+        "type": "object",
+        "description": "A saved search's words, filters and scope (no results, no counts).",
+        "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account of an `account` or `folder` scope.",
+            "default": null
+          },
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Between: the first day (`YYYY-MM-DD`).",
+            "default": null
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Between: the last day (`YYYY-MM-DD`).",
+            "default": null
+          },
+          "datePreset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`last7Days`, `last30Days` or `last12Months` (relative to when it\nruns).",
+            "default": null
+          },
+          "flagged": {
+            "type": "boolean",
+            "description": "Flagged.",
+            "default": false
+          },
+          "folderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder of a `folder` scope.",
+            "default": null
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Folder ids (any of them; at most 50).",
+            "default": []
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "From holds this text.",
+            "default": null
+          },
+          "hasAttachment": {
+            "type": "boolean",
+            "description": "Has an attachment.",
+            "default": false
+          },
+          "includeJunkAndTrash": {
+            "type": "boolean",
+            "description": "Junk and Trash too.",
+            "default": false
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SavedSearchScopeView",
+                "description": "Where it looks."
+              }
+            ],
+            "default": "allAccounts"
+          },
+          "sentTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "To or Cc holds this text.",
+            "default": null
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The subject holds these words.",
+            "default": null
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tag keywords (any of them; at most 100).",
+            "default": []
+          },
+          "text": {
+            "type": "string",
+            "description": "The words (at most 200 characters and 10 words).",
+            "default": ""
+          },
+          "unread": {
+            "type": "boolean",
+            "description": "Unread.",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "SavedSearchScopeView": {
+        "type": "string",
+        "description": "Where a saved search looks.",
+        "enum": [
+          "allAccounts",
+          "account",
+          "folder"
+        ]
+      },
+      "SavedSearchView": {
+        "type": "object",
+        "description": "One saved search.",
+        "required": [
+          "id",
+          "name",
+          "query",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was saved (Unix seconds)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name it is listed by."
+          },
+          "query": {
+            "$ref": "#/components/schemas/SavedSearchQueryView",
+            "description": "What it searches for."
+          },
+          "removedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was removed (kept for Undo); `null` while listed."
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was last changed."
+          }
+        }
+      },
       "SavedSenderView": {
         "type": "object",
         "description": "The contact saved with a sender's address.",
@@ -37055,9 +37865,17 @@
           "items",
           "total",
           "offset",
-          "limit"
+          "limit",
+          "accounts"
         ],
         "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchedAccountView"
+            },
+            "description": "For a search: each searched account's sync state (empty for a tag\nlist)."
+          },
           "items": {
             "type": "array",
             "items": {
@@ -37080,7 +37898,7 @@
           "total": {
             "type": "integer",
             "format": "int32",
-            "description": "All conversations that match.",
+            "description": "All conversations that match (counted in full, though no page reaches\npast the first 1,000).",
             "minimum": 0
           }
         }
@@ -37096,12 +37914,76 @@
             ],
             "description": "Only this account of yours. Default: all of them."
           },
+          "after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Filter: the message's date is at or after this time (Unix seconds)."
+          },
+          "before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Filter: the message's date is before this time (Unix seconds)."
+          },
+          "flagged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Filter: the message is flagged."
+          },
           "folderId": {
             "type": [
               "string",
               "null"
             ],
             "description": "Only this folder of yours (it may be Junk or Trash). Default: every\nfolder except Junk and Trash."
+          },
+          "folderIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter: the message is in one of these folders of yours (at most 50;\nJunk and Trash may be named)."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Filter: a sender's name or address contains this text (at most 200\ncharacters; ASCII letters without regard to case; never a pattern)."
+          },
+          "hasAttachment": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Filter: the message has attachments (the list's marker)."
+          },
+          "includeJunkAndTrash": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also search Junk and Trash (with no `folderId`). Default false."
+          },
+          "keywords": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter: the message carries one of these keywords (your tags'\nkeywords; at most 100)."
           },
           "limit": {
             "type": [
@@ -37118,7 +38000,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Conversations to skip. Default 0.",
+            "description": "Conversations to skip. Default 0; below 1,000 (no page reaches past\nthe first 1,000 results).",
             "minimum": 0
           },
           "q": {
@@ -37126,7 +38008,39 @@
               "string",
               "null"
             ],
-            "description": "The words to look for: at most 200 characters and 10 words. Taken as\nplain words (no operators). Every word must match; the last one also\nmatches the start of a longer word. Case and accents are ignored.\nRequired."
+            "description": "The words to look for: at most 200 characters and 10 words. Taken as\nplain words (no operators). Every word must match; the last one also\nmatches the start of a longer word. Case and accents are ignored.\nRequired unless a filter is set (then: every message matching the\nfilters)."
+          },
+          "sentTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Filter: a `To` or `Cc` recipient's name or address contains this text."
+          },
+          "sort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SearchSortView",
+                "description": "The order. Default `newest`."
+              }
+            ]
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Filter: the subject contains each of these words (at most 10)."
+          },
+          "unread": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Filter: the message is unread."
           }
         },
         "additionalProperties": false
@@ -37145,7 +38059,9 @@
           "answered",
           "forwarded",
           "hasAttachments",
-          "keywords"
+          "keywords",
+          "matchedMessages",
+          "folderCount"
         ],
         "properties": {
           "accountId": {
@@ -37159,6 +38075,12 @@
           "flagged": {
             "type": "boolean",
             "description": "Any message flagged."
+          },
+          "folderCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many folders its messages are in (Junk and Trash apart from the\nothers), for \"+1 folder\".",
+            "minimum": 0
           },
           "folderId": {
             "type": "string",
@@ -37191,6 +38113,12 @@
             "format": "int64",
             "description": "Date of the newest message (Unix seconds)."
           },
+          "matchedMessages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of its messages match (\"2 of 5 match\"; a tag list counts\nevery message).",
+            "minimum": 0
+          },
           "messageCount": {
             "type": "integer",
             "format": "int32",
@@ -37222,6 +38150,72 @@
             "type": "integer",
             "format": "int32",
             "description": "Unread messages.",
+            "minimum": 0
+          }
+        }
+      },
+      "SearchSortView": {
+        "type": "string",
+        "description": "The order of search results.",
+        "enum": [
+          "newest",
+          "oldest"
+        ]
+      },
+      "SearchedAccountView": {
+        "type": "object",
+        "description": "How complete and fresh the stored copy of one searched account is: a\nsearch finds only what was synced (design/mockups/search.html D19, D20).",
+        "required": [
+          "accountId",
+          "folders",
+          "unsyncedFolders"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "folders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Folders searched in it.",
+            "minimum": 0
+          },
+          "lastSynced": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the account last synced (Unix seconds)."
+          },
+          "syncState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last sync found: `connected`, `password_needed` (the mail\nserver refused the saved password) or `cannot_connect`; `null` when\nnothing was recorded."
+          },
+          "syncStateAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When `syncState` was recorded (Unix seconds)."
+          },
+          "syncedUpTo": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The oldest last sync among the searched folders that synced (Unix\nseconds): the mail searched is at least this fresh."
+          },
+          "unsyncedFolders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Of those, folders never synced yet: their mail is not found.",
             "minimum": 0
           }
         }
@@ -37734,6 +38728,260 @@
                 "description": "`half_done`: the split as recorded (also listed by\n`GET /mail/calendars/transfers` until it is resolved)."
               }
             ]
+          }
+        }
+      },
+      "ServerSearchFolderView": {
+        "type": "object",
+        "description": "How one folder's search went.",
+        "required": [
+          "folderId",
+          "outcome"
+        ],
+        "properties": {
+          "folderId": {
+            "type": "string",
+            "description": "Folder id."
+          },
+          "matched": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For `searched`: how many messages matched there.",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`searched`, `timed_out`, `refused` (the server refused, or cannot\nsearch this text), `not_supported`, `failed` or `not_searched` (the\ntime or the folder limit ran out first)."
+          }
+        }
+      },
+      "ServerSearchHitView": {
+        "type": "object",
+        "description": "One message the mail server found.",
+        "required": [
+          "accountId",
+          "folderId",
+          "from",
+          "to",
+          "unread",
+          "flagged",
+          "hasAttachments"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "conversationId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its stored conversation, when downloaded."
+          },
+          "date": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The message's own date (Unix seconds)."
+          },
+          "flagged": {
+            "type": "boolean",
+            "description": "Flagged."
+          },
+          "folderId": {
+            "type": "string",
+            "description": "Folder id."
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "Sender."
+          },
+          "hasAttachments": {
+            "type": "boolean",
+            "description": "Has attachments."
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stored message, when it is downloaded already (it then opens as\nusual); `null` for a message the folder's next sync stores."
+          },
+          "received": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the mail server received it (Unix seconds)."
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Start of the text."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "Recipients (`To`)."
+          },
+          "unread": {
+            "type": "boolean",
+            "description": "Not read yet."
+          }
+        }
+      },
+      "ServerSearchRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/search/server`. The words travel in the body, so\na reverse proxy's access log never sees them.",
+        "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account of yours to search. Required."
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Received before this day (`YYYY-MM-DD`)."
+          },
+          "flagged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only flagged messages."
+          },
+          "folderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this folder of the account (it may be Junk or Trash). Default:\nevery folder except Junk and Trash (at most 25)."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sender holds this text."
+          },
+          "includeJunkAndTrash": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Also Junk and Trash (with no `folderId`). Default false."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hits wanted, 1–100. Default 50.",
+            "minimum": 0
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The words (at most 200 characters and 10 words), anywhere in the\nmessage. Plain text, never IMAP syntax."
+          },
+          "sentTo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A `To` or `Cc` recipient holds this text."
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Received on or after this day (`YYYY-MM-DD`; the mail server's\nreceived day, not the message's date)."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The subject holds each of these words."
+          },
+          "unread": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only unread messages."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ServerSearchView": {
+        "type": "object",
+        "description": "What Search On The Mail Server found in one account.",
+        "required": [
+          "hits",
+          "matched",
+          "more",
+          "complete",
+          "folders"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "Every folder was searched and the list is exactly the newest."
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerSearchFolderView"
+            },
+            "description": "Each folder's outcome."
+          },
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerSearchHitView"
+            },
+            "description": "The hits, newest received first."
+          },
+          "matched": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Messages that matched in all searched folders.",
+            "minimum": 0
+          },
+          "more": {
+            "type": "boolean",
+            "description": "More matched than are listed."
           }
         }
       },

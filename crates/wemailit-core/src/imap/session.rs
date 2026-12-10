@@ -405,6 +405,9 @@ pub(crate) struct Fetched {
     pub has_attachments: Option<bool>,
     /// Derived from `BODYSTRUCTURE`: a calendar part is in it.
     pub has_calendar: Option<bool>,
+    /// Derived from `BODYSTRUCTURE`: its parts' file names
+    /// ([`attachment_names`]).
+    pub attachment_names: Option<Vec<String>>,
     /// `BODY[HEADER.FIELDS (...)]` or `BODY[HEADER]`.
     pub header: Option<Vec<u8>>,
     /// `BODY[TEXT]` (possibly partial).
@@ -1918,6 +1921,109 @@ pub(crate) fn has_attachments(body: &BodyStructure<'_>) -> bool {
     }
 }
 
+/// The most attachment file names kept for one message (design/mockups/
+/// search.html D29).
+pub(crate) const MAX_ATTACHMENT_NAMES: usize = 50;
+/// The most characters of one attachment file name kept.
+pub(crate) const MAX_ATTACHMENT_NAME_CHARS: usize = 255;
+/// The most bytes of all of a message's attachment file names together.
+pub(crate) const MAX_ATTACHMENT_NAMES_BYTES: usize = 4096;
+
+/// Keeps `name` (an attachment's file name, already decoded) in `names`
+/// within the limits above: control characters made spaces, white space
+/// runs one space, cut to 255 characters; blank names and repeats are left
+/// out. Returns `false` once no more fit.
+pub(crate) fn push_attachment_name(names: &mut Vec<String>, name: &str) -> bool {
+    if names.len() >= MAX_ATTACHMENT_NAMES {
+        return false;
+    }
+    let tidy: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_ATTACHMENT_NAME_CHARS)
+        .collect();
+    let tidy = crate::nul_text::clean(tidy);
+    if tidy.is_empty() || names.contains(&tidy) {
+        return true;
+    }
+    let used: usize = names.iter().map(|n| n.len() + 1).sum();
+    if used + tidy.len() > MAX_ATTACHMENT_NAMES_BYTES {
+        return false;
+    }
+    names.push(tidy);
+    true
+}
+
+/// The file names of a `BODYSTRUCTURE`'s parts: a disposition's `filename`
+/// (or `filename*`), else a content type's `name`, RFC 2047 words decoded,
+/// outside attached messages, at most 500 parts deep or wide, within the
+/// limits of [`push_attachment_name`]. Only names: never a part's content.
+pub(crate) fn attachment_names(body: &BodyStructure<'_>) -> Vec<String> {
+    fn param<'p>(params: &'p imap_proto::BodyParams<'_>, key: &str) -> Option<&'p str> {
+        params
+            .as_ref()?
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_ref())
+    }
+    fn name_of(common: &imap_proto::BodyContentCommon<'_>) -> Option<String> {
+        let from_disposition = common
+            .disposition
+            .as_ref()
+            .and_then(|d| param(&d.params, "filename").or_else(|| param(&d.params, "filename*")));
+        let raw = from_disposition.or_else(|| param(&common.ty.params, "name"))?;
+        // `filename*` (RFC 2231): `charset'lang'percent-encoded`.
+        let raw = match raw.splitn(3, '\'').collect::<Vec<_>>()[..] {
+            [charset, _, encoded] if charset.eq_ignore_ascii_case("utf-8") => {
+                percent_decode(encoded).unwrap_or_else(|| raw.to_owned())
+            }
+            _ => raw.to_owned(),
+        };
+        Some(crate::mime::decode_header_text(raw.as_bytes()))
+    }
+    fn percent_decode(s: &str) -> Option<String> {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = s.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+    fn walk(body: &BodyStructure<'_>, budget: &mut usize, names: &mut Vec<String>) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        match body {
+            BodyStructure::Multipart { bodies, .. } => {
+                bodies.iter().all(|b| walk(b, budget, names))
+            }
+            BodyStructure::Text { common, .. }
+            | BodyStructure::Basic { common, .. }
+            | BodyStructure::Message { common, .. } => match name_of(common) {
+                Some(name) => push_attachment_name(names, &name),
+                None => true,
+            },
+        }
+    }
+    let mut names = Vec::new();
+    walk(body, &mut 500, &mut names);
+    names
+}
+
 /// Whether a `BODYSTRUCTURE` holds a calendar part (`text/calendar`,
 /// `application/ics` or `application/calendar`, as
 /// [`crate::calendar::itip::calendar_parts`] reads), outside attached
@@ -2035,6 +2141,7 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
             AttributeValue::BodyStructure(b) => {
                 f.has_attachments = Some(has_attachments(b));
                 f.has_calendar = Some(has_calendar(b));
+                f.attachment_names = Some(attachment_names(b));
             }
             AttributeValue::BodySection { section, data, .. } => {
                 let data = data.as_deref().map(<[u8]>::to_vec);
@@ -2628,5 +2735,61 @@ BODY[TEXT]<0> {5}\r\nHello)\r\n";
             structure(&format!("({text}{forwarded} \"MIXED\" NIL NIL NIL NIL)")),
             Some(false)
         );
+    }
+
+    /// Attachment file names come from the disposition's `filename` (also
+    /// RFC 2231 `filename*`), else the type's `name`, RFC 2047 words
+    /// decoded; inside an attached message nothing is read; the limits hold.
+    #[test]
+    fn attachment_names_are_read_from_the_structure() {
+        let names_of = |body: &str| {
+            let raw = format!("* 1 FETCH (UID 7 BODYSTRUCTURE {body})\r\n").into_bytes();
+            let (_, resp) = Response::parse(&raw).unwrap();
+            let Response::Fetch(_, attrs) = resp else {
+                panic!("not a fetch")
+            };
+            fetched_from_attrs(&attrs, 7).attachment_names.unwrap()
+        };
+        let text =
+            "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
+        let pdf = "(\"APPLICATION\" \"PDF\" (\"NAME\" \"ignored.pdf\") NIL NIL \"BASE64\" 10 NIL \
+                   (\"ATTACHMENT\" (\"FILENAME\" \"Contract 2026.pdf\")) NIL NIL)";
+        let named = "(\"IMAGE\" \"PNG\" (\"NAME\" \"=?UTF-8?B?aGFmZW4ucG5n?=\") NIL NIL \"BASE64\" 10 NIL NIL NIL NIL)";
+        let star = "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 10 NIL \
+                    (\"ATTACHMENT\" (\"FILENAME*\" \"utf-8''gr%C3%BC%C3%9Fe.txt\")) NIL NIL)";
+        assert_eq!(names_of(text), Vec::<String>::new());
+        assert_eq!(
+            names_of(&format!(
+                "({text}{pdf}{named}{star} \"MIXED\" NIL NIL NIL NIL)"
+            )),
+            ["Contract 2026.pdf", "hafen.png", "grüße.txt"]
+        );
+        let forwarded = format!(
+            "(\"MESSAGE\" \"RFC822\" NIL NIL NIL \"7BIT\" 100 \
+             (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ({text}{pdf} \"MIXED\" NIL NIL NIL NIL) 5 NIL NIL NIL NIL)"
+        );
+        assert_eq!(
+            names_of(&format!("({text}{forwarded} \"MIXED\" NIL NIL NIL NIL)")),
+            Vec::<String>::new()
+        );
+        // The limits: 50 names, 255 characters each, 4 KiB in all, no
+        // repeats, control characters made spaces.
+        let mut kept = Vec::new();
+        assert!(push_attachment_name(&mut kept, "a\u{7}b.txt"));
+        assert!(push_attachment_name(&mut kept, "a b.txt"));
+        assert_eq!(kept, ["a b.txt"]);
+        assert!(push_attachment_name(&mut kept, &"x".repeat(400)));
+        assert_eq!(kept[1].chars().count(), MAX_ATTACHMENT_NAME_CHARS);
+        let mut many = Vec::new();
+        let mut i = 0;
+        while push_attachment_name(&mut many, &format!("{i}{}", "n".repeat(200))) {
+            i += 1;
+        }
+        assert!(many.iter().map(|n| n.len() + 1).sum::<usize>() <= MAX_ATTACHMENT_NAMES_BYTES);
+        let mut fifty = Vec::new();
+        for i in 0..60 {
+            push_attachment_name(&mut fifty, &format!("{i}.txt"));
+        }
+        assert_eq!(fifty.len(), MAX_ATTACHMENT_NAMES);
     }
 }

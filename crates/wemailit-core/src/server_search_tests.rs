@@ -245,6 +245,61 @@ async fn typed_text_goes_out_quoted_never_as_imap_syntax() {
     assert_eq!(f.commands().len(), sent);
 }
 
+/// From, Sent To (`OR TO … CC …`) and subject words go out as fixed keys
+/// with quoted text (search.html D22), and narrow the search; they are
+/// checked like the words before anything is sent.
+#[tokio::test]
+async fn sender_recipient_and_subject_conditions_go_out_quoted() {
+    let f = setup(|s| {
+        s.add(
+            "INBOX",
+            &Spec {
+                from: "carol@example.org".into(),
+                ..Spec::new("c@example.org", "Quarter plan")
+            },
+        );
+        s.add("INBOX", &Spec::new("b@example.org", "Quarter plan"));
+    })
+    .await;
+    let mut q = f.query("");
+    q.from = Some("carol".into());
+    q.sent_to = Some("ada\" OR ALL".into());
+    q.subject = Some("quarter plan".into());
+    let found = f
+        .find(q)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?} {:?}", f.searches()));
+    assert_eq!(
+        f.searches()[0],
+        "UID SEARCH UNDELETED FROM \"carol\" OR TO \"ada\\\" OR ALL\" CC \"ada\\\" OR ALL\" \
+         SUBJECT \"quarter\" SUBJECT \"plan\""
+    );
+    assert_eq!(found.hits.len(), 0, "nobody is To or Cc that text");
+    let mut q = f.query("");
+    q.from = Some("carol".into());
+    q.sent_to = Some("ada@example".into());
+    let found = f.find(q).await.unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].from[0].address, "carol@example.org");
+
+    let logins = f.logins();
+    for (field, bad) in [
+        ("from", "a\r\nA1 LOGOUT"),
+        ("sent_to", "x\u{0}"),
+        ("subject", &"w ".repeat(11)),
+    ] {
+        let mut q = f.query("");
+        match field {
+            "from" => q.from = Some(bad.to_owned()),
+            "sent_to" => q.sent_to = Some(bad.to_owned()),
+            _ => q.subject = Some(bad.to_owned()),
+        }
+        let (code, _) = f.code(q, caps()).await;
+        assert_eq!(code, ErrorCode::InvalidInput, "{field}");
+    }
+    assert_eq!(f.logins(), logins);
+}
+
 #[tokio::test]
 async fn non_ascii_text_goes_as_a_utf8_literal_and_a_refusal_is_typed() {
     let f = setup(|s| {

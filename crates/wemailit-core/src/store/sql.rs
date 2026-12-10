@@ -209,7 +209,7 @@ const SEARCH_ROWS: usize = 25;
 /// into memory here.
 const SEARCH_SOURCE_SQL: &str = "SELECT m.id, m.account_id, left(m.subject, 131072), \
          left(m.from_json, 524288), left(m.to_json, 524288), left(m.cc_json, 524288), \
-         m.snippet, b.search_text \
+         m.snippet, b.search_text, left(m.attachment_names, 131072) \
      FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id \
      WHERE m.id = ANY(?1)";
 
@@ -344,10 +344,13 @@ fn search_documents(conn: &Conn, ids: &[i64]) -> Result<Vec<(i64, i64, String)>>
             let text: Option<String> = r.get(7)?;
             let account: i64 = r.get(1)?;
             let people = people_text([&from, &to, &cc]);
+            let names: Option<String> = r.get(8)?;
             let mut body = snippet.unwrap_or_default();
-            if let Some(text) = text {
+            // As SQLite's `message_search_source`: the preview, the cached
+            // body's text, then the attachment file names (migration 33).
+            for more in [text, names].into_iter().flatten() {
                 body.push(' ');
-                body.push_str(&text);
+                body.push_str(&more);
             }
             Ok((
                 r.get::<i64>(0)?,

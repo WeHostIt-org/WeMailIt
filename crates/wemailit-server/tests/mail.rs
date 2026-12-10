@@ -16,6 +16,15 @@ use wemailit_server::api::{routes, Access};
 /// The search route (`POST`, the words in the JSON body).
 const SEARCH: &str = "/api/v1/mail/search";
 
+/// Search On The Mail Server.
+const SERVER_SEARCH: &str = "/api/v1/mail/search/server";
+
+/// The saved searches.
+const SAVED: &str = "/api/v1/mail/saved-searches";
+
+/// A request body made from a set of ids.
+type IdsBody = fn(&HashMap<&'static str, String>) -> serde_json::Value;
+
 /// Signs in with Mailbox Login and syncs every account; returns the client.
 async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Client<'a> {
     let mut c = s.client();
@@ -458,6 +467,18 @@ END:VCARD
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
+    // A saved search of B's, naming B's folder (tests/mail_security.rs covers
+    // ids in its body).
+    let r = b
+        .post(
+            "/api/v1/mail/saved-searches",
+            &json!({ "name": "Numbers", "query": { "text": "numbers",
+                "scope": "folder", "accountId": b_ids["accountId"],
+                "folderId": b_ids["folderId"] } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert("savedSearchId", r.json()["id"].as_str().unwrap().to_owned());
     // B's event as the editor opens it: the revision and fields B's own
     // change is made over.
     let editor = b
@@ -627,6 +648,8 @@ END:VCARD
             Some(json!({ "shown": true }))
         } else if path == "/mail/tags/{tagId}" {
             Some(json!({ "color": "blue" }))
+        } else if path == "/mail/saved-searches/{savedSearchId}" {
+            Some(json!({ "name": "Bills" }))
         } else if path == "/mail/folders/{folderId}/tags" {
             // B's own tag on B's message (before it is moved to Trash).
             Some(
@@ -875,8 +898,11 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 35,
-        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and POST \
+        without_ids, 38,
+        "GET /mail/accounts, GET /mail/limits, POST /mail/search, POST \
+         /mail/search/server and GET and POST /mail/saved-searches (ids in the \
+         body: see other_peoples_ids_are_not_found_by_search and \
+         other_peoples_saved_searches_are_not_found in tests/mail_security.rs), GET and POST \
          /mail/tags, adopting a found keyword and the five common tags (each \
          person's own list; ids in the body: see \
          other_peoples_tags_are_not_found in tests/mail_security.rs), GET \
@@ -1104,6 +1130,52 @@ async fn other_peoples_ids_are_not_found_by_search() {
         assert_eq!(own.status, StatusCode::OK, "{}", own.body);
         assert_eq!(own.json()["total"], 1, "{}", own.body);
     }
+    // The folder filter (with words and without), and Search On The Mail
+    // Server: the same answer for B's ids as for missing or malformed ones.
+    let cases: [(&str, IdsBody); 5] = [
+        (SEARCH, |ids| json!({ "folderIds": [ids["folderId"]] })),
+        (
+            SEARCH,
+            |ids| json!({ "q": "Quarterly", "folderIds": [ids["folderId"]] }),
+        ),
+        (
+            SERVER_SEARCH,
+            |ids| json!({ "accountId": ids["accountId"], "q": "Quarterly" }),
+        ),
+        (
+            SERVER_SEARCH,
+            |ids| json!({ "accountId": ids["accountId"], "folderId": ids["folderId"], "q": "Quarterly" }),
+        ),
+        // A's own account with B's folder.
+        (
+            SERVER_SEARCH,
+            |ids| json!({ "accountId": "A", "folderId": ids["folderId"], "q": "x" }),
+        ),
+    ];
+    for (path, body) in cases {
+        let fix = |mut v: serde_json::Value| {
+            if v["accountId"] == "A" {
+                v["accountId"] = json!(a_ids["accountId"]);
+            }
+            v
+        };
+        let foreign = a.post(path, &fix(body(&b_ids))).await;
+        let absent = a.post(path, &fix(body(&missing))).await;
+        let bad = a.post(path, &fix(body(&malformed))).await;
+        let shown = body(&b_ids);
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{path} {shown}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{path} {shown}");
+        assert_eq!(foreign.body, bad.body, "{path} {shown}");
+        if shown["accountId"] != "A" {
+            let own = b.post(path, &body(&b_ids)).await;
+            assert_eq!(own.status, StatusCode::OK, "{path} {shown}: {}", own.body);
+        }
+    }
     // Both mailboxes hold the same message: each finds only their own copy.
     for (c, ids) in [(&mut a, &a_ids), (&mut b, &b_ids)] {
         let found = c.post(SEARCH, &json!({ "q": "quarterly numb" })).await;
@@ -1258,6 +1330,266 @@ async fn searches_are_rate_limited_per_person() {
     );
 }
 
+/// The filters of design/mockups/search.html: run in the index, a filter
+/// alone is a search, the answer says how fresh each account's copy is, and
+/// every bound is a field problem.
+#[tokio::test]
+async fn search_filters_are_applied_and_bounded() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut c).await;
+
+    let r = c.post(SEARCH, &json!({ "hasAttachment": true })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let page = r.json();
+    assert_eq!(page["total"], 1, "{page}");
+    assert_eq!(page["items"][0]["matchedMessages"], 1);
+    assert_eq!(page["items"][0]["folderCount"], 1);
+    let account = &page["accounts"][0];
+    assert_eq!(account["accountId"], ids["accountId"].as_str(), "{page}");
+    assert!(account["folders"].as_u64().unwrap() >= 1, "{page}");
+    assert!(account["lastSynced"].is_i64(), "{page}");
+    // A pressed sync records no outcome of its own; a sync by itself does.
+    assert!(
+        account["syncState"].is_null() || account["syncState"] == "connected",
+        "{page}"
+    );
+    assert_eq!(account["unsyncedFolders"], 0, "{page}");
+
+    for (query, total) in [
+        (json!({ "q": "quarterly", "unread": true }), 1),
+        (json!({ "q": "quarterly", "flagged": true }), 0),
+        (
+            json!({ "folderIds": [ids["folderId"]], "sort": "oldest" }),
+            1,
+        ),
+        (json!({ "subject": "numbers" }), 1),
+        (json!({ "subject": "holiday" }), 0),
+        (json!({ "from": "nobody-at-all" }), 0),
+        (json!({ "keywords": ["$label1"] }), 0),
+        (json!({ "after": 4_102_444_800_i64 }), 0),
+        (json!({ "q": "quarterly", "includeJunkAndTrash": true }), 1),
+        // An attachment's name is searched (D29), never its contents.
+        (json!({ "q": "a.pdf" }), 1),
+    ] {
+        let r = c.post(SEARCH, &query).await;
+        assert_eq!(r.status, StatusCode::OK, "{query}: {}", r.body);
+        assert_eq!(r.json()["total"], total, "{query}: {}", r.body);
+    }
+
+    let many: Vec<String> = (1..=51).map(|n| n.to_string()).collect();
+    let tags: Vec<String> = (0..101).map(|n| format!("k{n}")).collect();
+    for (query, field, code) in [
+        (json!({ "q": "a", "offset": 1000 }), "offset", "too_far"),
+        (json!({ "folderIds": many }), "folderIds", "too_many"),
+        (json!({ "keywords": tags }), "keywords", "too_many"),
+        (json!({ "from": "x".repeat(201) }), "from", "too_long"),
+        (json!({ "sentTo": "w ".repeat(101) }), "sentTo", "too_long"),
+        (json!({ "unread": false }), "q", "required"),
+        (
+            json!({ "unread": true, "after": 20, "before": 10 }),
+            "after",
+            "invalid",
+        ),
+    ] {
+        let r = c.post(SEARCH, &query).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{query}: {}",
+            r.body
+        );
+        let body = r.json();
+        assert_eq!(body["fields"][0]["field"], field, "{query}: {body}");
+        assert_eq!(body["fields"][0]["code"], code, "{query}: {body}");
+    }
+    let r = c.post(SEARCH, &json!({ "q": "a", "sort": "random" })).await;
+    assert_eq!(r.code(), "invalid_body", "{}", r.body);
+}
+
+/// Search On The Mail Server: only when asked, one account, the words as
+/// quoted text, validated, rate limited and behind the CSRF check.
+#[tokio::test]
+async fn search_on_the_mail_server_is_validated_and_limited() {
+    let mut policies = wemailit_server::throttle::Policies::default();
+    policies.mail_server_search.max = 6;
+    let (_fakes, s) =
+        mailfake::start_with(FakeSmtpOptions::default(), |o| o, |b| b.throttle(&policies)).await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut c).await;
+    let account = ids["accountId"].as_str();
+
+    let r = c
+        .post(
+            SERVER_SEARCH,
+            &json!({ "accountId": account, "q": "quarterly" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let cache = r.headers.get("cache-control").unwrap().to_str().unwrap();
+    assert!(cache.contains("no-store"), "{cache}");
+    let found = r.json();
+    assert_eq!(found["matched"], 1, "{found}");
+    assert_eq!(found["hits"][0]["subject"], "Quarterly Numbers");
+    assert_eq!(found["hits"][0]["messageId"], ids["messageId"].as_str());
+    assert!(found["folders"].as_array().is_some_and(|f| !f.is_empty()));
+    // Quotes and command words stay text.
+    let r = c
+        .post(
+            SERVER_SEARCH,
+            &json!({ "accountId": account, "q": "x\" OR ALL" }),
+        )
+        .await;
+    assert_eq!(r.json()["matched"], 0, "{}", r.body);
+
+    for (query, field, code) in [
+        (json!({ "q": "x" }), "accountId", "required"),
+        (json!({ "accountId": account }), "q", "required"),
+        (
+            json!({ "accountId": account, "q": "x", "since": "01/02/2026" }),
+            "since",
+            "invalid",
+        ),
+        (
+            json!({ "accountId": account, "q": "x", "limit": 0 }),
+            "limit",
+            "invalid",
+        ),
+    ] {
+        let r = c.post(SERVER_SEARCH, &query).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{query}: {}",
+            r.body
+        );
+        let body = r.json();
+        assert_eq!(body["fields"][0]["field"], field, "{query}: {body}");
+        assert_eq!(body["fields"][0]["code"], code, "{query}: {body}");
+    }
+    // Counted before anything is read: the seventh is refused.
+    let r = c
+        .post(SERVER_SEARCH, &json!({ "accountId": account, "q": "x" }))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        r.body
+    );
+    let token = c.csrf.take();
+    let r = c
+        .post(SERVER_SEARCH, &json!({ "accountId": account, "q": "x" }))
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "csrf_rejected")
+    );
+    c.csrf = token;
+}
+
+/// Saved searches: kept per person, at most 20, removal undone, nothing
+/// ever deleted.
+#[tokio::test]
+async fn saved_searches_are_listed_changed_and_removed_with_undo() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut c).await;
+    let r = c
+        .post(
+            SAVED,
+            &json!({ "name": "Numbers", "query": { "text": "numbers", "scope": "folder",
+                "accountId": ids["accountId"], "folderId": ids["folderId"],
+                "unread": true, "datePreset": "last30Days", "tags": ["$label1"] } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let made = r.json();
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!(made["query"]["folderId"], ids["folderId"].as_str());
+    assert_eq!(made["query"]["datePreset"], "last30Days");
+    assert!(made["removedAt"].is_null());
+
+    let r = c
+        .put(&format!("{SAVED}/{id}"), &json!({ "name": "Bills" }))
+        .await;
+    assert_eq!(r.json()["name"], "Bills", "{}", r.body);
+    assert_eq!(r.json()["query"]["text"], "numbers");
+
+    let r = c.post(&format!("{SAVED}/{id}/remove"), &json!({})).await;
+    assert!(r.json()["removedAt"].is_i64(), "{}", r.body);
+    let list = c.get(SAVED).await.json();
+    assert_eq!(list["items"], json!([]), "{list}");
+    assert_eq!(list["removed"][0]["id"], id.as_str());
+    assert_eq!(list["max"], 20);
+    // A removed one cannot be changed or removed again; it can be put back.
+    let r = c
+        .put(&format!("{SAVED}/{id}"), &json!({ "name": "X" }))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    let r = c.post(&format!("{SAVED}/{id}/restore"), &json!({})).await;
+    assert!(r.json()["removedAt"].is_null(), "{}", r.body);
+
+    for (body, field, code) in [
+        (json!({ "name": " ", "query": {} }), "name", "invalid"),
+        (
+            json!({ "name": "x".repeat(61), "query": {} }),
+            "name",
+            "invalid",
+        ),
+        (
+            json!({ "name": "A", "query": { "datePreset": "forever" } }),
+            "query",
+            "invalid",
+        ),
+        (
+            json!({ "name": "A", "query": { "after": "2026-13-01" } }),
+            "query",
+            "invalid",
+        ),
+        (
+            json!({ "name": "A", "query": { "text": "x".repeat(201) } }),
+            "query",
+            "invalid",
+        ),
+    ] {
+        let r = c.post(SAVED, &body).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {}",
+            r.body
+        );
+        assert_eq!(r.json()["fields"][0]["field"], field, "{body}: {}", r.body);
+        assert_eq!(r.json()["fields"][0]["code"], code, "{body}: {}", r.body);
+    }
+    let r = c
+        .post(SAVED, &json!({ "name": "A", "query": { "sql": "1=1" } }))
+        .await;
+    assert_eq!(r.code(), "invalid_body", "{}", r.body);
+
+    for n in 1..20 {
+        let r = c
+            .post(
+                SAVED,
+                &json!({ "name": format!("S{n}"), "query": { "text": "x" } }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    let r = c
+        .post(
+            SAVED,
+            &json!({ "name": "One More", "query": { "text": "x" } }),
+        )
+        .await;
+    assert_eq!(r.json()["fields"][0]["code"], "too_many", "{}", r.body);
+    let token = c.csrf.take();
+    let r = c.post(&format!("{SAVED}/{id}/remove"), &json!({})).await;
+    assert_eq!(r.code(), "csrf_rejected");
+    c.csrf = token;
+}
+
 /// An administrator (a local account) has no mail of their own here and cannot
 /// read anyone else's; Mailbox Login refuses administrators.
 #[tokio::test]
@@ -1284,6 +1616,15 @@ async fn administrators_cannot_read_other_peoples_mail() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
+    // A saved search of B's.
+    let r = b
+        .post(
+            "/api/v1/mail/saved-searches",
+            &json!({ "name": "Unread", "query": { "text": "", "scope": "allAccounts", "unread": true } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert("savedSearchId", r.json()["id"].as_str().unwrap().to_owned());
 
     let mut admin = s.client();
     assert_eq!(
@@ -1304,6 +1645,8 @@ async fn administrators_cannot_read_other_peoples_mail() {
             "/mail/calendars/imports/{token}/events" => {
                 Some(json!({ "calendarId": "1", "uids": ["x"] }))
             }
+            // A saved search's change reads its body before the id.
+            "/mail/saved-searches/{savedSearchId}" => Some(json!({ "name": "Bills" })),
             _ => None,
         };
         let res = admin

@@ -84,6 +84,7 @@ mod inbox_watch;
 mod mail_settings;
 pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
+mod saved_searches;
 mod server_search;
 mod tag_list;
 mod tags;
@@ -5066,10 +5067,39 @@ impl Scope {
             limits.max_search_chars,
             limits.max_search_words,
         )?;
+        let filters = search::check_search_filters(
+            query.filters.clone(),
+            limits.max_search_chars,
+            limits.max_search_words,
+        )?;
+        // No page reaches past the first 1,000 results (search.html D17).
+        if query.paging.offset >= crate::model::SEARCH_MAX_RESULTS {
+            return Err(Error::invalid_config(
+                "search.offset",
+                format!(
+                    "must be below {}: add words or filters",
+                    crate::model::SEARCH_MAX_RESULTS
+                ),
+            ));
+        }
         let paging = Paging {
             offset: query.paging.offset,
-            limit: query.paging.limit.clamp(1, limits.max_search_results),
+            limit: query
+                .paging
+                .limit
+                .clamp(1, limits.max_search_results)
+                .min(crate::model::SEARCH_MAX_RESULTS - query.paging.offset),
         };
+        // Blank words and no filter: nothing to search for. Words that hold
+        // no letter or digit find nothing (as before), filters or not.
+        let blank = query.text.trim().is_empty();
+        let nothing = if blank {
+            !filters.is_set()
+        } else {
+            terms.is_none()
+        };
+        let include_all_scopes = query.include_junk_and_trash;
+        let sort = query.sort;
         // The accounts searched: the one asked for, or all of the owner's that
         // this scope sees. One lookup decides "not found" for another owner's
         // account and a missing one alike.
@@ -5096,24 +5126,36 @@ impl Scope {
                             .folder(&owner, id)?
                             .filter(|f| accounts.contains(&f.account_id))
                             .ok_or_else(|| folder_not_found(id))?;
-                        (Some(id), ThreadScope::of(folder.role))
+                        (Some(id), Some(ThreadScope::of(folder.role)))
                     }
-                    None => (None, ThreadScope::Regular),
+                    None if include_all_scopes => (None, None),
+                    None => (None, Some(ThreadScope::Regular)),
                 };
-                let Some(terms) = terms else {
+                // Each folder of the folder filter is the owner's, in one of
+                // the searched accounts: another owner's id is "not found",
+                // exactly like one that does not exist.
+                for &id in &filters.folders {
+                    s.folder(&owner, id)?
+                        .filter(|f| accounts.contains(&f.account_id))
+                        .ok_or_else(|| folder_not_found(id))?;
+                }
+                if nothing {
                     return Ok(SearchPage {
                         items: Vec::new(),
                         total: 0,
                         paging,
+                        accounts: Vec::new(),
                     });
-                };
+                }
                 s.search(
                     &owner,
                     &StoreSearch {
-                        terms: &terms,
+                        terms: terms.as_ref(),
                         accounts: &accounts,
                         folder,
                         scope,
+                        filters: &filters,
+                        sort,
                         paging,
                         timeout,
                         cancel: Some(cancel),
@@ -5152,18 +5194,37 @@ impl Scope {
     }
 
     pub(crate) async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
+        /// The file names of a parsed body's attachments (search.html D29).
+        fn attachment_file_names(body: &MessageBody) -> Vec<String> {
+            body.attachments
+                .iter()
+                .filter_map(|a| a.filename.clone())
+                .collect()
+        }
         match self.load_message(id).await? {
             Loaded::Cached(raw) => {
                 let body = blocking(move || parse_message(id, &raw)).await?.body;
                 // A body cached before the search index existed has no search
                 // text yet: record it now (a no-op otherwise).
                 let text = search::body_text(&body);
+                let names = attachment_file_names(&body);
                 self.db()
-                    .call(move |s| s.fill_search_text(id, &text))
+                    .call(move |s| {
+                        s.fill_search_text(id, &text)?;
+                        s.fill_attachment_names(id, &names)
+                    })
                     .await?;
                 Ok(body)
             }
-            Loaded::Downloaded(_, parsed) => Ok(parsed.body),
+            Loaded::Downloaded(_, parsed) => {
+                // Opened for the first time: its attachment file names go
+                // into the search index if sync did not record them.
+                let names = attachment_file_names(&parsed.body);
+                self.db()
+                    .call(move |s| s.fill_attachment_names(id, &names))
+                    .await?;
+                Ok(parsed.body)
+            }
         }
     }
 
@@ -8425,6 +8486,51 @@ owner_operations! {
     /// [`ErrorCode::Internal`] if the store fails.
     RestoreTag => fn restore_tag(id: i64) -> crate::tags::TagChange;
 
+    /// The owner's saved searches (design/mockups/search.html D24): the
+    /// listed ones by name, then those removed in the last 30 days, the
+    /// latest removal first. Words, filters and scope only; nothing runs.
+    /// Only reads. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SavedSearches => fn saved_searches() -> Vec<crate::model::SavedSearch>;
+
+    /// Saves a search as `name` (1 to 60 characters), at most 20 listed. Its
+    /// account and folders must be the owner's (else not found). A refusal
+    /// (full list, too many rows) is the `Err` of the result.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a bad name or query;
+    /// [`ErrorCode::NotFound`] for an account or folder that is not the
+    /// owner's; [`ErrorCode::Internal`] if the store fails.
+    CreateSavedSearch => fn create_saved_search(name: String, query: crate::model::SavedSearchQuery) -> crate::model::SavedSearchChange;
+
+    /// Renames the owner's listed saved search `id` and/or replaces what it
+    /// searches for.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::create_saved_search`].
+    ChangeSavedSearch => fn change_saved_search(id: i64, name: Option<String>, query: Option<crate::model::SavedSearchQuery>) -> crate::model::SavedSearchChange;
+
+    /// Removes the owner's listed saved search `id` (kept 30 days for Undo,
+    /// then deleted; no mail is touched).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveSavedSearch => fn remove_saved_search(id: i64) -> crate::model::SavedSearchChange;
+
+    /// Puts the owner's saved search `id`, removed in the last 30 days, back
+    /// on the list (Undo).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreSavedSearch => fn restore_saved_search(id: i64) -> crate::model::SavedSearchChange;
+
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT
     /// (\Deleted)` and `UID EXPUNGE` (UIDPLUS) on exactly these messages. A
@@ -8827,6 +8933,118 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page.paging.limit, 1);
+        // No page reaches past the first 1,000 results (search.html D17).
+        let page = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: 950,
+                    limit: 100,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap();
+        assert_eq!((page.paging.offset, page.paging.limit), (950, 50));
+        let err = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: crate::model::SEARCH_MAX_RESULTS,
+                    limit: 10,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.field, Some("search.offset"));
+    }
+
+    /// Filters are checked before the store is asked: bounded texts without
+    /// control characters, a range in order, bounded lists (D7, D25). Blank
+    /// words with a filter search; blank words without one find nothing.
+    #[tokio::test]
+    async fn search_filters_are_bounded() {
+        use crate::model::{KeywordFilter, SearchFilters};
+        let handle = Engine::new().for_owner(OwnerId::local());
+        let limits = EngineLimits::default();
+        let with = |filters: SearchFilters| SearchQuery {
+            filters,
+            ..SearchQuery::new("")
+        };
+        let cases: Vec<(SearchFilters, &str)> = vec![
+            (
+                SearchFilters {
+                    from: Some("x".repeat(limits.max_search_chars + 1)),
+                    ..SearchFilters::default()
+                },
+                "search.from",
+            ),
+            (
+                SearchFilters {
+                    sent_to: Some("a\r\nb".into()),
+                    ..SearchFilters::default()
+                },
+                "search.sent_to",
+            ),
+            (
+                SearchFilters {
+                    subject: Some("w ".repeat(limits.max_search_words + 1)),
+                    ..SearchFilters::default()
+                },
+                "search.subject",
+            ),
+            (
+                SearchFilters {
+                    after: Some(20),
+                    before: Some(10),
+                    ..SearchFilters::default()
+                },
+                "search.after",
+            ),
+            (
+                SearchFilters {
+                    keywords: Some(KeywordFilter::AnyOf(vec!["k".into(); 101])),
+                    ..SearchFilters::default()
+                },
+                "search.keywords",
+            ),
+            (
+                SearchFilters {
+                    keywords: Some(KeywordFilter::AnyOf(vec![String::new()])),
+                    ..SearchFilters::default()
+                },
+                "search.keywords",
+            ),
+            (
+                SearchFilters {
+                    folders: (1..=51).map(FolderId).collect(),
+                    ..SearchFilters::default()
+                },
+                "search.folders",
+            ),
+        ];
+        for (filters, field) in cases {
+            let err = handle.search(with(filters)).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidInput, "{field}");
+            assert_eq!(err.field, Some(field));
+        }
+        // A blank filter text is no filter: still nothing to search for.
+        let page = handle
+            .search(with(SearchFilters {
+                from: Some("   ".into()),
+                ..SearchFilters::default()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(page.total, 0);
+        // A folder that is not the owner's is "not found".
+        let err = handle
+            .search(with(SearchFilters {
+                folders: vec![FolderId(424_242)],
+                ..SearchFilters::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
     }
 
     #[test]

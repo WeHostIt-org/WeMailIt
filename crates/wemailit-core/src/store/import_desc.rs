@@ -170,6 +170,9 @@ pub const TABLES: &[Table] = &[
             c("has_attachments", Flag),
             c("snippet", Text),
             c("has_invitation", Flag),
+            // Migration 33 (PostgreSQL 12): attachment file names, one per
+            // line, NULL while not known.
+            c("attachment_names", Text),
         ],
         key: &["id"],
         identity: &["id"],
@@ -629,6 +632,22 @@ pub const TABLES: &[Table] = &[
         identity: &["id"],
         autoincrement: true,
     },
+    // Migration 34 (PostgreSQL 13): saved searches. Carried as they are.
+    Table {
+        name: "saved_searches",
+        columns: &[
+            c("id", Int),
+            c("owner", Text),
+            c("name", Text),
+            c("query_json", Text),
+            c("created_at", Int),
+            c("updated_at", Int),
+            c("removed_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
 ];
 
 /// PostgreSQL's search table: not in [`TABLES`], its rows are written by
@@ -692,6 +711,8 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("image_senders", "address_key"),
     ("meta", "key"),
     ("recent_recipients", "address_key"),
+    // An owner id, as `accounts.owner`.
+    ("saved_searches", "owner"),
     ("send_keys", "key"),
     // An owner id, as `accounts.owner`.
     ("tag_list", "owner"),
@@ -742,7 +763,8 @@ pub fn sqlite_migrations() -> &'static [&'static str] {
 }
 
 /// [`sqlite_migrations`] without the search index: migration 4 only adds
-/// `message_bodies.search_text`, migration 5 does nothing. A store brought
+/// `message_bodies.search_text`, migration 5 does nothing, migration 33 only
+/// adds `messages.attachment_names`. A store brought
 /// up to date with these has every table and index of one brought up with
 /// the real ones, without the FTS5 table, its view and its triggers (tested).
 /// The import runs these on its copy, where views and triggers are off and
@@ -754,6 +776,7 @@ pub fn import_sqlite_migrations() -> Vec<&'static str> {
         .map(|(i, sql)| match i + 1 {
             4 => "ALTER TABLE message_bodies ADD COLUMN search_text TEXT;",
             5 => "",
+            33 => migrations::ATTACHMENT_NAMES_COLUMN,
             _ => *sql,
         })
         .collect()

@@ -79,6 +79,7 @@ pub mod link;
 pub mod mail;
 pub mod pictures;
 pub mod save_all;
+pub mod search;
 pub mod send;
 pub mod sent_copies;
 pub mod tags;
@@ -210,6 +211,12 @@ pub const COMMANDS: &[&str] = &[
     "mail_folder_tag_rules",
     "mail_tag_conversations",
     "mail_tag_places",
+    "mail_search_server",
+    "mail_saved_searches",
+    "mail_saved_search_create",
+    "mail_saved_search_change",
+    "mail_saved_search_remove",
+    "mail_saved_search_restore",
     "account_list",
     "account_detect",
     "account_lookup",
@@ -412,6 +419,12 @@ mail_commands!(
     mail_folder_tag_rules,
     mail_tag_conversations,
     mail_tag_places,
+    mail_search_server,
+    mail_saved_searches,
+    mail_saved_search_create,
+    mail_saved_search_change,
+    mail_saved_search_remove,
+    mail_saved_search_restore,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

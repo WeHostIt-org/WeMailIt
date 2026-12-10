@@ -155,6 +155,7 @@ pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
         has_attachments: f.has_attachments.unwrap_or(false),
         snippet: partial.snippet,
         has_invitation: f.has_calendar,
+        attachment_names: f.attachment_names.clone(),
     };
     // U+0000 cannot be stored ([`crate::nul_text`]); cleaned here, so the store's
     // comparisons (a copy's `Message-ID`) see the text as it is stored.

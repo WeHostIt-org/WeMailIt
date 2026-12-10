@@ -187,7 +187,43 @@ async fn attempt(
         | Operation::AddCommonTags
         | Operation::ChangeTag
         | Operation::RemoveTag
-        | Operation::RestoreTag => Vec::new(),
+        | Operation::RestoreTag
+        // Saved searches are the owner's own rows (another owner's are
+        // covered in `store::saved_search_tests`); the account and folders a
+        // saved search names are checked under `CreateSavedSearch`.
+        | Operation::SavedSearches
+        | Operation::ChangeSavedSearch
+        | Operation::RemoveSavedSearch
+        | Operation::RestoreSavedSearch => Vec::new(),
+        Operation::CreateSavedSearch => {
+            let account = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                scope: crate::model::SavedSearchScope::Account,
+                account_id: Some(ids.account.0),
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let folder = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                scope: crate::model::SavedSearchScope::Folder,
+                folder_id: Some(ids.folder.0),
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let filter = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                folders: vec![ids.folder.0],
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let mut out = Vec::new();
+            for query in [account, folder, filter] {
+                out.push(
+                    handle
+                        .create_saved_search("Plans".into(), query)
+                        .await
+                        .map(drop),
+                );
+            }
+            out
+        }
         // No owner's sender has this id; a foreign sender is covered in
         // `pictures_tests` (engine).
         Operation::RemoveTrustedSender => {
@@ -299,6 +335,28 @@ async fn attempt(
                     account: Some(own),
                     folder: Some(ids.folder),
                     ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            // Another owner's folder in the folder filter (with or without
+            // words).
+            handle
+                .search(SearchQuery {
+                    filters: crate::model::SearchFilters {
+                        folders: vec![ids.folder],
+                        ..crate::model::SearchFilters::default()
+                    },
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            handle
+                .search(SearchQuery {
+                    filters: crate::model::SearchFilters {
+                        folders: vec![ids.folder],
+                        ..crate::model::SearchFilters::default()
+                    },
+                    ..SearchQuery::new("")
                 })
                 .await
                 .map(drop),

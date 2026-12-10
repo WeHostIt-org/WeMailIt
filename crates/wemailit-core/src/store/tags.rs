@@ -208,6 +208,7 @@ impl Store {
                 items: Vec::new(),
                 total: 0,
                 paging,
+                accounts: Vec::new(),
             });
         }
         let list: Vec<i64> = accounts.iter().map(|a| a.0).collect();
@@ -253,16 +254,20 @@ impl Store {
                 .folder_keywords(folder_id, &[id])?
                 .remove(&id)
                 .unwrap_or_default();
+            let matched = conversation.message_count;
             items.push(SearchResult {
                 account_id,
                 folder_id,
                 conversation,
+                matched_messages: matched,
+                folder_count: 1,
             });
         }
         Ok(SearchPage {
             items,
             total: u32::try_from(total).unwrap_or(u32::MAX),
             paging,
+            accounts: Vec::new(),
         })
     }
 

@@ -743,6 +743,30 @@ pub struct SearchResultView {
     /// them (the window shows the tags of the list kept on this computer,
     /// see `tags.rs`).
     pub keywords: Vec<String>,
+    /// How many of its messages match.
+    pub matched_messages: u32,
+    /// How many folders it is in.
+    pub folder_count: u32,
+}
+
+/// The server's `SearchedAccountView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchedAccountView {
+    /// Account id.
+    pub account_id: String,
+    /// Folders searched.
+    pub folders: u32,
+    /// Of those, never synced.
+    pub unsynced_folders: u32,
+    /// Oldest last sync of the searched folders.
+    pub synced_up_to: Option<i64>,
+    /// Newest last sync.
+    pub last_synced: Option<i64>,
+    /// `connected`, `password_needed` or `cannot_connect`.
+    pub sync_state: Option<String>,
+    /// When `sync_state` was recorded.
+    pub sync_state_at: Option<i64>,
 }
 
 /// `SearchPageView`.
@@ -756,6 +780,8 @@ pub struct SearchPageView {
     pub offset: u32,
     /// Page size.
     pub limit: u32,
+    /// Each searched account's sync state (empty for a tag list).
+    pub accounts: Vec<SearchedAccountView>,
 }
 
 impl From<wemailit_core::SearchPage> for SearchPageView {
@@ -781,12 +807,27 @@ impl From<wemailit_core::SearchPage> for SearchPageView {
                         latest_date: c.latest_date,
                         snippet: c.snippet,
                         keywords: c.keywords,
+                        matched_messages: r.matched_messages,
+                        folder_count: r.folder_count,
                     }
                 })
                 .collect(),
             total: page.total,
             offset: page.paging.offset,
             limit: page.paging.limit,
+            accounts: page
+                .accounts
+                .into_iter()
+                .map(|a| SearchedAccountView {
+                    account_id: a.account_id.0.to_string(),
+                    folders: a.folders,
+                    unsynced_folders: a.unsynced_folders,
+                    synced_up_to: a.synced_up_to,
+                    last_synced: a.last_synced,
+                    sync_state: a.outcome.map(|o| o.outcome.as_str().to_owned()),
+                    sync_state_at: a.outcome.map(|o| o.at),
+                })
+                .collect(),
         }
     }
 }
@@ -1170,10 +1211,110 @@ pub struct SearchRequest {
     /// Only this folder.
     #[serde(default)]
     pub folder_id: Option<i64>,
-    /// Conversations to skip.
+    /// Also Junk and Trash (with no `folderId`).
+    #[serde(default)]
+    pub include_junk_and_trash: Option<bool>,
+    /// Filter: a sender's name or address holds this text.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Filter: a `To` or `Cc` recipient's name or address holds this text.
+    #[serde(default)]
+    pub sent_to: Option<String>,
+    /// Filter: the subject holds each of these words.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Filter: the message's date is at or after this time (Unix seconds).
+    #[serde(default)]
+    pub after: Option<i64>,
+    /// Filter: the message's date is before this time.
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// Filter: has attachments.
+    #[serde(default)]
+    pub has_attachment: Option<bool>,
+    /// Filter: unread.
+    #[serde(default)]
+    pub unread: Option<bool>,
+    /// Filter: flagged.
+    #[serde(default)]
+    pub flagged: Option<bool>,
+    /// Filter: carries one of these keywords (at most 100).
+    #[serde(default)]
+    pub keywords: Option<Vec<String>>,
+    /// Filter: in one of these folders (at most 50).
+    #[serde(default)]
+    pub folder_ids: Option<Vec<i64>>,
+    /// `newest` (default) or `oldest`.
+    #[serde(default)]
+    pub sort: Option<SearchSortWire>,
+    /// Conversations to skip (below 1,000).
     #[serde(default)]
     pub offset: Option<i64>,
     /// Page size, 1 to `max_search_results`.
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// The server's `SearchSortView`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSortWire {
+    /// Newest first.
+    #[default]
+    Newest,
+    /// Oldest first.
+    Oldest,
+}
+
+/// `{ request }`: `mail_search_server`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerSearchArgs {
+    /// The server's `ServerSearchRequest`.
+    pub request: ServerSearchRequest,
+}
+
+/// The server's `ServerSearchRequest`.
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerSearchRequest {
+    /// The account (required).
+    #[serde(default)]
+    pub account_id: Option<i64>,
+    /// Only this folder of the account.
+    #[serde(default)]
+    pub folder_id: Option<i64>,
+    /// Also Junk and Trash.
+    #[serde(default)]
+    pub include_junk_and_trash: Option<bool>,
+    /// The words.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// The sender holds this text.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// A `To` or `Cc` recipient holds this text.
+    #[serde(default)]
+    pub sent_to: Option<String>,
+    /// The subject holds these words.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Received on or after this day (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Received before this day (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub before: Option<String>,
+    /// Only unread.
+    #[serde(default)]
+    pub unread: Option<bool>,
+    /// Only flagged.
+    #[serde(default)]
+    pub flagged: Option<bool>,
+    /// Hits wanted, 1 to 100.
     #[serde(default)]
     pub limit: Option<i64>,
 }

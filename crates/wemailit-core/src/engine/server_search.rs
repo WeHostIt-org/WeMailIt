@@ -1,8 +1,11 @@
 //! Searching on the mail server
 //! ([`OwnerHandle::search_server`](crate::OwnerHandle::search_server)): one
 //! account's folder, or its folders, searched with IMAP `UID SEARCH`, for mail
-//! that is not (or not yet) downloaded. Engine only: no route or screen uses
-//! it yet.
+//! that is not (or not yet) downloaded. Reached by the server's
+//! `POST /mail/search/server` and the desktop's `mail_search_server`, only
+//! when the person presses Search On The Mail Server (never by itself).
+//! Besides the words, a sender, a `To`/`Cc` recipient and subject words can
+//! be asked for (each a quoted string or literal too).
 //!
 //! How it runs:
 //!
@@ -60,7 +63,9 @@ use tokio::time::Instant;
 use super::calendar_subscribe::Turn;
 use super::{blocking, folder_not_found, Access, Inner, Scope};
 use crate::error::{Error, Result};
-use crate::imap::search::{ImapDate, ProgramProblem, SearchAnswer, SearchProgram, TextKey};
+use crate::imap::search::{
+    Condition, ImapDate, ProgramProblem, SearchAnswer, SearchProgram, TextKey,
+};
 use crate::imap::session::{uid_batches, uid_set, Session, MAX_UID_SET_LEN};
 use crate::mime::parse_internal_date;
 use crate::model::{
@@ -172,7 +177,50 @@ fn program(query: &ServerSearch, max_chars: usize, max_words: usize) -> Result<S
             "must not contain control characters",
         ));
     }
-    SearchProgram::new(key, words, since, before, query.unread, query.flagged).map_err(|p| {
+    // The sender, recipient and subject conditions: each within the same
+    // limits as the words, no control characters; blank ones are no
+    // condition. Each reaches IMAP only as a quoted string or a literal.
+    let mut conditions: Vec<Condition> = Vec::new();
+    for (value, field) in [
+        (&query.from, "search.from"),
+        (&query.sent_to, "search.sent_to"),
+        (&query.subject, "search.subject"),
+    ] {
+        let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        if value.chars().count() > max_chars
+            || value.split_whitespace().count() > max_words
+            || value.chars().any(char::is_control)
+        {
+            return Err(Error::invalid_config(
+                field,
+                format!(
+                    "must be at most {max_chars} characters and {max_words} words, \
+                     without control characters"
+                ),
+            ));
+        }
+        match field {
+            "search.from" => conditions.push(Condition::Key(TextKey::From, value.to_owned())),
+            "search.sent_to" => conditions.push(Condition::ToOrCc(value.to_owned())),
+            _ => conditions.extend(
+                value
+                    .split_whitespace()
+                    .map(|w| Condition::Key(TextKey::Subject, w.to_owned())),
+            ),
+        }
+    }
+    SearchProgram::new(
+        key,
+        words,
+        conditions,
+        since,
+        before,
+        query.unread,
+        query.flagged,
+    )
+    .map_err(|p| {
         Error::invalid_config(
             "search.text",
             match p {
