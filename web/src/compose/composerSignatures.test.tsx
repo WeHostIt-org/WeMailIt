@@ -61,13 +61,14 @@ describe("the signature model", () => {
     expect(withSignature(body, null, "rich", true)).toBe(body);
   });
 
-  it("marks the formatted signature and splits a saved draft at the mark", () => {
-    const sig = { id: "1", name: "Wo<rk", blocks: blocksFromText("Dana"), edited: false };
+  it("marks the formatted signature without its name and splits a saved draft at the mark", () => {
+    const sig = { id: "1", name: "Private Work", blocks: blocksFromText("Dana"), edited: false };
     const html = `<p>Hi</p>${signatureHtml(sig)}`;
-    expect(html).toContain('<div data-wemailit-signature="Work">');
+    expect(html).toBe('<p>Hi</p><div data-wemailit-signature=""><div>Dana</div></div>');
+    expect(html).not.toContain("Private Work");
     const split = splitSignature(html);
     expect(split.rest).toBe("<p>Hi</p>");
-    expect(split.signature?.name).toBe("Work");
+    expect(split.signature).toEqual({ name: "", html: "<div>Dana</div>" });
     expect(splitSignature("<p>Hi</p>").signature).toBeNull();
   });
 
@@ -129,9 +130,11 @@ describe("the signature in the composer", () => {
       expect(fake.exchanges.some((e) => e.path.endsWith("/send"))).toBe(true);
     });
     const [sent] = fake.sent("/mail/accounts/a1/send") as SendRequestWire[];
+    // The marker is bare (the engine removes it on sending); the name is never sent.
     expect(sent?.html).toContain(
-      '<div data-wemailit-signature="Work Full"><div><b>Dana Reyes</b></div></div>',
+      '<div data-wemailit-signature=""><div><b>Dana Reyes</b></div></div>',
     );
+    expect(sent?.html).not.toContain("Work Full");
   });
 
   it("chooses another signature from the menu, and asks before replacing a changed one", async () => {

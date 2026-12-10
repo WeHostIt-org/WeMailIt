@@ -7,8 +7,9 @@
  * would not survive editing. So the signature is held apart from the text, as its own
  * blocks, and shown as its own editable region under the text and above the quote (D6).
  * What is saved and sent puts it back in one piece: the formatted version wraps it in
- * `<div data-wemailit-signature="…">`, the plain text version puts the "-- " line above it
- * when that setting is on. A draft opened again is split at that wrapper, so it still
+ * `<div data-wemailit-signature="">` (no name; the engine removes the marker from a sent
+ * message), the plain text version puts the "-- " line above it when that setting is
+ * on. A draft opened again is split at that wrapper, so it still
  * knows its signature; a draft of another program has no wrapper and its signature is
  * plain text in the body.
  *
@@ -104,19 +105,25 @@ export function withSignature(
   return [...body, ...dash, ...plainSignature(signature.blocks)];
 }
 
-/** The formatted signature in its wrapper (D7); "" for none. */
+/**
+ * The formatted signature in its wrapper (D7); "" for none. The marker is bare: the
+ * signature's name is private ("Only you see it"), so it is never written into the
+ * message. The engine also takes the marker out of every message that is sent; only a
+ * saved draft keeps it.
+ */
 export function signatureHtml(
   signature: ComposerSignature | null | undefined,
   html: (blocks: Block[]) => string = toHtml,
 ): string {
   if (!signature || signature.blocks.length === 0) return "";
-  const name = signature.name.replace(/[&<>"']/g, "");
-  return `<div ${SIGNATURE_ATTR}="${name}">${html(signature.blocks)}</div>`;
+  return `<div ${SIGNATURE_ATTR}="">${html(signature.blocks)}</div>`;
 }
 
 /**
  * A saved draft's HTML split at the signature's wrapper: the rest, and the signature's
- * own HTML and name; no signature when there is no wrapper (another program's draft).
+ * own HTML; no signature when there is no wrapper (another program's draft). Its name
+ * is not in the draft: a draft opened again shows its signature without one. An older
+ * draft whose marker held a name gives that name back.
  */
 export function splitSignature(html: string): {
   rest: string;

@@ -618,6 +618,97 @@ fn tag_end(s: &str) -> Option<usize> {
     None
 }
 
+/// The attribute that marks the signature in a saved draft (D7), so a draft
+/// opened again knows its signature. It is never in a message that is sent.
+pub const SIGNATURE_MARKER: &str = "data-wemailit-signature";
+
+/// `html` without any [`SIGNATURE_MARKER`] attribute (and its value), for a
+/// message that is sent: the marker, and whatever an older draft or another
+/// client put in it (such as the signature's private name), never leave.
+pub fn without_signature_marker(html: &str) -> std::borrow::Cow<'_, str> {
+    if !html.to_ascii_lowercase().contains(SIGNATURE_MARKER) {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let tail = &rest[lt..];
+        let Some(end) = tag_end(tail) else {
+            // An unclosed tag: what is left goes through as one tag.
+            out.push_str(&without_marker_in_tag(tail));
+            return std::borrow::Cow::Owned(out);
+        };
+        out.push_str(&without_marker_in_tag(&tail[..end]));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+/// One tag (`<…>`) without the marker attribute, wherever it is among the
+/// others and however its value is quoted.
+fn without_marker_in_tag(tag: &str) -> String {
+    let lower = tag.to_ascii_lowercase();
+    let bytes = tag.as_bytes();
+    let len = bytes.len();
+    let skip_space = |mut k: usize| {
+        while k < len && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        k
+    };
+    let mut out = String::with_capacity(tag.len());
+    let (mut i, mut copied) = (0, 0);
+    let mut quote: Option<u8> = None;
+    while i < len {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        let name = skip_space(i);
+        let named = (b.is_ascii_whitespace() || b == b'/')
+            && lower[name..].starts_with(SIGNATURE_MARKER)
+            && !bytes
+                .get(name + SIGNATURE_MARKER.len())
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':'));
+        if !named {
+            i += 1;
+            continue;
+        }
+        let mut end = name + SIGNATURE_MARKER.len();
+        let eq = skip_space(end);
+        if bytes.get(eq) == Some(&b'=') {
+            let value = skip_space(eq + 1);
+            end = match bytes.get(value) {
+                Some(&q @ (b'"' | b'\'')) => tag[value + 1..]
+                    .find(char::from(q))
+                    .map_or(len, |close| value + 1 + close + 1),
+                Some(_) => tag[value..]
+                    .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                    .map_or(len, |stop| value + stop),
+                None => value,
+            };
+        }
+        // Keep a "/" that came before the name; drop the space with it.
+        let cut = if b == b'/' { i + 1 } else { i };
+        out.push_str(&tag[copied..cut]);
+        copied = end;
+        i = end;
+    }
+    out.push_str(&tag[copied..]);
+    out
+}
+
 /// Counts in `html`: start tags, attributes with a value, and characters of
 /// text (a character reference counts as one).
 fn scan(html: &str) -> (usize, usize, usize) {
@@ -913,8 +1004,9 @@ pub fn check_signature(input: SignatureInput) -> Result<CheckedSignature, Vec<Se
     }
 }
 
-/// A declared content type kept only when it is a plain `type/subtype`;
-/// anything else is `application/octet-stream`.
+/// A declared content type kept only when it is a plain `type/subtype` that
+/// is not active content (a page, a script, SVG, XML, a message or several
+/// parts); anything else is `application/octet-stream`.
 pub fn safe_content_type(declared: &str) -> String {
     let t = declared
         .split(';')
@@ -928,8 +1020,14 @@ pub fn safe_content_type(declared: &str) -> String {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
     };
+    let active = |top: &str, sub: &str| {
+        matches!(top, "multipart" | "message")
+            || ["html", "xml", "svg", "script", "ecmascript", "xsl"]
+                .iter()
+                .any(|w| sub.contains(w))
+    };
     match t.split_once('/') {
-        Some((a, b)) if part_ok(a) && part_ok(b) => t,
+        Some((a, b)) if part_ok(a) && part_ok(b) && !active(a, b) => t,
         _ => "application/octet-stream".to_owned(),
     }
 }

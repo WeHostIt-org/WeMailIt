@@ -178,6 +178,28 @@ async fn sends_once_reports_the_sent_copy_and_replays_the_same_key() {
 }
 
 #[tokio::test]
+async fn a_sent_message_never_carries_the_signature_marker_or_its_name() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let mut body = draft("sig-1", &[BEA]);
+    // Any client, or an older draft, may still put the name in the marker.
+    body["html"] = json!(format!(
+        "<p>Hi {HTML_MARKER}</p><div data-wemailit-signature=\"Private Sig Name\">\
+         <div><b>Ada</b></div></div>"
+    ));
+    let r = send(&mut a, &account, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let sent = fakes.smtp.messages();
+    assert_eq!(sent.len(), 1);
+    let data = String::from_utf8_lossy(&sent[0].data);
+    assert!(data.contains(HTML_MARKER), "{data}");
+    assert!(data.contains("<div><div><b>Ada</b></div></div>"), "{data}");
+    assert!(!data.contains("wemailit-signature"), "{data}");
+    assert!(!data.contains("Private Sig Name"), "{data}");
+}
+
+#[tokio::test]
 async fn a_pending_sent_copy_can_be_asked_for_later() {
     let (_fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |o| MailOptions {
         sent_copy_wait: Duration::ZERO,

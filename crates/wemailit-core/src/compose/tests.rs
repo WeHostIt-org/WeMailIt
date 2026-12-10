@@ -111,6 +111,68 @@ fn non_ascii_headers_and_body_round_trip() {
 }
 
 #[test]
+fn a_sent_message_has_no_signature_marker_but_a_saved_draft_keeps_it() {
+    let d = Draft {
+        html: Some(
+            "<p>Hi</p><div data-wemailit-signature=\"Private Work Name\">\
+             <div><b>Ada</b></div></div>"
+                .into(),
+        ),
+        ..draft()
+    };
+    let sent = build(&d);
+    for raw in [&sent.raw, &sent.sent_copy] {
+        let m = MessageParser::new().parse(raw).unwrap();
+        let html = m.body_html(0).unwrap();
+        assert!(!html.contains("wemailit-signature"), "{html}");
+        assert!(!html.contains("Private Work Name"), "{html}");
+        assert!(html.contains("<div><div><b>Ada</b></div></div>"), "{html}");
+    }
+    let headers = DraftHeaders {
+        draft_id: "0123456789abcdef0123456789abcdef".into(),
+        revision: 1,
+        forwarded: None,
+    };
+    let saved = compose_draft(&d, &identity(), &Threading::default(), &env(), &headers).unwrap();
+    let m = MessageParser::new().parse(&saved.sent_copy).unwrap();
+    assert!(m
+        .body_html(0)
+        .unwrap()
+        .contains("<div data-wemailit-signature=\"Private Work Name\">"));
+}
+
+#[test]
+fn the_signature_marker_is_removed_however_it_is_written() {
+    use crate::signatures::without_signature_marker as strip;
+    let cases = [
+        ("<div data-wemailit-signature=\"A\">x</div>", "<div>x</div>"),
+        ("<div data-wemailit-signature>x</div>", "<div>x</div>"),
+        ("<div data-wemailit-signature=''>x</div>", "<div>x</div>"),
+        ("<div data-wemailit-signature=A>x</div>", "<div>x</div>"),
+        (
+            "<div class=\"s\" DATA-WEMAILIT-SIGNATURE = \"A > B\" id=x>y</div>",
+            "<div class=\"s\" id=x>y</div>",
+        ),
+        (
+            "<div title=\"data-wemailit-signature=1\">y</div>",
+            "<div title=\"data-wemailit-signature=1\">y</div>",
+        ),
+        (
+            "<p>the words data-wemailit-signature in text</p>",
+            "<p>the words data-wemailit-signature in text</p>",
+        ),
+        (
+            "<div data-wemailit-signature-x=\"1\">y</div>",
+            "<div data-wemailit-signature-x=\"1\">y</div>",
+        ),
+        ("<p>Grüße</p>", "<p>Grüße</p>"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(strip(input), expected, "{input}");
+    }
+}
+
+#[test]
 fn mostly_non_ascii_text_uses_base64() {
     let d = Draft {
         text: "こんにちは世界。".repeat(20),

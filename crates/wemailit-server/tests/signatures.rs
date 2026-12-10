@@ -360,6 +360,8 @@ async fn a_template_keeps_its_files_and_they_are_only_answered_as_json() {
         t["html"],
         "<p>Hi [First Name],</p><p>See <a href=\"https://example.com/\">this</a>.</p>"
     );
+    // Active content is never kept with its own type.
+    assert_eq!(t["files"][0]["contentType"], "application/octet-stream");
     assert_eq!(t["files"][1]["contentType"], "application/octet-stream");
     assert!(!t["files"][1]["filename"].as_str().unwrap().contains('/'));
     let html_file = t["files"][0]["id"].as_str().unwrap().to_owned();
