@@ -18,6 +18,7 @@ import type { MailcowClient } from "./mailcow.ts";
 import type { PasskeysClient } from "./passkeyTypes.ts";
 import type { PasswordLinksClient } from "./passwordLinks.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
+import type { SignatureStore } from "./signatures.ts";
 
 /**
  * `503`: the server is busy for a moment (`server_busy`, or a proxy's own 503). Said the
@@ -2188,6 +2189,11 @@ export interface MailClient
   ): Promise<SearchPageWire>;
   /** Where a tag is on the mail (every folder except Trash), message by message. */
   tagPlaces?(tagId: string): Promise<TagPlacesWire>;
+  /**
+   * Signatures and templates (design/mockups/signatures-templates.html). Clients without
+   * it have no Signatures or Templates pages and no Signature or Templates menus.
+   */
+  readonly signatureStore?: SignatureStore;
   /**
    * How often mail syncs by itself, and what can be chosen. Throws an `ApiError` whose
    * message can be shown as it is. Clients without it have no Settings → Mail page.

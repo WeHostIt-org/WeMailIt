@@ -1506,3 +1506,51 @@ describe("createDesktopHost", () => {
     await expect(createDesktopHost(silent.invoke).requestAttention?.()).resolves.toBeUndefined();
   });
 });
+
+describe("signatures and templates in the desktop app (D25)", () => {
+  const list = {
+    signatures: [],
+    defaults: [{ accountId: "1", newMessages: null, replies: null }],
+    dashLine: true,
+    maxSignatures: 50,
+    maxNameLength: 60,
+    maxCharacters: 10000,
+    maxPictures: 3,
+    maxPictureBytes: 524288,
+  };
+  const templates = {
+    templates: [],
+    fileBytes: 0,
+    maxTemplates: 200,
+    maxNameLength: 80,
+    maxCharacters: 50000,
+    maxFiles: 5,
+    maxBytes: 10485760,
+    maxStorageBytes: 104857600,
+  };
+
+  it("asks the app for what is kept on this computer, with integer ids", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_signatures: list,
+      mail_signature_remove: reject(commandError(404, "not_found")),
+      mail_signature_settings: { dashLine: false },
+      mail_templates: templates,
+      mail_template_file: { contentType: "application/pdf", contentBase64: "JVBERg==" },
+    });
+    const store = new TauriMailClient(invoke).signatureStore;
+    if (!store) throw new Error("the desktop client keeps signatures");
+    expect(store.keptOn).toBe("computer");
+    expect((await store.list()).dashLine).toBe(true);
+    await expect(store.remove("9")).rejects.toMatchObject({ status: 404 });
+    await store.setDashLine(false);
+    expect((await store.templates()).maxFiles).toBe(5);
+    expect((await store.templateFile("3", "8")).contentType).toBe("application/pdf");
+    expect(calls).toEqual([
+      { command: "mail_signatures", args: {} },
+      { command: "mail_signature_remove", args: { signatureId: 9 } },
+      { command: "mail_signature_settings", args: { request: { dashLine: false } } },
+      { command: "mail_templates", args: {} },
+      { command: "mail_template_file", args: { templateId: 3, fileId: 8 } },
+    ]);
+  });
+});

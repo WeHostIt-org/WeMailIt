@@ -35,9 +35,21 @@ import { AddAccountPage } from "./AddAccountPage.tsx";
 import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
 import type { VacationClient } from "../settings/vacationModel.ts";
 import { VacationPage } from "../settings/VacationPage.tsx";
+import type { SignatureStore } from "../api/signatures.ts";
+import { SignaturesPage } from "../settings/SignaturesPage.tsx";
+import { TemplatesPage } from "../settings/TemplatesPage.tsx";
 
 type NavPage =
-  "accounts" | "server" | "mail" | "filters" | "tags" | "calendar" | "vacation" | "appearance";
+  | "accounts"
+  | "server"
+  | "mail"
+  | "filters"
+  | "tags"
+  | "calendar"
+  | "vacation"
+  | "signatures"
+  | "templates"
+  | "appearance";
 
 type Page = NavPage | "add";
 
@@ -53,6 +65,8 @@ const NAV: {
   { page: "tags", icon: "tag", label: "Tags" },
   { page: "calendar", icon: "calendar", label: "Calendar" },
   { page: "vacation", icon: "away", label: "Vacation Reply" },
+  { page: "signatures", icon: "pen", label: "Signatures" },
+  { page: "templates", icon: "notes", label: "Templates" },
   { page: "appearance", icon: "palette", label: "Appearance" },
 ];
 
@@ -91,8 +105,15 @@ export interface DesktopSettingsProps {
    * Opened with this page (Edit in the mail window's vacation bar, for this account; Manage
    * Tags in the tag menu).
    */
-  startPage?: "vacation" | "tags" | null | undefined;
+  startPage?: "vacation" | "tags" | "signatures" | "templates" | null | undefined;
   startAccountId?: string | null | undefined;
+  /**
+   * Settings → Signatures and Settings → Templates (signatures-templates.html), kept on this
+   * computer (D25). Without it there are no such pages.
+   */
+  signatures?: SignatureStore | null | undefined;
+  /** The mail accounts, as the signature defaults name them. */
+  accountsList?: { id: string; address: string }[] | undefined;
   /** Settings → WeMailIt Server; without it there is no WeMailIt Server page. */
   link?: DesktopLinkClient | null | undefined;
 }
@@ -116,10 +137,16 @@ export function DesktopSettings({
   startPage,
   startAccountId,
   link,
+  signatures,
+  accountsList,
 }: DesktopSettingsProps) {
-  // Tags only when there is a tag client (Manage Tags needs one too).
+  // Tags only when there is a tag client (Manage Tags needs one too); the same for
+  // Signatures and Templates.
   const [page, setPage] = useState<Page>(
-    startPage === "tags" && !tags ? "accounts" : (startPage ?? "accounts"),
+    (startPage === "tags" && !tags) ||
+      ((startPage === "signatures" || startPage === "templates") && !signatures)
+      ? "accounts"
+      : (startPage ?? "accounts"),
   );
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -226,6 +253,22 @@ export function DesktopSettings({
         }}
       />
     );
+  } else if (page === "signatures" && signatures) {
+    content = (
+      <SignaturesPage
+        store={signatures}
+        accounts={accountsList ?? []}
+        onDirtyChange={leave.onDirtyChange}
+      />
+    );
+  } else if (page === "templates" && signatures) {
+    content = (
+      <TemplatesPage
+        store={signatures}
+        accounts={accountsList ?? []}
+        onDirtyChange={leave.onDirtyChange}
+      />
+    );
   } else if (page === "appearance") {
     content = (
       <>
@@ -296,7 +339,8 @@ export function DesktopSettings({
                   (n.page !== "filters" || filters) &&
                   (n.page !== "tags" || tags) &&
                   (n.page !== "calendar" || calendar) &&
-                  (n.page !== "vacation" || vacation),
+                  (n.page !== "vacation" || vacation) &&
+                  ((n.page !== "signatures" && n.page !== "templates") || signatures),
               ).map((n) => (
                 <li key={n.page}>
                   <button

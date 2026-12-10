@@ -2779,6 +2779,21 @@ for one route of the server and returns that route's result shape:
 | `mail_folder_tag_rules` | `{folderId}` | `FolderTagRulesView` | `GET /mail/folders/{id}/tag-rules` |
 | `mail_tag_conversations` | `{tagId, offset?, limit?}` | `SearchPageView` | `GET /mail/tags/{id}/conversations` |
 | `mail_tag_places` | `{tagId}` | `TagPlacesView` | `GET /mail/tags/{id}/places` |
+| `mail_signatures` | `{}` | `SignatureListView` | `GET /mail/signatures` |
+| `mail_signature` | `{signatureId}` | `SignatureFullView` | `GET /mail/signatures/{id}` |
+| `mail_signature_create` | `{request: SignatureRequest}` (at most 1.25 MiB of arguments) | `SignatureSavedView` | `POST /mail/signatures` |
+| `mail_signature_save` | `{signatureId, request: SignatureRequest}` | `SignatureSavedView` | `PUT /mail/signatures/{id}` |
+| `mail_signature_remove` | `{signatureId}` | `SignatureChangeView` | `POST /mail/signatures/{id}/remove` |
+| `mail_signature_restore` | `{signatureId}` | `SignatureChangeView` | `POST /mail/signatures/{id}/restore` |
+| `mail_signature_defaults` | `{request: {accountId, newMessages, replies}}` | `SignatureListView` | `PUT /mail/signature-defaults` |
+| `mail_signature_settings` | `{request: {dashLine}}` | `SignatureSettingsView` | `PUT /mail/signature-settings` |
+| `mail_templates` | `{}` | `TemplateListView` | `GET /mail/templates` |
+| `mail_template` | `{templateId}` | `TemplateView` | `GET /mail/templates/{id}` |
+| `mail_template_file` | `{templateId, fileId}` | `TemplateFileContentView` (base64 inside JSON) | `GET /mail/templates/{id}/files/{fileId}` |
+| `mail_template_create` | `{request: TemplateRequest}` (at most 15 MiB of arguments) | `TemplateSavedView` | `POST /mail/templates` |
+| `mail_template_save` | `{templateId, request: TemplateRequest}` | `TemplateSavedView` | `PUT /mail/templates/{id}` |
+| `mail_template_remove` | `{templateId}` | `TemplateChangeView` | `POST /mail/templates/{id}/remove` |
+| `mail_template_restore` | `{templateId}` | `TemplateChangeView` | `POST /mail/templates/{id}/restore` |
 | `mail_picture_data` | `{messageId, index}` | `{contentType, data}` (base64; raster pictures only) | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_picture` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/pictures/{index}` |
 | `mail_save_pictures` | `{messageId}` | `{status, folder?, saved}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/picture-archive` |
@@ -6065,6 +6080,44 @@ old name whose size differs from the recorded `source_bytes` is another file
 or modification time is taken (`TargetTaken`) without reading either; only a file
 that could be the imported one is hashed. A side file whose new name is taken stays,
 with a warning naming both paths, and the outcome is `TargetTaken`.
+
+### Signatures And Templates
+
+Settings → Signatures, Settings → Templates and the composer's Signature and Templates
+menus (`design/mockups/signatures-templates.html`, decisions D1–D29; the user guide is
+[signatures-templates.md](signatures-templates.md)).
+
+- **Storage** (`crates/wemailit-core/src/store/signatures.rs`, one implementation for
+  both databases): SQLite migration 33 and PostgreSQL migration 12 (twins, checked by
+  `the_later_steps_match_by_content`). Tables `signatures` (owner, name unique per owner
+  among the kept ones, format `rich`/`plain`, body, `removed_at`), `signature_pictures`
+  (bytes as stored after cleaning), `signature_defaults` (account and address, the
+  address left empty for now, D3; `new_signature_id`, `replies_signature_id`; a removed
+  signature's defaults read as none while it is removed), `signature_settings`
+  (`dash_line`, per owner),
+  `templates` (owner, optional account for For, subject, HTML, `removed_at`) and
+  `template_files` (bytes, content type, optional Content-ID for a picture of the text).
+  Kept by WeMailIt only: never as drafts or in a mail folder (D21), never in browser
+  storage (D24); each linked desktop app keeps its own (D25).
+- **Rules** (`crates/wemailit-core/src/signatures.rs`): limits D13 (50 signatures, names
+  of 60 characters unique without case, 10,000 characters, 3 pictures, 512 KB) and D23
+  (200 templates, names of 80, 50,000 characters, 5 files and 10 MB per template, 100 MB
+  per owner); the HTML is cleaned with the composer's allow-list on every save (the
+  answer's `cleaned` says what went), only `cid:` pictures that the request carries are
+  kept; pictures are checked by their bytes (PNG, JPEG, GIF, WebP; never SVG), their
+  size and dimensions, and their metadata is removed. Removed items are kept 30 days,
+  then forgotten (D26, the approved exception); a restored signature is the default
+  it was again.
+- **Routes** (`crates/wemailit-server/src/api/signatures.rs`) and the desktop commands
+  (`apps/desktop/src-tauri/src/commands/signatures.rs`) answer the same; see the command
+  table above. Every route checks the owner first (another person's id answers as an
+  unknown one), the saves look the item up before reading the body, and template files
+  are only answered as base64 inside JSON (`nosniff`), never with their own type.
+- **Web** (`web/src/api/signatures.ts`, `SignatureStore`): the HTTP client and the
+  desktop client make one each (`keptOn` says where). The composer keeps the signature
+  apart from the text (`web/src/compose/signatureModel.ts`): the editor's model has no
+  place for a marked block, so the saved and sent HTML puts it back as
+  `<div data-wemailit-signature="…">` and a reopened draft is split there.
 
 ### People And Devices
 

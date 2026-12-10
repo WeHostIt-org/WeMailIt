@@ -27,6 +27,7 @@
 import { parseMailSettingsLookup } from "./lookup.ts";
 import { HttpMailcowClient } from "./mailcow.ts";
 import { HttpPasswordLinksClient } from "./passwordLinks.ts";
+import { type SignatureOp, SignatureStore, signatureRoute } from "./signatures.ts";
 import {
   ApiError,
   type ImportAddedWire,
@@ -2666,6 +2667,8 @@ export interface MailExchange {
   folderTagRules?(folderId: string): Promise<Reply>;
   tagConversations?(tagId: string, page: { offset: number; limit: number }): Promise<Reply>;
   tagPlaces?(tagId: string): Promise<Reply>;
+  /** Signatures and templates (`api/signatures.ts`); exchanges without them have none. */
+  signatures?(op: SignatureOp): Promise<Reply>;
   limits(): Promise<Reply>;
   /** Throws when the request may or may not have reached the engine. */
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
@@ -2903,6 +2906,11 @@ class HttpMailExchange implements MailExchange {
 
   tags(): Promise<Reply> {
     return this.http.request("GET", "/mail/tags", "session");
+  }
+
+  signatures(op: SignatureOp): Promise<Reply> {
+    const route = signatureRoute(op);
+    return this.http.request(route.method, route.path, "session", route.body);
   }
 
   createTag(request: { name: string; color?: TagColorWire }): Promise<Reply> {
@@ -3627,6 +3635,8 @@ export interface ReplyMailClientOptions {
   /** The frame document's address; null when the client cannot serve one (text is shown). */
   htmlUrl: (messageId: string, withImages: boolean, options?: FrameOptions) => string | null;
   texts?: MailTexts;
+  /** Where signatures and templates are kept (D24, D25): the server unless said. */
+  keptOn?: "server" | "computer";
 }
 
 /**
@@ -3635,12 +3645,17 @@ export interface ReplyMailClientOptions {
  */
 export class ReplyMailClient implements MailClient {
   private readonly texts: MailTexts;
+  /** Signatures and templates, when the exchange has them. */
+  readonly signatureStore?: SignatureStore;
 
   constructor(
     private readonly exchange: MailExchange,
     private readonly options: ReplyMailClientOptions,
   ) {
     this.texts = options.texts ?? SERVER_MAIL_TEXTS;
+    const signatures = exchange.signatures?.bind(exchange);
+    if (signatures)
+      this.signatureStore = new SignatureStore(signatures, options.keptOn ?? "server");
   }
 
   private async get(request: Promise<Reply>, what: string): Promise<unknown> {

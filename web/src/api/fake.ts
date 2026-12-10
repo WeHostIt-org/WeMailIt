@@ -19,6 +19,7 @@ import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
 import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
+import { FakeSignatures } from "./fakeSignatures.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
 import type { MailcowClient } from "./mailcow.ts";
 import { FakeLinks } from "./fakeLinks.ts";
@@ -1655,6 +1656,8 @@ export class FakeServer implements ApiClients {
    * `forbidden`, `empty`, `throttleNext`).
    */
   readonly contacts = new FakeContacts(() => this.now);
+  /** Signatures and templates (`fakeSignatures.ts`); `failNext` for a refused write. */
+  readonly signatures = new FakeSignatures(() => this.now);
   /**
    * Calendar (round one): every person's calendars, calendar sync, show/hide and the
    * events, with test knobs (`nextOutcomes`, `runningPolls`, `holdRunning`, `forbidden`,
@@ -7580,6 +7583,14 @@ export class FakeServer implements ApiClients {
     if (calendar) return calendar;
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (parts[0] === "tags") return this.tagsRoute(session.email, method, parts, body, query);
+    const signatures = this.signatures.route(
+      method,
+      parts,
+      body,
+      session.email,
+      box ? [box.account.id] : [],
+    );
+    if (signatures) return signatures;
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
     if (route === "GET sync-settings/") return ok(this.syncSettingsOf(session.email));
