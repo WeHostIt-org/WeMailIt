@@ -1,0 +1,1705 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Send Later And Snooze Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css ("Graphite") and
+   the other mockups (admin-password-reset.html, mail-actions-more.html,
+   drafts.html), trimmed to what this mockup uses. "Mockup-only" ones
+   belong to the review strip, the notes and the drawn phones. Two
+   product tokens are added: --sl-menu-w (the Send Later and Snooze
+   menus) and --sl-when-w (the time column in those menus).
+   ===================================================================== */
+:root {
+  /* Surfaces */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Accounts */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags and avatars */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared, as tokens.css) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --chip-h: 24px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --send-min-w: 88px;
+  --editor-min-h: 180px;
+  --cmp-label-w: 64px;
+  --field-max: 440px;
+  --z-sticky: 1;
+  --z-menu: 10;
+  --z-toast: 6;
+  --z-dialog: 30;
+  --toast-w: 460px;
+  --dialog-w: 440px;
+  --dialog-wide-w: 580px;
+  --summary-w: 440px;
+  --keys-col-w: 210px;
+  --spin-duration: 900ms;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --fab-size: 56px;
+  --gutter-touch: 16px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* Send Later and Snooze (new) */
+  --sl-menu-w: 300px;                    /* the Send Later and Snooze menus */
+  --sl-when-w: 112px;                    /* the time column in those menus */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-folders-w: 200px;
+  --mock-list-w: 330px;
+  --mock-shell-min-w: 1040px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn.sm { height: var(--chip-h); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+
+/* Send split button (new): Send, and an arrow for Send Later */
+.split { display: inline-flex; align-items: stretch; }
+.split .btn-primary.main { border-radius: var(--radius-sm) var(--space-0) var(--space-0) var(--radius-sm); min-width: var(--send-min-w); }
+.split .btn-primary.arrow { width: var(--control-h); padding: var(--space-0); border-radius: var(--space-0) var(--radius-sm) var(--radius-sm) var(--space-0); border-left: var(--border-width) solid var(--color-text-on-accent); }
+.split .btn-primary.arrow[aria-expanded="true"] { background: var(--color-action-hover); }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tag-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.tag-green { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.tags { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+
+/* Fields */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; max-width: var(--field-max); }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: 0 0 0 var(--border-width) var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.help b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-6); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.busy-line { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+
+/* Callouts */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout b, .callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon { color: var(--color-success); }
+.callout.accent { background: var(--color-accent-soft); border-color: var(--color-accent-soft); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as the other mockups)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); padding: var(--space-0) var(--space-6); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   MAIL WINDOW (as mail-actions-more.html and web/src/mail/mail.css)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--mock-shell-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top" "rail main" "status status"; overflow: hidden; }
+.workspace { grid-area: main; display: grid; min-height: 0; grid-template-columns: var(--mock-folders-w) var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed); grid-template-rows: minmax(0, 1fr); }
+.workspace.has-bar { grid-template-rows: auto minmax(0, 1fr); }
+.workspace.has-bar .folders { grid-row: 1 / span 2; }
+.workspace.has-bar .sidebar { grid-row: 1 / span 2; grid-column: 4; }
+.workspace.has-bar .mail-bar { grid-row: 1; }
+.workspace.has-bar .list-pane { grid-row: 2; grid-column: 2; }
+.workspace.has-bar .reader { grid-row: 2; grid-column: 3; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .new-msg { min-width: calc(var(--mock-folders-w) - var(--space-9)); }
+.search { flex: 0 1 var(--search-w); min-width: 0; display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); font-size: var(--font-size-sm); }
+.topbar .spacer { flex: 1; }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+.folders { background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); overflow-y: auto; padding: var(--space-5) var(--space-4) var(--space-8); }
+.folder-section + .folder-section { margin-top: var(--space-7); }
+.folder-heading { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-4); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); color: var(--color-text-faint); border-radius: var(--radius-xs); }
+.folder-heading .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; }
+.folder-heading .acct-addr { font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: left; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+.folder { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--folder-pad-y) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); text-align: left; }
+.folder .icon { color: var(--color-text-muted); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected-strong); font-weight: var(--font-weight-semibold); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+.folder .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder .count.bad { color: var(--color-danger); font-weight: var(--font-weight-bold); }
+
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-2); display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-toolbar { display: flex; align-items: center; gap: var(--space-2); min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-border); }
+.list-toolbar .spacer { flex: 1; }
+.list-toolbar .lt-note { font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.chip-filter { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--chip-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border-strong); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.chip-filter[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.sel-bar { gap: var(--space-4); background: var(--color-accent-soft); }
+.sel-bar .sel-count { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.date-group { position: sticky; top: var(--space-0); z-index: var(--z-sticky); padding: var(--space-3) var(--row-pad-x); background: var(--color-surface-sunken); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; color: var(--color-text-muted); }
+.msg { position: relative; display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); width: 100%; padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width)); text-align: left; cursor: default; border-bottom: var(--border-width) solid var(--color-divider); }
+.msg:hover { background: var(--color-surface-hover); }
+.msg:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); }
+.msg.acct-1::before { background: var(--color-account-1); }
+.msg.acct-2::before { background: var(--color-account-2); }
+.msg .avatar, .msg .row-check { grid-row: 1 / span 4; grid-column: 1; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.msg .ind { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.msg.unread .subject { font-weight: var(--font-weight-semibold); }
+.msg.unread .time { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.msg .when-line { flex-wrap: wrap; margin-top: var(--space-2); }
+.msg .when-chip { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); line-height: var(--line-height-body); background: var(--color-accent-soft); color: var(--color-accent-text); white-space: nowrap; }
+.msg .when-chip.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.msg .when-chip.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.msg .when-chip.plain { background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.row-hover { position: absolute; right: var(--space-4); top: var(--space-4); display: inline-flex; gap: var(--space-1); padding: var(--space-1); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); }
+.row-hover .icon-btn { width: var(--chip-h); height: var(--chip-h); }
+.row-check { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-pill); }
+.box { width: var(--icon-md); height: var(--icon-md); display: grid; place-items: center; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-xs); background: var(--color-surface-raised); color: transparent; }
+.box svg.icon { width: var(--icon-sm); height: var(--icon-sm); stroke-width: var(--border-width-strong); }
+.box.on { background: var(--color-action); border-color: var(--color-action); color: var(--color-text-on-accent); }
+
+/* Reading pane */
+.reader { position: relative; container-type: inline-size; container-name: reader; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar { display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); flex-wrap: nowrap; overflow: hidden; }
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-toolbar .btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; display: grid; gap: var(--space-7); }
+.action-error { display: flex; align-items: flex-start; gap: var(--space-4); padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-danger); }
+.action-error .msgs { flex: 1; padding-top: var(--space-1); }
+.action-error.busy { color: var(--color-text-muted); }
+.why-line { padding: var(--space-3) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.conv-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.card { background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail { padding: var(--msg-card-pad); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: 0; }
+.mail-head .name { display: block; font-weight: var(--font-weight-semibold); font-size: var(--font-size-md); }
+.mail-head .to { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.mail-body p + p { margin-top: var(--space-5); }
+.att-line { display: inline-flex; align-items: center; gap: var(--space-3); margin-top: var(--space-6); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: var(--space-4); height: 100%; color: var(--color-text-muted); padding: var(--space-10); line-height: var(--line-height-body); }
+.pane-empty h3 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.pane-empty .icon.lg { color: var(--color-text-faint); }
+.summary { max-width: var(--summary-w); margin: var(--space-10) auto var(--space-0); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); }
+.summary h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.summary-meta { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+
+/* Scheduled / Snoozed bar at the top of the open message (new) */
+.sched-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-6) var(--space-7); border-radius: var(--radius-lg); background: var(--color-accent-soft); border: var(--border-width) solid var(--color-accent-soft); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.sched-bar > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.sched-bar h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.sched-bar p { color: var(--color-text-muted); margin-top: var(--space-1); }
+.sched-bar .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.sched-bar.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.sched-bar.bad > .icon, .sched-bar.bad h2 { color: var(--color-danger); }
+.sched-bar.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); }
+.sched-bar.warn > .icon { color: var(--color-warning-text); }
+.sched-bar.plain { background: var(--color-surface-sunken); border-color: var(--color-border); }
+.sched-bar.plain > .icon { color: var(--color-text-muted); }
+
+/* Bar across the list and the reading pane (as the Vacation Reply bar) (new use) */
+.mail-bar { grid-column: 2 / 4; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-4) var(--space-6); font-size: var(--font-size-sm); line-height: var(--line-height-body); border-bottom: var(--border-width) solid var(--color-border); background: var(--color-danger-soft); }
+.mail-bar > .icon { color: var(--color-danger); }
+.mail-bar b { font-weight: var(--font-weight-semibold); }
+.mail-bar .spacer { flex: 1; }
+.mail-bar.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.mail-bar.warn > .icon { color: var(--color-warning-text); }
+.mail-bar.warn b { color: var(--color-text); }
+
+.sidebar { background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; align-items: center; padding: var(--toolbar-pad-y) var(--space-0); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.statusbar .item { display: inline-flex; align-items: center; gap: var(--space-3); }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); }
+.statusbar .spacer { flex: 1; }
+
+/* Menus (as web/src/App.css .menu, .menu-item) */
+.menu { position: absolute; z-index: var(--z-menu); min-width: var(--menu-min-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-sm); }
+.menu.sl { width: var(--sl-menu-w); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); color: var(--color-text); text-align: left; }
+.menu-item svg.icon { color: var(--color-text-muted); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible, .menu-item.hl { background: var(--color-surface-hover); }
+.menu-item:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
+.menu-item:disabled, .menu-item:disabled svg.icon { color: var(--color-text-faint); }
+.menu-item__label { flex: 1; }
+.menu-when { width: var(--sl-when-w); text-align: right; font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.menu-kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.menu-label { padding: var(--space-2) var(--space-4) var(--space-1); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.menu-foot { padding: var(--space-3) var(--space-4) var(--space-2); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.menu-foot.warn { margin: var(--space-2) var(--space-0) var(--space-0); padding: var(--space-4); border-radius: var(--radius-xs); background: var(--color-warning-soft); color: var(--color-warning-text); }
+.menu.up { bottom: calc(100% + var(--space-2)); left: var(--space-7); }
+.menu.from-toolbar { top: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); right: var(--space-10); }
+/* Mockup-only placement beside the hovered row (fourth row of the list) */
+.menu.row-pos { top: calc(var(--topbar-h) + var(--space-10) * 11); left: calc(var(--rail-w) + var(--mock-folders-w) + var(--mock-list-w) - var(--space-10)); }
+
+/* Composer (as drafts.html, trimmed) */
+.composer { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; background: var(--color-surface); }
+.cmp-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-4) var(--toolbar-pad-y) var(--space-7); border-bottom: var(--border-width) solid var(--color-border); min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); }
+.cmp-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-head .spacer { flex: 1; }
+.cmp-banners { padding: var(--space-5) var(--space-7) var(--space-0); display: grid; gap: var(--space-4); }
+.cmp-banners:empty { display: none; }
+.cmp-fields { padding: var(--space-0) var(--space-7); }
+.frow { display: grid; grid-template-columns: var(--cmp-label-w) minmax(0, 1fr); column-gap: var(--space-4); align-items: center; min-height: calc(var(--control-h) + var(--space-5)); padding: var(--space-2) var(--space-0); border-bottom: var(--border-width) solid var(--color-divider); }
+.frow > .lab { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.rchip { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--chip-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-sm); }
+.subj { font-size: var(--font-size-md); font-weight: var(--font-weight-medium); }
+.cmp-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.editor { min-height: var(--editor-min-h); padding: var(--space-7); line-height: var(--line-height-body); font-size: var(--font-size-md); }
+.editor p + p { margin-top: var(--space-5); }
+.cmp-actions { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-border); background: var(--color-surface); }
+.cmp-actions .spacer { flex: 1; }
+.draft-ind { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--chip-h); padding: var(--space-0) var(--space-3); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.draft-ind .icon { color: var(--color-success); }
+.draft-ind.sched { background: var(--color-accent-soft); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.draft-ind.sched .icon { color: var(--color-accent-text); }
+
+/* Dialog and toast */
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; place-items: center; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.dlg-list { display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-4); align-items: baseline; padding: var(--space-3) var(--space-0); border-top: var(--border-width) solid var(--color-divider); }
+.dlg-list li:first-child { border-top: var(--space-0); }
+.dlg-list .icon { color: var(--color-text-muted); align-self: center; }
+.dlg-list .w { color: var(--color-text-muted); font-size: var(--font-size-xs); white-space: nowrap; }
+.acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.preview-line { padding: var(--space-5) var(--space-6); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.preview-line b { font-weight: var(--font-weight-semibold); }
+.preview-line .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.toast { position: absolute; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: var(--space-8); margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7)); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: start; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+.toast.warn > .icon { color: var(--color-warning-text); }
+.toast .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.toast .t-acts { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* Notification drawn on the desktop (Windows), desktop app only */
+.os-note { position: absolute; z-index: var(--z-toast); right: var(--space-8); bottom: calc(var(--statusbar-h) + var(--space-8)); width: var(--sl-menu-w); padding: var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.os-note .app { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-3); }
+.os-note .app svg { color: var(--color-brand); }
+.os-note b { font-weight: var(--font-weight-semibold); }
+
+/* =====================================================================
+   WHERE IT LIVES AND WHO ACTS (explainer page)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10) + var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref-block > p.help { margin-bottom: var(--space-5); }
+table.opts { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
+.opts th, .opts td { text-align: left; vertical-align: top; padding: var(--space-5) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.opts thead th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.opts tbody th { font-weight: var(--font-weight-semibold); width: var(--keys-col-w); }
+.opts tbody th .tag { margin-top: var(--space-2); }
+.opts tr.rec-row { background: var(--color-accent-soft); }
+.opts .good { color: var(--color-success); }
+.opts .bad { color: var(--color-danger); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: "D" counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts-t { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.ref.dec { counter-reset: d; }
+.ref.dec .decisions { counter-reset: none; }
+.ref .notes-list { font-size: var(--font-size-sm); }
+
+/* =====================================================================
+   PHONE (as admin-password-reset.html view 7 and mail-actions-more.html)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--color-bg-chrome); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: var(--space-0); padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.ph-body { display: grid; gap: var(--space-7); padding: var(--gutter-touch); }
+.ph-body .input { height: var(--touch-min); font-size: var(--font-size-touch-input); }
+.ph-body .help, .ph-body .callout, .ph-body .preview-line { font-size: var(--font-size-touch-xs); }
+.ph-body .field > label { font-size: var(--font-size-touch-sm); }
+.ph-scrim { position: absolute; inset: var(--space-0); background: var(--color-scrim); }
+.ph-sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); max-height: 92%; overflow-y: auto; background: var(--color-surface-raised); border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); border-top: var(--border-width) solid var(--color-border-strong); padding-bottom: var(--space-4); }
+.sheet-handle { width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) auto var(--space-2); }
+.sheet-title { padding: var(--space-3) var(--gutter-touch) var(--space-4); font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); }
+.sheet-item { display: flex; align-items: center; gap: var(--space-6); width: 100%; min-height: var(--sheet-item-h); padding: var(--space-0) var(--gutter-touch); font-size: var(--font-size-touch-md); text-align: left; }
+.sheet-item .icon { color: var(--color-text-muted); }
+.sheet-item .lbl { flex: 1; }
+.sheet-item .w { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.sheet-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.sheet-foot { padding: var(--space-4) var(--gutter-touch) var(--space-2); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ph-cmp .frow { padding: var(--space-0) var(--gutter-touch); min-height: var(--touch-min); grid-template-columns: var(--cmp-label-w) minmax(0, 1fr); }
+.ph-cmp .editor { padding: var(--gutter-touch); font-size: var(--font-size-touch-md); }
+.ph-row { position: relative; display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-6) var(--gutter-touch) var(--space-6) calc(var(--gutter-touch) + var(--stripe-width)); border-bottom: var(--border-width) solid var(--color-divider); min-height: var(--touch-min); }
+.ph-row::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.ph-row.acct-2::before { background: var(--color-account-2); }
+.ph-row .avatar { grid-row: 1 / span 3; }
+.ph-row .l1 { display: flex; gap: var(--space-3); align-items: baseline; font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.ph-row .l1 span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-row .l2 { font-size: var(--font-size-touch-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--space-1); }
+.ph-row .l3 { margin-top: var(--space-2); }
+.ph-row .when-chip { display: inline-flex; font-size: var(--font-size-touch-xs); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); background: var(--color-accent-soft); color: var(--color-accent-text); line-height: var(--line-height-body); }
+.ph-row .when-chip.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5.5h12l2.5 8V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5h5l1 2h5l1-2h5"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2 4 2 4h-11"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-send-clock" viewBox="0 0 24 24"><path d="M14.5 4.5 3.5 9.5l6 3 1.5 6 3-5"/><circle cx="17.5" cy="16.5" r="4"/><path d="M17.5 14.5v2l1.3 1"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-snooze" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.5M5 4.5 3 6.5M19 4.5l2 2"/></symbol>
+    <symbol id="i-wake" viewBox="0 0 24 24"><path d="M12 19V7M7 11.5 12 6.5l5 5"/><path d="M5 20.5h14"/></symbol>
+    <symbol id="i-draft" viewBox="0 0 24 24"><path d="M14.5 4.5 19.5 9.5 9 20H4v-5z"/><path d="m12.5 6.5 5 5"/></symbol>
+    <symbol id="i-sent" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4.5" rx="1"/><path d="M5 9v9.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></symbol>
+    <symbol id="i-junk" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5a1 1 0 0 1 1-1h5l2 2.5h8a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="M3.5 6.5a1 1 0 0 1 1-1h5l2 2.5h8a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M10 13.5h5M13 11.5l2 2-2 2"/></symbol>
+    <symbol id="i-unread" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/><circle cx="19" cy="5.5" r="2.5"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5h8l9 9-8 8z"/><circle cx="8" cy="9" r="1.2"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.1M12 12h.1M18 12h.1"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 7 4.5 12l5 5"/><path d="M4.5 12h9a6 6 0 0 1 6 6v.5"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m20 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4L15 7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M14.5 4.5 19.5 9.5 9 20H4v-5z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="compose" aria-pressed="true">1 Send Later In Compose</button>
+    <button type="button" data-view="scheduled" aria-pressed="false">2 Scheduled</button>
+    <button type="button" data-view="sendtime" aria-pressed="false">3 At The Time</button>
+    <button type="button" data-view="where" aria-pressed="false">4 Where It Lives, Who Acts</button>
+    <button type="button" data-view="snooze" aria-pressed="false">5 Snooze</button>
+    <button type="button" data-view="snoozed" aria-pressed="false">6 Snoozed And Waking</button>
+    <button type="button" data-view="phone" aria-pressed="false">7 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">8 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent anywhere; all names and addresses are fictional. "Now" is Wednesday 9 December 2026, 16:20, Amsterdam time.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Send Later In Compose ===================== -->
+  <section class="view fill" data-view="compose" aria-label="Send Later In Compose" hidden>
+    <div class="view-main" data-host="compose"></div>
+    <aside class="notes" aria-labelledby="n-cp-h">
+      <h2 class="notes-h" id="n-cp-h">About This View</h2>
+      <p class="notes-p">The composer as built (docked in the reading pane), with one change: <b>Send</b> becomes a split button. The main part sends now, as today; the arrow opens <b>Send Later</b> (D1).</p>
+      <p class="notes-p">The story: Avery answers Lee at 16:20 and wants the answer to arrive first thing tomorrow, not in the evening.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-cp">Composer</span>
+        <div class="segmented" role="group" aria-labelledby="c-cp" data-ctl="compose">
+          <button type="button" data-v="ready">Writing</button>
+          <button type="button" data-v="menu">Send Later Menu</button>
+          <button type="button" data-v="desktop">Menu, Desktop App</button>
+          <button type="button" data-v="custom">Choose Date And Time</button>
+          <button type="button" data-v="zone">Another Time Zone</button>
+          <button type="button" data-v="past">Time Not Possible</button>
+          <button type="button" data-v="busy">Scheduling</button>
+          <button type="button" data-v="done">Scheduled</button>
+          <button type="button" data-v="nopass">No Saved Password</button>
+          <button type="button" data-v="invite">Meeting Invitation</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Quick choices</b> (D2): Later Today (only before 17:00), Tomorrow Morning 08:00, Tomorrow Afternoon 13:00, Monday Morning 08:00 (left out when tomorrow is Monday), then Choose Date And Time…. Each shows its day and time; the menu says which time zone (D3).</li>
+          <li><b>Before scheduling</b> the same checks as Send run: recipients, limits, files, the original of a reply loaded. A message that could not be sent now cannot be scheduled either.</li>
+          <li><b>Scheduling saves the draft</b> to the account's Drafts on Mailcow with the time in it (D4), then closes the composer. The toast has <b>Undo</b> (opens it again, unscheduled) and <b>View Scheduled</b> (D17).</li>
+          <li><b>Desktop app</b>: the menu says plainly that this computer has to be on with WeMailIt running at that time (D9).</li>
+          <li><b>No saved mailbox password</b> (web, Mailbox Login without a saved password): Send works, Send Later is greyed and says why (D8).</li>
+          <li><b>Meeting invitations</b>, updates, cancellations and answers: the arrow is greyed (D15).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>Ctrl+Enter</b> still sends now. <b>Ctrl+Shift+Enter</b> opens Send Later with the first choice highlighted (D28).</li>
+          <li>The arrow is a separate button: "Send Later", <code>aria-haspopup="menu"</code>, <code>aria-expanded</code>. The menu is <code>role="menu"</code>; each item is read with its time: "Tomorrow Morning, Thursday 10 December, 08:00". Up and Down move, Enter chooses, 1 to 4 choose a quick choice, Escape closes and the focus goes back to the arrow.</li>
+          <li>Choose Date And Time is a dialog: focus starts on Date; the line under the fields says the result in words and is <code>aria-live="polite"</code>. An impossible time is an error tied to the field (<code>aria-invalid</code>, <code>aria-describedby</code>).</li>
+          <li>A greyed arrow stays focusable (<code>aria-disabled</code>) and is described by its reason.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D1</b>–<b>D4</b>, <b>D8</b>, <b>D9</b>, <b>D14</b>, <b>D15</b>, <b>D17</b>, <b>D28</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Scheduled ===================== -->
+  <section class="view fill" data-view="scheduled" aria-label="Scheduled" hidden>
+    <div class="view-main" data-host="scheduled"></div>
+    <aside class="notes" aria-labelledby="n-sc-h">
+      <h2 class="notes-h" id="n-sc-h">About This View</h2>
+      <p class="notes-p"><b>Scheduled</b> is a view in the folder pane under Flagged, across all accounts, sorted by send time, soonest first (D5). The messages themselves are drafts in each account's Drafts folder, so Drafts lists them too, with the same time.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-sc">Scheduled</span>
+        <div class="segmented" role="group" aria-labelledby="c-sc" data-ctl="scheduled">
+          <button type="button" data-v="open">One Open</button>
+          <button type="button" data-v="drafts">Seen In Drafts</button>
+          <button type="button" data-v="change">Change Time</button>
+          <button type="button" data-v="edit">Editing</button>
+          <button type="button" data-v="passed">Time Passed While Editing</button>
+          <button type="button" data-v="sending">Sending Now</button>
+          <button type="button" data-v="kept">Kept As Draft</button>
+          <button type="button" data-v="other">Scheduled In Another App</button>
+          <button type="button" data-v="loading">Loading</button>
+          <button type="button" data-v="error">Could Not Load</button>
+          <button type="button" data-v="empty">Empty</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Send Now</b> sends at once, like Send (no question): the row leaves and the usual sent note follows (D18).</li>
+          <li><b>Edit</b> opens the composer. While it is open the message is <b>paused</b>: it does not go out half-edited. Closing it with <b>Keep Schedule</b> saves and keeps the time (D6).</li>
+          <li><b>Time passed while editing</b>: nothing is sent; closing asks Send Now, Choose A New Time or Keep As Draft.</li>
+          <li><b>Keep As Draft</b> takes the time off; the message stays in Drafts as an ordinary draft, with Undo. Nothing is deleted (D7). Discard in the composer moves it to Trash, as for any draft.</li>
+          <li><b>Scheduled in another WeMailIt app</b> (the desktop app on the same mailbox, or the other way round): shown with its time but sent only by the app that scheduled it. Editing it here changes the draft, so the other app no longer sends it, and says so (D11).</li>
+          <li>The count beside Scheduled is the number waiting; it turns red with "Not Sent" when one failed (view 3).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>Scheduled is a folder like the others: the list and the keys work as in any folder. Rows are read with the time first: "Sends Thursday 10 December 08:00, to Lee Chen, Re: Harbor Migration…".</li>
+          <li>In the open message the bar's buttons come first in the Tab order: Send Now, Edit, Change Time, Keep As Draft.</li>
+          <li>Loading and Sending are polite statuses; Could Not Load is <code>role="alert"</code> with Try Again.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D4</b>–<b>D7</b>, <b>D11</b>, <b>D18</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. At The Time ===================== -->
+  <section class="view fill" data-view="sendtime" aria-label="At The Time" hidden>
+    <div class="view-main" data-host="sendtime"></div>
+    <aside class="notes" aria-labelledby="n-st-h">
+      <h2 class="notes-h" id="n-st-h">About This View</h2>
+      <p class="notes-p">What happens at the time, and how Avery hears about it. Here it is Thursday 10 December; the message was due at 08:00.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-st">Outcome</span>
+        <div class="segmented" role="group" aria-labelledby="c-st" data-ctl="sendtime">
+          <button type="button" data-v="sent">Sent</button>
+          <button type="button" data-v="retry">Mailcow Not Reached</button>
+          <button type="button" data-v="password">Password Refused</button>
+          <button type="button" data-v="changed">Changed Elsewhere</button>
+          <button type="button" data-v="gone">Draft Gone</button>
+          <button type="button" data-v="partial">Some Recipients Refused</button>
+          <button type="button" data-v="maybe">May Have Been Sent</button>
+          <button type="button" data-v="late">Desktop: Sent Late</button>
+          <button type="button" data-v="missed">Desktop: Missed While Off</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Who sends</b>: the WeMailIt server, also when Avery is signed out; the desktop app only while it runs (D8, D9).</li>
+          <li><b>Before sending</b> the sender checks that the draft is still exactly the copy it scheduled (draft id, revision and Message-ID, as for Send). If not, it sends nothing (D11).</li>
+          <li><b>After sending</b> the draft is removed only once the copy in Sent is saved: the approved draft exception 2, unchanged. If the Sent copy fails, the draft stays marked Sent · Kept Here, as today.</li>
+          <li><b>Temporary failures</b> (Mailcow not reached, "try later") are tried again at +15, +30 and +60 minutes, then up to 2 hours late; after that it is Not Sent (D12).</li>
+          <li><b>Lasting failures</b> stop at once: password refused, no saved password, changed or gone draft, over the limits, every recipient refused, person blocked (D12, D32).</li>
+          <li><b>May Have Been Sent</b> is never tried again by itself, as for Send.</li>
+          <li><b>Files</b> travel inside the draft on Mailcow, so a file cannot go missing on its own. A forward's files were copied into the draft when it was first saved. If a file was taken out of the draft elsewhere, that is Changed Elsewhere.</li>
+          <li><b>How Avery is told</b> (D13): the bar across the list and reading pane, the red Not Sent count, the open message's bar, and in the desktop app a Windows notification. Sent ones get a short note only if WeMailIt is open.</li>
+          <li><b>Desktop, computer off</b>: up to 1 hour late it sends at start and says how late; later than that it asks first (D9).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The bar is a polite status (it is news, not an error in what Avery is doing); its button <b>Open Scheduled</b> is one Tab stop. It cannot be closed while something is Not Sent.</li>
+          <li>The "Missed While Off" question is a dialog: focus on its title, the list read in order, Escape means Review In Scheduled (nothing is sent).</li>
+          <li>The open message's red bar is read with the message (not an alert); its first button gets the focus when opened from the bar.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D8</b>, <b>D9</b>, <b>D11</b>–<b>D14</b>, <b>D32</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Where It Lives, Who Acts ===================== -->
+  <section class="view" data-view="where" aria-label="Where It Lives And Who Acts" hidden>
+    <div class="view-main" data-host="where"></div>
+    <aside class="notes" aria-labelledby="n-wh-h">
+      <h2 class="notes-h" id="n-wh-h">About This View</h2>
+      <p class="notes-p">Not a screen in the app: the options for where scheduled and snoozed mail is kept, and who acts at the time, with their trade-offs. The recommended row is tinted.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-wh">Topic</span>
+        <div class="segmented" role="group" aria-labelledby="c-wh" data-ctl="where">
+          <button type="button" data-v="send">Send Later</button>
+          <button type="button" data-v="snooze">Snooze</button>
+          <button type="button" data-v="who">Who Acts At The Time</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Facts Used</h3>
+        <ul class="notes-list">
+          <li>The WeMailIt server keeps each linked mailbox's password encrypted, and today syncs in the background only for people active in the last 30 minutes (docs/development.md, Background sync). Acting while nobody is signed in is new (D8).</li>
+          <li>A linked desktop app does not send its mail through the server and the server does not have the app's accounts (docs/desktop-server-link.md). The server cannot stand in for a desktop app that is off.</li>
+          <li>Drafts already have the two approved removals: the direct predecessor after a new save, and a sent message's draft after its Sent copy is saved. Send Later needs no third one.</li>
+          <li>Tags are keywords on the messages; a move keeps them (docs/mail-window.md, Tags).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D4</b>, <b>D8</b>–<b>D11</b>, <b>D19</b>–<b>D21</b>, <b>D24</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Snooze ===================== -->
+  <section class="view fill" data-view="snooze" aria-label="Snooze" hidden>
+    <div class="view-main" data-host="snooze"></div>
+    <aside class="notes" aria-labelledby="n-sn-h">
+      <h2 class="notes-h" id="n-sn-h">About This View</h2>
+      <p class="notes-p">A new <b>Snooze</b> button in the reading pane's toolbar, after Tag; the same in the right-click menu and on a row while the pointer is over it. Snooze hides the conversation until the chosen time, then brings it back to the top of the Inbox.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-sn">Snooze</span>
+        <div class="segmented" role="group" aria-labelledby="c-sn" data-ctl="snooze">
+          <button type="button" data-v="menu">Toolbar Menu</button>
+          <button type="button" data-v="row">On A Row</button>
+          <button type="button" data-v="custom">Choose Date And Time</button>
+          <button type="button" data-v="done">Snoozed</button>
+          <button type="button" data-v="several">Several Chosen</button>
+          <button type="button" data-v="nofolder">No Snoozed Folder Yet</button>
+          <button type="button" data-v="busy">Snoozing</button>
+          <button type="button" data-v="error">Could Not Snooze</button>
+          <button type="button" data-v="notmail">From Sent</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Quick choices</b> (D22): Later Today (+3 hours, on the hour; only before 18:00), Tomorrow 08:00, This Weekend Saturday 09:00 (not shown on Saturday and Sunday), Next Week Monday 08:00, then Choose Date And Time….</li>
+          <li><b>What it does</b>: moves the conversation's messages in this folder to the account's <b>Snoozed</b> folder on Mailcow (D19), and remembers the time and the folder it came from (D20). Phones and other programs see it leave the Inbox too.</li>
+          <li><b>No Snoozed folder yet</b>: asked once per account, as for Drafts: Create Snoozed Folder or Choose A Folder. WeMailIt never makes a folder without asking.</li>
+          <li><b>Several chosen</b>: one time for all, also across accounts; each account uses its own Snoozed folder (D26). At most 1,000 messages in one change, as for every action.</li>
+          <li><b>The note</b> says "Snoozed Until Tomorrow, 08:00." with Undo, which moves it back as it was; Z or Ctrl+Z undo too.</li>
+          <li><b>Where it is offered</b>: any mail folder except Drafts, Sent, Trash, Junk and Snoozed itself; greyed there with the reason (D23).</li>
+          <li><b>Errors</b> come back as for Move To: the conversation returns and the red strip says why.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>B</b> opens Snooze for the chosen conversations, or the open one (D28), by key place like E and V; not while typing.</li>
+          <li>The menu is <code>role="menu"</code> named "Snooze Until"; items read with their time; 1 to 4 choose a quick choice; Escape closes and the focus goes back to Snooze (or to the row).</li>
+          <li>The row's hover buttons are not Tab stops (the list is one Tab stop, as today); the keyboard uses B or the right-click menu.</li>
+          <li>The note is a polite status and never takes the focus. After snoozing, the next conversation opens and gets the focus in the list, as after Archive.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D19</b>, <b>D20</b>, <b>D22</b>, <b>D23</b>, <b>D26</b>, <b>D28</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Snoozed And Waking ===================== -->
+  <section class="view fill" data-view="snoozed" aria-label="Snoozed And Waking" hidden>
+    <div class="view-main" data-host="snoozed"></div>
+    <aside class="notes" aria-labelledby="n-sz-h">
+      <h2 class="notes-h" id="n-sz-h">About This View</h2>
+      <p class="notes-p"><b>Snoozed</b> is a view under Scheduled, across accounts, sorted by when each comes back. Each account's Snoozed folder also shows in its folder list, with the same rows.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-sz">Snoozed</span>
+        <div class="segmented" role="group" aria-labelledby="c-sz" data-ctl="snoozed">
+          <button type="button" data-v="list">Snoozed View</button>
+          <button type="button" data-v="woke">Back In Inbox</button>
+          <button type="button" data-v="early">Back Early: New Reply</button>
+          <button type="button" data-v="late">Desktop: Back Late</button>
+          <button type="button" data-v="other">Snoozed Elsewhere</button>
+          <button type="button" data-v="tag">In A Tag View</button>
+          <button type="button" data-v="loading">Loading</button>
+          <button type="button" data-v="error">Could Not Load</button>
+          <button type="button" data-v="empty">Empty</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Wake Now</b> brings it back at once; <b>Change Time</b> opens the same menu. Both have Undo (D29).</li>
+          <li><b>At the time</b> the messages move back to the folder they came from (Inbox here) and are marked unread, so every program shows them as new. In WeMailIt the conversation sits at the top of the Inbox, with "Back From Snooze", until it is opened (D21).</li>
+          <li><b>A new reply</b> from someone else in a snoozed conversation brings the whole conversation back early (D25). Your own replies do not.</li>
+          <li><b>Who wakes it</b>: the server, also while Avery is signed out; the desktop app only while it runs, and at its next start for any that were due (D24).</li>
+          <li><b>Snoozed elsewhere</b>: a message in Snoozed that this app has no time for (snoozed by the other WeMailIt app, or moved there by hand) shows "No Time Known Here". It stays until Wake Now, or until the app that snoozed it wakes it.</li>
+          <li><b>Tags</b> stay on snoozed mail. A tag view lists it with its folder, Snoozed, and the time (D27).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>Rows read the time first: "Back Thursday 10 December 08:00, Priya Nair, Q1 Budget Review".</li>
+          <li>The "Back From Snooze" line is part of the row's name; it is not announced by itself when it appears (a sync is not news).</li>
+          <li>In the desktop app, waking does not make a Windows notification by default (D21).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D20</b>, <b>D21</b>, <b>D24</b>, <b>D25</b>, <b>D27</b>, <b>D29</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The web client at phone width (390 px), as the phone layout is built: menus are bottom sheets, every target is at least 44 px (D30).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Composer</b>: Send stays in the top bar; <b>Send Later…</b> is the first item of More, so Send is never slowed down by a press-and-hold.</li>
+          <li><b>Choose Date And Time</b> uses the phone's own date and time pickers (<code>input type="date"</code>, <code>type="time"</code>); the line under them says the result in words.</li>
+          <li><b>Snooze</b> is in the reading screen's More and in the choosing bar's More. After snoozing you are back in the list with the Undo note, as after Archive.</li>
+          <li><b>Scheduled and Snoozed</b> are in the Folders drawer, under Flagged.</li>
+          <li>The sheets close with Back, a tap above them or a swipe down, as the other sheets.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 8: <b>D30</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref dec">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with its reason. Approve by number ("all as recommended", or "all except D13: add the Inbox note"). Items marked Security change what WeMailIt does without you, or with your mailbox password; items marked Owner To Decide are a matter of product choice more than of design.</p>
+
+        <div class="ref-block">
+          <h2>Send Later</h2>
+          <ol class="decisions">
+            <li><b>The control in the composer.</b><span class="opts-t">Options: a split Send button (Send, and an arrow with Send Later); a separate Send Later button beside Send; Send Later only under More.</span><span class="rec">The split button. Send stays where it is and does what it does; scheduling is one click away and visibly belongs to sending. A separate button makes the action bar wider on narrow windows; More hides it. On a phone it is the first item of More (D30).</span></li>
+            <li><b>Quick choices.</b><span class="opts-t">Options: Later Today (+3 hours, on the hour, only before 17:00), Tomorrow Morning 08:00, Tomorrow Afternoon 13:00, Monday Morning 08:00 (not when tomorrow is Monday), Choose Date And Time; or a setting for your own morning and afternoon hours now; or only Choose Date And Time.</span><span class="rec">The four fixed choices plus Choose Date And Time, with fixed hours in the first version. A setting for the hours can follow when people ask for it; fixed hours keep the menu predictable and short.</span></li>
+            <li><b>Time zones.</b><span class="opts-t">Options: the computer's or browser's time zone, with another zone possible in Choose Date And Time; a time zone setting in WeMailIt; always the account's time zone kept on the server.</span><span class="rec">The computer's or browser's zone, said in the menu ("Amsterdam time"), and a Time Zone field in Choose Date And Time for "08:00 in New York". The moment is stored as an exact instant (UTC): if you travel, it still goes at the same moment, and the Scheduled row then shows both times. A time that does not exist on a clock-change night moves to the first time after it, and the dialog says so.</span></li>
+            <li><b>Where a scheduled message lives.</b><span class="opts-t">Options: (a) as a draft in the account's Drafts folder on Mailcow, with the time in a WeMailIt header (<code>X-WeMailIt-Send-At</code>), and a record in the sending app's database; (b) in a new Scheduled folder on Mailcow; (c) only in WeMailIt's database (the server's PostgreSQL or the desktop app's store), nothing in Mailcow until it is sent.</span><span class="rec">(a). It survives the loss of the server or the computer, a phone sees it as a draft, and it reuses everything drafts already do: autosave, Changed Elsewhere, files kept in the copy, and the approved removal after the Sent copy is saved, so no new exception is needed. If someone sends or edits the draft from a phone, the copy is no longer the one scheduled and WeMailIt sends nothing (D11). (b) needs a new permanent removal from that folder after sending, which is not approved, and other programs do not treat it as drafts. (c) is invisible to phones, keeps whole messages with files in WeMailIt's database, and a desktop disk failure loses them. See view 4.</span></li>
+            <li><b>The Scheduled view.</b><span class="opts-t">Options: a view in the folder pane under Flagged, across accounts, shown only while something is scheduled; always shown; no view, only a "Scheduled" tag in Drafts.</span><span class="rec">Under Flagged, across accounts, shown while at least one message is scheduled or not sent, and in Drafts each scheduled draft also carries its time. Always showing an empty view adds a line most people never use.</span></li>
+            <li><b>Editing a scheduled message.</b><span class="opts-t">Options: paused while the composer is open, with Keep Schedule as the primary button and Send Now, Change Time and Keep As Draft under its arrow; edited copy sent at the time even if the composer is still open; editing unschedules it.</span><span class="rec">Paused while open. A message must never go out half-edited. If the time passes meanwhile, nothing is sent and closing asks what to do. Editing in place keeps the schedule, so people do not have to schedule again after fixing a typo.</span></li>
+            <li><b>Taking the time off.</b><span class="opts-t">Options: Keep As Draft (stays in Drafts as an ordinary draft); Cancel (the word suggests the message goes); Delete.</span><span class="rec">Keep As Draft, with Undo. Nothing is deleted; Discard in the composer moves it to Trash as for any draft. "Cancel" is avoided because it reads as throwing the message away.</span></li>
+            <li><b>Who sends for the web client: the server, while nobody is signed in.</b> <span class="tag tag-warn sec">Security</span><span class="opts-t">Options: the server sends at the time with the mailbox password it keeps encrypted, also when the person is signed out; only while the person has an active session (then it rarely works); not on the server at all.</span><span class="rec">The server sends without a session, within strict limits: only from an account that has a saved password (Mailbox Login without one: Send Later greyed, with the reason), only for a person who is not blocked, only from an account still linked and in the scope the person had when scheduling, and only the exact draft copy that was scheduled. This is the first thing the server does for a person who is not there; the same applies to waking snoozed mail (D24). Docs and the admin's server settings say so (D31).</span></li>
+            <li><b>Desktop app only, computer off at the time.</b> <span class="tag tag-accent sec">Owner To Decide</span><span class="opts-t">Options: (a) send at the next start if at most 1 hour late, saying how late, and ask first if later (Send Now, Choose A New Time, Keep As Draft); (b) always send at the next start, however late; (c) never send late, always ask; (d) hand the message to a linked WeMailIt server.</span><span class="rec">(a), and say it before scheduling: the menu says the computer must be on with WeMailIt running. A birthday wish a day late, or "running 5 minutes late" sent the next morning, does harm, so a long delay asks first. (d) is not possible today: a linked app does not share its accounts with the server, and the server would need the same mailbox linked by the person. It can come later as "Let The Server Send It" when the same mailbox is on both.</span></li>
+            <li><b>Closing the desktop app with messages waiting.</b><span class="opts-t">Options: a line in the existing close question when something is due in the next 24 hours; a separate question every time; nothing.</span><span class="rec">The line: "2 scheduled messages are due in the next 24 hours; they are sent only while WeMailIt runs." with Close Anyway and Keep Open. No separate question when nothing is due soon. (Whether the app can keep running in the notification area after its window closes was not checked; if it can, that becomes a third button.)</span></li>
+            <li><b>Two WeMailIt apps on the same mailbox.</b><span class="opts-t">Options: only the app that scheduled it sends; the others show it ("Scheduled In Another WeMailIt App") and editing there stops the first app from sending; any app may send it, with a claim on the message first.</span><span class="rec">Only the scheduling app sends, and before sending it sets a WeMailIt keyword on the draft with a conditional change (IMAP <code>UNCHANGEDSINCE</code>) as a claim, so even a double start of the same app cannot send twice. Other apps read the header, show the time, and anyone who edits the draft makes it a new copy, which the first app then does not send and reports as Changed Elsewhere.</span></li>
+            <li><b>Failures at the time.</b><span class="opts-t">Options: try temporary failures again at +15, +30 and +60 minutes, up to 2 hours late, then Not Sent; try again until it works; never try again.</span><span class="rec">The +15/+30/+60 tries, up to 2 hours late. Lasting failures (password refused, no saved password, draft changed or gone, over the limits, every recipient refused, person blocked) stop at once; May Have Been Sent is never tried again by itself. Some recipients refused: sent to the others and reported, as Send does.</span></li>
+            <li><b>How the person is told.</b> <span class="tag tag-accent sec">Owner To Decide</span><span class="opts-t">Options: in WeMailIt only (a bar across the list and reading pane, a red Not Sent count beside Scheduled, the open message's bar) plus a Windows notification in the desktop app; the same plus a short note WeMailIt puts in the Inbox on Mailcow, so a phone sees it too; an email (WeMailIt cannot send mail of its own).</span><span class="rec">In WeMailIt, plus the Windows notification. A note put into the Inbox would reach the phone, but it is a message nobody sent, which looks like phishing and cannot be told from a forged one; it is offered here only as an owner's choice.</span></li>
+            <li><b>Limits.</b><span class="opts-t">Options: at least 2 minutes ahead (sooner: Send Now is offered), at most 1 year ahead, at most 100 waiting per person; other numbers.</span><span class="rec">2 minutes, 1 year, 100 per person. The send limits are checked when scheduling and again at the time (they may have changed); the per-person send limits apply at the time, so messages due together go one after another, and waiting for the limit counts as a temporary failure.</span></li>
+            <li><b>Meeting invitations.</b><span class="opts-t">Options: Send Later not offered for invitations, updates, cancellations and answers; offered.</span><span class="rec">Not offered, greyed with "Invitations are sent when you save the event." The event is saved in the calendar at once; an invitation that leaves days later would disagree with what attendees' calendars show.</span></li>
+            <li><b>Vacation Reply.</b><span class="opts-t">Options: no link between them; a hint in the Scheduled view while a vacation reply is on; scheduling turns the vacation reply off at the time.</span><span class="rec">No link. The vacation reply is Mailcow's and answers incoming mail; scheduled messages are yours and go out at their time either way. Mixing them (turning a reply off by schedule) is its own feature.</span></li>
+            <li><b>After scheduling.</b><span class="opts-t">Options: the composer closes with a note "Scheduled For Thursday 10 December, 08:00." with Undo and View Scheduled; the composer stays open saying it is scheduled.</span><span class="rec">Closes with the note. Undo opens it again, unscheduled, exactly as it was.</span></li>
+            <li><b>Send Now.</b><span class="opts-t">Options: sends at once without a question; asks first.</span><span class="rec">At once, like Send; the message was ready already. The sent note follows as for Send.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Snooze</h2>
+          <ol class="decisions">
+            <li><b>Where snoozed mail lives.</b><span class="opts-t">Options: (a) moved to a Snoozed folder on Mailcow and back at the time; (b) left in the Inbox with a keyword, hidden only by WeMailIt; (c) only in WeMailIt's database, hidden only by WeMailIt.</span><span class="rec">(a). Phones and other programs see the Inbox without it, which is what snoozing means; the mail is never out of sight for good, as the Snoozed folder is visible everywhere. Moving is an ordinary move: nothing is deleted. With (b) and (c) a phone still shows the mail as if it were never snoozed, and the time is lost with the database. The folder is created only when asked, once per account (view 5).</span></li>
+            <li><b>Where the time is kept.</b><span class="opts-t">Options: in the database of the app that snoozed it (the server's, or the desktop app's), with one fixed keyword <code>$WeMailItSnoozed</code> on the messages; the time written in a keyword (<code>$WeMailItWake_20261210T0700Z</code>); only the database.</span><span class="rec">The database plus the one fixed keyword. Every different keyword takes a place in the folder's keyword list on Mailcow, so a keyword per time would fill it (the same limit tags meet). The fixed keyword lets the other WeMailIt app recognise snoozed mail and show "No Time Known Here" with Wake Now. WeMailIt's own keywords are never listed under Found In Your Mail.</span></li>
+            <li><b>Coming back to the top of the Inbox.</b><span class="opts-t">Options: move back and mark unread; WeMailIt shows it at the top with "Back From Snooze" until opened; move back only (it lands at its old date, far down the list); copy it in as a new message with today's date.</span><span class="rec">Move back, mark unread, and top of WeMailIt's Inbox until opened. Mail servers keep the arrival date, so other programs show it at its old place, but unread and bold. A new copy with a new date would mean removing the old one, which is a deletion and not allowed. No Windows notification by default for coming back; a setting can add it later.</span></li>
+            <li><b>Quick choices.</b><span class="opts-t">Options: Later Today (+3 hours, only before 18:00), Tomorrow 08:00, This Weekend Saturday 09:00 (not on Saturday and Sunday), Next Week Monday 08:00, Choose Date And Time; the Send Later list; more choices.</span><span class="rec">These five. They differ from Send Later on purpose: mail is snoozed to the weekend, not sent then.</span></li>
+            <li><b>Where Snooze is offered, and where mail goes back.</b><span class="opts-t">Options: any mail folder except Drafts, Sent, Trash, Junk and Snoozed, back to the folder it came from; Inbox only; anywhere, always back to the Inbox.</span><span class="rec">Any mail folder except those, back to where it came from (Inbox when that folder is gone, saying so). Snoozing a sent message or a draft has no clear meaning; Trash and Junk are on their way out.</span></li>
+            <li><b>Who wakes it.</b> <span class="tag tag-warn sec">Security</span><span class="opts-t">Options: the server, also while the person is signed out (as D8); only while signed in; the desktop app only while it runs, and at its next start for those due.</span><span class="rec">The server while signed out, under the same limits as D8; the desktop app while it runs and at its next start, with the line "Back Late: this computer was off". Late is harmless here, so no question is asked.</span></li>
+            <li><b>A new reply in a snoozed conversation.</b><span class="opts-t">Options: bring the whole conversation back early; leave the new message in the Inbox and the rest snoozed; move the new message into Snoozed too.</span><span class="rec">Back early, with "Back Early: New Reply From Lee Chen". The point of snoozing was not to see it until it matters; a reply means it matters now. Only messages from others count; your own replies (in Sent) do not. Moving a just-arrived message away on its own would hide news.</span></li>
+            <li><b>Several conversations.</b><span class="opts-t">Options: one time for all chosen, across accounts too; only within one account (as Move To); one at a time.</span><span class="rec">One time for all, across accounts: each account has its own Snoozed folder, so unlike Move To there is no choice of folder to clash. An account without a Snoozed folder asks first; the others go on.</span></li>
+            <li><b>Tags.</b><span class="opts-t">Options: tags stay on snoozed mail and a tag view lists it with its folder (Snoozed) and time; tag views hide snoozed mail; Snoozed becomes a tag.</span><span class="rec">They stay and show with the time. A move keeps keywords, so tags are untouched; hiding it from a tag view would make a project look incomplete. Snoozed is a state, not a tag.</span></li>
+            <li><b>Keys.</b><span class="opts-t">Options: B for Snooze and Ctrl+Shift+Enter for Send Later; other keys; none.</span><span class="rec">B (as Gmail, which many people know) and Ctrl+Shift+Enter, both by key place like the other mail keys; 1 to 4 choose a quick choice in either menu.</span></li>
+            <li><b>Waking by hand.</b><span class="opts-t">Options: Wake Now and Change Time in the open message and the right-click menu, with Undo; Wake Now only; Move To as the only way.</span><span class="rec">Wake Now and Change Time, with Undo. Moving it out with Move To also works and simply ends the snooze.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Both</h2>
+          <ol class="decisions">
+            <li><b>Phone.</b><span class="opts-t">Options: Send Later as the first item of the composer's More, Snooze in the reading screen's More and the choosing bar's More, sheets with the quick choices, the phone's own date and time pickers; press-and-hold on Send; a swipe on a row to snooze.</span><span class="rec">More and sheets, as drawn in view 7. Press-and-hold is hard to discover and slows Send; swipes are not used anywhere else in WeMailIt yet.</span></li>
+            <li><b>The administrator's switch.</b> <span class="tag tag-warn sec">Security</span> <span class="tag tag-accent sec">Owner To Decide</span><span class="opts-t">Options: a setting in Administration → General, "Send And Wake Mail While People Are Signed Out", on by default; the same, off by default; no setting.</span><span class="rec">The setting, on by default, with a line saying what it means. Off: the web client hides Send Later and Snooze; what is waiting stays where it is, marked "Paused By Your Administrator", and nothing is lost.</span></li>
+            <li><b>Blocked person, unlinked mailbox, changed mail server.</b> <span class="tag tag-warn sec">Security</span><span class="opts-t">Options: everything waiting is held (not sent, not woken) and shown as Not Sent or Paused after the next sign-in; carried on regardless.</span><span class="rec">Held. Blocking means the server does nothing for that person. Snoozed mail is still in the Snoozed folder, which any mail program shows. Scheduled messages are still drafts. After Unblock or a new link, what was due is asked about as in D9.</span></li>
+            <li><b>Words.</b><span class="opts-t">Options: Send Later…, Scheduled, Send Now, Change Time, Keep As Draft, Keep Schedule, Not Sent; Snooze, Snoozed, Wake Now, Back From Snooze; or Schedule Send, Outbox, Cancel, Remind Me.</span><span class="rec">The first set. "Outbox" suggests mail stuck by an error; "Cancel" reads as throwing away; "Remind Me" suggests a separate reminder, not that the message leaves the Inbox.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>Whether a Mailbox Login session's password is kept after the session ends (D8 assumes not, so Send Later is greyed then).</li>
+            <li>How many keywords Mailcow's Dovecot accepts per folder in practice (D20 assumes a limit, as Tags found); no real Mailcow was contacted.</li>
+            <li>Whether the desktop app can keep running in the notification area after its window closes (D10).</li>
+            <li>Whether SOGo or Mailcow has a Send Later or Snooze of its own that WeMailIt should read; I found none in the docs here.</li>
+            <li>No product code was written or run: this is a static page. The sizes come from tokens.css and the existing mockups.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>Nothing is deleted. A scheduled message's draft is removed only by the approved exception 2 (after its Sent copy is saved); Keep As Draft and Discard keep it or move it to Trash. Snooze and waking are ordinary moves.</li>
+          <li>No secret is shown. The server's use of the saved mailbox password is said in words, never shown.</li>
+          <li>Every view has its busy, empty and error states, and a phone layout.</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone (every coloured chip has words).</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var A1 = 'avery@example.com', A2 = 'avery.brooks@example.net';
+  var ZONE = 'Amsterdam time';
+  var SEND_CHOICES = [['Later Today', 'Today, 19:00', 'Today at 19:00'], ['Tomorrow Morning', 'Thu 10 Dec, 08:00', 'Thursday 10 December at 08:00'], ['Tomorrow Afternoon', 'Thu 10 Dec, 13:00', 'Thursday 10 December at 13:00'], ['Monday Morning', 'Mon 14 Dec, 08:00', 'Monday 14 December at 08:00']];
+  var SNOOZE_CHOICES = [['Later Today', 'Today, 19:00'], ['Tomorrow', 'Thu 10 Dec, 08:00'], ['This Weekend', 'Sat 12 Dec, 09:00'], ['Next Week', 'Mon 14 Dec, 08:00']];
+  var INBOX = [
+    { id: 'lee', from: 'Lee Chen', av: 4, ini: 'LC', subj: 'Harbor Migration: Cutover Plan v3', snip: 'Attached the revised plan. Can you check the rollback steps before Friday?', time: '16:02', unread: true, acct: 1, n: 3, tag: 'Projects' },
+    { id: 'priya', from: 'Priya Nair', av: 5, ini: 'PN', subj: 'Q1 Budget Review', snip: 'Here are the numbers from finance. Nothing urgent, but before the 18th please.', time: '14:47', acct: 1 },
+    { id: 'bill', from: 'Northwind Billing', av: 2, ini: 'NB', subj: 'Invoice 2026-1184 Is Ready', snip: 'Your invoice for December is attached. Payment is due on 23 December.', time: '11:05', acct: 1, att: true },
+    { id: 'sam', from: 'Sam Okafor', av: 1, ini: 'SO', subj: 'Lunch Thursday?', snip: 'The new place on the corner opens tomorrow. 12:30?', time: '09:31', acct: 1 },
+    { id: 'dana', from: 'Dana Whitfield', av: 3, ini: 'DW', subj: 'Conference Travel Forms', snip: 'Please fill in the travel form by Monday so I can book the hotel.', time: 'Tue', acct: 2 }
+  ];
+  var SCHED = [
+    { id: 's1', from: 'To: Lee Chen', av: 4, ini: 'LC', subj: 'Re: Harbor Migration: Cutover Plan v3', snip: 'Rollback steps look right. One change to step 7: we keep the old DNS for 48 hours…', when: 'Thu 10 Dec, 08:00', long: 'Thursday 10 December at 08:00', acct: 1 },
+    { id: 's2', from: 'To: Finance Team', av: 5, ini: 'FT', subj: 'Q1 Budget: My Numbers', snip: 'Attached are the figures for my team, as agreed on Monday.', when: 'Mon 14 Dec, 08:00', long: 'Monday 14 December at 08:00', acct: 1, att: true },
+    { id: 's3', from: 'To: Mum', av: 3, ini: 'MB', subj: 'Happy Birthday!', snip: 'Have a lovely day. We will call you in the evening.', when: 'Fri 18 Dec, 07:30', long: 'Friday 18 December at 07:30', acct: 2 }
+  ];
+  var SNOOZED = [
+    { id: 'z1', from: 'Priya Nair', av: 5, ini: 'PN', subj: 'Q1 Budget Review', snip: 'Here are the numbers from finance. Nothing urgent, but before the 18th please.', when: 'Thu 10 Dec, 08:00', long: 'Thursday 10 December at 08:00', acct: 1, fromF: 'Inbox' },
+    { id: 'z2', from: 'Dana Whitfield', av: 3, ini: 'DW', subj: 'Conference Travel Forms', snip: 'Please fill in the travel form by Monday so I can book the hotel.', when: 'Sat 12 Dec, 09:00', long: 'Saturday 12 December at 09:00', acct: 2, fromF: 'Inbox' },
+    { id: 'z3', from: 'Northwind Billing', av: 2, ini: 'NB', subj: 'Invoice 2026-1184 Is Ready', snip: 'Your invoice for December is attached. Payment is due on 23 December.', when: 'Mon 21 Dec, 09:00', long: 'Monday 21 December at 09:00', acct: 1, fromF: 'Inbox', tag: 'Finance' },
+    { id: 'z4', from: 'Harbor Newsletter', av: 1, ini: 'HN', subj: 'Winter Release Notes', snip: 'Everything that changed this quarter, in one page.', when: '', acct: 1, other: true }
+  ];
+
+  /* =====================================================================
+     SHARED PIECES
+     ===================================================================== */
+  var NOOP = ' data-act="noop"';
+  function tag(t, k) { return '<span class="tag' + (k ? ' tag-' + k : '') + '">' + t + '</span>'; }
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="btn ' + cls + '"' + (attrs || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  function av(p, size) { return '<span class="avatar av-' + p.av + (size ? ' ' + size : '') + '" aria-hidden="true">' + p.ini + '</span>'; }
+  function callout(kind, ic, html, role) { return '<div class="callout ' + (kind || '') + '"' + (role ? ' role="' + role + '"' : '') + '>' + icon(ic) + '<div>' + html + '</div></div>'; }
+  function errLine(id, text) { return '<p class="error" id="' + id + '" role="alert">' + icon('i-alert', 'sm') + '<span>' + text + '</span></p>'; }
+  function toast(ic, text, sub, actions, warn) { return '<div class="toast' + (warn ? ' warn' : '') + '" role="status">' + icon(ic) + '<span>' + text + (sub ? '<span class="sub">' + sub + '</span>' : '') + '</span><span class="t-acts">' + (actions || '') + '<button type="button" class="icon-btn" aria-label="Dismiss" title="Dismiss"' + NOOP + '>' + icon('i-x', 'sm') + '</button></span></div>'; }
+
+  function rail() {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m, i) { return '<li><button type="button" class="rail-btn" aria-label="' + m[0] + '" title="' + m[0] + '"' + (i === 0 ? ' aria-current="page"' : '') + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') + '</ul></aside>';
+  }
+  function topbar(desktop) {
+    return '<header class="topbar">' + btn('New Message', 'btn-primary new-msg', NOOP, 'i-pen') +
+      '<div class="search">' + icon('i-search', 'sm') + '<span>Search Mail</span></div><span class="spacer"></span>' +
+      '<span class="sync-chip">' + icon('i-check-circle', 'sm') + (desktop ? 'Desktop App · Synced · 16:19' : 'Synced · 16:19') + '</span>' +
+      '<button type="button" class="account-btn" aria-label="Account: Avery Brooks" title="Avery Brooks"' + NOOP + '><span class="avatar av-1" aria-hidden="true">AB</span></button></header>';
+  }
+  /* o.cur: current folder id; o.sched / o.snz counts; o.schedBad: not-sent count */
+  function folderPane(o) {
+    function f(id, ic, label, count, cls, isNew) {
+      return '<li><button type="button" class="folder' + (isNew ? ' is-new' : '') + '"' + (o.cur === id ? ' aria-current="page"' : '') + NOOP + '>' + icon(ic, 'sm') + '<span class="label">' + label + '</span>' + (count ? '<span class="count' + (cls ? ' ' + cls : '') + '">' + count + '</span>' : '') + '</button></li>';
+    }
+    var schedCount = o.schedBad ? o.schedBad + ' Not Sent' : (o.sched === undefined ? '3' : o.sched);
+    return '<nav class="folders" aria-label="Folders">' +
+      '<div class="folder-section"><ul>' + f('all', 'i-inbox', 'All Inboxes', '2', 'unread') + f('flag', 'i-flag', 'Flagged', '') +
+        (o.sched === 0 && !o.schedBad ? '' : f('sched', 'i-send-clock', 'Scheduled', schedCount, o.schedBad ? 'bad' : '', true)) +
+        (o.snz === 0 ? '' : f('snz', 'i-snooze', 'Snoozed', o.snz === undefined ? '4' : o.snz, '', true)) + '</ul></div>' +
+      '<div class="folder-section"><p class="folder-heading"><span class="acct-dot dot-1" aria-hidden="true"></span><span class="acct-addr">' + A1 + '</span></p><ul>' +
+        f('inbox', 'i-inbox', 'Inbox', o.inboxCount || '1', 'unread') + f('drafts', 'i-draft', 'Drafts', '3') + f('sent', 'i-sent', 'Sent', '') + f('archive', 'i-archive', 'Archive', '') +
+        (o.noSnzFolder ? '' : f('snz1', 'i-snooze', 'Snoozed', '3', '', true)) + f('junk', 'i-junk', 'Junk', '') + f('trash', 'i-trash', 'Trash', '') + '</ul></div>' +
+      '<div class="folder-section"><p class="folder-heading"><span class="acct-dot dot-2" aria-hidden="true"></span><span class="acct-addr">' + A2 + '</span></p><ul>' +
+        f('inbox2', 'i-inbox', 'Inbox', '') + f('drafts2', 'i-draft', 'Drafts', '1') + f('snz2', 'i-snooze', 'Snoozed', '1', '', true) + '</ul></div>' +
+      '<div class="folder-section"><p class="folder-heading">Tags</p><ul>' + f('tagproj', 'i-tag', 'Projects', '') + f('tagfin', 'i-tag', 'Finance', '') + '</ul></div>' +
+      '</nav>';
+  }
+  /* A list row. o: { sel, chip: [text, kind], hover, check, label } */
+  function row(c, o) {
+    o = o || {};
+    var name = (o.label || '') + c.from + ', ' + c.subj;
+    var chip = o.chip ? '<div class="msg-line when-line"><span class="when-chip' + (o.chip[1] ? ' ' + o.chip[1] : '') + (o.chipNew === false ? '' : ' is-new') + '">' + icon(o.chip[2] || 'i-clock', 'sm') + o.chip[0] + '</span>' + (c.tag ? tag(c.tag, c.tag === 'Finance' ? 'green' : 'blue') : '') + '</div>' : (c.tag ? '<div class="msg-line when-line">' + tag(c.tag, c.tag === 'Finance' ? 'green' : 'blue') + '</div>' : '');
+    return '<div class="msg acct-' + c.acct + (c.unread || o.unread ? ' unread' : '') + '" role="option" aria-selected="' + (o.sel ? 'true' : 'false') + '" tabindex="' + (o.sel ? '0' : '-1') + '" aria-label="' + name + '">' +
+      (o.check ? '<span class="row-check" aria-hidden="true"><span class="box' + (o.check === 'on' ? ' on' : '') + '">' + icon('i-check') + '</span></span>' : av(c)) +
+      '<div class="msg-line"><span class="sender">' + c.from + '</span>' + (c.n ? '<span class="tag">' + c.n + '</span>' : '') + '<span class="time">' + (o.time || c.time || '') + '</span></div>' +
+      '<div class="msg-line"><span class="subject">' + c.subj + '</span>' + (c.att ? '<span class="ind">' + icon('i-paperclip', 'sm') + '</span>' : '') + '</div>' +
+      '<div class="msg-line"><span class="snippet">' + c.snip + '</span></div>' + chip +
+      (o.hover ? '<span class="row-hover is-new"><button type="button" class="icon-btn" tabindex="-1" aria-label="Archive" title="Archive"' + NOOP + '>' + icon('i-archive', 'sm') + '</button><button type="button" class="icon-btn" tabindex="-1" aria-label="Snooze" title="Snooze (B)" aria-haspopup="menu" aria-expanded="true">' + icon('i-snooze', 'sm') + '</button></span>' : '') +
+      '</div>';
+  }
+  function listPane(title, meta, rowsHtml, toolbar) {
+    return '<section class="list-pane" aria-label="' + title + '"><div class="list-header"><h2>' + title + '</h2><span class="meta">' + meta + '</span></div>' +
+      (toolbar || '<div class="list-toolbar"><button type="button" class="chip-filter" aria-pressed="true"' + NOOP + '>All</button><button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>Unread</button><button type="button" class="chip-filter" aria-pressed="false"' + NOOP + '>Flagged</button><span class="spacer"></span></div>') +
+      '<div class="msg-scroll" role="listbox" aria-label="Conversations">' + rowsHtml + '</div></section>';
+  }
+  function readerToolbar(o) {
+    o = o || {};
+    var b = function (l, ic, extra) { return btn(l, 'btn-ghost', (extra || NOOP), ic); };
+    return '<div class="reader-toolbar" role="toolbar" aria-label="Conversation Actions">' + b('Archive', 'i-archive') + b('Delete', 'i-trash') + b('Junk', 'i-junk') + b('Move To', 'i-move') + '<span class="sep" aria-hidden="true"></span>' +
+      b('Mark Unread', 'i-unread') + b('Flag', 'i-flag') + b('Tag', 'i-tag') +
+      '<button type="button" class="btn btn-ghost is-new" aria-haspopup="menu" aria-expanded="' + (o.open ? 'true' : 'false') + '"' + (o.off ? ' aria-disabled="true" aria-describedby="snz-why"' : ' data-go="snooze:menu"') + ' title="Snooze (B)">' + icon('i-snooze', 'sm') + 'Snooze</button>' +
+      '<span class="spacer"></span><button type="button" class="icon-btn" aria-label="More" title="More"' + NOOP + '>' + icon('i-more') + '</button></div>';
+  }
+  function convBody(c, extraTop) {
+    return '<div class="reader-scroll"><div class="reader-inner">' + (extraTop || '') +
+      '<div class="conv-head"><h1 tabindex="-1">' + c.subj + '</h1><div class="conv-meta"><span>' + (c.n || 1) + ' message' + ((c.n || 1) > 1 ? 's' : '') + '</span><span>·</span><span>' + (c.acct === 1 ? A1 : A2) + '</span>' + (c.tag ? tag(c.tag, c.tag === 'Finance' ? 'green' : 'blue') : '') + '</div></div>' +
+      '<article class="card mail"><div class="mail-head">' + av(c) + '<div class="who"><span class="name">' + c.from + '</span><span class="to">To: Avery Brooks</span></div><span class="when">' + (c.time === 'Tue' ? 'Tuesday 8 December, 10:14' : 'Today, ' + c.time) + '</span></div>' +
+      '<div class="mail-body"><p>Hi Avery,</p><p>' + c.snip + '</p><p>Thanks,<br>' + c.from.split(' ')[0] + '</p>' + (c.att ? '<span class="att-line">' + icon('i-paperclip', 'sm') + 'invoice-2026-1184.pdf · 84 KB</span>' : '') + '</div></article>' +
+      '</div></div>';
+  }
+  function shell(o) {
+    return '<div class="shell">' + rail() + topbar(o.desktop) +
+      '<div class="workspace' + (o.bar ? ' has-bar' : '') + '">' + folderPane(o.folders || {}) + (o.bar || '') + o.list +
+      '<section class="reader" aria-label="Reading Pane">' + o.reader + (o.readerOverlay || '') + '<p class="mock-note" data-note></p></section>' +
+      '<aside class="sidebar" aria-label="Contact Details"><button type="button" class="icon-btn" aria-label="Show Contact Details" title="Show Contact Details"' + NOOP + '>' + icon('i-sidebar') + '</button></aside></div>' +
+      '<footer class="statusbar"><span class="item"><span class="ok" aria-hidden="true"></span>Connected</span><span class="item">' + (o.statusCount || '5 conversations') + '</span><span class="spacer"></span><span class="item">WeMailIt 0.9 · Engine 0.9</span></footer>' +
+      (o.overlay || '') + '</div>';
+  }
+
+  /* ---------- Menus ---------- */
+  function slMenu(kind, cls, o) {
+    o = o || {};
+    var isSend = kind === 'send';
+    var list = isSend ? SEND_CHOICES : SNOOZE_CHOICES;
+    var head = o.head || (isSend ? 'Send Later' : (o.count ? 'Snooze ' + o.count + ' Conversations Until' : 'Snooze Until'));
+    var id = isSend ? 'sl-menu' : 'sz-menu';
+    var pick = o.pick || (isSend ? 'compose:busy' : 'snooze:done');
+    var custom = o.custom || (isSend ? 'compose:custom' : 'snooze:custom');
+    return '<div class="menu sl ' + cls + ' is-new" role="menu" id="' + id + '" aria-label="' + head + '"><p class="menu-label" aria-hidden="true">' + head + '</p>' +
+      list.map(function (c, i) {
+        return '<button type="button" class="menu-item' + (i === 0 ? ' hl' : '') + '" role="menuitem" aria-label="' + c[0] + ', ' + c[1] + '" data-set="' + pick + '">' + icon(isSend ? 'i-send-clock' : 'i-snooze', 'sm') + '<span class="menu-item__label">' + c[0] + '</span><span class="menu-when">' + c[1] + '</span><span class="menu-kbd" aria-hidden="true">' + (i + 1) + '</span></button>';
+      }).join('') +
+      '<div class="menu-sep" role="separator"></div><button type="button" class="menu-item" role="menuitem" data-set="' + custom + '">' + icon('i-calendar', 'sm') + '<span class="menu-item__label">Choose Date And Time…</span></button>' +
+      '<p class="menu-foot">' + (isSend ? 'Times in ' + ZONE + ' (CET). ' + (o.desktop ? '' : 'The WeMailIt server sends it, also when you are signed out.') : 'Times in ' + ZONE + ' (CET). It comes back to the top of its folder, unread.') + '</p>' +
+      (o.desktop ? '<p class="menu-foot warn">' + icon('i-laptop', 'sm') + ' This computer must be on, with WeMailIt running, at that time. If it is not, WeMailIt sends it when it next starts, or asks you if that is more than an hour late.</p>' : '') +
+      '</div>';
+  }
+  /* Choose Date And Time dialog. kind: send|snooze; s: ok|zone|past */
+  function dateDialog(kind, s) {
+    var isSend = kind === 'send';
+    var past = s === 'past', zone = s === 'zone';
+    var title = isSend ? 'Send Later' : 'Snooze Until';
+    var date = past ? '2026-12-09' : (isSend ? '2026-12-14' : '2026-12-16');
+    var time = past ? '09:00' : (zone ? '09:00' : '08:00');
+    var line = past ? '' : zone
+      ? '<b>Monday 14 December at 09:00 in New York</b><span class="sub">That is 15:00 Amsterdam time, in 4 days and 23 hours.</span>'
+      : isSend ? '<b>Monday 14 December at 08:00</b><span class="sub">Amsterdam time (CET), in 4 days and 16 hours.</span>'
+               : '<b>Wednesday 16 December at 08:00</b><span class="sub">Amsterdam time (CET). It comes back to the top of the Inbox, unread.</span>';
+    return '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dd-t"><h2 class="dlg-title" id="dd-t" tabindex="-1">' + title + '</h2>' +
+      '<p class="dlg-text">' + (isSend ? 'Re: Harbor Migration: Cutover Plan v3, to Lee Chen.' : 'Lunch Thursday?, from Sam Okafor.') + '</p>' +
+      '<form onsubmit="return false" aria-label="' + title + '"><div class="dlg-body">' +
+        '<div class="field-row"><div class="field"><label for="dd-date">Date</label><input class="input" id="dd-date" type="date" value="' + date + '" min="2026-12-09" max="2027-12-09"' + (past ? ' aria-invalid="true" aria-describedby="dd-err"' : '') + '></div>' +
+        '<div class="field"><label for="dd-time">Time</label><input class="input" id="dd-time" type="time" value="' + time + '"' + (past ? ' aria-invalid="true" aria-describedby="dd-err"' : '') + '></div></div>' +
+        '<div class="field"><label for="dd-zone">Time Zone</label><select class="input" id="dd-zone"><option' + (zone ? '' : ' selected') + '>Your Time Zone · Amsterdam (CET)</option><option' + (zone ? ' selected' : '') + '>New York (EST)</option><option>London (GMT)</option><option>Singapore (SGT)</option><option>More Time Zones…</option></select></div>' +
+        (past ? errLine('dd-err', 'That time has passed: today at 09:00. Choose a time at least 2 minutes from now, or ' + (isSend ? 'use Send instead.' : 'leave the conversation where it is.')) : '<div class="preview-line" aria-live="polite">' + line + '</div>') +
+      '</div><div class="acts">' + btn('Cancel', 'btn-secondary', ' data-set="' + (isSend ? 'compose:menu' : 'snooze:menu') + '"') +
+        '<button type="button" class="btn btn-primary"' + (past ? ' disabled' : ' data-set="' + (isSend ? 'compose:done' : 'snooze:done') + '"') + '>' + (isSend ? 'Schedule Send' : 'Snooze') + '</button></div></form></div></div>';
+  }
+
+  /* =====================================================================
+     COMPOSER
+     ===================================================================== */
+  function composer(o) {
+    o = o || {};
+    var sched = o.sched;
+    var arrowOff = o.arrowOff;
+    var main = sched
+      ? '<button type="button" class="btn btn-primary main is-new"' + NOOP + '>' + icon('i-send-clock', 'sm') + 'Keep Schedule</button>'
+      : '<button type="button" class="btn btn-primary main"' + (o.busy ? ' disabled' : NOOP) + '>' + icon('i-send', 'sm') + 'Send</button>';
+    var arrow = '<button type="button" class="btn btn-primary arrow is-new" aria-label="' + (sched ? 'More Ways To Send' : 'Send Later') + '" title="' + (sched ? 'Send Now, Change Time, Keep As Draft' : 'Send Later (Ctrl+Shift+Enter)') + '" aria-haspopup="menu" aria-expanded="' + (o.menu ? 'true' : 'false') + '"' +
+      (arrowOff ? ' aria-disabled="true" aria-describedby="arrow-why"' : (o.busy ? ' disabled' : (sched ? NOOP : ' data-set="compose:menu"'))) + '>' + icon('i-chevron-down', 'sm') + '</button>';
+    var ind = sched ? '<span class="draft-ind sched is-new">' + icon('i-send-clock', 'sm') + 'Scheduled · Thu 10 Dec, 08:00 · Paused While You Edit</span>'
+      : o.busy ? '<span class="busy-line" role="status">' + icon('i-loader', 'sm spin') + 'Scheduling…</span>'
+      : '<span class="draft-ind">' + icon('i-check-circle', 'sm') + 'Saved To Drafts · 16:19</span>';
+    var why = arrowOff ? '<span class="help" id="arrow-why">' + arrowOff + '</span>' : '';
+    return '<div class="composer"><div class="cmp-head"><h2 class="cmp-title">' + (o.title || 'Re: Harbor Migration: Cutover Plan v3') + '</h2><span class="spacer"></span>' +
+      '<button type="button" class="icon-btn" aria-label="Close" title="Close"' + NOOP + '>' + icon('i-x') + '</button></div>' +
+      '<div class="cmp-banners">' + (o.banner || '') + '</div>' +
+      '<div class="cmp-fields"><div class="frow"><span class="lab">From</span><span>Avery Brooks · ' + A1 + '</span></div>' +
+        '<div class="frow"><span class="lab">To</span><span><span class="rchip">' + (o.to || 'Lee Chen') + '</span></span></div>' +
+        '<div class="frow"><span class="lab">Subject</span><span class="subj">' + (o.title || 'Re: Harbor Migration: Cutover Plan v3') + '</span></div></div>' +
+      '<div class="cmp-scroll"><div class="editor"><p>Hi Lee,</p><p>' + (o.body || 'Rollback steps look right. One change to step 7: we keep the old DNS for 48 hours, not 24, so the phones that cache it catch up.') + '</p><p>Avery</p></div></div>' +
+      '<div class="cmp-actions"><span class="split">' + main + arrow + '</span>' + btn('Attach', 'btn-ghost', NOOP, 'i-paperclip') + ind + '<span class="spacer"></span>' + why +
+        '<button type="button" class="icon-btn" aria-label="Discard" title="Discard"' + NOOP + '>' + icon('i-trash') + '</button>' + (o.menuHtml || '') + '</div>' +
+      (o.inner || '') + '</div>';
+  }
+
+  /* =====================================================================
+     VIEW 1: Send Later in compose
+     ===================================================================== */
+  function composeView(s) {
+    var lee = INBOX[0];
+    var list = listPane('Inbox', A1 + ' · 1 unread', INBOX.map(function (c, i) { return row(c, { sel: i === 0 }); }).join(''));
+    var o = {};
+    if (s === 'menu' || s === 'desktop') o.menu = true, o.menuHtml = slMenu('send', 'up', { desktop: s === 'desktop' });
+    if (s === 'busy') o.busy = true;
+    if (s === 'nopass') o.arrowOff = 'Send Later needs your mailbox password saved on the server: you signed in with it but did not keep it. Send works.';
+    if (s === 'invite') { o.arrowOff = 'Invitations are sent when you save the event.'; o.title = 'Invitation: Cutover Rehearsal'; o.body = 'Lee Chen is invited to Cutover Rehearsal, Friday 11 December, 14:00–15:00.'; }
+    var reader, overlay = '';
+    if (s === 'done') {
+      reader = convBody(lee);
+      overlay = toast('i-send-clock', 'Scheduled For Thursday 10 December, 08:00.', 'Re: Harbor Migration, to Lee Chen. The WeMailIt server sends it, also when you are signed out.', btn('View Scheduled', 'btn-ghost sm', ' data-go="scheduled:open"') + btn('Undo', 'btn-ghost sm', ' data-set="compose:ready"'));
+      return shell({ list: list, reader: readerToolbar() + reader, overlay: overlay, folders: { cur: 'inbox' } });
+    }
+    reader = composer(o);
+    if (s === 'custom' || s === 'zone' || s === 'past') overlay = dateDialog('send', s === 'custom' ? 'ok' : s);
+    return shell({ list: list, reader: reader, overlay: overlay, desktop: s === 'desktop', folders: { cur: 'inbox' } });
+  }
+
+  /* =====================================================================
+     VIEW 2: Scheduled
+     ===================================================================== */
+  function schedBar(sc, s) {
+    if (s === 'other') return '<section class="sched-bar plain is-new" aria-labelledby="sb-h">' + icon('i-laptop') + '<div><h2 id="sb-h">Scheduled In Another WeMailIt App · ' + sc.long + '</h2>' +
+      '<p>The desktop app on another computer scheduled this, and only it sends it: at the time, if that computer is on. Editing it here changes the draft, so that app will not send it and will say so.</p>' +
+      '<div class="acts-row">' + btn('Open As Draft', 'btn-secondary sm', NOOP, 'i-pen') + '</div></div></section>';
+    if (s === 'kept') return '';
+    var sending = s === 'sending';
+    return '<section class="sched-bar is-new" aria-labelledby="sb-h">' + icon('i-send-clock') + '<div><h2 id="sb-h">Sends ' + sc.long + '</h2>' +
+      '<p>From ' + (sc.acct === 1 ? A1 : A2) + ', by the WeMailIt server, also when you are signed out. It is a draft in Drafts until then.</p>' +
+      '<div class="acts-row">' + (sending ? '<button type="button" class="btn btn-primary sm" disabled aria-busy="true">' + icon('i-loader', 'sm spin') + 'Sending…</button>' : btn('Send Now', 'btn-primary sm', ' data-set="scheduled:sending"', 'i-send')) +
+        btn('Edit', 'btn-secondary sm', (sending ? ' disabled' : ' data-set="scheduled:edit"'), 'i-pen') + btn('Change Time', 'btn-secondary sm', (sending ? ' disabled' : ' aria-haspopup="menu" data-set="scheduled:change"'), 'i-clock') + btn('Keep As Draft', 'btn-secondary sm', (sending ? ' disabled' : ' data-set="scheduled:kept"'), 'i-draft') + '</div>' +
+      (sending ? '<p class="visually-hidden" role="status">Sending now…</p>' : '') + '</div></section>';
+  }
+  function schedReader(sc, s) {
+    return '<div class="reader-scroll"><div class="reader-inner">' + schedBar(sc, s) +
+      '<div class="conv-head"><h1 tabindex="-1">' + sc.subj + '</h1><div class="conv-meta"><span>Draft</span><span>·</span><span>' + (sc.acct === 1 ? A1 : A2) + '</span></div></div>' +
+      '<article class="card mail"><div class="mail-head">' + av(sc) + '<div class="who"><span class="name">' + sc.from + '</span><span class="to">From: Avery Brooks</span></div><span class="when">Saved Wednesday, 16:20</span></div>' +
+      '<div class="mail-body"><p>Hi ' + sc.from.replace('To: ', '').split(' ')[0] + ',</p><p>' + sc.snip + '</p><p>Avery</p>' + (sc.att ? '<span class="att-line">' + icon('i-paperclip', 'sm') + 'team-budget-q1.xlsx · 46 KB</span>' : '') + '</div></article></div></div>';
+  }
+  function scheduledView(s) {
+    var rows, list, reader, overlay = '';
+    var folders = { cur: s === 'drafts' ? 'drafts' : 'sched' };
+    if (s === 'empty') {
+      folders.sched = 0;
+      folders.cur = 'drafts';
+      list = listPane('Drafts', A1, '<div class="pane-empty">' + icon('i-draft', 'lg') + '<h3>No Drafts</h3><p>Scheduled is gone from the folder list: nothing is waiting to be sent. It comes back when you use Send Later.</p></div>');
+      return shell({ list: list, reader: '<div class="pane-empty">' + icon('i-send-clock', 'lg') + '<h3>Nothing Scheduled</h3><p>Use the arrow beside Send to send a message later.</p></div>', folders: folders, statusCount: '0 conversations' });
+    }
+    if (s === 'loading') {
+      list = listPane('Scheduled', 'All accounts', '<div class="pane-empty" role="status">' + icon('i-loader', 'lg spin') + '<p>Loading scheduled messages…</p></div>');
+      return shell({ list: list, reader: '<div class="pane-empty"></div>', folders: folders });
+    }
+    if (s === 'error') {
+      list = listPane('Scheduled', 'All accounts', '<div class="pane-empty" role="alert">' + icon('i-alert', 'lg') + '<h3>Could Not Load Scheduled Messages</h3><p>The WeMailIt server could not be reached. Your scheduled messages are not affected: they are sent at their time.</p>' + btn('Try Again', 'btn-secondary', NOOP, 'i-refresh') + '</div>');
+      return shell({ list: list, reader: '<div class="pane-empty"></div>', folders: folders });
+    }
+    var data = SCHED.slice();
+    if (s === 'other') data = [{ id: 's0', from: 'To: Harbor Ops', av: 2, ini: 'HO', subj: 'Cutover Weekend: Who Is On Call', snip: 'Here is the on-call list for the cutover weekend.', when: 'Thu 10 Dec, 07:00', long: 'Thursday 10 December at 07:00', acct: 1 }].concat(data);
+    if (s === 'kept') data = data.slice(1);
+    rows = data.map(function (sc, i) {
+      var chip = sc.id === 's0' ? ['Thu 10 Dec, 07:00 · Another App', 'plain', 'i-laptop'] : [sc.when, '', 'i-send-clock'];
+      return row(sc, { sel: i === 0 && s !== 'kept', chip: chip, time: '', label: 'Sends ' + sc.long + ', ' });
+    }).join('');
+    if (s === 'drafts') {
+      rows = row(SCHED[0], { sel: true, chip: ['Scheduled · Thu 10 Dec, 08:00', '', 'i-send-clock'], label: 'Draft, scheduled Thursday 10 December 08:00, ', time: '16:20' }) +
+        row({ from: 'To: Finance Team', av: 5, ini: 'FT', subj: 'Q1 Budget: My Numbers', snip: 'Attached are the figures for my team, as agreed on Monday.', acct: 1, att: true }, { chip: ['Scheduled · Mon 14 Dec, 08:00', '', 'i-send-clock'], time: '15:58' }) +
+        row({ from: 'To: Sam Okafor', av: 1, ini: 'SO', subj: 'Re: Lunch Thursday?', snip: '12:30 works. I will bring the', acct: 1 }, { chip: ['Draft', 'plain', 'i-draft'], chipNew: false, time: '09:40' });
+      list = listPane('Drafts', A1 + ' · 3 drafts', rows);
+      return shell({ list: list, reader: schedReader(SCHED[0], 'open'), folders: folders });
+    }
+    var first = s === 'kept' ? null : data[0];
+    list = listPane('Scheduled', 'All accounts · soonest first', rows, '<div class="list-toolbar"><span class="lt-note">Sent by the WeMailIt server at these times, also when you are signed out.</span></div>');
+    if (s === 'edit' || s === 'passed') {
+      reader = composer({ sched: true, banner: callout('accent', 'i-send-clock', '<p><b>Scheduled for Thursday 10 December at 08:00.</b> Paused while you edit: it is not sent while this is open. Keep Schedule saves it and keeps the time.</p>') });
+      if (s === 'passed') overlay = '<div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ps-t"><h2 class="dlg-title" id="ps-t" tabindex="-1">The Time Has Passed</h2>' +
+        '<p class="dlg-text">This message was due on <b>Thursday 10 December at 08:00</b>, while you were editing it. It was <b>not sent</b>. Your changes are saved in Drafts.</p>' +
+        '<div class="acts">' + btn('Keep As Draft', 'btn-secondary', NOOP) + btn('Choose A New Time', 'btn-secondary', NOOP) + btn('Send Now', 'btn-primary', NOOP, 'i-send') + '</div></div></div>';
+    } else if (s === 'kept') {
+      reader = '<div class="pane-empty">' + icon('i-send-clock', 'lg') + '<h3>Choose A Scheduled Message</h3><p>2 messages are waiting.</p></div>';
+      overlay = toast('i-check-circle', 'Kept As Draft. It Will Not Be Sent At 08:00.', 'Re: Harbor Migration is an ordinary draft in Drafts of ' + A1 + '.', btn('Open Drafts', 'btn-ghost sm', NOOP) + btn('Undo', 'btn-ghost sm', ' data-set="scheduled:open"'));
+    } else {
+      reader = schedReader(first, s);
+      if (s === 'change') reader += slMenu('send', 'from-toolbar', { head: 'Change Time To', pick: 'scheduled:open', custom: 'scheduled:open' });
+    }
+    return shell({ list: list, reader: reader, overlay: overlay, folders: folders, statusCount: data.length + ' scheduled' });
+  }
+
+  /* =====================================================================
+     VIEW 3: At the time
+     ===================================================================== */
+  function sendtimeView(s) {
+    var sc = SCHED[0];
+    var desktop = s === 'late' || s === 'missed';
+    var folders = { cur: 'sched' };
+    var bar = '', overlay = '', reader, rows, rowChip, sbar;
+    var long = 'Thursday 10 December at 08:00';
+    var CASES = {
+      retry: ['warn', 'i-refresh', 'Trying Again At 08:15', 'Mailcow could not be reached at 08:00, so nothing was sent yet. WeMailIt tries again at 08:15, 08:30 and 09:00, and stops at 10:00 if it still cannot send. Nothing is sent twice.', [['Try Now', 'btn-primary', 'i-refresh'], ['Keep As Draft', 'btn-secondary', 'i-draft']], ['Trying Again · 08:15', 'warn', 'i-refresh']],
+      password: ['bad', 'i-alert', 'Not Sent: Mailcow Refused The Saved Password', 'At 08:00 Mailcow refused the mailbox password WeMailIt keeps for ' + A1 + '. It may have been changed in Mailcow or by another program. Nothing was sent. Save the new password, then send it.', [['Save New Mailbox Password', 'btn-primary', 'i-pen'], ['Choose A New Time', 'btn-secondary', 'i-clock'], ['Keep As Draft', 'btn-secondary', 'i-draft']], ['Not Sent · Password', 'bad', 'i-alert']],
+      changed: ['bad', 'i-alert', 'Not Sent: Changed After You Scheduled It', 'At 08:00 the draft in Drafts was not the copy you scheduled: it was saved again at 07:12, from another program or device. WeMailIt does not send a copy you have not seen. Open it, check it, then send or schedule it again.', [['Open Draft', 'btn-primary', 'i-pen'], ['Keep As Draft', 'btn-secondary', 'i-draft']], ['Not Sent · Changed', 'bad', 'i-alert']],
+      gone: ['bad', 'i-alert', 'Not Sent: No Longer In Drafts', 'At 08:00 the draft was gone from Drafts: it was sent, moved or deleted from another program. Nothing was sent by WeMailIt. Look in Sent and Trash to see what became of it.', [['Open Sent', 'btn-secondary', 'i-sent'], ['Open Trash', 'btn-secondary', 'i-trash'], ['Dismiss', 'btn-ghost', 'i-x']], ['Not Sent · Gone', 'bad', 'i-alert']],
+      partial: ['warn', 'i-alert', 'Sent To 2 Of 3 Recipients', 'Sent at 08:00 to Lee Chen and Harbor Ops. The mail server refused ops-old@example.com: "550 User unknown". The copy is in Sent.', [['Open In Sent', 'btn-secondary', 'i-sent'], ['Dismiss', 'btn-ghost', 'i-x']], ['Sent · 1 Refused', 'warn', 'i-alert']],
+      maybe: ['warn', 'i-alert', 'May Have Been Sent', 'At 08:00 the connection broke while the message was being handed to Mailcow, so WeMailIt cannot know whether it arrived. It does not try again by itself, so it is never sent twice. Look in Sent, or ask Lee.', [['Open Sent', 'btn-secondary', 'i-sent'], ['Keep As Draft', 'btn-secondary', 'i-draft']], ['May Have Been Sent', 'warn', 'i-alert']]
+    };
+    if (s === 'sent' || s === 'late') {
+      folders.sched = 2;
+      rows = SCHED.slice(1).map(function (x) { return row(x, { chip: [x.when, '', 'i-send-clock'], time: '' }); }).join('');
+      reader = '<div class="pane-empty">' + icon('i-send-clock', 'lg') + '<h3>Choose A Scheduled Message</h3><p>2 messages are waiting.</p></div>';
+      overlay = s === 'sent'
+        ? toast('i-check-circle', 'Scheduled Message Sent At 08:00.', 'Re: Harbor Migration, to Lee Chen. The copy is in Sent and the draft was removed.', btn('Open', 'btn-ghost sm', NOOP))
+        : toast('i-check-circle', 'Sent 25 Minutes Late, At 08:25.', 'Re: Harbor Migration, to Lee Chen. WeMailIt was not running at 08:00, so it sent it when it started.', btn('Open', 'btn-ghost sm', NOOP), true) +
+          '<div class="os-note is-new" role="note" aria-label="Windows Notification (Drawn)"><p class="app">' + icon('i-logo', 'sm') + 'WeMailIt</p><b>Sent 25 Minutes Late</b><p>Re: Harbor Migration was due at 08:00, when this computer was off.</p></div>';
+      return shell({ list: listPane('Scheduled', 'All accounts', rows), reader: reader, overlay: overlay, folders: folders, desktop: desktop, statusCount: '2 scheduled' });
+    }
+    if (s === 'missed') {
+      folders.sched = 3;
+      rows = row(SCHED[0], { sel: false, chip: ['Due Thu 10 Dec, 08:00 · Missed', 'warn', 'i-alert'], time: '' }) + row(SCHED[2], { chip: ['Due Thu 10 Dec, 07:00 · Missed', 'warn', 'i-alert'], time: '' }) + row(SCHED[1], { chip: [SCHED[1].when, '', 'i-send-clock'], time: '' });
+      overlay = '<div class="scrim"><div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="ms-t"><h2 class="dlg-title" id="ms-t" tabindex="-1">2 Scheduled Messages Were Not Sent</h2>' +
+        '<p class="dlg-text">This computer was off, or WeMailIt was not running, when they were due. It is now <b>Thursday 10 December, 11:40</b>. They are more than an hour late, so WeMailIt asks before sending.</p>' +
+        '<div class="dlg-body"><ul class="dlg-list"><li>' + icon('i-send-clock', 'sm') + '<span><b>Re: Harbor Migration: Cutover Plan v3</b>, to Lee Chen</span><span class="w">Due 07:00 · 4 h 40 min late</span></li>' +
+        '<li>' + icon('i-send-clock', 'sm') + '<span><b>Re: Lunch Thursday?</b>, to Sam Okafor</span><span class="w">Due 08:00 · 3 h 40 min late</span></li></ul>' +
+        '<p class="help">Up to an hour late, WeMailIt sends without asking and says how late. Nothing here is sent until you choose.</p></div>' +
+        '<div class="acts">' + btn('Review In Scheduled', 'btn-secondary', NOOP) + btn('Keep Both As Drafts', 'btn-secondary', NOOP) + btn('Send Both Now', 'btn-primary', NOOP, 'i-send') + '</div></div></div>' +
+        '<div class="os-note is-new" role="note" aria-label="Windows Notification (Drawn)"><p class="app">' + icon('i-logo', 'sm') + 'WeMailIt</p><b>2 Scheduled Messages Were Not Sent</b><p>This computer was off when they were due. Open WeMailIt to choose.</p></div>';
+      return shell({ list: listPane('Scheduled', 'All accounts', rows), reader: '<div class="pane-empty"></div>', overlay: overlay, folders: folders, desktop: true });
+    }
+    var c = CASES[s];
+    var bad = c[0] === 'bad';
+    folders.schedBad = bad ? 1 : 0;
+    if (!bad) folders.sched = 3;
+    bar = '<div class="mail-bar ' + (bad ? '' : 'warn ') + 'is-new" role="status">' + icon(bad ? 'i-alert' : 'i-info') + '<span>' +
+      (bad ? '<b>1 Scheduled Message Was Not Sent.</b> Re: Harbor Migration, due today at 08:00.' : s === 'retry' ? '<b>1 Scheduled Message Is Waiting To Be Sent.</b> Mailcow could not be reached at 08:00; WeMailIt tries again at 08:15.' : '<b>A Scheduled Message Needs A Look.</b> Re: Harbor Migration, due today at 08:00.') +
+      '</span><span class="spacer"></span>' + btn('Open Scheduled', 'btn-secondary sm', NOOP) + '</div>';
+    rowChip = c[5];
+    rows = row(sc, { sel: true, chip: rowChip, time: '' }) + SCHED.slice(1).map(function (x) { return row(x, { chip: [x.when, '', 'i-send-clock'], time: '' }); }).join('');
+    sbar = '<section class="sched-bar ' + c[0] + ' is-new" aria-labelledby="sb-h">' + icon(c[1]) + '<div><h2 id="sb-h">' + c[2] + '</h2><p>' + c[3] + '</p><div class="acts-row">' +
+      c[4].map(function (a) { return btn(a[0], a[1] + ' sm', NOOP, a[2]); }).join('') + '</div></div></section>';
+    reader = '<div class="reader-scroll"><div class="reader-inner">' + sbar +
+      '<div class="conv-head"><h1 tabindex="-1">' + sc.subj + '</h1><div class="conv-meta"><span>Was due ' + long + '</span><span>·</span><span>' + A1 + '</span></div></div>' +
+      '<article class="card mail"><div class="mail-head">' + av(sc) + '<div class="who"><span class="name">' + sc.from + '</span><span class="to">From: Avery Brooks</span></div><span class="when">Saved Wednesday, 16:20</span></div><div class="mail-body"><p>Hi Lee,</p><p>' + sc.snip + '</p><p>Avery</p></div></article></div></div>';
+    return shell({ list: listPane('Scheduled', 'All accounts', rows), reader: reader, bar: bar, folders: folders, statusCount: '3 scheduled' });
+  }
+
+  /* =====================================================================
+     VIEW 4: Where it lives, who acts
+     ===================================================================== */
+  function optTable(cols, rows) {
+    return '<table class="opts"><thead><tr>' + cols.map(function (c) { return '<th scope="col">' + c + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr' + (r.rec ? ' class="rec-row"' : '') + '><th scope="row">' + r.c[0] + (r.rec ? '<br>' + tag('Recommended', 'accent') : '') + '</th>' + r.c.slice(1).map(function (x) { return '<td>' + x + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
+  }
+  var G = function (t) { return '<span class="good">' + t + '</span>'; }, B = function (t) { return '<span class="bad">' + t + '</span>'; };
+  function whereView(s) {
+    var h;
+    if (s === 'snooze') {
+      h = '<h1 tabindex="-1">Where Snoozed Mail Lives</h1><p class="lede">Snoozing should take mail out of sight everywhere, and never lose it. The mailbox is shared with phones, SOGo and Thunderbird.</p>' +
+        '<div class="ref-block"><h2>Options (D19, D20)</h2>' + optTable(['Option', 'Phones And Other Programs', 'If WeMailIt Is Gone', 'Changes On Mailcow', 'Trade-Off'], [
+          { rec: true, c: ['(a) Snoozed folder on Mailcow, time in WeMailIt', G('Mail leaves their Inbox too') + ', and the Snoozed folder shows it', G('Mail is safe in Snoozed') + '; only the time is lost, Wake Now or a move brings it back', 'A move there and a move back; one fixed keyword', 'Needs a folder (asked once). Mail comes back at its old date in other programs, but unread'] },
+          { c: ['(b) Stays in Inbox, keyword, hidden by WeMailIt', B('Still in the Inbox') + ' on the phone, as if never snoozed', 'Mail stays in Inbox; nothing lost', 'One keyword per message', 'Snoozing means nothing outside WeMailIt; the phone keeps nagging'] },
+          { c: ['(c) Only in WeMailIt’s database', B('Still in the Inbox') + ' on the phone', 'Mail stays in Inbox', 'None', 'Same as (b), and no other WeMailIt app knows it is snoozed'] },
+          { c: ['(d) Time written in a keyword per message', 'As (a) or (b)', G('Any WeMailIt app can wake it'), 'A new keyword name for every different time', B('Fills the folder’s keyword list') + ' on Mailcow (the limit Tags already meet)'] }
+        ]) + '</div>' +
+        '<div class="ref-block"><h2>What Moves, What Stays</h2><ul class="notes-list"><li>Only the conversation’s messages in the folder you snooze from move; your reply in Sent stays in Sent, as for Archive.</li><li>Tags (keywords), flags and read state move with the messages. At waking they are marked unread.</li><li>Nothing is copied and removed: a move on Mailcow is one step (<code>MOVE</code>); where a server lacks it, the same safe copy-then-mark rules as Move To apply.</li></ul></div>';
+    } else if (s === 'who') {
+      h = '<h1 tabindex="-1">Who Acts At The Time</h1><p class="lede">Sending later and waking snoozed mail need something running at that moment. Which app that is decides what can go wrong.</p>' +
+        '<div class="ref-block"><h2>Who Sends And Wakes (D8, D9, D11, D24)</h2>' + optTable(['Where You Use WeMailIt', 'Who Acts', 'You Are Signed Out Or The Computer Is Off', 'What You Are Told'], [
+          { rec: true, c: ['Web client with a WeMailIt server', 'The server, with the mailbox password it keeps encrypted ' + tag('New', 'warn'), G('Still sent and woken on time'), 'At the next visit: the bar, the Not Sent count, the open message'] },
+          { c: ['Desktop app only', 'The desktop app, while it runs', B('Not sent until it starts again') + '. Up to 1 hour late: sent, saying how late. Later: it asks first. Snoozed mail comes back late, marked so', 'Before scheduling (the menu says it), a Windows notification, the question at start'] },
+          { c: ['Desktop app linked to a server', 'The desktop app, while it runs', B('As desktop only') + ': linking does not give the server the app’s accounts', 'As desktop only'] },
+          { c: ['Both, on the same mailbox', 'Only the app that scheduled or snoozed it', 'The other app shows it as "In Another WeMailIt App" and offers Open As Draft or Wake Now', 'In each app, about what it did'] }
+        ]) + '</div>' +
+        '<div class="ref-block"><h2>Limits On The Server Acting Alone (D8, D32)</h2><ul class="notes-list"><li>Only from an account whose mailbox password is saved, still linked, and in the scope the person had when scheduling (a Mailbox Login session schedules only from the account that password opened).</li><li>Never for a blocked person; never after the mail server changed; never when the administrator’s switch is off (D31). Held, not dropped.</li><li>Only the exact draft copy that was scheduled, claimed with a keyword before sending, so it is never sent twice.</li><li>The per-person send limits apply; waiting for them is a temporary failure.</li></ul></div>';
+    } else {
+      h = '<h1 tabindex="-1">Where A Scheduled Message Lives</h1><p class="lede">Until its time, a scheduled message has to be kept somewhere, with its files. The choice decides what phones see, what survives, and which removals are needed.</p>' +
+        '<div class="ref-block"><h2>Options (D4)</h2>' + optTable(['Option', 'Phones And Other Programs', 'If WeMailIt Is Gone', 'Removals On Mailcow', 'Trade-Off'], [
+          { rec: true, c: ['(a) Draft in Drafts on Mailcow, time in a header, record in the sending app', 'See it as a draft; can open, edit or send it', G('The message is safe in Drafts'), G('Only the approved exception 2') + ': the draft after its Sent copy is saved', 'Edits elsewhere stop the send (by design). The time header is invisible to other programs'] },
+          { c: ['(b) A new Scheduled folder on Mailcow', 'See a folder of messages they cannot treat as drafts', G('Safe in that folder'), B('A new permanent removal') + ' after sending (not approved)', 'Not a draft anywhere else; needs new removal rules'] },
+          { c: ['(c) Only in WeMailIt’s database', B('Do not see it at all'), B('Lost with the desktop app’s disk') + '; on the server, safe with its backups', 'None until sent', 'Whole messages with files in PostgreSQL or the desktop store; nothing to edit from a phone'] }
+        ]) + '</div>' +
+        '<div class="ref-block"><h2>Why (a) Is Safe Against Sending Twice</h2><ul class="notes-list"><li>At the time, the sender checks the draft is exactly the copy it scheduled: the draft id, revision and the copy’s own Message-ID (the checks Send already makes).</li><li>A phone that sends the draft usually removes it: WeMailIt then finds it gone and sends nothing.</li><li>A phone or another program that edits it saves a new copy: WeMailIt finds another revision and sends nothing (Changed Elsewhere).</li><li>Before sending, the sender sets a WeMailIt keyword on the draft only if nothing changed meanwhile (<code>UNCHANGEDSINCE</code>); a second sender then finds the claim and stops.</li></ul></div>';
+    }
+    return '<div class="ref">' + h + '</div>';
+  }
+
+  /* =====================================================================
+     VIEW 5: Snooze
+     ===================================================================== */
+  function snoozeView(s) {
+    var sam = INBOX[3];
+    var folders = { cur: 'inbox' };
+    var rowsFor = function (selId, hoverId, checks) {
+      return INBOX.map(function (c) { return row(c, { sel: c.id === selId || (checks && checks.indexOf(c.id) >= 0), hover: c.id === hoverId, check: checks ? (checks.indexOf(c.id) >= 0 ? 'on' : 'off') : null }); }).join('');
+    };
+    var list, reader, overlay = '';
+    if (s === 'several') {
+      var ch = ['priya', 'bill', 'dana'];
+      list = listPane('All Inboxes', 'Both accounts', rowsFor(null, null, ch), '<div class="list-toolbar sel-bar"><span class="sel-count">3 Selected</span><span class="spacer"></span>' + btn('Select All 5', 'btn-ghost sm', NOOP) + btn('Clear', 'btn-ghost sm', NOOP) + '</div>');
+      reader = readerToolbar({ open: true }) + '<div class="reader-scroll"><div class="summary"><h1>3 Conversations Selected</h1><p class="summary-meta">3 messages · Inbox · 2 accounts</p><p class="help">Snooze works across accounts: each account’s mail goes to its own Snoozed folder and comes back to its own Inbox.</p></div></div>' + slMenu('snooze', 'from-toolbar', { count: 3 });
+      folders.cur = 'all';
+      return shell({ list: list, reader: reader, folders: folders });
+    }
+    if (s === 'notmail') {
+      folders.cur = 'sent';
+      var sentC = { from: 'To: Lee Chen', av: 4, ini: 'LC', subj: 'Re: Harbor Migration: Cutover Plan v2', snip: 'Thanks, the timings look fine to me.', time: 'Mon', acct: 1 };
+      list = listPane('Sent', A1, row(sentC, { sel: true }));
+      reader = readerToolbar({ off: true }) + '<p class="why-line is-new" id="snz-why" role="status">Snooze works on mail you received. Sent, Drafts, Junk and Trash cannot be snoozed.</p>' + convBody(sentC);
+      return shell({ list: list, reader: reader, folders: folders });
+    }
+    if (s === 'done') {
+      var rest = INBOX.filter(function (c) { return c.id !== 'sam'; });
+      list = listPane('Inbox', A1, rest.map(function (c, i) { return row(c, { sel: c.id === 'dana' }); }).join(''));
+      reader = readerToolbar() + convBody(INBOX[4]);
+      overlay = toast('i-snooze', 'Snoozed Until Tomorrow, 08:00.', 'Lunch Thursday? is in Snoozed until Thursday 10 December at 08:00, then back at the top of the Inbox.', btn('Undo', 'btn-ghost sm', ' data-set="snooze:menu"'));
+      return shell({ list: list, reader: reader, overlay: overlay, folders: folders });
+    }
+    list = listPane('Inbox', A1 + ' · 1 unread', rowsFor('sam', s === 'row' ? 'sam' : null));
+    reader = readerToolbar({ open: s === 'menu' });
+    if (s === 'error') reader += '<div class="action-error" role="alert">' + icon('i-alert', 'sm') + '<div class="msgs">Cannot snooze this conversation: The mail server cannot be reached right now. It is still in the Inbox.</div><button type="button" class="icon-btn" aria-label="Dismiss" title="Dismiss"' + NOOP + '>' + icon('i-x', 'sm') + '</button></div>';
+    if (s === 'busy') reader += '<div class="action-error busy" role="status">' + icon('i-loader', 'sm spin') + '<div class="msgs">Snoozing 1 Conversation…</div></div>';
+    reader += convBody(sam);
+    if (s === 'menu') reader += slMenu('snooze', 'from-toolbar', {});
+    if (s === 'row') overlay = slMenu('snooze', 'row-pos', {});
+    if (s === 'custom') overlay = dateDialog('snooze', 'ok');
+    if (s === 'nofolder') {
+      folders.noSnzFolder = true;
+      overlay = '<div class="scrim"><div class="dialog is-new" role="dialog" aria-modal="true" aria-labelledby="nf-t"><h2 class="dlg-title" id="nf-t" tabindex="-1">Make A Snoozed Folder?</h2>' +
+        '<p class="dlg-text">Snoozed mail is moved to a folder in <b>' + A1 + '</b> until its time, so your phone and other mail programs also see it out of the Inbox. This account has no such folder yet. WeMailIt never makes a folder without asking.</p>' +
+        '<div class="dlg-body">' + callout('', 'i-info', '<p>Nothing is deleted: snoozing and waking are moves. The folder shows in every mail program, so snoozed mail is never out of reach.</p>') + '</div>' +
+        '<div class="acts">' + btn('Cancel', 'btn-secondary', NOOP) + btn('Choose A Folder', 'btn-secondary', NOOP) + btn('Create Snoozed Folder', 'btn-primary', ' data-set="snooze:done"') + '</div></div></div>';
+    }
+    return shell({ list: list, reader: reader, overlay: overlay, folders: folders });
+  }
+
+  /* =====================================================================
+     VIEW 6: Snoozed and waking
+     ===================================================================== */
+  function snoozedReader(z, s) {
+    var bar;
+    if (z.other) bar = '<section class="sched-bar plain is-new" aria-labelledby="zb-h">' + icon('i-snooze') + '<div><h2 id="zb-h">Snoozed · No Time Known Here</h2><p>This was snoozed by your other WeMailIt app, or moved to Snoozed by hand. That app wakes it at its time, if it runs. You can bring it back now.</p><div class="acts-row">' + btn('Wake Now', 'btn-primary sm', NOOP, 'i-wake') + btn('Choose A Time', 'btn-secondary sm', NOOP, 'i-clock') + '</div></div></section>';
+    else bar = '<section class="sched-bar is-new" aria-labelledby="zb-h">' + icon('i-snooze') + '<div><h2 id="zb-h">Snoozed Until ' + z.long + '</h2><p>Then back at the top of the ' + z.fromF + ' of ' + (z.acct === 1 ? A1 : A2) + ', unread. The WeMailIt server brings it back, also when you are signed out.</p><div class="acts-row">' + btn('Wake Now', 'btn-primary sm', NOOP, 'i-wake') + btn('Change Time', 'btn-secondary sm', ' aria-haspopup="menu"' + NOOP, 'i-clock') + '</div></div></section>';
+    return readerToolbar() + convBody(z, bar);
+  }
+  function snoozedView(s) {
+    var folders = { cur: 'snz' };
+    var list, reader, overlay = '';
+    if (s === 'empty') {
+      folders.snz = 0; folders.cur = 'snz1';
+      list = listPane('Snoozed', A1, '<div class="pane-empty">' + icon('i-snooze', 'lg') + '<h3>Nothing Snoozed</h3><p>Snooze hides a conversation until the time you choose, then brings it back to the top of the Inbox. Press B, or use Snooze above a conversation.</p></div>');
+      return shell({ list: list, reader: '<div class="pane-empty"></div>', folders: folders, statusCount: '0 conversations' });
+    }
+    if (s === 'loading') return shell({ list: listPane('Snoozed', 'All accounts', '<div class="pane-empty" role="status">' + icon('i-loader', 'lg spin') + '<p>Loading snoozed mail…</p></div>'), reader: '<div class="pane-empty"></div>', folders: folders });
+    if (s === 'error') return shell({ list: listPane('Snoozed', 'All accounts', '<div class="pane-empty" role="alert">' + icon('i-alert', 'lg') + '<h3>Could Not Load Snoozed Mail</h3><p>The mail server cannot be reached right now. Snoozed mail is safe in each account’s Snoozed folder and comes back at its time.</p>' + btn('Try Again', 'btn-secondary', NOOP, 'i-refresh') + '</div>'), reader: '<div class="pane-empty"></div>', folders: folders });
+    if (s === 'woke' || s === 'early' || s === 'late') {
+      folders.cur = 'inbox'; folders.inboxCount = '2'; folders.snz = 3;
+      var woke = s === 'early'
+        ? { id: 'w', from: 'Lee Chen', av: 4, ini: 'LC', subj: 'Harbor Migration: Cutover Plan v3', snip: 'Quick one: can we move the rehearsal to Friday 14:00?', time: '16:48', acct: 1, n: 4, tag: 'Projects', unread: true }
+        : { id: 'w', from: 'Priya Nair', av: 5, ini: 'PN', subj: 'Q1 Budget Review', snip: 'Here are the numbers from finance. Nothing urgent, but before the 18th please.', time: 'Wed', acct: 1, unread: true };
+      var chip = s === 'early' ? ['Back Early: New Reply From Lee Chen', '', 'i-wake'] : s === 'late' ? ['Back At 09:12 · Due 08:00, This Computer Was Off', 'warn', 'i-wake'] : ['Back From Snooze · 08:00', '', 'i-wake'];
+      var others = INBOX.filter(function (c) { return c.id !== 'priya' && c.id !== 'lee'; });
+      list = listPane('Inbox', A1 + ' · 2 unread', '<p class="date-group">Back From Snooze</p>' + row(woke, { sel: true, chip: chip, label: chip[0] + ', ' }) + '<p class="date-group">Today</p>' + others.map(function (c) { return row(c); }).join(''));
+      var top = '<section class="sched-bar ' + (s === 'late' ? 'warn ' : '') + 'is-new" aria-labelledby="wk-h">' + icon('i-wake') + '<div><h2 id="wk-h">' + (s === 'early' ? 'Back Early: Lee Chen Replied At 16:48' : s === 'late' ? 'Back Late, At 09:12' : 'Back From Snooze At 08:00') + '</h2><p>' +
+        (s === 'early' ? 'You had snoozed this until Monday 14 December at 08:00. A new reply from someone else brings the whole conversation back.' : s === 'late' ? 'It was due at 08:00, but this computer was off, so the desktop app brought it back when it started.' : 'You snoozed it on Wednesday at 16:22. It is unread again, so your phone shows it as new too.') +
+        '</p><div class="acts-row">' + btn('Snooze Again', 'btn-secondary sm', ' aria-haspopup="menu"' + NOOP, 'i-snooze') + '</div></div></section>';
+      reader = readerToolbar() + convBody(woke, top);
+      return shell({ list: list, reader: reader, folders: folders, desktop: s === 'late' });
+    }
+    var data = SNOOZED.filter(function (z) { return s === 'other' || !z.other; });
+    if (s === 'tag') {
+      folders.cur = 'tagfin';
+      var t1 = { from: 'Northwind Billing', av: 2, ini: 'NB', subj: 'Invoice 2026-1184 Is Ready', snip: 'Your invoice for December is attached.', acct: 1, tag: 'Finance', att: true };
+      var t2 = { from: 'Priya Nair', av: 5, ini: 'PN', subj: 'Expense Claims: December', snip: 'All approved, paid on Friday.', acct: 1, tag: 'Finance' };
+      list = listPane('Finance', 'Tag · all folders except Junk and Trash', row(t1, { sel: true, chip: ['In Snoozed · Until Mon 21 Dec, 09:00', '', 'i-snooze'], time: '' }) + row(t2, { chip: ['In Archive', 'plain', 'i-archive'], chipNew: false, time: 'Mon' }));
+      return shell({ list: list, reader: snoozedReader(SNOOZED[2], s), folders: folders });
+    }
+    list = listPane('Snoozed', 'All accounts · soonest back first', data.map(function (z, i) {
+      return row(z, { sel: i === (s === 'other' ? data.length - 1 : 0), chip: z.other ? ['No Time Known Here', 'plain', 'i-snooze'] : ['Until ' + z.when, '', 'i-snooze'], time: '', label: z.other ? 'Snoozed, no time known here, ' : 'Back ' + z.long + ', ' });
+    }).join(''), '<div class="list-toolbar"><span class="lt-note">Each comes back to the top of its folder at its time, unread.</span></div>');
+    reader = snoozedReader(s === 'other' ? SNOOZED[3] : SNOOZED[0], s);
+    return shell({ list: list, reader: reader, folders: folders, statusCount: data.length + ' snoozed' });
+  }
+
+  /* =====================================================================
+     VIEW 7: Phone
+     ===================================================================== */
+  function phone(cap, sub, inner) {
+    return '<div class="device"><div class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></div><div class="phone"><div class="sys-top"><span>16:20</span><span class="sys-batt" aria-hidden="true"></span></div><div class="screen">' + inner + '</div><div class="sys-bottom"><span class="home-ind"></span></div></div></div>';
+  }
+  function sheet(id, title, items, foot) {
+    return '<div class="ph-scrim"></div><div class="ph-sheet is-new" role="dialog" aria-modal="true" aria-labelledby="' + id + '"><div class="sheet-handle" aria-hidden="true"></div><h2 class="sheet-title" id="' + id + '">' + title + '</h2>' + items + (foot ? '<p class="sheet-foot">' + foot + '</p>' : '') + '</div>';
+  }
+  function sheetItems(list, ic) {
+    return list.map(function (c) { return '<button type="button" class="sheet-item"' + NOOP + '>' + icon(ic) + '<span class="lbl">' + c[0] + '</span><span class="w">' + c[1] + '</span></button>'; }).join('') +
+      '<div class="sheet-sep"></div><button type="button" class="sheet-item"' + NOOP + '>' + icon('i-calendar') + '<span class="lbl">Choose Date And Time…</span></button>';
+  }
+  function phoneView() {
+    var cmp = '<div class="appbar"><button type="button" class="tap" aria-label="Back"' + NOOP + '>' + icon('i-chevron-left') + '</button><div class="ab-title"><h2>Re: Harbor Migration</h2></div>' +
+      '<button type="button" class="tap" aria-label="Attach"' + NOOP + '>' + icon('i-paperclip') + '</button><button type="button" class="tap" aria-label="More" aria-expanded="true"' + NOOP + '>' + icon('i-more') + '</button><button type="button" class="btn-touch primary" aria-label="Send Now"' + NOOP + '>' + icon('i-send') + '</button></div>' +
+      '<div class="scroll ph-cmp"><div class="frow"><span class="lab">To</span><span class="rchip">Lee Chen</span></div><div class="editor"><p>Hi Lee,</p><p>Rollback steps look right. One change to step 7…</p></div></div>';
+    var a = cmp + sheet('ph-a', 'More', '<button type="button" class="sheet-item is-new"' + NOOP + '>' + icon('i-send-clock') + '<span class="lbl">Send Later…</span></button><button type="button" class="sheet-item"' + NOOP + '>' + icon('i-pen') + '<span class="lbl">Plain Text</span></button><button type="button" class="sheet-item"' + NOOP + '>' + icon('i-trash') + '<span class="lbl">Discard</span></button>');
+    var b = cmp + sheet('ph-b', 'Send Later', sheetItems(SEND_CHOICES, 'i-send-clock'), 'Times in Amsterdam time. The WeMailIt server sends it, also when you are signed out.');
+    var c = cmp + '<div class="ph-scrim"></div><div class="ph-sheet is-new" role="dialog" aria-modal="true" aria-labelledby="ph-c"><div class="sheet-handle" aria-hidden="true"></div><h2 class="sheet-title" id="ph-c">Choose Date And Time</h2><div class="ph-body">' +
+      '<div class="field"><label for="ph-d">Date</label><input class="input" id="ph-d" type="date" value="2026-12-14"></div><div class="field"><label for="ph-t">Time</label><input class="input" id="ph-t" type="time" value="08:00"></div>' +
+      '<div class="preview-line" aria-live="polite"><b>Monday 14 December at 08:00</b><span class="sub">Amsterdam time, in 4 days and 16 hours.</span></div>' +
+      '<button type="button" class="btn-touch primary block"' + NOOP + '>Schedule Send</button><button type="button" class="btn-touch secondary block"' + NOOP + '>Cancel</button></div></div>';
+    var read = '<div class="appbar"><button type="button" class="tap" aria-label="Back To Inbox"' + NOOP + '>' + icon('i-chevron-left') + '</button><div class="ab-title"><h2>Lunch Thursday?</h2></div><button type="button" class="tap" aria-label="Archive"' + NOOP + '>' + icon('i-archive') + '</button><button type="button" class="tap" aria-label="Delete"' + NOOP + '>' + icon('i-trash') + '</button><button type="button" class="tap" aria-label="More" aria-expanded="true"' + NOOP + '>' + icon('i-more') + '</button></div>' +
+      '<div class="scroll"><div class="ph-body"><p class="help">Sam Okafor · Today, 09:31</p><p>The new place on the corner opens tomorrow. 12:30?</p></div></div>';
+    var d = read + sheet('ph-d-t', 'Snooze Until', sheetItems(SNOOZE_CHOICES, 'i-snooze'), 'It comes back to the top of the Inbox, unread.');
+    var e = '<div class="appbar"><button type="button" class="tap" aria-label="Folders"' + NOOP + '>' + icon('i-menu') + '</button><div class="ab-title"><h2>Scheduled</h2><p class="sub">All accounts · 3 waiting</p></div></div>' +
+      '<div class="scroll">' + SCHED.map(function (x, i) {
+        return '<div class="ph-row' + (x.acct === 2 ? ' acct-2' : '') + '">' + av(x) + '<div class="l1"><span>' + x.from + '</span></div><div class="l2">' + x.subj + '</div><div class="l3"><span class="when-chip' + (i === 0 ? ' bad' : '') + ' is-new">' + (i === 0 ? 'Not Sent · Password' : x.when) + '</span></div></div>';
+      }).join('') + '</div>';
+    return '<div class="devices">' + phone('Composer: More', 'Send Later is the first item', a) + phone('Send Later Sheet', 'Quick choices', b) + phone('Choose Date And Time', 'The phone’s own pickers', c) + phone('Snooze Sheet', 'From the reading screen’s More', d) + phone('Scheduled', 'From the Folders drawer', e) + '</div>';
+  }
+
+  /* =====================================================================
+     VIEWS AND STATE
+     ===================================================================== */
+  var CTL = { compose: 'menu', scheduled: 'open', sendtime: 'password', where: 'send', snooze: 'menu', snoozed: 'list' };
+  var RENDER = { compose: composeView, scheduled: scheduledView, sendtime: sendtimeView, where: whereView, snooze: snoozeView, snoozed: snoozedView, phone: phoneView };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) { var host = hostOf(v); if (host && RENDER[v]) host.innerHTML = RENDER[v](CTL[v]); }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+  var current = null;
+  /* A state of another view switches to that view, so a hidden view is never drawn (no repeated ids). */
+  function setState(v, s) { CTL[v] = s; if (v !== current) { setView(v); return; } pressCtl(v); render(v); }
+
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var go = e.target.closest('[data-go]');
+    if (go) { var g = go.getAttribute('data-go').split(':'); CTL[g[0]] = g[1]; setView(g[0]); return; }
+    var st = e.target.closest('[data-set]');
+    if (st) { var t = st.getAttribute('data-set').split(':'); setState(t[0], t[1]); return; }
+    var a = e.target.closest('[data-act="noop"]');
+    if (a) note(v, 'Not part of this mockup.');
+  });
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (b) setState(g.getAttribute('data-ctl'), b.getAttribute('data-v')); });
+  });
+  function setView(v) {
+    current = v;
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    /* Only the shown view keeps its drawing, so ids and labels never repeat. */
+    $$('[data-host]').forEach(function (h) { if (h.getAttribute('data-host') !== v) h.innerHTML = ''; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    pressCtl(v); render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'compose');
+})();
+</script>
+</body>
+</html>
