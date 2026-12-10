@@ -534,13 +534,13 @@ fn template_refusal(r: ItemRefusal) -> AppError {
     refusal(r, "template", MAX_TEMPLATES, MAX_TEMPLATE_ROWS)
 }
 
-fn decode(field: String, text: &str, limit: usize) -> ApiResult<Vec<u8>> {
+fn decode(field: &str, text: &str, limit: usize) -> ApiResult<Vec<u8>> {
     if text.len() / 4 * 3 > limit.saturating_add(3) {
-        return Err(problem(&field, "too_large", "This file is too large."));
+        return Err(problem(field, "too_large", "This file is too large."));
     }
     base64::engine::general_purpose::STANDARD
         .decode(text.as_bytes())
-        .map_err(|_| problem(&field, "invalid", "The file is not valid base64."))
+        .map_err(|_| problem(field, "invalid", "The file is not valid base64."))
 }
 
 fn account_id(raw: &str) -> ApiResult<AccountId> {
@@ -566,16 +566,16 @@ fn default_id(raw: Option<&str>, field: &str) -> ApiResult<Option<i64>> {
 async fn body_of<T: serde::de::DeserializeOwned>(
     req: Request,
     limit: usize,
-) -> Result<T, Response> {
+) -> Result<T, Box<Response>> {
     let (parts, body) = req.into_parts();
     if let Err(e) = require_json(&parts.headers) {
-        return Err(e.into_response());
+        return Err(Box::new(e.into_response()));
     }
     let bytes = match read_body(body, limit, content_length(&parts.headers)).await {
         Ok(b) => b,
-        Err(res) => return Err(*res),
+        Err(res) => return Err(res),
     };
-    parse_json(&bytes).map_err(IntoResponse::into_response)
+    parse_json(&bytes).map_err(|e| Box::new(e.into_response()))
 }
 
 fn signature_input(body: SignatureRequest) -> ApiResult<SignatureInput> {
@@ -590,7 +590,7 @@ fn signature_input(body: SignatureRequest) -> ApiResult<SignatureInput> {
     for (i, p) in body.pictures.into_iter().enumerate() {
         pictures.push(PictureUpload {
             data: decode(
-                format!("pictures[{i}]"),
+                &format!("pictures[{i}]"),
                 &p.content_base64,
                 MAX_SIGNATURE_PICTURE_BYTES,
             )?,
@@ -621,7 +621,11 @@ fn template_input(body: TemplateRequest) -> ApiResult<TemplateInput> {
     let mut files = Vec::with_capacity(body.files.len());
     let mut total = 0usize;
     for (i, f) in body.files.into_iter().enumerate() {
-        let data = decode(format!("files[{i}]"), &f.content_base64, MAX_TEMPLATE_BYTES)?;
+        let data = decode(
+            &format!("files[{i}]"),
+            &f.content_base64,
+            MAX_TEMPLATE_BYTES,
+        )?;
         total = total.saturating_add(data.len());
         if total > MAX_TEMPLATE_BYTES {
             return Err(problem(
@@ -745,7 +749,7 @@ pub async fn create_signature(mail: MailAccess, req: Request) -> ApiResult<Respo
     mail.count_action()?;
     let body: SignatureRequest = match body_of(req, MAX_SIGNATURE_BODY_BYTES).await {
         Ok(b) => b,
-        Err(res) => return Ok(res),
+        Err(res) => return Ok(*res),
     };
     let input = signature_input(body)?;
     let saved = mail
@@ -801,7 +805,7 @@ pub async fn save_signature(
     }
     let body: SignatureRequest = match body_of(req, MAX_SIGNATURE_BODY_BYTES).await {
         Ok(b) => b,
-        Err(res) => return Ok(res),
+        Err(res) => return Ok(*res),
     };
     let input = signature_input(body)?;
     let saved = mail
@@ -907,7 +911,7 @@ pub async fn set_signature_defaults(mail: MailAccess, req: Request) -> ApiResult
     mail.count_action()?;
     let body: SignatureDefaultsRequest = match body_of(req, super::extract::MAX_BODY_BYTES).await {
         Ok(b) => b,
-        Err(res) => return Ok(res),
+        Err(res) => return Ok(*res),
     };
     let account = account_id(&body.account_id)?;
     let new_messages = default_id(body.new_messages.as_deref(), "newMessages")?;
@@ -945,7 +949,7 @@ pub async fn set_signature_settings(mail: MailAccess, req: Request) -> ApiResult
     mail.count_action()?;
     let body: SignatureSettingsRequest = match body_of(req, super::extract::MAX_BODY_BYTES).await {
         Ok(b) => b,
-        Err(res) => return Ok(res),
+        Err(res) => return Ok(*res),
     };
     mail.mail()
         .set_signature_dash_line(body.dash_line)
@@ -1078,7 +1082,7 @@ pub async fn create_template(mail: MailAccess, req: Request) -> ApiResult<Respon
     mail.count_action()?;
     let body: TemplateRequest = match body_of(req, MAX_TEMPLATE_BODY_BYTES).await {
         Ok(b) => b,
-        Err(res) => return Ok(res),
+        Err(res) => return Ok(*res),
     };
     let input = template_input(body)?;
     let saved = mail
@@ -1133,7 +1137,7 @@ pub async fn save_template(
     }
     let body: TemplateRequest = match body_of(req, MAX_TEMPLATE_BODY_BYTES).await {
         Ok(b) => b,
-        Err(res) => return Ok(res),
+        Err(res) => return Ok(*res),
     };
     let input = template_input(body)?;
     let saved = mail

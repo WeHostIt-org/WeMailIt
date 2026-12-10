@@ -114,7 +114,7 @@ fn a_signature_is_created_saved_removed_and_restored() {
         .unwrap()
         .unwrap();
     assert_eq!(saved.name, "Work Short");
-    assert!(saved.pictures.is_empty());
+    assert_eq!(saved.pictures.len(), 0);
     assert_eq!(saved.updated_at, NOW + 1);
 
     let removed = store.remove_signature(&me, s.id, NOW + 2).unwrap().unwrap();
@@ -261,17 +261,13 @@ fn removed_items_are_deleted_after_thirty_days_with_their_pictures() {
     assert_eq!(names(&store, &me, at - 1).len(), 1);
     // A day later: hidden from reads, never restored.
     let later = at + DAY;
-    assert!(names(&store, &me, later).is_empty());
+    assert_eq!(names(&store, &me, later).len(), 0);
     assert!(store.signature(&me, old.id, later).unwrap().is_none());
     assert_eq!(
         store.restore_signature(&me, old.id, later).unwrap(),
         Err(ItemRefusal::NotFound)
     );
-    assert!(store
-        .template_list(&me, later)
-        .unwrap()
-        .templates
-        .is_empty());
+    assert_eq!(store.template_list(&me, later).unwrap().templates.len(), 0);
     // The next write deletes the rows, the pictures and files with them.
     store
         .create_signature(&me, &sig("New"), later)
@@ -305,11 +301,14 @@ fn another_owners_items_are_never_seen_or_changed() {
         .unwrap()
         .unwrap();
     let other = bob();
-    assert!(store
-        .signature_list(&other, &[], NOW)
-        .unwrap()
-        .signatures
-        .is_empty());
+    assert_eq!(
+        store
+            .signature_list(&other, &[], NOW)
+            .unwrap()
+            .signatures
+            .len(),
+        0
+    );
     assert!(store.signature(&other, s.id, NOW).unwrap().is_none());
     assert_eq!(
         store.save_signature(&other, s.id, &sig("X"), NOW).unwrap(),
@@ -323,11 +322,7 @@ fn another_owners_items_are_never_seen_or_changed() {
         store.restore_signature(&other, s.id, NOW).unwrap(),
         Err(ItemRefusal::NotFound)
     );
-    assert!(store
-        .template_list(&other, NOW)
-        .unwrap()
-        .templates
-        .is_empty());
+    assert_eq!(store.template_list(&other, NOW).unwrap().templates.len(), 0);
     assert!(store.template(&other, t.id, NOW).unwrap().is_none());
     let file_id = t.files[0].id;
     assert!(store

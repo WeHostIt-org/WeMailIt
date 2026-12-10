@@ -480,10 +480,13 @@ const MAX_DESCRIPTION_CHARS: usize = 500;
 /// Cleans the HTML of a signature or a template (D12): see the module docs.
 /// `pictures` are the Content-IDs the item carries; a `cid:` picture not
 /// among them is removed (and counted with `other`).
-pub fn clean_html(html: &str, pictures: &HashSet<String>) -> (String, Cleaned) {
+pub fn clean_html<S: std::hash::BuildHasher>(
+    html: &str,
+    pictures: &HashSet<String, S>,
+) -> (String, Cleaned) {
     let remote = Arc::new(AtomicUsize::new(0));
     let unknown = Arc::new(AtomicUsize::new(0));
-    let allowed = Arc::new(pictures.clone());
+    let allowed: Arc<HashSet<String>> = Arc::new(pictures.iter().cloned().collect());
     let filter_remote = Arc::clone(&remote);
     let filter_unknown = Arc::clone(&unknown);
     let mut attributes = std::collections::HashMap::new();
@@ -607,7 +610,6 @@ fn tag_end(s: &str) -> Option<usize> {
     for (i, c) in s.char_indices() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
             (None, '>') => return Some(i + 1),
             _ => {}
@@ -656,7 +658,6 @@ fn count_attributes(tag: &str) -> usize {
     for c in tag.chars() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
             (None, '=') => n += 1,
             _ => {}
@@ -789,6 +790,7 @@ pub struct CheckedSignature {
 /// # Errors
 ///
 /// Every field problem found.
+#[allow(clippy::too_many_lines)] // One check after another, in the order of the fields.
 pub fn check_signature(input: SignatureInput) -> Result<CheckedSignature, Vec<SendFieldError>> {
     let mut errors = Vec::new();
     let name = check_name(
@@ -966,6 +968,7 @@ pub struct KeptFiles {
 /// # Errors
 ///
 /// Every field problem found.
+#[allow(clippy::too_many_lines)] // One check after another, in the order of the fields.
 pub fn check_template(
     input: TemplateInput,
     kept: &KeptFiles,

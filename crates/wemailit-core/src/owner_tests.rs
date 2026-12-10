@@ -1925,6 +1925,7 @@ async fn another_owners_tags_are_refused_like_missing_ones() {
 /// Another owner's signatures, templates, their files and accounts are
 /// answered as missing ones; nothing of them is changed or seen.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn another_owners_signatures_and_templates_are_refused_like_missing_ones() {
     use crate::signatures::{
         FileUpload, ItemRefusal, SaveProblem, SignatureFormat, SignatureInput, TemplateInput,
@@ -1977,7 +1978,7 @@ async fn another_owners_signatures_and_templates_are_refused_like_missing_ones()
 
     let other = &bob.handle;
     let list = other.signature_list().await.unwrap();
-    assert!(list.signatures.is_empty());
+    assert_eq!(list.signatures.len(), 0);
     assert_eq!(list.defaults.len(), 1);
     assert_eq!(list.defaults[0].account, bob.account.id);
     assert_eq!(other.signature(sig.id).await.unwrap(), None);
@@ -2008,7 +2009,7 @@ async fn another_owners_signatures_and_templates_are_refused_like_missing_ones()
             .unwrap(),
         Err(ItemRefusal::NotFound)
     );
-    assert!(other.template_list().await.unwrap().templates.is_empty());
+    assert_eq!(other.template_list().await.unwrap().templates.len(), 0);
     assert_eq!(other.template(tpl.id).await.unwrap(), None);
     assert!(other.template_file(tpl.id, file).await.unwrap().is_none());
     let mut keep = template.clone();

@@ -6,7 +6,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use base64::Engine as _;
 use serde_json::{json, Value};
 use wemailit_core::{HtmlWorker, MemorySecretStore};
 

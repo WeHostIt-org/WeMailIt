@@ -394,6 +394,18 @@ export function useComposerSignatures({
               setNote(null);
             },
           },
+          // The message had a subject: the template's is offered, not put in (D16).
+          ...(!useSubject && full.subject.trim() !== ""
+            ? [
+                {
+                  label: "Use Its Subject",
+                  run: () => {
+                    change((x) => ({ ...x, subject: full.subject }));
+                    setNote(null);
+                  },
+                },
+              ]
+            : []),
         ],
       });
     } catch (e) {

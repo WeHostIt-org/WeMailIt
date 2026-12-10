@@ -5,6 +5,8 @@
 //! with their pictures and files) is covered on both back ends by the
 //! engine's `store/signatures_tests.rs`, which can set the time.
 
+#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
+
 mod common;
 
 use axum::http::{Method, StatusCode};
