@@ -883,7 +883,14 @@ fn build(
             }
         }
         (Some(html), None) => {
-            let mut html_node = text_leaf("html", html);
+            // A sent message never carries the signature's marker (D7); a
+            // saved draft keeps it, so it can be opened again in one piece.
+            let html = if draft_headers.is_none() {
+                crate::signatures::without_signature_marker(html)
+            } else {
+                std::borrow::Cow::Borrowed(html.as_str())
+            };
+            let mut html_node = text_leaf("html", &html);
             if !draft.pictures.is_empty() {
                 let mut parts = vec![html_node];
                 for p in &draft.pictures {

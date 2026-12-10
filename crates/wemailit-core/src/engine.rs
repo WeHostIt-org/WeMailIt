@@ -85,6 +85,7 @@ mod mail_settings;
 pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
 mod pictures;
 mod server_search;
+mod signatures;
 mod tag_list;
 mod tags;
 pub use drafts::{
@@ -8436,6 +8437,126 @@ owner_operations! {
     ///
     /// [`ErrorCode::Internal`] if the store fails.
     RestoreTag => fn restore_tag(id: i64) -> crate::tags::TagChange;
+
+    /// The owner's signatures (design/mockups/signatures-templates.html),
+    /// listed by name then those removed in the last 30 days; the two
+    /// defaults of each account this handle sees (a removed signature reads
+    /// as No Signature); the "-- " setting. One list for all the owner's
+    /// accounts. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SignatureList => fn signature_list() -> crate::signatures::SignatureList;
+
+    /// The owner's signature `id` with its pictures; `None` for any other id.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SignatureOf => fn signature(id: i64) -> Option<crate::signatures::Signature>;
+
+    /// Creates a signature: checked and cleaned first (D4, D5, D12, D13).
+    /// Field problems and refusals (full list, taken name) are the `Err` of
+    /// the result.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateSignature => fn create_signature(input: crate::signatures::SignatureInput) -> crate::signatures::ItemSave<crate::signatures::Signature>;
+
+    /// Saves the owner's listed signature `id` (its pictures replaced by the
+    /// ones sent). As [`OwnerHandle::create_signature`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SaveSignature => fn save_signature(id: i64, input: crate::signatures::SignatureInput) -> crate::signatures::ItemSave<crate::signatures::Signature>;
+
+    /// Moves the owner's listed signature `id` to Recently Removed (D26).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveSignature => fn remove_signature(id: i64) -> crate::signatures::ItemChange<crate::signatures::Signature>;
+
+    /// Puts the owner's signature `id`, removed in the last 30 days, back.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreSignature => fn restore_signature(id: i64) -> crate::signatures::ItemChange<crate::signatures::Signature>;
+
+    /// Sets the two defaults of `account` (D2): each a listed signature of
+    /// the owner, or `None` for No Signature. An account this handle does
+    /// not see is [`crate::signatures::ItemRefusal::AccountNotFound`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetSignatureDefaults => fn set_signature_defaults(account: AccountId, new_messages: Option<i64>, replies: Option<i64>) -> crate::signatures::ItemChange<()>;
+
+    /// Turns the "-- " line above the plain text signature on or off (D7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetSignatureDashLine => fn set_signature_dash_line(on: bool) -> ();
+
+    /// The owner's templates (listed by name, then those removed in the last
+    /// 30 days) and the bytes their files take. One list for all accounts
+    /// (D19). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateList => fn template_list() -> crate::signatures::TemplateList;
+
+    /// The owner's template `id`; `None` for any other id.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateOf => fn template(id: i64) -> Option<crate::signatures::Template>;
+
+    /// One file of the owner's template `id`, with its bytes; `None` for any
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateFileOf => fn template_file(id: i64, file: i64) -> Option<crate::signatures::TemplateFileData>;
+
+    /// Creates a template: checked and cleaned first (D12, D23), its files
+    /// within the owner's 100 MB. A For account this handle does not see is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateTemplate => fn create_template(input: crate::signatures::TemplateInput) -> crate::signatures::ItemSave<crate::signatures::Template>;
+
+    /// Saves the owner's listed template `id`: its files become the kept
+    /// ones, then the new ones. As [`OwnerHandle::create_template`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SaveTemplate => fn save_template(id: i64, input: crate::signatures::TemplateInput) -> crate::signatures::ItemSave<crate::signatures::Template>;
+
+    /// Moves the owner's listed template `id` to Recently Removed (D26).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveTemplate => fn remove_template(id: i64) -> crate::signatures::ItemChange<crate::signatures::Template>;
+
+    /// Puts the owner's template `id`, removed in the last 30 days, back.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreTemplate => fn restore_template(id: i64) -> crate::signatures::ItemChange<crate::signatures::Template>;
 
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT

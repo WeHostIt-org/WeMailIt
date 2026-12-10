@@ -30,6 +30,7 @@ import {
 } from "./calendar/calendarClient.ts";
 import { ContactsClientContext, contactsClient } from "./contacts/contactsClient.ts";
 import { FiltersClientContext } from "./settings/filtersClientContext.ts";
+import { SignatureStoreContext } from "./compose/signaturesContext.ts";
 import { filtersClient } from "./settings/filtersModel.ts";
 import { syncSettingsClient } from "./settings/syncSettings.ts";
 import { tagsClient } from "./settings/tagsModel.ts";
@@ -401,6 +402,8 @@ export function App({
   // Settings → Tags: the server's list on the web, the list kept on this computer in the
   // desktop app (D5).
   const tagSettings = useMemo(() => tagsClient(mailClient), [mailClient]);
+  /** Settings → Signatures and Templates, and the composer's menus (signatures-templates.html). */
+  const signatureStore = mailClient?.signatureStore ?? null;
   // Create Rule From This Message: the filters of the mail the window shows (the same
   // ones as Settings → Filters), none for sample data.
   const mailFilters =
@@ -645,109 +648,111 @@ export function App({
       screen = (
         <MailSourceContext value={source}>
           <FiltersClientContext value={mailFilters}>
-            <VacationClientContext value={mailVacation}>
-              <ContactsClientContext value={mailContacts}>
-                <CalendarClientContext value={mailCalendar}>
-                  <InvitationClientContext value={mailInvitations}>
-                    <AppShell
-                      prefs={prefs}
-                      engine={engine}
-                      onRetryEngine={retryEngine}
-                      account={
-                        start.user
-                          ? { user: start.user, onSignOut: signOut, onOpenPage: openAccountPage }
-                          : undefined
-                      }
-                      onSync={source === serverSource ? syncServerMail : undefined}
-                      compose={composeServices}
-                      syncStatus={syncStatus}
-                      windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}
-                      requestAttention={
-                        runtime === "desktop" ? desktop?.requestAttention : undefined
-                      }
-                      desktopAccounts={
-                        runtime === "desktop" && desktop && localMail && source === serverSource
-                          ? { client: desktop.accounts, toast: showToast }
-                          : undefined
-                      }
-                      settings={
-                        runtime === "desktop" && desktop
-                          ? ({ onBack, owner, onSyncSaved, onCalendarSaved, ...vac }) => (
-                              <DesktopSettings
-                                client={desktop.accounts}
-                                prefs={prefs}
-                                toast={showToast}
-                                onBack={onBack}
-                                owner={owner}
-                                sync={localMail ? syncSettings : null}
-                                filters={localMail ? filterSettings : null}
-                                vacation={localMail ? vacationSettings : null}
-                                vacationTag={vac.vacationTag}
-                                onVacationSaved={vac.onVacationSaved}
-                                tags={localMail ? tagSettings : null}
-                                startPage={
-                                  vac.startPage === "vacation" || vac.startPage === "tags"
-                                    ? vac.startPage
-                                    : null
-                                }
-                                startAccountId={vac.startAccountId}
-                                link={desktop.link}
-                                calendar={localMail ? (calendarOfClient?.write ?? null) : null}
-                                onCalendarSaved={onCalendarSaved}
-                                onSyncSaved={onSyncSaved}
-                                onAccountsChanged={(count) => {
-                                  setStart(
-                                    count > 0
-                                      ? { kind: "mail", user: null, local: true }
-                                      : { kind: "mail", user: null },
-                                  );
-                                  setSyncRevision((n) => n + 1);
-                                }}
-                              />
-                            )
-                          : runtime === "web" &&
-                              start.user &&
-                              syncSettings &&
-                              source === serverSource
-                            ? ({ onBack, onSyncSaved, onCalendarSaved, ...vac }) => (
-                                <WebSettings
-                                  client={syncSettings}
-                                  filters={filterSettings}
-                                  tags={tagSettings}
-                                  vacation={vacationSettings}
+            <SignatureStoreContext value={signatureStore}>
+              <VacationClientContext value={mailVacation}>
+                <ContactsClientContext value={mailContacts}>
+                  <CalendarClientContext value={mailCalendar}>
+                    <InvitationClientContext value={mailInvitations}>
+                      <AppShell
+                        prefs={prefs}
+                        engine={engine}
+                        onRetryEngine={retryEngine}
+                        account={
+                          start.user
+                            ? { user: start.user, onSignOut: signOut, onOpenPage: openAccountPage }
+                            : undefined
+                        }
+                        onSync={source === serverSource ? syncServerMail : undefined}
+                        compose={composeServices}
+                        syncStatus={syncStatus}
+                        windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}
+                        requestAttention={
+                          runtime === "desktop" ? desktop?.requestAttention : undefined
+                        }
+                        desktopAccounts={
+                          runtime === "desktop" && desktop && localMail && source === serverSource
+                            ? { client: desktop.accounts, toast: showToast }
+                            : undefined
+                        }
+                        settings={
+                          runtime === "desktop" && desktop
+                            ? ({ onBack, owner, onSyncSaved, onCalendarSaved, ...vac }) => (
+                                <DesktopSettings
+                                  client={desktop.accounts}
+                                  prefs={prefs}
+                                  toast={showToast}
+                                  onBack={onBack}
+                                  owner={owner}
+                                  sync={localMail ? syncSettings : null}
+                                  filters={localMail ? filterSettings : null}
+                                  vacation={localMail ? vacationSettings : null}
                                   vacationTag={vac.vacationTag}
                                   onVacationSaved={vac.onVacationSaved}
+                                  tags={localMail ? tagSettings : null}
+                                  signatures={localMail ? signatureStore : null}
+                                  accountsList={vac.accounts}
                                   startPage={vac.startPage}
                                   startAccountId={vac.startAccountId}
-                                  calendar={
-                                    // A single sign-on session cannot open calendars yet.
-                                    start.user?.method === "single_sign_on"
-                                      ? null
-                                      : (calendarOfClient?.write ?? null)
-                                  }
+                                  link={desktop.link}
+                                  calendar={localMail ? (calendarOfClient?.write ?? null) : null}
                                   onCalendarSaved={onCalendarSaved}
-                                  session={start.user?.method}
-                                  onBack={onBack}
-                                  account={
-                                    start.user
-                                      ? {
-                                          user: start.user,
-                                          onSignOut: signOut,
-                                          onOpenPage: setPage,
-                                        }
-                                      : undefined
-                                  }
-                                  onSaved={onSyncSaved}
+                                  onSyncSaved={onSyncSaved}
+                                  onAccountsChanged={(count) => {
+                                    setStart(
+                                      count > 0
+                                        ? { kind: "mail", user: null, local: true }
+                                        : { kind: "mail", user: null },
+                                    );
+                                    setSyncRevision((n) => n + 1);
+                                  }}
                                 />
                               )
-                            : undefined
-                      }
-                      {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-                    />
-                  </InvitationClientContext>
-                </CalendarClientContext>
-              </ContactsClientContext>
-            </VacationClientContext>
+                            : runtime === "web" &&
+                                start.user &&
+                                syncSettings &&
+                                source === serverSource
+                              ? ({ onBack, onSyncSaved, onCalendarSaved, ...vac }) => (
+                                  <WebSettings
+                                    client={syncSettings}
+                                    filters={filterSettings}
+                                    tags={tagSettings}
+                                    signatures={signatureStore}
+                                    accounts={vac.accounts}
+                                    vacation={vacationSettings}
+                                    vacationTag={vac.vacationTag}
+                                    onVacationSaved={vac.onVacationSaved}
+                                    startPage={vac.startPage}
+                                    startAccountId={vac.startAccountId}
+                                    calendar={
+                                      // A single sign-on session cannot open calendars yet.
+                                      start.user?.method === "single_sign_on"
+                                        ? null
+                                        : (calendarOfClient?.write ?? null)
+                                    }
+                                    onCalendarSaved={onCalendarSaved}
+                                    session={start.user?.method}
+                                    onBack={onBack}
+                                    account={
+                                      start.user
+                                        ? {
+                                            user: start.user,
+                                            onSignOut: signOut,
+                                            onOpenPage: setPage,
+                                          }
+                                        : undefined
+                                    }
+                                    onSaved={onSyncSaved}
+                                  />
+                                )
+                              : undefined
+                        }
+                        {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                      />
+                    </InvitationClientContext>
+                  </CalendarClientContext>
+                </ContactsClientContext>
+              </VacationClientContext>
+            </SignatureStoreContext>
           </FiltersClientContext>
         </MailSourceContext>
       );

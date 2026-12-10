@@ -38,6 +38,12 @@ import type { ShownType } from "../mail/pictures.ts";
 import { type DraftPicture, SMALL_PICTURE_BYTES } from "./inlinePictures.ts";
 import { base64Of, contentTypeOf, fileNameOf, utf8Bytes } from "./limits.ts";
 import { quoteBlocks } from "./replyDefaults.ts";
+import {
+  type ComposerSignature,
+  signatureHtml,
+  splitSignature,
+  withSignature,
+} from "./signatureModel.ts";
 
 /** The mail server's name as the person knows it (the part of the address after @). */
 export function hostOf(account: Account | undefined): string {
@@ -52,11 +58,35 @@ function withoutIndex(file: SavedFile): Omit<SavedFile, "index"> {
   return copy as Omit<SavedFile, "index">;
 }
 
-/** The message as sent (and saved): the body plus, for replies and forwards, the quote. */
-export function messageBlocks(draft: Draft, now: Date): Block[] {
+/** For replies and forwards, the quote; none otherwise. */
+function quoteOf(draft: Draft, now: Date): Block[] {
   const ctx = draft.context;
-  if (draft.kind !== "reply" || !ctx?.body) return draft.body;
-  return [...draft.body, ...quoteBlocks(draft.mode, ctx.target, ctx.subject, ctx.body, now)];
+  if (draft.kind !== "reply" || !ctx?.body) return [];
+  return quoteBlocks(draft.mode, ctx.target, ctx.subject, ctx.body, now);
+}
+
+/**
+ * The message as sent (and saved): the body, the signature under it (D6; "-- " first in
+ * plain text, D7) and, for replies and forwards, the quote.
+ */
+export function messageBlocks(draft: Draft, now: Date): Block[] {
+  const text = withSignature(draft.body, draft.signature, draft.format, draft.dashLine ?? true);
+  const quote = quoteOf(draft, now);
+  return quote.length === 0 ? text : [...text, ...quote];
+}
+
+/**
+ * The formatted message as sent (and saved): as `messageBlocks`, the signature in its
+ * marked wrapper (D7) so a draft opened again still knows it.
+ */
+export function messageHtml(draft: Draft, now: Date, widthOf?: WidthOf): string {
+  if (!draft.signature || draft.signature.blocks.length === 0)
+    return toHtml(messageBlocks(draft, now), widthOf);
+  return (
+    toHtml(draft.body, widthOf) +
+    signatureHtml(draft.signature, (b) => toHtml(b, widthOf)) +
+    toHtml(quoteOf(draft, now), widthOf)
+  );
 }
 
 /** The subject as it goes on the wire: one line, trimmed. */
@@ -348,7 +378,7 @@ export async function savePlan(
   if (missing.length > 0) throw new FilesMissingError(missing);
   const blocks = messageBlocks(draft, now);
   const text = normaliseText(toText(blocks));
-  const html = draft.format === "rich" ? toHtml(blocks, widthOf(draft)) : null;
+  const html = draft.format === "rich" ? messageHtml(draft, now, widthOf(draft)) : null;
   const pictures = html === null ? NO_PICTURE_PLAN : picturePlan(draft, blocks);
   if (pictures.missing.length > 0) throw new PicturesMissingError(pictures.missing);
   const pictureUploads = await pictureInputs(pictures.upload);
@@ -482,11 +512,16 @@ export function openedDraft(
     const type = shownType(a.contentType);
     return a.inline && a.contentId && type ? [{ a, id: a.contentId, type }] : [];
   });
-  const body =
-    html !== null && html.trim() !== ""
-      ? blocksFromHtml(html, { known: (id) => parts.some((p) => p.id === id) })
-      : blocksFromText(wire.text);
-  const inText = new Set(picturesOf(body).map((b) => b.id));
+  const known = { known: (id: string) => parts.some((p) => p.id === id) };
+  // WeMailIt's own signature comes back apart from the text, by its wrapper (D10).
+  const split = html !== null && html.trim() !== "" ? splitSignature(html) : null;
+  const body = split ? blocksFromHtml(split.rest, known) : blocksFromText(wire.text);
+  const signatureBlocks = split?.signature ? blocksFromHtml(split.signature.html, known) : [];
+  const signature: ComposerSignature | null =
+    split?.signature && signatureBlocks.length > 0
+      ? { id: null, name: split.signature.name, blocks: signatureBlocks, edited: false }
+      : null;
+  const inText = new Set(picturesOf([...body, ...signatureBlocks]).map((b) => b.id));
   const shown = parts.filter(
     (p, i) => inText.has(p.id) && parts.findIndex((q) => q.id === p.id) === i,
   );
@@ -516,6 +551,7 @@ export function openedDraft(
     subject: wire.subject.replace(/[\r\n]+/g, " "),
     format: html !== null && html.trim() !== "" ? "rich" : "plain",
     body,
+    signature,
     pictures,
     opened: {
       messageId: wire.messageId,

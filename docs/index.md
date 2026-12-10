@@ -55,6 +55,10 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
   (read only), and when the mail server has no filter service.
 - [Vacation Reply](vacation-reply.md): an out-of-office answer sent by your mail
   server, in Settings → Vacation Reply.
+- [Signatures And Templates](signatures-templates.md): Settings → Signatures (which
+  signature goes where, pictures, the "-- " line), Settings → Templates (subject, files,
+  placeholders), the Signature and Templates menus in the composer, Recently Removed,
+  limits, and where they are kept.
 - [Releases](releases.md): what a release contains (the web client image and its tags,
   the Windows desktop app, release notes, source code), when one is made, and how to
   use it.

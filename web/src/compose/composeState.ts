@@ -16,6 +16,7 @@ import type { Block } from "./editorModel.ts";
 import type { DraftPicture } from "./inlinePictures.ts";
 import type { AttachedFile } from "./limits.ts";
 import { defaultRecipients, replySubject, type ReplyMode, targetMessage } from "./replyDefaults.ts";
+import type { ComposerSignature } from "./signatureModel.ts";
 
 export type DraftKey = string;
 export const NEW_DRAFT: DraftKey = "new";
@@ -79,6 +80,13 @@ export interface Draft {
   subject: string;
   format: "rich" | "plain";
   body: Block[];
+  /**
+   * The signature under the text (signatureModel.ts): held apart from the text, sent and
+   * saved with it in its marked wrapper (D7, D10). Absent or null: none.
+   */
+  signature?: ComposerSignature | null;
+  /** Put "-- " above the signature in plain text (Settings → Signatures, D7). */
+  dashLine?: boolean;
   /**
    * The pictures put in the text, by Content-ID (decisions 7 to 18). Their places and
    * descriptions are in `body`; a picture no longer in the text is not saved or sent.

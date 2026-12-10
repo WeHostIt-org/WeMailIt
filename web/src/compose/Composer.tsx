@@ -55,6 +55,7 @@ import {
   forwardOffer,
   hostOf,
   messageBlocks,
+  messageHtml,
   missingFiles,
   missingFilesText,
   missingPicturesText,
@@ -78,7 +79,8 @@ import {
   PictureNoteBar,
 } from "./PictureParts.tsx";
 import { useComposerPictures } from "./composerPictures.ts";
-import { normaliseText, toHtml, toText, withoutFormatting } from "./editorModel.ts";
+import { useComposerSignatures } from "./ComposerSignatures.tsx";
+import { normaliseText, toText, withoutFormatting } from "./editorModel.ts";
 import {
   type AttachedFile,
   base64Of,
@@ -411,6 +413,22 @@ export function Composer({
       draft.opened?.editable === false ||
       draft.choosing === true,
   });
+  const sigs = useComposerSignatures({
+    draftKey,
+    draft,
+    change,
+    quiet,
+    editor,
+    accounts: compose.accounts,
+    busy:
+      !draft ||
+      draft.status !== "editing" ||
+      draft.opened?.editable === false ||
+      draft.choosing === true,
+    phone: layout === "phone",
+    attachFiles,
+    pictures: pics.editorPictures,
+  });
   const pictureInput = useRef<HTMLInputElement>(null);
   /** After the description dialog: back to the button that opened it, else the text. */
   const backToDescribe = () => {
@@ -437,7 +455,7 @@ export function Composer({
   const limits = compose.limits.status === "ready" ? compose.limits.limits : null;
   const blocks = messageBlocks(draft, now);
   const text = normaliseText(toText(blocks));
-  const html = draft.format === "rich" ? toHtml(blocks, widthOf(draft)) : null;
+  const html = draft.format === "rich" ? messageHtml(draft, now, widthOf(draft)) : null;
   // The pictures in the text count in the message's size (decision 13).
   const plannedPictures = html === null ? NO_PICTURE_PLAN : picturePlan(draft, blocks);
   const pictureBytes = plannedPictures.bytes;
@@ -523,6 +541,7 @@ export function Composer({
   const setFrom = (accountId: string) => {
     const moved = accountId !== draft.accountId;
     change((d) => ({ ...d, accountId }));
+    if (moved) sigs.fromChanged(accountId);
     if (moved && saves) compose.saveDraft(draftKey);
   };
 
@@ -719,7 +738,9 @@ export function Composer({
     }
   };
 
-  const trySend = async (opts: { skipSubject?: boolean; skipAttach?: boolean } = {}) => {
+  const trySend = async (
+    opts: { skipSubject?: boolean; skipAttach?: boolean; skipPlaceholders?: boolean } = {},
+  ) => {
     // A reply or forward waits for its original (or for it to fail): sending earlier would
     // leave out the quote without saying so. A picture being read or made smaller is not
     // in the text yet: Send waits for it too.
@@ -779,6 +800,14 @@ export function Composer({
       }));
       return;
     }
+    // Placeholders of a template still in the text: asked first (D18).
+    if (
+      !opts.skipPlaceholders &&
+      !sigs.checkBeforeSend(() => {
+        void trySend({ ...opts, skipPlaceholders: true });
+      })
+    )
+      return;
     if (!opts.skipSubject && draft.subject.trim() === "") {
       setDialog("subject");
       return;
@@ -1553,8 +1582,10 @@ export function Composer({
           onPastePicture={() => {
             void pics.pastePicture();
           }}
+          extra={sigs.toolbarExtra}
         />
       )}
+      {sigs.noteBar}
 
       <div className="cmp-scroll">
         <span className="visually-hidden" id={`${id}-bodylbl`}>
@@ -1653,6 +1684,7 @@ export function Composer({
           onPictureSelect={pics.setChosen}
           onPictureRemoved={pics.removedByKey}
         />
+        {sigs.region}
 
         {draft.kind === "reply" && ctx && (
           <div className="quoted-wrap">
@@ -2140,6 +2172,9 @@ export function Composer({
               setSheet(null);
             }}
           />
+          {sigs.moreItems(() => {
+            setSheet(null);
+          })}
           <div className="sheet-sep" role="separator" />
           {saves && (
             <SheetItem
@@ -2179,6 +2214,8 @@ export function Composer({
         </div>
       )}
 
+      {sigs.phoneSheets}
+      {sigs.dialogs}
       {/* What Keep My Copy or Use The Other Copy came to, with Undo (round two). */}
       <DraftToastView draftKey={draftKey} />
       {dialog === "subject" && (

@@ -187,7 +187,25 @@ async fn attempt(
         | Operation::AddCommonTags
         | Operation::ChangeTag
         | Operation::RemoveTag
-        | Operation::RestoreTag => Vec::new(),
+        | Operation::RestoreTag
+        // Signatures and templates are the owner's too (D19); another
+        // owner's are covered in `another_owners_signatures_and_templates_
+        // are_refused_like_missing_ones`, accounts in the defaults by it too.
+        | Operation::SignatureList
+        | Operation::SignatureOf
+        | Operation::CreateSignature
+        | Operation::SaveSignature
+        | Operation::RemoveSignature
+        | Operation::RestoreSignature
+        | Operation::SetSignatureDefaults
+        | Operation::SetSignatureDashLine
+        | Operation::TemplateList
+        | Operation::TemplateOf
+        | Operation::TemplateFileOf
+        | Operation::CreateTemplate
+        | Operation::SaveTemplate
+        | Operation::RemoveTemplate
+        | Operation::RestoreTemplate => Vec::new(),
         // No owner's sender has this id; a foreign sender is covered in
         // `pictures_tests` (engine).
         Operation::RemoveTrustedSender => {
@@ -1902,6 +1920,145 @@ async fn another_owners_tags_are_refused_like_missing_ones() {
     // A name that cannot be a tag name is refused before the store.
     let bad = other.create_tag("a\nb".into(), None).await.unwrap_err();
     assert_eq!(bad.code, ErrorCode::InvalidInput);
+}
+
+/// Another owner's signatures, templates, their files and accounts are
+/// answered as missing ones; nothing of them is changed or seen.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn another_owners_signatures_and_templates_are_refused_like_missing_ones() {
+    use crate::signatures::{
+        FileUpload, ItemRefusal, SaveProblem, SignatureFormat, SignatureInput, TemplateInput,
+    };
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = user(&engine, bob_id(), "bob@example.org").await;
+    let input = |name: &str| SignatureInput {
+        name: name.into(),
+        format: SignatureFormat::Rich,
+        body: "<p>Alice</p><script>x()</script>".into(),
+        pictures: Vec::new(),
+    };
+    let saved = alice
+        .handle
+        .create_signature(input("Mine"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.item.body, "<p>Alice</p>");
+    assert!(saved.cleaned.other);
+    let sig = saved.item;
+    alice
+        .handle
+        .set_signature_defaults(alice.account.id, Some(sig.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let template = TemplateInput {
+        name: "Mine".into(),
+        account: Some(alice.account.id),
+        subject: String::new(),
+        html: "<p>Hi</p>".into(),
+        kept_files: Vec::new(),
+        files: vec![FileUpload {
+            filename: "a.pdf".into(),
+            content_type: "application/pdf".into(),
+            content_id: None,
+            data: vec![1, 2],
+        }],
+    };
+    let tpl = alice
+        .handle
+        .create_template(template.clone())
+        .await
+        .unwrap()
+        .unwrap()
+        .item;
+    let file = tpl.files[0].id;
+
+    let other = &bob.handle;
+    let list = other.signature_list().await.unwrap();
+    assert_eq!(list.signatures.len(), 0);
+    assert_eq!(list.defaults.len(), 1);
+    assert_eq!(list.defaults[0].account, bob.account.id);
+    assert_eq!(other.signature(sig.id).await.unwrap(), None);
+    assert_eq!(
+        other.save_signature(sig.id, input("X")).await.unwrap(),
+        Err(SaveProblem::Refused(ItemRefusal::NotFound))
+    );
+    assert_eq!(
+        other.remove_signature(sig.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    assert_eq!(
+        other.restore_signature(sig.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    // Alice's account, or Bob's default naming Alice's signature.
+    assert_eq!(
+        other
+            .set_signature_defaults(alice.account.id, None, None)
+            .await
+            .unwrap(),
+        Err(ItemRefusal::AccountNotFound)
+    );
+    assert_eq!(
+        other
+            .set_signature_defaults(bob.account.id, Some(sig.id), None)
+            .await
+            .unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    assert_eq!(other.template_list().await.unwrap().templates.len(), 0);
+    assert_eq!(other.template(tpl.id).await.unwrap(), None);
+    assert!(other.template_file(tpl.id, file).await.unwrap().is_none());
+    let mut keep = template.clone();
+    keep.files.clear();
+    keep.kept_files = vec![file];
+    keep.account = None;
+    assert_eq!(
+        other.save_template(tpl.id, keep.clone()).await.unwrap(),
+        Err(SaveProblem::Refused(ItemRefusal::NotFound))
+    );
+    // Bob cannot make a template for Alice's account.
+    assert_eq!(
+        other.create_template(template).await.unwrap(),
+        Err(SaveProblem::Refused(ItemRefusal::AccountNotFound))
+    );
+    assert_eq!(
+        other.remove_template(tpl.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    assert_eq!(
+        other.restore_template(tpl.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+
+    // Alice's are unchanged, and her own save keeps the file.
+    assert_eq!(
+        alice.handle.signature(sig.id).await.unwrap(),
+        Some(sig.clone())
+    );
+    let again = alice
+        .handle
+        .save_template(tpl.id, keep)
+        .await
+        .unwrap()
+        .unwrap()
+        .item;
+    assert_eq!(again.files, tpl.files);
+    assert_eq!(
+        alice
+            .handle
+            .template_file(tpl.id, file)
+            .await
+            .unwrap()
+            .unwrap()
+            .data,
+        vec![1, 2]
+    );
+    let list = alice.handle.signature_list().await.unwrap();
+    assert_eq!(list.defaults[0].new_messages, Some(sig.id));
 }
 
 /// A handle restricted to one IMAP server sees nothing of the owner's accounts at

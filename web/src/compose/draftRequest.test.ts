@@ -225,6 +225,20 @@ describe("a draft opened from Drafts", () => {
     expect(unsaved(d)).toBe(false);
   });
 
+  it("still splits off WeMailIt's signature at its bare mark", () => {
+    const d = openedDraft(
+      opened({
+        html: '<div>Hi Bea</div><div data-wemailit-signature=""><div><b>Ada</b></div></div>',
+      }),
+      NEW_DRAFT,
+      "f6",
+      [account],
+    );
+    expect(toHtml(d.body)).toBe("<div>Hi Bea</div>");
+    expect(d.signature).toMatchObject({ id: null, name: "", edited: false });
+    expect(toHtml(d.signature?.blocks ?? [])).toBe("<div><b>Ada</b></div>");
+  });
+
   it("drops scripts, handlers and remote pictures from the stored HTML", () => {
     const d = openedDraft(
       opened({

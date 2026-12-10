@@ -177,6 +177,21 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_folder_tag_rules",
     "mail_tag_conversations",
     "mail_tag_places",
+    "mail_signatures",
+    "mail_signature",
+    "mail_signature_create",
+    "mail_signature_save",
+    "mail_signature_remove",
+    "mail_signature_restore",
+    "mail_signature_defaults",
+    "mail_signature_settings",
+    "mail_templates",
+    "mail_template",
+    "mail_template_file",
+    "mail_template_create",
+    "mail_template_save",
+    "mail_template_remove",
+    "mail_template_restore",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -929,6 +944,10 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
             super::calendar_write::MAX_EVENT_ARGS_BYTES
         }
         "mail_calendar_import_read" => super::calendar_subscribe::MAX_IMPORT_ARGS_BYTES,
+        "mail_signature_create" | "mail_signature_save" => {
+            super::signatures::MAX_SIGNATURE_ARGS_BYTES
+        }
+        "mail_template_create" | "mail_template_save" => super::signatures::MAX_TEMPLATE_ARGS_BYTES,
         _ => MAX_ARGS_BYTES,
     };
     if json_size(&args, limit) > limit {
@@ -989,6 +1008,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::tags::TAG_COMMANDS.contains(&name) => {
             super::tags::dispatch(host, name, args).await
+        }
+        name if super::signatures::SIGNATURE_COMMANDS.contains(&name) => {
+            super::signatures::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }

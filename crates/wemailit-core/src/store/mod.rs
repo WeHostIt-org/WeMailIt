@@ -33,6 +33,7 @@ mod pg;
 #[cfg(feature = "postgres")]
 mod pg_schema;
 mod pictures;
+mod signatures;
 mod sql;
 mod tag_list;
 mod tags;

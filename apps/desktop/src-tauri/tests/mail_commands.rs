@@ -527,6 +527,25 @@ async fn tags_go_on_mail_and_removing_one_from_the_list_leaves_the_mail() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sent_message_never_carries_the_signature_marker_or_its_name() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let mut args = send_args(account, "sig-1", BEA);
+    args["request"]["html"] = json!(
+        "<p>Hi Bea</p><div data-wemailit-signature=\"Private Sig Name\">\
+         <div><b>Ada</b></div></div>"
+    );
+    let sent = f.call("mail_send", args).await;
+    assert_eq!(sent["accepted"], json!([BEA]), "{sent}");
+    let messages = f.smtp.messages();
+    assert_eq!(messages.len(), 1);
+    let data = String::from_utf8_lossy(&messages[0].data);
+    assert!(data.contains("<div><div><b>Ada</b></div></div>"), "{data}");
+    assert!(!data.contains("wemailit-signature"), "{data}");
+    assert!(!data.contains("Private Sig Name"), "{data}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sending_saves_a_sent_copy_and_a_repeat_sends_nothing() {
     let f = fixture().await;
     let account = f.synced().await;

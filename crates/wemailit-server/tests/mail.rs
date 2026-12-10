@@ -458,6 +458,39 @@ END:VCARD
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
+    // B's signature, and B's template with a file (tests/signatures.rs
+    // covers them in full).
+    let r = b
+        .post(
+            "/api/v1/mail/signatures",
+            &json!({ "name": "Work", "format": "rich", "body": "<p>B</p>" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "signatureId",
+        r.json()["signature"]["id"].as_str().unwrap().to_owned(),
+    );
+    let r = b
+        .post(
+            "/api/v1/mail/templates",
+            &json!({ "name": "Plan", "html": "<p>B</p>",
+                "files": [{ "filename": "a.pdf", "contentType": "application/pdf",
+                    "contentBase64": "JVBERg==" }] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "templateId",
+        r.json()["template"]["id"].as_str().unwrap().to_owned(),
+    );
+    b_ids.insert(
+        "fileId",
+        r.json()["template"]["files"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
     // B's event as the editor opens it: the revision and fields B's own
     // change is made over.
     let editor = b
@@ -627,6 +660,11 @@ END:VCARD
             Some(json!({ "shown": true }))
         } else if path == "/mail/tags/{tagId}" {
             Some(json!({ "color": "blue" }))
+        } else if method == Method::PUT && path == "/mail/signatures/{signatureId}" {
+            Some(json!({ "name": "Work", "format": "plain", "body": "B" }))
+        } else if method == Method::PUT && path == "/mail/templates/{templateId}" {
+            // B's own file kept: the file route after it still finds it.
+            Some(json!({ "name": "Plan", "html": "<p>B</p>", "keptFiles": [b_ids["fileId"]] }))
         } else if path == "/mail/folders/{folderId}/tags" {
             // B's own tag on B's message (before it is moved to Trash).
             Some(
@@ -875,7 +913,7 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 35,
+        without_ids, 41,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and POST \
          /mail/tags, adopting a found keyword and the five common tags (each \
          person's own list; ids in the body: see \
@@ -897,7 +935,10 @@ END:VCARD
          The Same Person, the merge preview and merging (ids in the body: see \
          tests/contacts_merge.rs, another_persons_contacts_and_merges_are_not_found), \
          GET /mail/calendars/subscriptions/removed (each person's own: see \
-         tests/calendar_subscribe.rs)"
+         tests/calendar_subscribe.rs), GET and POST /mail/signatures, GET and \
+         POST /mail/templates, PUT /mail/signature-defaults and PUT \
+         /mail/signature-settings (each person's own; ids in the body: see \
+         tests/signatures.rs, other_peoples_signatures_and_templates_are_not_found)"
     );
     assert_eq!(
         checked,
@@ -1330,6 +1371,32 @@ async fn administrators_cannot_read_other_peoples_mail() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     b_ids.insert("tagId", r.json()["tagId"].as_str().unwrap().to_owned());
+    // A signature and a template of B's, with a file.
+    let r = b
+        .post(
+            "/api/v1/mail/signatures",
+            &json!({ "name": "Work", "format": "plain", "body": "B" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    b_ids.insert(
+        "signatureId",
+        r.json()["signature"]["id"].as_str().unwrap().to_owned(),
+    );
+    let r = b
+        .post(
+            "/api/v1/mail/templates",
+            &json!({ "name": "Plan", "html": "<p>B</p>",
+                "files": [{ "filename": "a.pdf", "contentBase64": "JVBERg==" }] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let template = r.json()["template"].clone();
+    b_ids.insert("templateId", template["id"].as_str().unwrap().to_owned());
+    b_ids.insert(
+        "fileId",
+        template["files"][0]["id"].as_str().unwrap().to_owned(),
+    );
 
     let mut admin = s.client();
     assert_eq!(
