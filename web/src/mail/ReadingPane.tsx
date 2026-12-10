@@ -85,6 +85,12 @@ export interface ReaderActions {
   tagOpen?: boolean;
   /** The Tag button, where the tag list opens. */
   tagRef?: RefObject<HTMLButtonElement | null>;
+  /**
+   * The Read-Only Folder state (tags.html, view 1): why tags cannot change here (the
+   * mail server opens the folder read-only), or null. Tag is greyed with it as its reason,
+   * and it shows in a muted strip under the toolbar.
+   */
+  tagBlocked?: string | null;
   /** The chips under the subject: × takes one tag off the open conversation. */
   onRemoveTag?: ((tagId: string) => void) | undefined;
   /** Add Tag under the subject: the tag list for the open conversation. */
@@ -300,6 +306,21 @@ export function NoticeStrip({
   );
 }
 
+/**
+ * The tag list's Read-Only Folder state (tags.html, view 1): the reason in a muted strip
+ * under the toolbar, with a lock and nothing to dismiss.
+ */
+function ReadOnlyFolderStrip({ reason }: { reason: string }) {
+  return (
+    <div className="reader-error action-error is-muted" role="note">
+      <Icon name="lock" />
+      <div className="msgs">
+        <p>{reason}</p>
+      </div>
+    </div>
+  );
+}
+
 /** At most this many chosen conversations are named in the reading pane. */
 const SUMMARY_ROWS = 5;
 
@@ -464,6 +485,7 @@ export function ReadingPane({
             onUndo={actions.onUndoNotice}
           />
         )}
+        {actions?.tagBlocked && <ReadOnlyFolderStrip reason={actions.tagBlocked} />}
         {conversation && movedAway && <MovedAwayNote />}
         {conversation && (
           <Thread
@@ -645,6 +667,7 @@ export function ReadingPane({
             className="btn btn-ghost opt-narrow"
             run={actions?.onTag}
             enabled={enabled}
+            blocked={actions?.tagBlocked ?? null}
             aria-haspopup="dialog"
             aria-expanded={actions?.tagOpen ?? false}
             {...(actions?.tagRef ? { buttonRef: actions.tagRef } : {})}
@@ -738,6 +761,7 @@ export function ReadingPane({
           onUndo={actions.onUndoNotice}
         />
       )}
+      {actions?.tagBlocked && <ReadOnlyFolderStrip reason={actions.tagBlocked} />}
 
       {!multi && shown && movedAway && <MovedAwayNote />}
       {multi && several ? (

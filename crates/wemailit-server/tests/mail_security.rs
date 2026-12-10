@@ -2311,3 +2311,61 @@ async fn other_peoples_tags_are_not_found() {
     assert_eq!(after["tags"], earlier["tags"]);
     assert_eq!(after["recentlyRemoved"], json!([]));
 }
+
+/// The Read-Only Folder state (tags.html): whether another person's folder
+/// is read-only is never told. Their folder's tag rules and a tag change
+/// through it are the same 404 as a folder that does not exist, never
+/// `folder_read_only`; one's own read-only folder answers `folder_read_only`
+/// with WeMailIt's fixed wording only (no mail server text).
+#[tokio::test]
+async fn whether_another_persons_folder_is_read_only_is_not_told() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let r = a
+        .post("/api/v1/mail/tags", &json!({ "name": "Legal" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let a_tag = r.json()["tagId"].as_str().unwrap().to_owned();
+
+    // B's Inbox is read-only, and B's sync has seen it.
+    fake.set_mailbox_read_only("INBOX", true);
+    let sync = format!("/api/v1/mail/accounts/{}/sync", b_ids["accountId"]);
+    let r = b.send(Method::POST, &sync, None, &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let b_rules = format!("/api/v1/mail/folders/{}/tag-rules", b_ids["folderId"]);
+    assert_eq!(b.get(&b_rules).await.json()["readOnly"], true);
+
+    let foreign = a.get(&b_rules).await;
+    let absent = a.get("/api/v1/mail/folders/987654321/tag-rules").await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    let body = json!({ "messageIds": [b_ids["messageId"]], "tagId": a_tag, "add": true });
+    let foreign = a
+        .post(
+            &format!("/api/v1/mail/folders/{}/tags", b_ids["folderId"]),
+            &body,
+        )
+        .await;
+    let absent = a.post("/api/v1/mail/folders/987654321/tags", &body).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    assert!(!foreign.body.contains("read"), "{}", foreign.body);
+
+    // A's own Inbox (read-only for A too): the fixed refusal.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{}/tags", a_ids["folderId"]),
+            &json!({ "messageIds": [a_ids["messageId"]], "tagId": a_tag, "add": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["code"], "folder_read_only", "{}", r.body);
+    assert_eq!(
+        r.json()["message"],
+        "This folder is read-only, so tags cannot be changed here."
+    );
+    assert!(!r.body.contains("READ-ONLY"), "{}", r.body);
+}

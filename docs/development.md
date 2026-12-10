@@ -2859,7 +2859,8 @@ pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
   `payload_too_large`, `validation_failed`, `rate_limited`, `sync_in_progress`,
   `mail_busy`, `mail_authentication_failed`, `mail_server_unavailable`,
   `mail_server_timeout`, `message_too_large`, `recipients_refused`,
-  `mail_action_refused`, `send_outcome_unknown`, `send_sign_in_rejected`, `internal`),
+  `mail_action_refused`, `folder_read_only` (a tag change in a folder the mail server
+  opens read-only), `send_outcome_unknown`, `send_sign_in_rejected`, `internal`),
   mapped from engine errors as the server maps them. An engine that did not start
   answers every mail command with `500 internal`.
 - **Web client.** `web/src/api/tauri.ts` turns each answer into the same `Reply`

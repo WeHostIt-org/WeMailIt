@@ -214,6 +214,18 @@ impl FakeImap {
         });
     }
 
+    /// With `true`, `SELECT` of `mailbox` answers `[READ-ONLY]` (a folder
+    /// shared without write access) and every change there is refused;
+    /// `false` makes it writable again.
+    pub fn set_mailbox_read_only(&self, mailbox: &str, read_only: bool) {
+        self.server.with(|s| {
+            s.read_only.retain(|m| m != mailbox);
+            if read_only {
+                s.read_only.push(mailbox.to_owned());
+            }
+        });
+    }
+
     /// Answers the next command with this verb (for example `UID MOVE`) with
     /// `status` (for example `NO [NOPERM] Denied`) without carrying it out.
     pub fn fail_next(&self, verb: &str, status: &str) {

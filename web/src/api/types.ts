@@ -1291,9 +1291,11 @@ export interface TagMailRequestWire {
   add: boolean;
 }
 
-/** Wire: `FolderTagRulesView` (D8). */
+/** Wire: `FolderTagRulesView` (D8, Read-Only Folder). */
 export interface FolderTagRulesWire {
   known: boolean;
+  /** The mail server opens the folder read-only: no tag can change there. */
+  readOnly: boolean;
   anyNew: boolean;
   notAcceptedTagIds: string[];
 }

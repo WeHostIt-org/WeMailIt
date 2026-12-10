@@ -4947,7 +4947,13 @@ impl Scope {
             )
             .await
             {
-                Ok(r) => report.folders.push(r),
+                Ok(r) => {
+                    // What the read-write open said about tags (read-only, D8).
+                    self.inner()
+                        .keyword_rules
+                        .note_synced(folder.id, session.keyword_rules());
+                    report.folders.push(r);
+                }
                 // A broken connection fails all remaining folders; stop early.
                 Err(err) if err.breaks_connection() => return Err(err),
                 Err(err) => {
@@ -5009,6 +5015,9 @@ impl Scope {
                 limits.max_messages_per_account,
             )
             .await?;
+            self.inner()
+                .keyword_rules
+                .note_synced(folder, session.keyword_rules());
             session.logout().await;
             Ok(report)
         };
@@ -8296,12 +8305,15 @@ owner_operations! {
     /// # Errors
     ///
     /// As [`OwnerHandle::set_flags`]; [`ErrorCode::Refused`] also for a folder
-    /// that keeps no new keywords.
+    /// that keeps no new keywords, and for one opened read-only (then
+    /// [`OwnerHandle::keyword_rules`] says `read_only` afterwards).
     SetKeyword => fn set_keyword(selection: ActionSelection, change: crate::tags::KeywordChange) -> ActionReport;
 
     /// What `folder`'s mail server said about keeping keywords the last time
-    /// WeMailIt opened it to change tags (D8); `None` when not known yet.
-    /// Never connects.
+    /// WeMailIt opened it to change tags (D8), or to change other mail and
+    /// found it read-only, or synced it and found it limiting tags (read-only,
+    /// or keeping no new keywords); `None` when not known, or when the last
+    /// sync found no limit. Never connects.
     ///
     /// # Errors
     ///

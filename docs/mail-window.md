@@ -840,9 +840,17 @@ the desktop app. You have one list of up to 20 tags for all your mail accounts.
   knows this only after it has once changed tags in that folder since the WeMailIt
   server (or the desktop app) last started; before that, the mail server's refusal shows in the red strip and
   nothing changes.
-- **Read-only folders.** A folder the mail server opens read-only is not shown in
-  advance: putting a tag on mail there is refused before anything changes, and the red
-  strip says why.
+- **Read-only folders.** In a folder the mail server opens read-only, **Tag** is greyed
+  with "This folder is read-only, so tags cannot be changed here." as its tooltip, and
+  the same words show in a grey strip under the toolbar. The list does not open: **T**
+  does nothing, **Tag…** is greyed in the right-click menu, in **More** and in the
+  phone's sheet, and the tags under the subject show without × and **Add Tag**.
+  WeMailIt knows a folder is read-only after a sync of it, or after the mail server
+  refused a change there, since the WeMailIt server (or the desktop app) last started;
+  before that, a change is refused before anything changes and the red strip says
+  why, and Tag is greyed from then on. When the chosen conversations are in several
+  folders and only some are read-only, Tag still opens: the read-only folders' part is
+  refused with the same words, and the rest changes.
 - **Seeing tags.** A conversation in the list shows up to two tags, then "+2" for the
   rest (one on a phone); a long tag name is cut short with "…". The reading pane shows
   all of them under the subject: × takes one off, **Add Tag** opens the list. The folder

@@ -17,6 +17,8 @@ export interface MenuAction {
   returnFocus?: boolean;
   /** Shown at the right instead of a shortcut ("Not Available Yet"). */
   hint?: string;
+  /** Why it is greyed, as its tooltip (the Read-Only Folder state of Tag…). */
+  reason?: string;
 }
 
 interface ConversationMenuProps {
@@ -129,6 +131,7 @@ export function ConversationMenu({
               role="menuitem"
               className={item.danger ? "menu-item danger" : "menu-item"}
               disabled={!item.enabled}
+              {...(item.reason ? { title: item.reason } : {})}
               {...(item.shortcut ? { "aria-keyshortcuts": keyName(item.shortcut) } : {})}
               onClick={() => {
                 onAction(item.key);

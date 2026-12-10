@@ -771,9 +771,15 @@ export class ServerMailSource implements MailSource {
   }
 
   private async rulesOf(folderId: string): Promise<FolderTagRules> {
-    if (!this.client.folderTagRules) return { known: false, anyNew: true, notAccepted: [] };
+    if (!this.client.folderTagRules)
+      return { known: false, readOnly: false, anyNew: true, notAccepted: [] };
     const rules = await this.client.folderTagRules(folderId);
-    return { known: rules.known, anyNew: rules.anyNew, notAccepted: rules.notAcceptedTagIds };
+    return {
+      known: rules.known,
+      readOnly: rules.readOnly,
+      anyNew: rules.anyNew,
+      notAccepted: rules.notAcceptedTagIds,
+    };
   }
 
   private async newTag(name: string): Promise<Tag> {

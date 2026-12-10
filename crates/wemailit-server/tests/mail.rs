@@ -1258,6 +1258,52 @@ async fn searches_are_rate_limited_per_person() {
     );
 }
 
+/// The Read-Only Folder state (tags.html): in a folder the mail server opens
+/// read-only, a tag change answers its own `folder_read_only`, while the
+/// other changes keep `mail_action_refused`; either refusal makes the folder
+/// known read-only to `tag-rules`, and nothing changes on the mail server.
+#[tokio::test]
+async fn a_read_only_folder_refuses_tags_with_their_own_code() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut a).await;
+    let r = a
+        .post("/api/v1/mail/tags", &json!({ "name": "Legal" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let tag = r.json()["tagId"].as_str().unwrap().to_owned();
+    let uid = fake.uids("INBOX")[0];
+    let before = fake.flags("INBOX", uid);
+    fake.set_mailbox_read_only("INBOX", true);
+    let folder = &ids["folderId"];
+    let rules = format!("/api/v1/mail/folders/{folder}/tag-rules");
+    assert_eq!(a.get(&rules).await.json()["readOnly"], false);
+
+    // Flag first: refused as before, and the folder is known read-only now.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{folder}/flags"),
+            &json!({ "messageIds": [ids["messageId"]], "flagged": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
+    let known = a.get(&rules).await.json();
+    assert_eq!(known["known"], true, "{known}");
+    assert_eq!(known["readOnly"], true, "{known}");
+
+    // A tag: its own code and the approved wording.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{folder}/tags"),
+            &json!({ "messageIds": [ids["messageId"]], "tagId": tag, "add": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.code(), "folder_read_only", "{}", r.body);
+    assert_eq!(fake.flags("INBOX", uid), before, "nothing changed");
+}
+
 /// An administrator (a local account) has no mail of their own here and cannot
 /// read anyone else's; Mailbox Login refuses administrators.
 #[tokio::test]
