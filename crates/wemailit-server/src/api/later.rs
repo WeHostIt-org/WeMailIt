@@ -81,6 +81,9 @@ fn later_error(err: &MailError, time_field: &str) -> AppError {
         (MailCode::TooLarge, _) if err.message.contains("At most 100") => {
             field(time_field, "too_many", &err.message)
         }
+        (MailCode::InvalidInput, Some("may_send_twice")) => {
+            field("maySendTwice", "confirm_required", &err.message)
+        }
         _ => mail_error(err),
     }
 }
@@ -105,8 +108,14 @@ pub enum ScheduleStateView {
     /// Kept as a draft (D7).
     Kept,
     /// May have been sent (the connection broke after the message was
-    /// handed over): never tried again by itself.
+    /// handed over): never tried again by itself; sent or scheduled again
+    /// only with `maySendTwice` (it may go out twice).
     MaybeSent,
+    /// Held For Your Check (`problem` `credentials_changed`): the person's
+    /// sign-in or saved mailbox password changed after it was scheduled.
+    /// Never sent by itself: Send Now, Change Time (resumes it), Keep As
+    /// Draft, or `POST /mail/scheduled/resume-held`.
+    Held,
 }
 
 /// Why a scheduled message was not sent.
@@ -138,6 +147,11 @@ pub enum ScheduleProblemView {
     Late,
     /// The time passed while it was being edited (D6).
     TimePassedWhileEditing,
+    /// The person's WeMailIt password was changed or reset, they signed in
+    /// with a recovery code, an administrator made a password link or reset
+    /// two-step for them, they used Sign Out Everywhere, or the saved
+    /// mailbox password was replaced (with `held`).
+    CredentialsChanged,
 }
 
 fn state_view(s: ScheduleState) -> ScheduleStateView {
@@ -149,6 +163,7 @@ fn state_view(s: ScheduleState) -> ScheduleStateView {
         ScheduleState::NotSent => ScheduleStateView::NotSent,
         ScheduleState::Kept => ScheduleStateView::Kept,
         ScheduleState::MaybeSent => ScheduleStateView::MaybeSent,
+        ScheduleState::Held => ScheduleStateView::Held,
     }
 }
 
@@ -168,6 +183,7 @@ fn problem_view(p: ScheduleProblem) -> ScheduleProblemView {
         P::PausedByAdministrator => V::PausedByAdministrator,
         P::Late => V::Late,
         P::TimePassedWhileEditing => V::TimePassedWhileEditing,
+        P::CredentialsChanged => V::CredentialsChanged,
     }
 }
 
@@ -271,6 +287,10 @@ pub struct ScheduleRequest {
     /// The time zone it was chosen in, an IANA name (only shown; D3).
     #[serde(default)]
     pub time_zone: String,
+    /// The person confirmed that a message that May Have Been Sent may go
+    /// out twice (needed to schedule it again).
+    #[serde(default)]
+    pub may_send_twice: bool,
 }
 
 /// The answer to a schedule.
@@ -292,6 +312,43 @@ pub struct ScheduleTimeRequest {
     /// The time zone it was chosen in.
     #[serde(default)]
     pub time_zone: String,
+    /// The person confirmed that a message that May Have Been Sent may go
+    /// out twice (needed to give it a new time).
+    #[serde(default)]
+    pub may_send_twice: bool,
+}
+
+/// The query of `POST /mail/scheduled/{scheduledId}/send-now`.
+#[derive(Debug, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)] // documentation only; the query is read by `may_send_twice`
+pub struct SendNowQuery {
+    /// `true`: the person confirmed that a message that May Have Been Sent
+    /// may go out twice (needed to send it again). Nothing else is accepted
+    /// in the query.
+    #[param(rename = "maySendTwice")]
+    may_send_twice: Option<bool>,
+}
+
+/// Reads the query of Send Now: empty, or `maySendTwice=true|false`.
+fn may_send_twice(query: Option<&str>) -> ApiResult<bool> {
+    match query.unwrap_or_default() {
+        "" | "maySendTwice=false" => Ok(false),
+        "maySendTwice=true" => Ok(true),
+        _ => Err(field(
+            "maySendTwice",
+            "invalid",
+            "Give maySendTwice=true or nothing.",
+        )),
+    }
+}
+
+/// The answer to Resume All.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumedView {
+    /// The messages put back on the schedule.
+    pub items: Vec<ScheduledView>,
 }
 
 /// What a Send Now did.
@@ -372,6 +429,10 @@ pub struct SnoozedView {
     pub from: Option<MailAddressView>,
     /// How many messages.
     pub count: u32,
+    /// The Snoozed folder it waits in is not there any more (renamed or
+    /// removed on the mail server): it stays snoozed and is woken once the
+    /// folder is back, or its mail is moved by hand.
+    pub folder_missing: bool,
 }
 
 fn snoozed_view(s: &SnoozedItem) -> SnoozedView {
@@ -402,6 +463,7 @@ fn snoozed_view(s: &SnoozedItem) -> SnoozedView {
             .as_ref()
             .and_then(|f| addresses(std::slice::from_ref(f)).into_iter().next()),
         count: s.count,
+        folder_missing: s.folder_missing,
     }
 }
 
@@ -517,11 +579,30 @@ fn folder_view(f: &wemailit_core::SnoozedFolder) -> SnoozedFolderView {
 )]
 pub async fn list_scheduled(mail: MailAccess) -> ApiResult<Json<ScheduledListView>> {
     let on = switch_on(&mail).await?;
-    let items = mail
+    let mut items = mail
         .mail()
         .scheduled_sends()
         .await
         .map_err(|e| mail_error(&e))?;
+    // A waiting message made before the person's credentials changed is
+    // held now, not only at its time (M5): the list shows what will happen.
+    let mark = mail.later_stamp().await?;
+    let mark = mark.split_once('#').map(|(_, m)| m.to_owned());
+    let stale = items.iter().any(|i| {
+        matches!(i.state, ScheduleState::Waiting | ScheduleState::Paused)
+            && i.host_scope.split_once('#').map(|(_, m)| m.to_owned()) != mark
+    });
+    if stale {
+        mail.mail()
+            .hold_scheduled_for_check()
+            .await
+            .map_err(|e| mail_error(&e))?;
+        items = mail
+            .mail()
+            .scheduled_sends()
+            .await
+            .map_err(|e| mail_error(&e))?;
+    }
     let accounts = mail
         .mail()
         .accounts()
@@ -602,6 +683,7 @@ pub async fn schedule_send(
         draft,
         send_at,
         time_zone,
+        may_send_twice,
     } = request;
     let PreparedSave {
         draft,
@@ -609,14 +691,22 @@ pub async fn schedule_send(
         draft_id,
         manual: _,
     } = prepare_save(&mail, &account, draft, &limits).await?;
-    let scope = mail.host_scope();
+    let scope = mail.later_stamp().await?;
     let task_mail = mail.clone();
     let account_id = account.id;
     let joined = tokio::spawn(async move {
         let _slot = slot;
         task_mail
             .mail()
-            .schedule_send(account_id, draft_id, draft, send_at, time_zone, scope)
+            .schedule_send(
+                account_id,
+                draft_id,
+                draft,
+                send_at,
+                time_zone,
+                scope,
+                may_send_twice,
+            )
             .await
     })
     .await
@@ -637,7 +727,11 @@ pub async fn schedule_send(
         Err(e) if e.code == MailCode::AuthenticationFailed => {
             Err(mail.password_rejected(account_id, &e).await)
         }
-        Err(e) if e.field == Some("time") || e.message.contains("At most 100") => {
+        Err(e)
+            if e.field == Some("time")
+                || e.field == Some("may_send_twice")
+                || e.message.contains("At most 100") =>
+        {
             Err(later_error(&e, "sendAt"))
         }
         Err(e) => Err(save_error(&e, has_link, &limits)),
@@ -723,9 +817,10 @@ pub async fn reschedule_send(
         return Err(paused_by_administrator());
     }
     let _slot = mail.begin_action()?;
+    let scope = mail.later_stamp().await?;
     let item = mail
         .mail()
-        .reschedule_send(id, body.send_at, body.time_zone, mail.host_scope())
+        .reschedule_send(id, body.send_at, body.time_zone, scope, body.may_send_twice)
         .await
         .map_err(|e| later_error(&e, "sendAt"))?;
     mail.audit_mail(
@@ -773,38 +868,47 @@ pub async fn keep_as_draft(
 }
 
 /// Send Now (D18): sends a scheduled message at once (claimed first, so it
-/// goes out at most once), also one Not Sent or one that May Have Been Sent
-/// (the person's choice).
+/// goes out at most once), also one Not Sent or Held For Your Check; one
+/// that May Have Been Sent only with `maySendTwice=true` (the person
+/// confirmed it may go out twice). The sending limits count every
+/// recipient of the copy; over them it is Not Sent (`limits`).
 #[utoipa::path(
     post,
     path = "/mail/scheduled/{scheduledId}/send-now",
     tag = "mail",
     security(("session" = [], "csrf" = [])),
-    params(("scheduledId" = String, Path, description = "Scheduled message id")),
+    params(("scheduledId" = String, Path, description = "Scheduled message id"), SendNowQuery),
     responses(
         (status = 200, description = "Sent, or not sent with the reason in the item", body = ScheduledRunView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such scheduled message of yours (also one sent)", body = ApiError),
+        (status = 422, description = "`validation_failed`: `maySendTwice` `confirm_required` (it may have been sent already) or `invalid`", body = ApiError),
         (status = 429, description = "`rate_limited`: over the sending limits, or it is being sent now", body = ApiError),
     )
 )]
 pub async fn send_now(
     mail: MailAccess,
     Path(id): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> ApiResult<Json<ScheduledRunView>> {
     mail.count_action()?;
     let id = item_id(&id)?;
+    let twice = may_send_twice(query.as_deref())?;
     mail.check_send_budget(1)?;
     let _slot = mail.begin_send()?;
+    // Every recipient of the exact copy, checked right before it goes (M1).
+    let budget_mail = mail.clone();
+    let budget: wemailit_core::later::SendBudget =
+        std::sync::Arc::new(move |n| budget_mail.check_send_budget(n).is_ok());
     let run = mail
         .mail()
-        .send_scheduled_now(id)
+        .send_scheduled_now(id, twice, Some(budget))
         .await
-        .map_err(|e| mail_error(&e))?;
+        .map_err(|e| later_error(&e, "sendAt"))?;
     let (outcome, item) = match run {
-        ScheduledRun::Sent { item } => {
-            mail.count_send(1);
+        ScheduledRun::Sent { item, recipients } => {
+            mail.count_send(recipients);
             (RunOutcomeView::Sent, item)
         }
         ScheduledRun::NotSent { item } => (RunOutcomeView::NotSent, item),
@@ -825,6 +929,43 @@ pub async fn send_now(
     }))
 }
 
+/// Resume All: puts every message Held For Your Check back on the schedule
+/// at its time (one whose time passed more than an hour ago is then Not
+/// Sent, `late`, for the person to choose). Only the signed-in person, in a
+/// normal session (recovery sessions are refused), and only their own.
+#[utoipa::path(
+    post,
+    path = "/mail/scheduled/resume-held",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    responses(
+        (status = 200, description = "The messages put back", body = ResumedView),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected` or `method_disabled` (D31)", body = ApiError),
+        (status = 429, description = "`rate_limited`", body = ApiError),
+    )
+)]
+pub async fn resume_held(mail: MailAccess) -> ApiResult<Json<ResumedView>> {
+    mail.count_action()?;
+    if !switch_on(&mail).await? {
+        return Err(paused_by_administrator());
+    }
+    let scope = mail.later_stamp().await?;
+    let items = mail
+        .mail()
+        .resume_held_scheduled(scope)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    mail.audit_mail(
+        "mail.send_later_resumed",
+        serde_json::json!({ "items": items.iter().map(|i| i.id).collect::<Vec<_>>() }),
+    )
+    .await?;
+    Ok(Json(ResumedView {
+        items: items.iter().map(scheduled_view).collect(),
+    }))
+}
+
 /// The person's snoozed conversations, and those back from snooze this week
 /// (Back From Snooze, D21).
 #[utoipa::path(
@@ -836,9 +977,12 @@ pub async fn send_now(
         (status = 200, description = "Snoozed mail", body = SnoozedListView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`", body = ApiError),
+        (status = 429, description = "`rate_limited`: counted as a mail action", body = ApiError),
     )
 )]
 pub async fn list_snoozed(mail: MailAccess) -> ApiResult<Json<SnoozedListView>> {
+    // Several reads per item: counted like a change (L9).
+    mail.count_action()?;
     let on = switch_on(&mail).await?;
     let items = mail
         .mail()

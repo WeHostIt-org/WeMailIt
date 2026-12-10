@@ -1395,7 +1395,11 @@ Administrators can read and change the general settings, the sign-in methods and
 mail server under `/api/v1/admin/settings/...`, and read the audit log at
 `/api/v1/admin/audit-log`. Changes are checked with the same rules as setup.
 Administration → General has one of the general settings so far: **Send And Wake Mail
-While People Are Signed Out** (see [Send Later And Snooze](send-later-snooze.md#the-administrators-switch)).
+While People Are Signed Out** (see [Send Later And Snooze](send-later-snooze.md#the-administrators-switch));
+saving the general settings without it keeps its value. A changed or reset WeMailIt
+password, a recovery sign-in, a password link or two-step reset made by an administrator,
+Sign Out Everywhere and a replaced mailbox password hold the person's scheduled messages
+**For Their Check** (see [Send Later And Snooze](send-later-snooze.md#send-later)).
 
 The single sign-on people and re-link permissions are under
 `/api/v1/admin/single-sign-on` (administrators only): `GET` lists each provider

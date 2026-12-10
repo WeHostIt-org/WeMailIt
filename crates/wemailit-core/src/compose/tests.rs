@@ -132,6 +132,7 @@ fn a_sent_message_has_no_signature_marker_but_a_saved_draft_keeps_it() {
         draft_id: "0123456789abcdef0123456789abcdef".into(),
         revision: 1,
         forwarded: None,
+        send_at: None,
     };
     let saved = compose_draft(&d, &identity(), &Threading::default(), &env(), &headers).unwrap();
     let m = MessageParser::new().parse(&saved.sent_copy).unwrap();

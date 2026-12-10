@@ -1057,7 +1057,7 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 47,
+        without_ids, 48,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, POST \
          /mail/search/server, POST /mail/search/server/open and GET and POST \
          /mail/saved-searches (ids in the body: see \
@@ -1087,8 +1087,8 @@ END:VCARD
          POST /mail/templates, PUT /mail/signature-defaults and PUT \
          /mail/signature-settings (each person's own; ids in the body: see \
          tests/signatures.rs, other_peoples_signatures_and_templates_are_not_found), \
-         GET /mail/scheduled and GET /mail/snoozed (each person's own: see \
-         tests/later.rs)"
+         GET /mail/scheduled, Resume All and GET /mail/snoozed (each person's \
+         own: see tests/later.rs)"
     );
     assert_eq!(
         checked,

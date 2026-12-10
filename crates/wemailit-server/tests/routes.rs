@@ -267,6 +267,7 @@ const MAIL: &[(&str, &str)] = &[
     ("PUT", "/mail/scheduled/{scheduledId}/time"),
     ("POST", "/mail/scheduled/{scheduledId}/send-now"),
     ("POST", "/mail/scheduled/{scheduledId}/keep-as-draft"),
+    ("POST", "/mail/scheduled/resume-held"),
     ("GET", "/mail/snoozed"),
     ("POST", "/mail/folders/{folderId}/snooze"),
     ("PUT", "/mail/snoozed/{snoozeId}/time"),

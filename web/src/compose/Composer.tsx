@@ -10,7 +10,8 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } f
 
 import { unix, whenText } from "../api/later.ts";
 import type { PictureInputWire, SendRequestWire } from "../api/types.ts";
-import { ChooseTimeDialog } from "../later/LaterParts.tsx";
+import { isTauri } from "../engine.ts";
+import { ChooseTimeDialog, SendLaterMenu } from "../later/LaterParts.tsx";
 import { clock, fileBadge } from "../mail/format.ts";
 import { useContactsClient } from "../contacts/contactsClient.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -459,6 +460,11 @@ export function Composer({
     };
   }, [laterClient]);
   const [laterOpen, setLaterOpen] = useState(false);
+  // The Send Later menu of the arrow beside Send (D1, D2).
+  const [laterMenu, setLaterMenu] = useState(false);
+  // A quick choice that could not be scheduled: said under the buttons.
+  const [laterError, setLaterError] = useState<string | null>(null);
+  const laterArrow = useRef<HTMLButtonElement>(null);
 
   // A draft closed with Save Draft while offline is kept on this device, out of sight.
   if (!draft || draft.parked) return null;
@@ -949,7 +955,11 @@ export function Composer({
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (e.key === "Enter" && mod) {
+    if (e.key === "Enter" && mod && e.shiftKey) {
+      // Ctrl+Shift+Enter opens Send Later (D28).
+      e.preventDefault();
+      if (laterStore) openSendLater("menu");
+    } else if (e.key === "Enter" && mod) {
       e.preventDefault();
       void trySend();
     } else if (mod && !e.shiftKey && !e.altKey && e.code === "KeyS") {
@@ -969,7 +979,8 @@ export function Composer({
   };
 
   const laterStore = laterOffered ? laterClient : undefined;
-  const openSendLater = () => {
+  /** Checks the recipients as Send does, then opens the menu or Choose Date And Time. */
+  const openSendLater = (what: "menu" | "dialog") => {
     if (busy || quotePending || pics.working) return;
     const to = fields.to.current?.commit() ?? draft.to;
     const cc = fields.cc.current?.commit() ?? draft.cc;
@@ -987,7 +998,13 @@ export function Composer({
       return;
     }
     update(draftKey, (d) => ({ ...d, to, cc, bcc }));
-    setLaterOpen(true);
+    if (what === "menu") setLaterMenu(true);
+    else setLaterOpen(true);
+  };
+  const closeLaterMenu = () => {
+    setLaterMenu(false);
+    setLaterError(null);
+    laterArrow.current?.focus();
   };
   /** Saves the draft with its time: it then waits in Scheduled (the draft stays in Drafts). */
   const scheduleAt = async (at: Date) => {
@@ -1008,17 +1025,48 @@ export function Composer({
       );
     });
   };
-  const sendLaterButton = laterStore ? (
-    <button
-      type="button"
-      className="btn btn-secondary send-later"
-      title="Send Later"
-      aria-disabled={busy || quotePending || pics.working || undefined}
-      onClick={openSendLater}
-    >
-      <Icon name="clock" size="sm" />
-      <span>Send Later</span>
-    </button>
+  const laterBlocked = busy || quotePending || pics.working;
+  const sendLaterArrow = laterStore ? (
+    <>
+      <button
+        ref={laterArrow}
+        type="button"
+        className="btn btn-primary split-arrow"
+        aria-label="Send Later"
+        title="Send Later (Ctrl+Shift+Enter)"
+        aria-haspopup="menu"
+        aria-expanded={laterMenu}
+        aria-disabled={laterBlocked || undefined}
+        onClick={() => {
+          if (laterMenu) closeLaterMenu();
+          else openSendLater("menu");
+        }}
+      >
+        <Icon name="chevronDown" size="sm" />
+      </button>
+      {laterMenu && (
+        <SendLaterMenu
+          note={
+            isTauri()
+              ? "This computer has to be on, with WeMailIt running, at that time."
+              : undefined
+          }
+          onClose={closeLaterMenu}
+          onPick={(at) => {
+            setLaterMenu(false);
+            scheduleAt(at).catch((e: unknown) => {
+              setLaterError(
+                e instanceof Error && e.message ? e.message : "That did not work. Try again.",
+              );
+            });
+          }}
+          onCustom={() => {
+            setLaterMenu(false);
+            setLaterOpen(true);
+          }}
+        />
+      )}
+    </>
   ) : null;
   const sendLaterDialog = laterOpen ? (
     <ChooseTimeDialog
@@ -1067,7 +1115,7 @@ export function Composer({
   const sendButton = (
     <button
       type="button"
-      className="btn btn-primary send"
+      className={laterStore && !phone ? "btn btn-primary send split-main" : "btn btn-primary send"}
       title={
         // On a phone a tap on a greyed Send shows why it waits (the title is the reason).
         pics.working
@@ -2144,9 +2192,20 @@ export function Composer({
           </>
         ) : phone ? null : (
           <>
-            {sendButton}
-            {sendLaterButton}
+            {laterStore ? (
+              <span className="split">
+                {sendButton}
+                {sendLaterArrow}
+              </span>
+            ) : (
+              sendButton
+            )}
             {sendLaterDialog}
+            {laterError !== null && (
+              <span className="later-problem" role="alert">
+                {laterError}
+              </span>
+            )}
             {quoteWait}
             <button
               type="button"

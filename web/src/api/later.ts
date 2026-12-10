@@ -8,7 +8,7 @@ import { ApiError, FieldsError, type FieldProblem } from "./types.ts";
 import type { MailAddressWire, SaveDraftRequestWire, DraftSavedWire } from "./types.ts";
 
 export type ScheduleStateWire =
-  "waiting" | "paused" | "sending" | "sent" | "not_sent" | "kept" | "maybe_sent";
+  "waiting" | "paused" | "sending" | "sent" | "not_sent" | "kept" | "maybe_sent" | "held";
 
 export type ScheduleProblemWire =
   | "unavailable"
@@ -22,7 +22,8 @@ export type ScheduleProblemWire =
   | "held"
   | "paused_by_administrator"
   | "late"
-  | "time_passed_while_editing";
+  | "time_passed_while_editing"
+  | "credentials_changed";
 
 /** `ScheduledView`. */
 export interface ScheduledWire {
@@ -71,6 +72,8 @@ export interface SnoozedWire {
   subject: string;
   from: MailAddressWire | null;
   count: number;
+  /** The Snoozed folder it waits in is not there any more (renamed or removed). */
+  folderMissing: boolean;
 }
 
 export interface SnoozedListWire {
@@ -92,9 +95,10 @@ export type LaterOp =
       request: { draft: SaveDraftRequestWire; sendAt: number; timeZone: string };
     }
   | { op: "pause"; id: string }
-  | { op: "time"; id: string; sendAt: number; timeZone: string }
-  | { op: "sendNow"; id: string }
+  | { op: "time"; id: string; sendAt: number; timeZone: string; maySendTwice?: boolean }
+  | { op: "sendNow"; id: string; maySendTwice?: boolean }
   | { op: "keep"; id: string }
+  | { op: "resumeHeld" }
   | { op: "snoozed" }
   | {
       op: "snooze";
@@ -138,12 +142,21 @@ export function laterRoute(op: LaterOp): {
       return {
         method: "PUT",
         path: `/mail/scheduled/${e(op.id)}/time`,
-        body: { sendAt: op.sendAt, timeZone: op.timeZone },
+        body: {
+          sendAt: op.sendAt,
+          timeZone: op.timeZone,
+          ...(op.maySendTwice ? { maySendTwice: true } : {}),
+        },
       };
     case "sendNow":
-      return { method: "POST", path: `/mail/scheduled/${e(op.id)}/send-now` };
+      return {
+        method: "POST",
+        path: `/mail/scheduled/${e(op.id)}/send-now${op.maySendTwice ? "?maySendTwice=true" : ""}`,
+      };
     case "keep":
       return { method: "POST", path: `/mail/scheduled/${e(op.id)}/keep-as-draft` };
+    case "resumeHeld":
+      return { method: "POST", path: "/mail/scheduled/resume-held" };
     case "snoozed":
       return { method: "GET", path: "/mail/snoozed" };
     case "snooze":
@@ -201,12 +214,26 @@ export function laterCommand(op: LaterOp): { name: string; args: Record<string, 
     case "time":
       return {
         name: "mail_scheduled_time",
-        args: { scheduledId: num(op.id), request: { sendAt: op.sendAt, timeZone: op.timeZone } },
+        args: {
+          scheduledId: num(op.id),
+          request: {
+            sendAt: op.sendAt,
+            timeZone: op.timeZone,
+            ...(op.maySendTwice ? { maySendTwice: true } : {}),
+          },
+        },
       };
     case "sendNow":
-      return { name: "mail_scheduled_send_now", args: { scheduledId: num(op.id) } };
+      return {
+        name: "mail_scheduled_send_now",
+        args: { scheduledId: num(op.id), ...(op.maySendTwice ? { maySendTwice: true } : {}) },
+      };
     case "keep":
       return { name: "mail_scheduled_keep", args: { scheduledId: num(op.id) } };
+    case "resumeHeld":
+      // Never held in the desktop app (no administrator, no WeMailIt password): an
+      // empty answer, without a command.
+      return { name: "", args: {} };
     case "snoozed":
       return { name: "mail_snoozed", args: {} };
     case "snooze":
@@ -356,15 +383,38 @@ export class LaterStore {
     return this.run({ op: "pause", id }, "Pausing the message", isObject);
   }
 
-  changeTime(id: string, sendAt: number, timeZone = browserZone()): Promise<ScheduledWire> {
-    return this.run({ op: "time", id, sendAt, timeZone }, "Changing the time", isObject);
+  /** Change Time; `maySendTwice`: the person confirmed it may go out twice (May Have Been Sent). */
+  changeTime(
+    id: string,
+    sendAt: number,
+    timeZone = browserZone(),
+    maySendTwice = false,
+  ): Promise<ScheduledWire> {
+    return this.run(
+      { op: "time", id, sendAt, timeZone, maySendTwice },
+      "Changing the time",
+      isObject,
+    );
   }
 
-  sendNow(id: string): Promise<{ outcome: "sent" | "not_sent"; item: ScheduledWire }> {
+  /** Send Now; `maySendTwice`: the person confirmed it may go out twice (May Have Been Sent). */
+  sendNow(
+    id: string,
+    maySendTwice = false,
+  ): Promise<{ outcome: "sent" | "not_sent"; item: ScheduledWire }> {
     return this.run(
-      { op: "sendNow", id },
+      { op: "sendNow", id, maySendTwice },
       "Sending the message",
       (b) => isObject(b) && isObject(b.item),
+    );
+  }
+
+  /** Resume All: every message Held For Your Check goes back on the schedule. */
+  resumeHeld(): Promise<{ items: ScheduledWire[] }> {
+    return this.run(
+      { op: "resumeHeld" },
+      "Resuming the held messages",
+      (b) => isObject(b) && Array.isArray(b.items),
     );
   }
 
@@ -487,6 +537,8 @@ export function problemText(p: ScheduleProblemWire | null): string {
       return "It is more than an hour late. Choose what to do.";
     case "time_passed_while_editing":
       return "The time passed while it was being edited.";
+    case "credentials_changed":
+      return "Your sign-in or saved mailbox password changed after it was scheduled, so it waits for you to check it. Nothing was sent.";
     case null:
       return "";
   }

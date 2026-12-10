@@ -1,22 +1,12 @@
 /**
  * Send Later and Snooze in the mail window (design/mockups/send-later-snooze.html):
  * the Choose Date And Time dialog (D2, D3), Snooze with its Make A Snoozed Folder?
- * question (D19), and the Scheduled And Snoozed list (D12 to D17, D21).
+ * question (D19), the Send Later menu beside Send (D1, D2), and the Scheduled
+ * and Snoozed views live in useLaterView.tsx.
  */
-import { useCallback, useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import {
-  browserZone,
-  type LaterStore,
-  problemText,
-  quickTimes,
-  type ScheduledListWire,
-  type ScheduledWire,
-  type SnoozedListWire,
-  type SnoozedWire,
-  unix,
-  whenText,
-} from "../api/later.ts";
+import { browserZone, type LaterStore, quickTimes, unix, whenText } from "../api/later.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import "./later.css";
@@ -262,239 +252,107 @@ export function SnoozeDialog({
   );
 }
 
-const STATE_TEXT: Record<ScheduledWire["state"], string> = {
-  waiting: "Waiting",
-  paused: "Paused",
-  sending: "Sending…",
-  sent: "Sent",
-  not_sent: "Not Sent",
-  kept: "Kept As A Draft",
-  maybe_sent: "May Have Been Sent",
-};
-
-interface LaterListProps {
-  store: LaterStore;
+/** The Send Later choices beside Send (D1, D2): the split button's menu. */
+interface SendLaterMenuProps {
+  /** A quick choice was taken. */
+  onPick: (at: Date) => void;
+  /** Choose Date And Time… was taken. */
+  onCustom: () => void;
+  /** Closed without a choice (the focus goes back to the arrow). */
   onClose: () => void;
-  /** Something changed the mail (a send, a wake): the lists reload. */
-  onChanged: () => void;
+  /** What the desktop app says about its time (D9); none on the web. */
+  note?: string | undefined;
 }
 
-/** Scheduled and Snoozed: what waits, with Pause, Change Time, Send Now, Keep As Draft and Wake. */
-export function LaterListDialog({ store, onClose, onChanged }: LaterListProps) {
+/**
+ * The menu of the arrow beside Send: the quick choices with their day and time, then
+ * Choose Date And Time… (D2, D3). Up and Down move, Enter chooses, 1 to 4 take a quick
+ * choice, Escape closes (D28).
+ */
+export function SendLaterMenu({ onPick, onCustom, onClose, note }: SendLaterMenuProps) {
   const id = useId();
-  const [scheduled, setScheduled] = useState<ScheduledListWire | null>(null);
-  const [snoozed, setSnoozed] = useState<SnoozedListWire | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [timing, setTiming] = useState<
-    { kind: "send"; item: ScheduledWire } | { kind: "snooze"; item: SnoozedWire } | null
-  >(null);
-  const load = useCallback(() => {
-    Promise.all([store.scheduled(), store.snoozed()]).then(
-      ([a, b]) => {
-        setScheduled(a);
-        setSnoozed(b);
-      },
-      (e: unknown) => {
-        setError(errorText(e));
-      },
-    );
-  }, [store]);
-  useEffect(load, [load]);
-  const act = (run: () => Promise<unknown>, changes = false) => {
-    setBusy(true);
-    setError(null);
-    run().then(
-      () => {
-        setBusy(false);
-        if (changes) onChanged();
-        load();
-      },
-      (e: unknown) => {
-        setBusy(false);
-        setError(errorText(e));
-        load();
-      },
-    );
+  const [now] = useState(() => new Date());
+  const quick = quickTimes(now);
+  const items = useRef<(HTMLButtonElement | null)[]>([]);
+  useEffect(() => {
+    items.current[0]?.focus();
+  }, []);
+  const count = quick.length + 1;
+  const move = (from: number, by: number) => {
+    items.current[(from + by + count) % count]?.focus();
   };
-  const paused =
-    (scheduled?.pausedByAdministrator ?? false) || (snoozed?.pausedByAdministrator ?? false);
-  if (timing)
-    return (
-      <ChooseTimeDialog
-        title={timing.kind === "send" ? "Change The Time" : "Snooze Until"}
-        action="Change Time"
-        minSeconds={timing.kind === "send" ? 120 : 30}
-        onClose={() => {
-          setTiming(null);
-        }}
-        onChoose={async (at) => {
-          if (timing.kind === "send") await store.changeTime(timing.item.id, unix(at));
-          else await store.changeWake(timing.item.id, unix(at));
-          setTiming(null);
-          load();
-        }}
-      />
-    );
-  const snoozedNow = snoozed?.items.filter((s) => s.state === "snoozed") ?? [];
-  const woken = snoozed?.items.filter((s) => s.state !== "snoozed") ?? [];
+  const onKey = (e: React.KeyboardEvent, at: number) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      move(at, 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      move(at, -1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items.current[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items.current[count - 1]?.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    } else if (e.key === "Tab") {
+      onClose();
+    } else if (/^[1-4]$/.test(e.key)) {
+      const q = quick[Number(e.key) - 1];
+      if (q) {
+        e.preventDefault();
+        onPick(q.at);
+      }
+    }
+  };
   return (
-    <Modal titleId={`${id}-t`} wide onClose={onClose}>
-      <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
-        Scheduled And Snoozed
-      </h2>
-      {paused && (
-        <div className="callout warn">
-          <Icon name="pause" />
-          <div>
-            <strong>Paused By Your Administrator.</strong>
-            <p>Nothing is sent or woken until it is switched on again. Nothing is lost.</p>
-          </div>
-        </div>
-      )}
-      {error !== null && (
-        <div className="callout bad dlg-error" role="alert">
-          <Icon name="alert" />
-          <div>
-            <p>{error}</p>
-          </div>
-        </div>
-      )}
-      <h3 className="sub-head">Scheduled</h3>
-      {scheduled === null ? (
-        <p className="dlg-text">Loading…</p>
-      ) : scheduled.items.length === 0 ? (
-        <p className="dlg-text">No messages are waiting to be sent.</p>
-      ) : (
-        <ul className="later-list">
-          {scheduled.items.map((s) => (
-            <li key={s.id} className="later-row">
-              <div>
-                <strong>{s.subject.trim() || "(No Subject)"}</strong>
-                <p>
-                  To {s.to.map((a) => a.name ?? a.address).join(", ") || "no one yet"} ·{" "}
-                  {whenText(s.sendAt)} · {STATE_TEXT[s.state]}
-                </p>
-                {s.problem !== null && <p className="later-problem">{problemText(s.problem)}</p>}
-              </div>
-              <div className="acts">
-                {s.state === "waiting" && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={busy}
-                    onClick={() => {
-                      act(() => store.pause(s.id));
-                    }}
-                  >
-                    Pause
-                  </button>
-                )}
-                {s.state !== "sending" && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={busy}
-                    onClick={() => {
-                      setTiming({ kind: "send", item: s });
-                    }}
-                  >
-                    Change Time
-                  </button>
-                )}
-                {s.state !== "sending" && s.state !== "maybe_sent" && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={busy}
-                    onClick={() => {
-                      act(() => store.sendNow(s.id), true);
-                    }}
-                  >
-                    Send Now
-                  </button>
-                )}
-                {s.state !== "sending" && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={busy}
-                    onClick={() => {
-                      act(() => store.keepAsDraft(s.id), true);
-                    }}
-                  >
-                    Keep As Draft
-                  </button>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      <h3 className="sub-head">Snoozed</h3>
-      {snoozed === null ? (
-        <p className="dlg-text">Loading…</p>
-      ) : snoozedNow.length === 0 ? (
-        <p className="dlg-text">No mail is snoozed.</p>
-      ) : (
-        <ul className="later-list">
-          {snoozedNow.map((s) => (
-            <li key={s.id} className="later-row">
-              <div>
-                <strong>{s.subject.trim() || "(No Subject)"}</strong>
-                <p>
-                  Back in {s.originName} {whenText(s.wakeAt)}
-                </p>
-              </div>
-              <div className="acts">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={busy}
-                  onClick={() => {
-                    setTiming({ kind: "snooze", item: s });
-                  }}
-                >
-                  Change Time
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={busy}
-                  onClick={() => {
-                    act(() => store.wake(s.id), true);
-                  }}
-                >
-                  Wake Now
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {woken.length > 0 && (
-        <>
-          <h3 className="sub-head">Came Back This Week</h3>
-          <ul className="later-list">
-            {woken.map((s) => (
-              <li key={s.id} className="later-row">
-                <div>
-                  <strong>{s.subject.trim() || "(No Subject)"}</strong>
-                  <p>
-                    {s.wokeBecause === "new_reply" ? "Came back with a new reply" : "Came back"}{" "}
-                    {s.wokeAt !== null ? whenText(s.wokeAt) : ""}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      <div className="acts">
-        <button type="button" className="btn btn-secondary" data-autofocus onClick={onClose}>
-          Close
+    <div className="later-menu" role="menu" aria-labelledby={`${id}-h`}>
+      <p className="later-menu-h" id={`${id}-h`}>
+        Send Later
+      </p>
+      {quick.map((q, i) => (
+        <button
+          key={q.label}
+          ref={(el) => {
+            items.current[i] = el;
+          }}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          aria-label={`${q.label}, ${whenText(unix(q.at))}`}
+          onKeyDown={(e) => {
+            onKey(e, i);
+          }}
+          onClick={() => {
+            onPick(q.at);
+          }}
+        >
+          <span>{q.label}</span>
+          <span className="later-when">{whenText(unix(q.at))}</span>
         </button>
-      </div>
-    </Modal>
+      ))}
+      <button
+        ref={(el) => {
+          items.current[quick.length] = el;
+        }}
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          onKey(e, quick.length);
+        }}
+        onClick={onCustom}
+      >
+        <span>Choose Date And Time…</span>
+      </button>
+      <p className="later-menu-note">
+        Times are in {browserZone()}.{note ? ` ${note}` : ""}
+      </p>
+    </div>
   );
 }
+
+/** The scheduled and snoozed lists, loaded together (the folder pane counts them). */

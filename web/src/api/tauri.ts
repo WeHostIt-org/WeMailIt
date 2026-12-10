@@ -397,6 +397,8 @@ export class TauriMailExchange implements MailExchange {
   // Send Later and Snooze (D9, D10): sent and woken by this app while it runs.
 
   later(op: LaterOp): Promise<Reply> {
+    // Nothing is ever Held For Your Check in the desktop app: Resume All resumes nothing.
+    if (op.op === "resumeHeld") return Promise.resolve(reply(200, { items: [] }));
     const command = laterCommand(op);
     return this.call(command.name, () => command.args);
   }

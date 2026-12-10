@@ -787,6 +787,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/scheduled/{scheduledId}/time",
         "/mail/scheduled/{scheduledId}/send-now",
         "/mail/scheduled/{scheduledId}/keep-as-draft",
+        "/mail/scheduled/resume-held",
         "/mail/snoozed",
         "/mail/folders/{folderId}/snooze",
         "/mail/snoozed/{snoozeId}/time",

@@ -3658,7 +3658,8 @@ export class FakeServer implements ApiClients {
       (body.sendWhileAway !== undefined && typeof body.sendWhileAway !== "boolean")
     )
       return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
-    this.sendWhileAway = body.sendWhileAway !== false;
+    // Left out: the stored value is kept (security review L4).
+    if (typeof body.sendWhileAway === "boolean") this.sendWhileAway = body.sendWhileAway;
     return ok(view());
   }
 
@@ -6844,7 +6845,7 @@ export class FakeServer implements ApiClients {
     const view: Partial<FakeSnooze> = { ...s };
     delete view.owner;
     delete view.originId;
-    return { ...view, count: s.messageIds.length };
+    return { ...view, count: s.messageIds.length, folderMissing: s.folderMissing ?? false };
   }
 
   /** The routes of `crates/wemailit-server/src/api/later.rs`; null for any other path. */
@@ -6854,6 +6855,7 @@ export class FakeServer implements ApiClients {
     method: string,
     parts: string[],
     body: unknown,
+    query = "",
   ): Answer | null {
     const head = parts[0];
     const notFound = err(404, "not_found", "Not found.");
@@ -6870,7 +6872,19 @@ export class FakeServer implements ApiClients {
     const now = this.now;
     const mine = (id: string | undefined) =>
       this.scheduledItems.find((s) => s.id === id && s.owner === owner);
-    const listed = ["waiting", "paused", "sending", "not_sent", "maybe_sent"];
+    const listed = ["waiting", "paused", "sending", "not_sent", "maybe_sent", "held"];
+    const twice = () =>
+      field(
+        "maySendTwice",
+        "confirm_required",
+        "It may have been sent already. Confirm that it may go out twice.",
+      );
+    if (method === "POST" && head === "scheduled" && parts[1] === "resume-held") {
+      if (!this.sendWhileAway) return off();
+      const resumed = this.scheduledItems.filter((s) => s.owner === owner && s.state === "held");
+      for (const s of resumed) Object.assign(s, { state: "waiting", problem: null });
+      return ok({ items: resumed.map((s) => this.scheduledView(s)) });
+    }
     if (method === "GET" && head === "scheduled" && parts.length === 1)
       return ok({
         items: this.scheduledItems
@@ -6964,6 +6978,7 @@ export class FakeServer implements ApiClients {
             "out_of_range",
             "Choose a time at least 2 minutes and at most a year ahead.",
           );
+        if (item.state === "maybe_sent" && body.maySendTwice !== true) return twice();
         Object.assign(item, {
           sendAt: body.sendAt,
           nextTryAt: body.sendAt,
@@ -6979,6 +6994,9 @@ export class FakeServer implements ApiClients {
       }
       if (action === "POST send-now") {
         if (item.state === "kept") return err(429, "mail_busy", "It is being sent now.");
+        if (query !== "" && query !== "maySendTwice=true" && query !== "maySendTwice=false")
+          return field("maySendTwice", "invalid", "Give maySendTwice=true or nothing.");
+        if (item.state === "maybe_sent" && query !== "maySendTwice=true") return twice();
         item.state = "sent";
         item.sentAt = now;
         item.problem = null;
@@ -7154,11 +7172,8 @@ export class FakeServer implements ApiClients {
   runScheduled(): void {
     for (const s of this.scheduledItems)
       if (s.state === "waiting" && s.sendAt <= this.now) {
-        if (!this.sendWhileAway) {
-          s.state = "not_sent";
-          s.problem = "paused_by_administrator";
-          continue;
-        }
+        // Switched off: it waits, and goes once switched on again (L8).
+        if (!this.sendWhileAway) continue;
         s.state = "sent";
         s.sentAt = this.now;
       }
@@ -8317,7 +8332,7 @@ export class FakeServer implements ApiClients {
       box ? [box.account.id] : [],
     );
     if (signatures) return signatures;
-    const later = this.laterRoute(session.email, box, method, parts, body);
+    const later = this.laterRoute(session.email, box, method, parts, body, query);
     if (later) return later;
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
@@ -8905,6 +8920,8 @@ interface FakeSnooze {
   conversationId: string | null;
   subject: string;
   from: { name: string | null; address: string } | null;
+  /** Tests: its Snoozed folder is gone. */
+  folderMissing?: boolean;
 }
 
 interface FakeMailbox {

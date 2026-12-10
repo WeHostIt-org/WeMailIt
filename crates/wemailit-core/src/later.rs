@@ -294,6 +294,9 @@ pub struct ScheduledSend {
     pub subject: String,
     /// The first recipients, as stored for the copy.
     pub to: Vec<EmailAddress>,
+    /// What the host kept with it (opaque to the engine; never shown).
+    #[serde(skip)]
+    pub host_scope: String,
 }
 
 /// What a send of a scheduled message did ([`crate::OwnerHandle::run_scheduled_send`]).

@@ -1683,6 +1683,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/scheduled/{scheduledId}/keep-as-draft",
             later::keep_as_draft,
         )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/resume-held",
+            later::resume_held,
+        )
         .mail(Method::GET, "/mail/snoozed", later::list_snoozed)
         .mail(
             Method::POST,
@@ -2238,6 +2243,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         later::reschedule_send,
         later::send_now,
         later::keep_as_draft,
+        later::resume_held,
         later::list_snoozed,
         later::snooze,
         later::wake,

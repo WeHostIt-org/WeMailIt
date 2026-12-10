@@ -50,7 +50,8 @@ import { ROLE_ICON } from "./folderIcons.ts";
 import { FolderPane } from "./FolderPane.tsx";
 import { useMailSource } from "./mailSourceContext.ts";
 import { CreateRuleDialog, type RuleSource } from "../settings/CreateRuleDialog.tsx";
-import { LaterListDialog, SnoozeDialog } from "../later/LaterParts.tsx";
+import { SnoozeDialog } from "../later/LaterParts.tsx";
+import { laterCounts, useLaterLists, useLaterView } from "../later/useLaterView.tsx";
 import { useFiltersClient } from "../settings/filtersClientContext.ts";
 import { MessageList, type ListChoice, type TouchChoice } from "./MessageList.tsx";
 import {
@@ -315,6 +316,10 @@ function viewTitle(view: MailboxView, overview: MailboxOverview): { title: strin
       const account = overview.accounts.find((a) => a.id === view.accountId);
       return { title: "Quarantine", meta: account?.address ?? "" };
     }
+    case "scheduled":
+      return { title: "Scheduled", meta: "All Accounts" };
+    case "snoozed":
+      return { title: "Snoozed", meta: "All Accounts" };
   }
 }
 
@@ -521,7 +526,8 @@ export function MailView({
     };
   }, [laterClient]);
   const laterStore = laterOffered ? laterClient : undefined;
-  const [laterOpen, setLaterOpen] = useState(false);
+  const [laterReloads, setLaterReloads] = useState(0);
+  const laterLists = useLaterLists(laterClient, laterReloads);
   const [snoozing, setSnoozing] = useState<{
     accountId: string;
     folderId: string;
@@ -867,7 +873,9 @@ export function MailView({
     setActionSheet(null);
   // Several chosen; while choosing by touch, one chosen is a choice too (decision 20).
   const multi = choosingNow || chosenList.length >= 2;
-  const actionsAllowed = !(view.kind === "quarantine" && !searching);
+  // Scheduled and Snoozed list their own items (send-later-snooze.html D5, D21).
+  const laterView = (view.kind === "scheduled" || view.kind === "snoozed") && !searching;
+  const actionsAllowed = !(view.kind === "quarantine" && !searching) && !laterView;
   const actionsOn = actionsAllowed ? selected : null;
   /** What the toolbar and the keys change: every chosen conversation, or the open one. */
   const targets: Conversation[] = !actionsAllowed
@@ -2889,6 +2897,22 @@ export function MailView({
     else if (key === "contact" && actionsOn) setContactFor(actionsOn.id);
   };
 
+  const laterPanes = useLaterView({
+    kind: view.kind === "snoozed" ? "snoozed" : "scheduled",
+    store: laterClient,
+    lists: laterLists,
+    onChanged: () => {
+      setReloads((n) => n + 1);
+      recount();
+    },
+    onOpenSent: (accountId) => {
+      const sent = overview.folders.find((f) => f.accountId === accountId && f.role === "sent");
+      if (sent) showView({ kind: "folder", folderId: sent.id });
+    },
+    onNotice: (text) => {
+      setNotice({ text });
+    },
+  });
   const folderPane = (
     <FolderPane
       overview={shown}
@@ -2896,13 +2920,7 @@ export function MailView({
       onSelect={showView}
       // Settings → Tags exists only where tags can be changed (the web client).
       onManageTags={source.setTag ? onManageTags : undefined}
-      onOpenLater={
-        laterClient
-          ? () => {
-              setLaterOpen(true);
-            }
-          : undefined
-      }
+      later={laterClient ? laterCounts(laterLists) : undefined}
       savedSearches={
         ms && source.savedSearches ? (
           <SavedSearches source={source} overview={overview} onChosen={onFolderChosen} />
@@ -2910,21 +2928,8 @@ export function MailView({
       }
     />
   );
-  // The list stays when the administrator switched them off: it says Paused (D31).
   const laterDialogs = laterClient ? (
     <>
-      {laterOpen && (
-        <LaterListDialog
-          store={laterClient}
-          onClose={() => {
-            setLaterOpen(false);
-          }}
-          onChanged={() => {
-            setReloads((n) => n + 1);
-            recount();
-          }}
-        />
-      )}
       {snoozing && laterStore && (
         <SnoozeDialog
           store={laterStore}
@@ -2936,6 +2941,7 @@ export function MailView({
             setSnoozing(null);
             setNotice({ text });
             setReloads((n) => n + 1);
+            setLaterReloads((n) => n + 1);
             recount();
           }}
         />
@@ -3498,6 +3504,11 @@ export function MailView({
           )}
           {view.kind === "quarantine" && !searching ? (
             quarantinePane
+          ) : laterView ? (
+            <div className="later-pane">
+              {laterPanes.list}
+              {laterPanes.detail}
+            </div>
           ) : (
             <>
               {!choosingNow && filterBar}
@@ -3676,6 +3687,8 @@ export function MailView({
         </div>
         {view.kind === "quarantine" && !searching ? (
           quarantinePane
+        ) : laterView ? (
+          <div className="later-pane">{laterPanes.list}</div>
         ) : (
           <>
             {multi ? (
@@ -3723,7 +3736,20 @@ export function MailView({
         )}
       </section>
 
-      {contactOpen ? (
+      {laterView ? (
+        <article className="reader later-reader" aria-label={folderTitle.title}>
+          {notice && (
+            <NoticeStrip
+              notice={notice}
+              onDismiss={() => {
+                setNotice(null);
+              }}
+              onUndo={undoNotice}
+            />
+          )}
+          <div className="reader-scroll">{laterPanes.detail}</div>
+        </article>
+      ) : contactOpen ? (
         <ContactPage
           conversation={actionsOn}
           accounts={overview.accounts}

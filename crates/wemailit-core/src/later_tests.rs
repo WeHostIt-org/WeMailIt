@@ -103,6 +103,7 @@ impl Fixture {
                 at,
                 "Europe/Amsterdam".into(),
                 "everything".into(),
+                false,
             )
             .await
             .unwrap()
@@ -185,6 +186,7 @@ async fn times_too_soon_or_too_far_and_no_recipient_are_refused() {
                 at,
                 "UTC".into(),
                 String::new(),
+                false,
             )
             .await
             .unwrap_err();
@@ -204,6 +206,7 @@ async fn times_too_soon_or_too_far_and_no_recipient_are_refused() {
             now() + 3600,
             "UTC".into(),
             String::new(),
+            false,
         )
         .await
         .unwrap_err();
@@ -219,7 +222,7 @@ async fn a_due_message_is_sent_once_and_its_draft_leaves_after_the_sent_copy() {
     // Not due yet.
     assert_eq!(
         f.engine
-            .run_scheduled_send(id, HostCheck::Allowed)
+            .run_scheduled_send(id, HostCheck::Allowed, None)
             .await
             .unwrap(),
         ScheduledRun::NotDue
@@ -227,13 +230,14 @@ async fn a_due_message_is_sent_once_and_its_draft_leaves_after_the_sent_copy() {
     f.due(id, 60).await;
     let run = f
         .engine
-        .run_scheduled_send(id, HostCheck::Allowed)
+        .run_scheduled_send(id, HostCheck::Allowed, None)
         .await
         .unwrap();
-    let ScheduledRun::Sent { item } = run else {
+    let ScheduledRun::Sent { item, recipients } = run else {
         panic!("not sent: {run:?}");
     };
     assert_eq!(item.state, ScheduleState::Sent);
+    assert_eq!(recipients, 1);
     assert_eq!(f.smtp.messages().len(), 1);
     let sent = &f.smtp.messages()[0];
     let data = String::from_utf8_lossy(&sent.data);
@@ -247,12 +251,12 @@ async fn a_due_message_is_sent_once_and_its_draft_leaves_after_the_sent_copy() {
     // Again: nothing more.
     assert_eq!(
         f.engine
-            .run_scheduled_send(id, HostCheck::Allowed)
+            .run_scheduled_send(id, HostCheck::Allowed, None)
             .await
             .unwrap(),
         ScheduledRun::NotDue
     );
-    assert!(f.engine.send_scheduled_now(id).await.is_err());
+    assert!(f.engine.send_scheduled_now(id, false, None).await.is_err());
     assert_eq!(f.smtp.messages().len(), 1);
     // Sent items leave the list.
     assert_eq!(f.engine.scheduled_sends().await.unwrap().len(), 0);
@@ -265,9 +269,9 @@ async fn two_workers_at_once_send_it_once() {
     let id = s.item.id;
     f.due(id, 30).await;
     let (first, second, third) = tokio::join!(
-        f.engine.run_scheduled_send(id, HostCheck::Allowed),
-        f.engine.run_scheduled_send(id, HostCheck::Allowed),
-        f.engine.send_scheduled_now(id),
+        f.engine.run_scheduled_send(id, HostCheck::Allowed, None),
+        f.engine.run_scheduled_send(id, HostCheck::Allowed, None),
+        f.engine.send_scheduled_now(id, false, None),
     );
     let sent = [first.ok(), second.ok(), third.ok()]
         .into_iter()
@@ -293,7 +297,7 @@ async fn a_draft_changed_elsewhere_is_not_sent() {
     f.due(id, 30).await;
     let run = f
         .engine
-        .run_scheduled_send(id, HostCheck::Allowed)
+        .run_scheduled_send(id, HostCheck::Allowed, None)
         .await
         .unwrap();
     let ScheduledRun::NotSent { item } = run else {
@@ -316,7 +320,7 @@ async fn a_hold_or_a_late_first_try_never_sends() {
     f.due(held, 30).await;
     let run = f
         .engine
-        .run_scheduled_send(held, HostCheck::Hold(ScheduleProblem::Held))
+        .run_scheduled_send(held, HostCheck::Hold(ScheduleProblem::Held), None)
         .await
         .unwrap();
     assert!(matches!(
@@ -327,7 +331,7 @@ async fn a_hold_or_a_late_first_try_never_sends() {
     f.due(late, 2 * 3600).await;
     let run = f
         .engine
-        .run_scheduled_send(late, HostCheck::Allowed)
+        .run_scheduled_send(late, HostCheck::Allowed, None)
         .await
         .unwrap();
     assert!(matches!(
@@ -338,7 +342,11 @@ async fn a_hold_or_a_late_first_try_never_sends() {
     // Both wait for the person, in the list.
     assert_eq!(f.engine.scheduled_sends().await.unwrap().len(), 2);
     // Send Now is the person's choice: it goes.
-    let run = f.engine.send_scheduled_now(held).await.unwrap();
+    let run = f
+        .engine
+        .send_scheduled_now(held, false, None)
+        .await
+        .unwrap();
     assert!(matches!(run, ScheduledRun::Sent { .. }), "{run:?}");
     assert_eq!(f.smtp.messages().len(), 1);
 }
@@ -351,7 +359,7 @@ async fn paused_and_kept_messages_are_not_sent_and_kept_drafts_stay() {
     f.due(paused, 30).await;
     assert_eq!(
         f.engine
-            .run_scheduled_send(paused, HostCheck::Allowed)
+            .run_scheduled_send(paused, HostCheck::Allowed, None)
             .await
             .unwrap(),
         ScheduledRun::NotDue
@@ -368,7 +376,7 @@ async fn paused_and_kept_messages_are_not_sent_and_kept_drafts_stay() {
     let at = now() + 7200;
     let back = f
         .engine
-        .reschedule_send(paused, at, "UTC".into(), "everything".into())
+        .reschedule_send(paused, at, "UTC".into(), "everything".into(), false)
         .await
         .unwrap();
     assert_eq!(back.state, ScheduleState::Waiting);
@@ -430,9 +438,9 @@ async fn another_owner_cannot_see_change_or_send_an_item() {
     for result in [
         other.pause_scheduled(id).await.map(drop),
         other.keep_scheduled_as_draft(id).await.map(drop),
-        other.send_scheduled_now(id).await.map(drop),
+        other.send_scheduled_now(id, false, None).await.map(drop),
         other
-            .reschedule_send(id, now() + 3600, "UTC".into(), String::new())
+            .reschedule_send(id, now() + 3600, "UTC".into(), String::new(), true)
             .await
             .map(drop),
         other.release_stale_send(id).await.map(drop),
@@ -442,7 +450,7 @@ async fn another_owner_cannot_see_change_or_send_an_item() {
     // The worker's run for another owner claims nothing.
     assert_eq!(
         other
-            .run_scheduled_send(id, HostCheck::Allowed)
+            .run_scheduled_send(id, HostCheck::Allowed, None)
             .await
             .unwrap(),
         ScheduledRun::NotDue
@@ -649,4 +657,393 @@ async fn a_new_reply_from_someone_else_wakes_it_early() {
     assert_eq!(woken.len(), 1);
     assert_eq!(woken[0].item.woke_because, Some(WakeReason::NewReply));
     assert_eq!(f.messages("Snoozed").len(), 0);
+}
+
+// ------------------------------------------------- Security review fixes
+
+#[tokio::test]
+async fn the_sending_limits_are_checked_with_every_recipient_of_the_copy() {
+    let f = setup().await;
+    let mut many = draft("Many");
+    for n in 0..4 {
+        many.cc.push(EmailAddress {
+            name: None,
+            address: format!("cc{n}@example.org"),
+        });
+    }
+    let s = f
+        .engine
+        .schedule_send(
+            f.account.id,
+            None,
+            many,
+            now() + 3600,
+            "UTC".into(),
+            "everything".into(),
+            false,
+        )
+        .await
+        .unwrap();
+    let id = s.item.id;
+    f.due(id, 30).await;
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let refuse: crate::later::SendBudget = std::sync::Arc::new(move |n| {
+        seen.lock().unwrap().push(n);
+        false
+    });
+    // Over the limit at its time: not sent, tried again later (D14).
+    let run = f
+        .engine
+        .run_scheduled_send(id, HostCheck::Allowed, Some(refuse.clone()))
+        .await
+        .unwrap();
+    let ScheduledRun::NotSent { item } = run else {
+        panic!("sent: {run:?}");
+    };
+    assert_eq!(item.state, ScheduleState::Waiting);
+    assert_eq!(item.problem, Some(ScheduleProblem::Limits));
+    assert_eq!(*asked.lock().unwrap(), vec![5]);
+    // Send Now over the limit: Not Sent, Limits.
+    let run = f
+        .engine
+        .send_scheduled_now(id, false, Some(refuse))
+        .await
+        .unwrap();
+    assert!(matches!(
+        run,
+        ScheduledRun::NotSent { ref item } if item.problem == Some(ScheduleProblem::Limits)
+    ));
+    assert_eq!(f.smtp.messages().len(), 0);
+    // Within the limit: sent, and the host is told all five.
+    let allow: crate::later::SendBudget = std::sync::Arc::new(|n| n <= 5);
+    let run = f
+        .engine
+        .send_scheduled_now(id, false, Some(allow))
+        .await
+        .unwrap();
+    assert!(
+        matches!(run, ScheduledRun::Sent { recipients: 5, .. }),
+        "{run:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_sender_is_always_the_accounts_own_address() {
+    let f = setup().await;
+    let mut other = draft("From someone else");
+    other.from = Some(EmailAddress {
+        name: Some("Ada".into()),
+        address: "mallory@example.net".into(),
+    });
+    let s = f
+        .engine
+        .schedule_send(
+            f.account.id,
+            None,
+            other,
+            now() + 3600,
+            "UTC".into(),
+            "everything".into(),
+            false,
+        )
+        .await
+        .unwrap();
+    f.due(s.item.id, 30).await;
+    let run = f
+        .engine
+        .run_scheduled_send(s.item.id, HostCheck::Allowed, None)
+        .await
+        .unwrap();
+    assert!(matches!(run, ScheduledRun::Sent { .. }), "{run:?}");
+    let sent = &f.smtp.messages()[0];
+    let data = String::from_utf8_lossy(&sent.data);
+    let from = header_of(&sent.data, "From").unwrap();
+    assert!(from.contains("ada@example.org"), "{from}");
+    assert!(!data.contains("mallory@example.net"));
+}
+
+#[tokio::test]
+async fn may_have_been_sent_goes_again_only_when_confirmed() {
+    let f = setup().await;
+    let id = f.schedule("Maybe", now() + 3600).await.item.id;
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.later_state_for_tests(id, ScheduleState::MaybeSent))
+        .await
+        .unwrap();
+    let field = |e: Error| {
+        matches!(
+            e,
+            Error::InvalidAction {
+                field: "may_send_twice",
+                ..
+            }
+        )
+    };
+    assert!(field(
+        f.engine
+            .send_scheduled_now(id, false, None)
+            .await
+            .unwrap_err()
+    ));
+    assert!(field(
+        f.engine
+            .reschedule_send(id, now() + 7200, "UTC".into(), String::new(), false)
+            .await
+            .unwrap_err()
+    ));
+    assert_eq!(f.smtp.messages().len(), 0);
+    assert_eq!(
+        f.engine.scheduled_sends().await.unwrap()[0].state,
+        ScheduleState::MaybeSent
+    );
+    // Confirmed: it goes (with a new key).
+    let run = f.engine.send_scheduled_now(id, true, None).await.unwrap();
+    assert!(matches!(run, ScheduledRun::Sent { .. }), "{run:?}");
+    assert_eq!(f.smtp.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn a_stale_claim_handed_over_is_may_have_been_sent_without_a_key_record() {
+    let f = setup().await;
+    let id = f.schedule("Handed", now() + 3600).await.item.id;
+    f.due(id, 30).await;
+    let owner = OwnerId::local();
+    let t = now();
+    let claimed = f
+        .engine
+        .db_for_tests()
+        .call(move |s| s.later_claim(&owner, id, &[ScheduleState::Waiting], Some(t), t))
+        .await
+        .unwrap()
+        .unwrap();
+    // The sender recorded the hand-over, then stopped; no key record is
+    // left (as after its 24 hours).
+    let owner = OwnerId::local();
+    let claim = claimed.claim.clone().unwrap();
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.later_handed(&owner, id, &claim, t))
+        .await
+        .unwrap();
+    let old = now() - 3 * 24 * 3600;
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.later_times_for_tests(id, old, Some(old)))
+        .await
+        .unwrap();
+    assert!(f.engine.release_stale_send(id).await.unwrap());
+    let item = &f.engine.scheduled_sends().await.unwrap()[0];
+    assert_eq!(item.state, ScheduleState::MaybeSent);
+    // Never sent again by itself, nor by Send Now without the confirmation.
+    assert!(f.engine.send_scheduled_now(id, false, None).await.is_err());
+    assert_eq!(f.smtp.messages().len(), 0);
+}
+
+#[tokio::test]
+async fn held_for_your_check_never_sends_by_itself_and_resumes_when_asked() {
+    let f = setup().await;
+    let a = f.schedule("A", now() + 3600).await.item.id;
+    let b = f.schedule("B", now() + 3600).await.item.id;
+    let c = f.schedule("C", now() + 3600).await.item.id;
+    assert_eq!(f.engine.hold_scheduled_for_check().await.unwrap(), 3);
+    for id in [a, b, c] {
+        f.due(id, 30).await;
+        assert_eq!(
+            f.engine
+                .run_scheduled_send(id, HostCheck::Allowed, None)
+                .await
+                .unwrap(),
+            ScheduledRun::NotDue
+        );
+    }
+    let list = f.engine.scheduled_sends().await.unwrap();
+    assert!(list.iter().all(|i| i.state == ScheduleState::Held
+        && i.problem == Some(ScheduleProblem::CredentialsChanged)));
+    assert_eq!(f.smtp.messages().len(), 0);
+    // A held one is the person's: Send Now sends it.
+    let run = f.engine.send_scheduled_now(a, false, None).await.unwrap();
+    assert!(matches!(run, ScheduledRun::Sent { .. }), "{run:?}");
+    // Keep As Draft keeps another.
+    let kept = f.engine.keep_scheduled_as_draft(b).await.unwrap();
+    assert_eq!(kept.state, ScheduleState::Kept);
+    // Resume All puts the rest back, with the new scope.
+    let resumed = f
+        .engine
+        .resume_held_scheduled("everything#new".into())
+        .await
+        .unwrap();
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].id, c);
+    assert_eq!(resumed[0].state, ScheduleState::Waiting);
+    // A mark that no longer matches at its time holds it again.
+    let run = f
+        .engine
+        .run_scheduled_send(
+            c,
+            HostCheck::Hold(ScheduleProblem::CredentialsChanged),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        run,
+        ScheduledRun::NotSent { ref item } if item.state == ScheduleState::Held
+    ));
+    assert_eq!(f.smtp.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn not_sent_items_count_against_the_limit() {
+    let f = setup().await;
+    let id = f.schedule("Counted", now() + 3600).await.item.id;
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.later_state_for_tests(id, ScheduleState::NotSent))
+        .await
+        .unwrap();
+    let list = f.engine.scheduled_sends().await.unwrap();
+    assert_eq!(list.iter().filter(|i| i.state.counts()).count(), 1);
+}
+
+async fn snooze_lunch(f: &Fixture, inbox: FolderId) -> crate::later::SnoozeReport {
+    let c = first_conversation(f, inbox).await;
+    f.engine
+        .snooze_messages(
+            ActionSelection {
+                folder: inbox,
+                messages: Vec::new(),
+                conversations: vec![c],
+            },
+            now() + 3600,
+            "UTC".into(),
+            String::new(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn make_due(f: &Fixture, id: i64) {
+    let past = now() - 10;
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.snooze_time_for_tests(id, past))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn snoozing_over_the_limit_moves_nothing() {
+    let (f, inbox) = snooze_setup().await;
+    f.engine
+        .set_snoozed_folder(f.account.id, SnoozedFolderChoice::Create)
+        .await
+        .unwrap();
+    // 999 open snoozes already (recorded directly).
+    let owner = OwnerId::local();
+    let write = crate::store::later::SnoozeWrite {
+        account: f.account.id,
+        origin_path: "INBOX".into(),
+        snoozed_path: "Snoozed".into(),
+        wake_at: now() + 3600,
+        time_zone: "UTC".into(),
+        host_scope: String::new(),
+    };
+    let groups: Vec<Vec<String>> = (0..999)
+        .map(|n| vec![format!("<x{n}@example.org>")])
+        .collect();
+    let t = now();
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.snooze_insert_many(&owner, &write, &groups, t))
+        .await
+        .unwrap()
+        .unwrap();
+    // Two conversations would make 1001: refused, and nothing moved.
+    let all: Vec<_> = f
+        .engine
+        .list_conversations(inbox, Paging::first(10))
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(all.len(), 2);
+    let err = f
+        .engine
+        .snooze_messages(
+            ActionSelection {
+                folder: inbox,
+                messages: Vec::new(),
+                conversations: all,
+            },
+            now() + 3600,
+            "UTC".into(),
+            String::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::TooMany(_)), "{err:?}");
+    assert_eq!(f.messages("Snoozed").len(), 0);
+    assert_eq!(f.messages("INBOX").len(), 2);
+}
+
+#[tokio::test]
+async fn a_snooze_wakes_from_its_own_folder_after_the_snoozed_folder_changes() {
+    let (f, inbox) = snooze_setup().await;
+    f.engine
+        .set_snoozed_folder(f.account.id, SnoozedFolderChoice::Create)
+        .await
+        .unwrap();
+    let id = snooze_lunch(&f, inbox).await.snoozed[0].id;
+    // Another Snoozed folder is chosen afterwards.
+    f.imap.add_mailbox("Later", None);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let later = f.folder(None, "Later").await;
+    f.engine
+        .set_snoozed_folder(f.account.id, SnoozedFolderChoice::Choose(later))
+        .await
+        .unwrap();
+    // Still listed with its mail, and woken from "Snoozed".
+    let item = &f.engine.snoozed_items().await.unwrap()[0];
+    assert_eq!(item.messages.len(), 1);
+    assert!(!item.folder_missing);
+    make_due(&f, id).await;
+    let woke = f.engine.run_snooze_wake(id).await.unwrap().unwrap();
+    assert_eq!(woke.item.state, SnoozeState::Woken);
+    assert_eq!(f.messages("Snoozed").len(), 0);
+    assert_eq!(f.messages("INBOX").len(), 2);
+}
+
+#[tokio::test]
+async fn a_snooze_whose_folder_is_gone_stays_snoozed_and_says_so() {
+    let (f, inbox) = snooze_setup().await;
+    f.engine
+        .set_snoozed_folder(f.account.id, SnoozedFolderChoice::Create)
+        .await
+        .unwrap();
+    let id = snooze_lunch(&f, inbox).await.snoozed[0].id;
+    // The Snoozed folder is renamed on the mail server.
+    f.imap.with(|s| {
+        if let Some(m) = s.mailboxes.iter_mut().find(|m| m.name == "Snoozed") {
+            m.name = "Snoozed Old".into();
+        }
+    });
+    f.engine.sync_account(f.account.id).await.unwrap();
+    make_due(&f, id).await;
+    assert!(f.engine.run_snooze_wake(id).await.is_err());
+    let item = f
+        .engine
+        .snoozed_items()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == id)
+        .unwrap();
+    assert_eq!(item.state, SnoozeState::Snoozed);
+    assert!(item.folder_missing);
+    // Nothing was deleted.
+    assert_eq!(f.messages("Snoozed Old").len(), 1);
 }

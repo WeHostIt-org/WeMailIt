@@ -107,6 +107,8 @@ pub(crate) struct SnoozedMessage {
     pub subject: Option<String>,
     pub from: Vec<EmailAddress>,
     pub date: i64,
+    /// Its `Message-ID`.
+    pub header: String,
 }
 
 fn to_u32(n: i64) -> u32 {
@@ -445,6 +447,7 @@ impl Store {
             refused: row.refused,
             subject: subject.unwrap_or_default(),
             to: to.into_iter().take(5).collect(),
+            host_scope: row.host_scope,
         })
     }
 
@@ -1022,34 +1025,32 @@ impl Store {
                 "SELECT json_array_elements_text(CAST(CAST(?4 AS TEXT) AS JSON))"
             )
         );
-        let found: Vec<(SnoozedMessage, String)> =
+        let found: Vec<SnoozedMessage> =
             self.conn
                 .query_map(&sql, params![owner.as_str(), account.0, path, list], |r| {
                     let from: String = r.get(4)?;
-                    Ok((
-                        SnoozedMessage {
-                            id: MessageId(r.get(0)?),
-                            folder: FolderId(r.get(1)?),
-                            conversation: ConversationId(r.get(2)?),
-                            subject: r.get(3)?,
-                            from: serde_json::from_str(&from).unwrap_or_default(),
-                            date: r.get(5)?,
-                        },
-                        r.get::<Option<String>>(6)?.unwrap_or_default(),
-                    ))
+                    Ok(SnoozedMessage {
+                        id: MessageId(r.get(0)?),
+                        folder: FolderId(r.get(1)?),
+                        conversation: ConversationId(r.get(2)?),
+                        subject: r.get(3)?,
+                        from: serde_json::from_str(&from).unwrap_or_default(),
+                        date: r.get(5)?,
+                        header: r.get::<Option<String>>(6)?.unwrap_or_default(),
+                    })
                 })?;
         // One message per Message-ID (L10): the one stored last in the
         // folder, which is the copy that was moved there. An older copy of
         // the same message kept in that folder stays where it is.
-        let mut out: Vec<(SnoozedMessage, String)> = Vec::with_capacity(found.len());
-        for (m, h) in found {
-            match out.iter_mut().find(|(_, k)| *k == h) {
-                Some(kept) if kept.0.id.0 < m.id.0 => *kept = (m, h),
+        let mut out: Vec<SnoozedMessage> = Vec::with_capacity(found.len());
+        for m in found {
+            match out.iter_mut().find(|k| k.header == m.header) {
+                Some(kept) if kept.id.0 < m.id.0 => *kept = m,
                 Some(_) => {}
-                None => out.push((m, h)),
+                None => out.push(m),
             }
         }
-        Ok(out.into_iter().map(|(m, _)| m).collect())
+        Ok(out)
     }
 
     /// Messages of `account` that arrived after `since` in one of
@@ -1260,6 +1261,14 @@ impl Store {
             "UPDATE scheduled_sends SET send_at = ?2, next_try_at = ?2,
                     claimed_at = COALESCE(?3, claimed_at) WHERE id = ?1",
             params![id, send_at, claimed_at],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn later_state_for_tests(&mut self, id: i64, state: ScheduleState) -> Result<()> {
+        self.conn.execute(
+            "UPDATE scheduled_sends SET state = ?2 WHERE id = ?1",
+            params![id, state.as_str()],
         )?;
         Ok(())
     }

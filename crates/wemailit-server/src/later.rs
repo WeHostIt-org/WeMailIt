@@ -7,29 +7,44 @@
 //!    ([`wemailit_core::OwnerHandle::release_stale_send`]): waiting again
 //!    only when the message was never handed to the mail server, otherwise
 //!    May Have Been Sent (never sent again by itself).
-//! 2. Takes the scheduled messages that are due. For each, **before
-//!    anything is sent**, it checks ([`check_send`]):
-//!    - the administrator's switch Send And Wake Mail While People Are
-//!      Signed Out is on (D31), else Paused By Your Administrator;
+//! 2. With the administrator's switch Send And Wake Mail While People Are
+//!    Signed Out off (D31), stops there: nothing is claimed, held or woken;
+//!    waiting messages are listed as Paused By Your Administrator and go on
+//!    by themselves once it is on again.
+//! 3. Takes the scheduled messages that are due, fairly across people
+//!    (every person's oldest first), works on at most [`OWNERS_AT_ONCE`]
+//!    people at once, one message of a person at a time, each within
+//!    [`ITEM_LIMIT`]. For each, **before anything is sent**, it checks
+//!    (`check_item`):
 //!    - the person exists and is not blocked (`users.disabled`), the mailbox
 //!      is still linked (not unlinked), and its account is still in the
 //!      reach the session had when it was scheduled (the same IMAP server
 //!      for a Mailbox Login or single sign-on session; for single sign-on
-//!      the Mail Server is still that server), else Held (D32);
+//!      the Mail Server is still that server, and the person still has a
+//!      linked identity of a provider still set up), else Held (D32);
+//!    - the mark of the person's credentials kept with the item
+//!      ([`credential_mark`]) still matches, else **Held For Your Check**;
 //!    - a mailbox password is saved, else No Password (D8);
-//!    - the person's sending limits have room (D14), else Limits.
+//!    - the person's sending limits have room for every recipient of the
+//!      copy (D14), else it is tried again later (Limits).
 //!
-//!    A held message is **Not Sent** and never sent by itself: the person
-//!    decides (Send Now, Change Time, Keep As Draft) once signed in again.
+//!    A held message is **Not Sent** (or Held For Your Check) and never sent
+//!    by itself: the person decides (Send Now, Change Time, Keep As Draft,
+//!    or Resume All for held ones) once signed in again.
 //!    An allowed one is sent through the person's own mail access, restricted
 //!    exactly as their session was ([`MailAccess`]), by
 //!    [`wemailit_core::OwnerHandle::run_scheduled_send`], which claims it in
 //!    one conditional write first (two workers, or a restart, never both
 //!    send it) and sends only the exact scheduled copy.
-//! 3. Wakes the snoozed mail that is due (D24), under the same checks (a
-//!    snooze of a blocked person or an unlinked mailbox waits), and every
-//!    [`REPLY_EVERY`] ticks brings back early the snoozes that got a new
-//!    reply (D25).
+//! 4. Wakes the snoozed mail that is due (D24), as fairly and under the same
+//!    checks (a snooze of a blocked person or an unlinked mailbox waits),
+//!    and every [`REPLY_EVERY`] ticks brings back early the snoozes that got
+//!    a new reply (D25), paging through every person with snoozed mail.
+//!
+//! When a person's WeMailIt password is changed or reset, they sign in with
+//! a recovery code, an administrator makes a password link or resets
+//! two-step for them, or they use Sign Out Everywhere, [`hold_for_check`]
+//! holds their waiting messages at once (M5).
 //!
 //! The audit log records each scheduled message sent or held
 //! (`mail.send_later_sent`, `mail.send_later_held`; actor `send-later`) with
@@ -38,8 +53,8 @@
 
 use std::time::Duration;
 
-use wemailit_core::later::{HostCheck, ScheduleProblem, ScheduledRun};
-use wemailit_core::{AccountId, DueItem, OwnerId};
+use wemailit_core::later::{HostCheck, ScheduleProblem, ScheduledRun, SendBudget};
+use wemailit_core::{DueItem, OwnerId};
 
 use crate::api::mail::{MailAccess, MailScope};
 use crate::store::{self, NewAudit, User};
@@ -78,9 +93,149 @@ pub async fn switch_on(state: &AppState) -> anyhow::Result<bool> {
         .send_while_away)
 }
 
+/// The most owners worked on at once in one round (M4); each owner's items
+/// one after another, never two sends of one owner at once.
+pub const OWNERS_AT_ONCE: usize = 4;
+
+/// The longest one item (its checks, its send or wake) may take in the
+/// worker, below the stale-claim rule
+/// ([`wemailit_core::later::STALE_CLAIM_SECS`]); the engine itself ends a
+/// send after [`wemailit_core::later::SEND_LIMIT_SECS`].
+pub const ITEM_LIMIT: Duration = Duration::from_mins(12);
+
+/// What is kept with an item: the session's reach and the mark of the
+/// person's credentials when it was made (M5), as `<scope>#<mark>`.
+pub fn stamp(scope: &str, mark: &str) -> String {
+    format!("{scope}#{mark}")
+}
+
+/// The mark of everything whose change holds a person's scheduled messages
+/// For Your Check (M5): their WeMailIt password (changed, reset, or stopped
+/// by an administrator's password link), an administrator's password link
+/// made for them, an administrator's reset of their
+/// two-step verification, their recovery codes (one used to sign in, or new
+/// ones), and the version of each saved mailbox password (a new version only
+/// when the password itself changed). Sign Out Everywhere leaves no trace
+/// here: it holds them when it happens ([`hold_for_check`]). Only numbers and
+/// times: never a secret, a hash of one, or a code.
+///
+/// # Errors
+///
+/// The store failed.
+pub fn credential_mark(
+    c: &wemailit_sql::Conn,
+    user_id: i64,
+    owner: &str,
+) -> anyhow::Result<String> {
+    use wemailit_sql::{params, OptionalExt};
+    let password: Option<(i64, Option<i64>)> = c
+        .query_row(
+            "SELECT changed_at, stopped_at FROM password_credentials WHERE user_id = ?1",
+            params![user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let reset: Option<Option<i64>> = c
+        .query_row(
+            "SELECT two_step_reset_at FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let (codes, newest): (i64, i64) = c.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(created_at), 0) FROM recovery_codes WHERE user_id = ?1",
+        params![user_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    // An administrator's password link (also one made with the server
+    // command, which cannot reach the worker).
+    let link: i64 = c.query_row(
+        "SELECT COALESCE(MAX(created_at), 0) FROM account_password_links WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    )?;
+    let mut versions = store::mail_secret_versions(c, owner)?;
+    versions.sort_unstable();
+    let versions: Vec<String> = versions.iter().map(|(a, v)| format!("{a}:{v}")).collect();
+    let (changed, stopped) = password.unwrap_or((0, None));
+    Ok(format!(
+        "p{changed}.{}.l{link}.t{}.r{codes}.{newest}.m{}",
+        stopped.unwrap_or(0),
+        reset.flatten().unwrap_or(0),
+        versions.join(",")
+    ))
+}
+
+/// Whether person `user_id` can still sign in with single sign-on: an
+/// identity still linked to them, of a provider still set up (L6).
+fn sso_sign_in_left(c: &wemailit_sql::Conn, user_id: i64) -> anyhow::Result<bool> {
+    use wemailit_sql::params;
+    let n: i64 = c.query_row(
+        "SELECT COUNT(*) FROM sso_identities i JOIN sso_providers p ON p.public_id = i.provider_id
+          WHERE i.user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// The stamp for an item a session of person `user_id` makes now.
+///
+/// # Errors
+///
+/// The store failed.
+pub async fn current_stamp(
+    state: &AppState,
+    user_id: i64,
+    owner: &OwnerId,
+    scope: &str,
+) -> anyhow::Result<String> {
+    let owner = owner.as_str().to_owned();
+    let mark = state
+        .db()
+        .call(move |c| credential_mark(c, user_id, &owner))
+        .await?;
+    Ok(stamp(scope, &mark))
+}
+
+/// Holds For Your Check every waiting scheduled message of person `user_id`
+/// (M5): called when their WeMailIt password is changed or reset, they sign
+/// in with a recovery code, an administrator makes a password link or
+/// resets two-step for them, or they use Sign Out Everywhere. Never fails
+/// the caller: a missed hold is still caught at send time by the mark.
+pub async fn hold_for_check(state: &AppState, user_id: i64) {
+    let user = match state
+        .db()
+        .call(move |c| store::user_by_id(c, user_id))
+        .await
+    {
+        Ok(Some(u)) => u,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!(error = %err, "send later: cannot read a person to hold their messages");
+            return;
+        }
+    };
+    let Ok(owner) = crate::mail::owner_of(&user.public_id) else {
+        return;
+    };
+    if let Err(err) = state
+        .engine()
+        .for_owner(owner)
+        .hold_scheduled_for_check()
+        .await
+    {
+        tracing::warn!(
+            code = err.code.as_str(),
+            "send later: cannot hold a person's messages"
+        );
+    }
+}
+
 /// The scope an item was made under, from what [`MailAccess::host_scope`]
-/// kept.
+/// kept (before the mark).
 fn parse_scope(kept: &str) -> Option<MailScope> {
+    let kept = kept.split_once('#').map_or(kept, |(scope, _)| scope);
     if kept == SCOPE_EVERYTHING {
         Some(MailScope::Everything)
     } else if let Some(fp) = kept.strip_prefix(SCOPE_CHECKED) {
@@ -110,9 +265,14 @@ enum Checked {
     Act(Box<MailAccess>),
 }
 
-/// The checks before an item of `item.owner` is sent or woken while the
-/// person is away (see the module docs).
-async fn check_item(state: &AppState, item: &DueItem, on: bool) -> anyhow::Result<Checked> {
+/// The checks before an item of `item.owner` is sent (`send`) or woken
+/// while the person is away (see the module docs).
+async fn check_item(
+    state: &AppState,
+    item: &DueItem,
+    on: bool,
+    send: bool,
+) -> anyhow::Result<Checked> {
     if !on {
         return Ok(Checked::Hold(ScheduleProblem::PausedByAdministrator));
     }
@@ -126,7 +286,8 @@ async fn check_item(state: &AppState, item: &DueItem, on: bool) -> anyhow::Resul
         return Ok(Checked::Hold(ScheduleProblem::Held));
     };
     let owner_text = item.owner.as_str().to_owned();
-    let (hidden, versions, server) = {
+    let user_id = person.id;
+    let (hidden, versions, server, mark, sso_ok) = {
         let owner = owner_text.clone();
         state
             .db()
@@ -135,10 +296,17 @@ async fn check_item(state: &AppState, item: &DueItem, on: bool) -> anyhow::Resul
                     store::links::hidden_accounts(c, &owner)?,
                     store::mail_secret_versions(c, &owner)?,
                     store::mail_server(c)?,
+                    credential_mark(c, user_id, &owner)?,
+                    sso_sign_in_left(c, user_id)?,
                 ))
             })
             .await?
     };
+    // A single sign-on item needs that way in still there (L6): an identity
+    // still linked, with its provider still set up.
+    if matches!(scope, MailScope::SingleSignOn(_)) && !sso_ok {
+        return Ok(Checked::Hold(ScheduleProblem::Held));
+    }
     if hidden.contains(&item.account.0) {
         return Ok(Checked::Hold(ScheduleProblem::Held));
     }
@@ -167,6 +335,14 @@ async fn check_item(state: &AppState, item: &DueItem, on: bool) -> anyhow::Resul
     }
     if !versions.iter().any(|(a, _)| *a == item.account.0) {
         return Ok(Checked::Hold(ScheduleProblem::NoPassword));
+    }
+    // Held For Your Check (M5): the person's credentials changed since it
+    // was made. Pinned here, at send time, so a missed event still holds;
+    // checked last, so a blocked person, an unlinked mailbox or a missing
+    // password say so first.
+    let kept_mark = item.host_scope.split_once('#').map(|(_, m)| m);
+    if send && kept_mark != Some(mark.as_str()) {
+        return Ok(Checked::Hold(ScheduleProblem::CredentialsChanged));
     }
     let now = state.clock().now();
     let mail = MailAccess::new(state, &person, &scope, &hidden, versions, now, None, None)?;
@@ -199,8 +375,8 @@ async fn audit(state: &AppState, person: Option<i64>, action: &'static str, item
 }
 
 /// One due scheduled message: checked, then held or sent.
-async fn send_one(state: &AppState, item: &DueItem, on: bool) {
-    let checked = match check_item(state, item, on).await {
+async fn send_one(state: &AppState, item: &DueItem) {
+    let checked = match check_item(state, item, true, true).await {
         Ok(c) => c,
         Err(err) => {
             // Not decided now: tried at the next tick (nothing claimed).
@@ -217,7 +393,7 @@ async fn send_one(state: &AppState, item: &DueItem, on: bool) {
         Checked::Hold(problem) => {
             let handle = state.engine().for_owner(item.owner.clone());
             match handle
-                .run_scheduled_send(item.id, HostCheck::Hold(problem))
+                .run_scheduled_send(item.id, HostCheck::Hold(problem), None)
                 .await
             {
                 Ok(ScheduledRun::NotSent { .. }) => {
@@ -232,21 +408,18 @@ async fn send_one(state: &AppState, item: &DueItem, on: bool) {
             }
         }
         Checked::Act(mail) => {
-            if mail.check_send_budget(1).is_err() {
-                let handle = state.engine().for_owner(item.owner.clone());
-                let _ = handle
-                    .run_scheduled_send(item.id, HostCheck::Hold(ScheduleProblem::Limits))
-                    .await;
-                audit(state, person, "mail.send_later_held", item).await;
-                return;
-            }
+            // The person's sending limits, with every recipient of the exact
+            // copy (M1), as an ordinary send.
+            let budget_mail = mail.clone();
+            let budget: SendBudget =
+                std::sync::Arc::new(move |n| budget_mail.check_send_budget(n).is_ok());
             match mail
                 .mail()
-                .run_scheduled_send(item.id, HostCheck::Allowed)
+                .run_scheduled_send(item.id, HostCheck::Allowed, Some(budget))
                 .await
             {
-                Ok(ScheduledRun::Sent { .. }) => {
-                    mail.count_send(1);
+                Ok(ScheduledRun::Sent { recipients, .. }) => {
+                    mail.count_send(recipients);
                     audit(state, person, "mail.send_later_sent", item).await;
                 }
                 Ok(ScheduledRun::NotSent { item: after }) => {
@@ -256,6 +429,11 @@ async fn send_one(state: &AppState, item: &DueItem, on: bool) {
                         problem = ?after.problem,
                         "send later: a scheduled message was not sent"
                     );
+                    if after.state == wemailit_core::later::ScheduleState::NotSent
+                        || after.state == wemailit_core::later::ScheduleState::Held
+                    {
+                        audit(state, person, "mail.send_later_held", item).await;
+                    }
                 }
                 Ok(ScheduledRun::NotDue) => {}
                 Err(err) => tracing::warn!(
@@ -269,10 +447,9 @@ async fn send_one(state: &AppState, item: &DueItem, on: bool) {
 }
 
 /// One due snooze: woken through the person's own mail access, or left to
-/// wait when it may not be (the switch off, the person blocked, the mailbox
-/// unlinked).
-async fn wake_one(state: &AppState, item: &DueItem, on: bool) {
-    match check_item(state, item, on).await {
+/// wait when it may not be (the person blocked, the mailbox unlinked).
+async fn wake_one(state: &AppState, item: &DueItem) {
+    match check_item(state, item, true, false).await {
         Ok(Checked::Act(mail)) => {
             if let Err(err) = mail.mail().run_snooze_wake(item.id).await {
                 tracing::info!(
@@ -286,6 +463,51 @@ async fn wake_one(state: &AppState, item: &DueItem, on: bool) {
         Err(err) => tracing::warn!(error = %err, item = item.id, "snooze: cannot check an item"),
     }
 }
+
+/// Works through `items` (M4): the owners at most [`OWNERS_AT_ONCE`] at a
+/// time, each owner's items one after another (never two sends of one
+/// person at once), each item within [`ITEM_LIMIT`]. A slow item delays
+/// only its own owner's next ones.
+async fn run_fairly<F, Fut>(state: &AppState, items: Vec<DueItem>, what: &'static str, one: F)
+where
+    F: Fn(AppState, DueItem) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let mut by_owner: Vec<(OwnerId, Vec<DueItem>)> = Vec::new();
+    for item in items {
+        match by_owner.iter_mut().find(|(o, _)| *o == item.owner) {
+            Some((_, list)) => list.push(item),
+            None => by_owner.push((item.owner.clone(), vec![item])),
+        }
+    }
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(OWNERS_AT_ONCE));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (_, list) in by_owner {
+        let (state, permits, one) = (state.clone(), permits.clone(), one.clone());
+        tasks.spawn(async move {
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            for item in list {
+                let id = item.id;
+                if tokio::time::timeout(ITEM_LIMIT, one(state.clone(), item))
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(item = id, what, "send later: an item took too long");
+                }
+            }
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        if let Err(err) = done {
+            tracing::warn!(error = %err, what, "send later: a worker task failed");
+        }
+    }
+}
+
+/// Where the new-reply check goes on from (the owner last checked).
+static REPLY_CURSOR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// One round of the worker (see the module docs). `replies`: also look for
 /// new replies to snoozed mail (D25).
@@ -320,35 +542,51 @@ pub async fn run_once(state: &AppState, replies: bool) {
         }
         Err(err) => tracing::warn!(error = %err, "send later: cannot list stale claims"),
     }
-    match engine.due_scheduled(now, PER_TICK).await {
-        Ok(due) => {
-            for item in &due {
-                send_one(state, item, on).await;
-            }
-        }
-        Err(err) => tracing::warn!(error = %err, "send later: cannot list due messages"),
-    }
+    // Switched off (D31): nothing is claimed or held. Waiting messages stay
+    // waiting (listed as Paused By Your Administrator) and go on by
+    // themselves once it is on again, within the usual hour (L8).
     if !on {
         return;
     }
+    match engine.due_scheduled(now, PER_TICK).await {
+        Ok(due) => {
+            run_fairly(state, due, "send", |state, item| async move {
+                send_one(&state, &item).await;
+            })
+            .await;
+        }
+        Err(err) => tracing::warn!(error = %err, "send later: cannot list due messages"),
+    }
     match engine.due_snoozes(now, PER_TICK).await {
         Ok(due) => {
-            for item in &due {
-                wake_one(state, item, on).await;
-            }
+            run_fairly(state, due, "wake", |state, item| async move {
+                wake_one(&state, &item).await;
+            })
+            .await;
         }
         Err(err) => tracing::warn!(error = %err, "snooze: cannot list due snoozes"),
     }
     if replies {
-        match engine.open_snoozes(PER_TICK * 4).await {
-            Ok(open) => {
-                let mut seen: Vec<(OwnerId, AccountId)> = Vec::new();
-                for item in open {
-                    if seen.iter().any(|(o, _)| *o == item.owner) {
-                        continue;
-                    }
-                    seen.push((item.owner.clone(), item.account));
-                    if let Ok(Checked::Act(mail)) = check_item(state, &item, on).await {
+        let after = REPLY_CURSOR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match engine.snooze_owners(after, PER_TICK).await {
+            Ok(owners) => {
+                // Next time from the last owner of this page, or from the
+                // start once every owner had a turn.
+                let next = if owners.len() < PER_TICK {
+                    String::new()
+                } else {
+                    owners
+                        .last()
+                        .map_or_else(String::new, |i| i.owner.as_str().to_owned())
+                };
+                *REPLY_CURSOR
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+                run_fairly(state, owners, "replies", |state, item| async move {
+                    if let Ok(Checked::Act(mail)) = check_item(&state, &item, true, false).await {
                         if let Err(err) = mail.mail().wake_for_replies().await {
                             tracing::info!(
                                 code = err.code.as_str(),
@@ -356,7 +594,8 @@ pub async fn run_once(state: &AppState, replies: bool) {
                             );
                         }
                     }
-                }
+                })
+                .await;
             }
             Err(err) => tracing::warn!(error = %err, "snooze: cannot list snoozes"),
         }

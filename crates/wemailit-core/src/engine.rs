@@ -6762,6 +6762,7 @@ macro_rules! owner_operations {
         impl OwnerHandle {
             $(
                 $(#[$doc])*
+                #[allow(clippy::too_many_arguments)]
                 pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, MailError> {
                     let result = self.scope.$name($($arg),*).await;
                     self.finish(Operation::$variant, result)

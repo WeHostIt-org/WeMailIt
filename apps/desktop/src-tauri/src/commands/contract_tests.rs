@@ -4900,6 +4900,7 @@ fn later_results() -> Vec<(&'static str, u16, Value, bool)> {
             subject: "Lunch".into(),
             from: full.then(|| address(Some("Carol"))),
             count: 1,
+            folder_missing: full,
         };
         let place = lt::SnoozedFolderView {
             folder_id: full.then(|| "9".into()),
@@ -5019,15 +5020,18 @@ fn later_arguments() -> Vec<(&'static str, Value)> {
         (
             "mail_schedule_send",
             json!({ "accountId": 1, "request": { "draft": draft,
-                "sendAt": 1_800_000_000, "timeZone": "Europe/Berlin" } }),
+                "sendAt": 1_800_000_000, "timeZone": "Europe/Berlin", "maySendTwice": true } }),
         ),
         ("mail_scheduled_pause", json!({ "scheduledId": 3 })),
         (
             "mail_scheduled_time",
             json!({ "scheduledId": 3,
-                "request": { "sendAt": 1_800_000_000, "timeZone": "UTC" } }),
+                "request": { "sendAt": 1_800_000_000, "timeZone": "UTC", "maySendTwice": true } }),
         ),
-        ("mail_scheduled_send_now", json!({ "scheduledId": 3 })),
+        (
+            "mail_scheduled_send_now",
+            json!({ "scheduledId": 3, "maySendTwice": true }),
+        ),
         ("mail_scheduled_keep", json!({ "scheduledId": 3 })),
         ("mail_snoozed", to_value(NoArgs {})),
         (

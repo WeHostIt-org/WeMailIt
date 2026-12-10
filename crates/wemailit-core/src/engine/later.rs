@@ -134,6 +134,13 @@ fn may_be_snoozed_folder(folder: &Folder) -> bool {
     folder.selectable && matches!(folder.role, None | Some(FolderRole::Archive))
 }
 
+/// How many times a scheduled send waits for a sync of its account already
+/// running, [`SYNC_BUSY_WAIT`] each time.
+const SYNC_BUSY_TRIES: u32 = 20;
+
+/// The wait between those tries.
+const SYNC_BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// What a failed send means for the item: the problem, and whether it is
 /// worth trying again by itself (D12).
 fn classify(err: &Error) -> (ScheduleProblem, bool) {
@@ -304,6 +311,7 @@ impl Scope {
     /// Saves `draft` in Drafts with its time and schedules it (D4). One
     /// item per draft: scheduling a draft again (Keep Schedule after an
     /// edit, D6) changes its item.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn schedule_send(
         &self,
         account: AccountId,
@@ -497,6 +505,7 @@ impl Scope {
                         ScheduleState::Paused,
                         ScheduleState::NotSent,
                         ScheduleState::MaybeSent,
+                        ScheduleState::Held,
                     ],
                     ScheduleState::Kept,
                     None,
@@ -529,9 +538,15 @@ impl Scope {
     }
 
     /// Send Now (D18): sends item `id` at once, whatever its time; also a
-    /// Not Sent one, and one that May Have Been Sent when the person asks
-    /// again (with a new key). Never one being sent.
-    pub(crate) async fn send_scheduled_now(&self, id: i64) -> Result<ScheduledRun> {
+    /// Not Sent or held one, and one that May Have Been Sent only when the
+    /// person confirmed it may go out twice (`may_send_twice`, with a new
+    /// key). Never one being sent.
+    pub(crate) async fn send_scheduled_now(
+        &self,
+        id: i64,
+        may_send_twice: bool,
+        budget: Option<SendBudget>,
+    ) -> Result<ScheduledRun> {
         let before = self.visible_schedule(id).await?;
         match before.state {
             ScheduleState::Sending => {
@@ -539,26 +554,25 @@ impl Scope {
             }
             // Sent, or kept as a draft: nothing to send here.
             ScheduleState::Sent | ScheduleState::Kept => return Err(scheduled_not_found(id)),
+            ScheduleState::MaybeSent if !may_send_twice => {
+                return Err(refusal(LaterRefusal::NeedsConfirm, scheduled_not_found(id)));
+            }
             _ => {}
+        }
+        let mut from = vec![
+            ScheduleState::Waiting,
+            ScheduleState::Paused,
+            ScheduleState::NotSent,
+            ScheduleState::Held,
+        ];
+        if may_send_twice {
+            from.push(ScheduleState::MaybeSent);
         }
         let owner = self.owner.clone();
         let now = unix_now();
         let claimed = self
             .db()
-            .call(move |s| {
-                s.later_claim(
-                    &owner,
-                    id,
-                    &[
-                        ScheduleState::Waiting,
-                        ScheduleState::Paused,
-                        ScheduleState::NotSent,
-                        ScheduleState::MaybeSent,
-                    ],
-                    None,
-                    now,
-                )
-            })
+            .call(move |s| s.later_claim(&owner, id, &from, None, now))
             .await?;
         let Some(row) = claimed else {
             return Err(refusal(LaterRefusal::Busy, scheduled_not_found(id)));
@@ -568,7 +582,44 @@ impl Scope {
         } else {
             schedule_key(row.id, &row.draft_id, row.revision)
         };
-        self.send_claimed(row, key, true).await
+        self.send_claimed(row, key, true, budget).await
+    }
+
+    /// Holds For Your Check every waiting or paused item of the owner (M5).
+    pub(crate) async fn hold_scheduled_for_check(&self) -> Result<usize> {
+        let owner = self.owner.clone();
+        let now = unix_now();
+        let n = self
+            .db()
+            .call(move |s| s.later_hold_all(&owner, now))
+            .await?;
+        if n > 0 {
+            tracing::info!(owner = %self.owner, held = n, "scheduled messages held for a check");
+        }
+        Ok(n)
+    }
+
+    /// Resume All (M5): the owner's held items of the accounts this scope
+    /// sees go back on the schedule, kept with `host_scope`.
+    pub(crate) async fn resume_held_scheduled(
+        &self,
+        host_scope: String,
+    ) -> Result<Vec<ScheduledSend>> {
+        let seen: Vec<AccountId> = self.accounts().await?.iter().map(|a| a.id).collect();
+        let owner = self.owner.clone();
+        let now = unix_now();
+        let ids = self
+            .db()
+            .call(move |s| s.later_resume_held(&owner, &seen, &host_scope, now))
+            .await?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let owner = self.owner.clone();
+            if let Some(row) = self.db().read(move |s| s.later_item(&owner, id)).await? {
+                out.push(self.schedule_view(row).await?);
+            }
+        }
+        Ok(out)
     }
 
     /// Sends item `id` if it is due (the host's worker, D8 and D9): claimed
@@ -578,6 +629,7 @@ impl Scope {
         &self,
         id: i64,
         check: HostCheck,
+        budget: Option<SendBudget>,
     ) -> Result<ScheduledRun> {
         let owner = self.owner.clone();
         let now = unix_now();
@@ -609,13 +661,14 @@ impl Scope {
         };
         if let Some(problem) = hold {
             // A hold is not a try.
+            let state = HostCheck::held_state(problem);
             return self
-                .finish_send(&row, &claim, ScheduleState::NotSent, Some(problem), None)
+                .finish_send(&row, &claim, state, Some(problem), None)
                 .await
                 .map(|item| ScheduledRun::NotSent { item });
         }
         let key = schedule_key(row.id, &row.draft_id, row.revision);
-        self.send_claimed(row, key, false).await
+        self.send_claimed(row, key, false, budget).await
     }
 
     /// Writes the outcome of the claimed send `row` and returns the item.
@@ -674,6 +727,7 @@ impl Scope {
         row: ScheduleRow,
         key: String,
         by_hand: bool,
+        budget: Option<SendBudget>,
     ) -> Result<ScheduledRun> {
         let claim = row.claim.clone().unwrap_or_default();
         let fail = |problem: ScheduleProblem, retry: bool| {
@@ -686,9 +740,34 @@ impl Scope {
                 None => (ScheduleState::NotSent, Some(problem), None),
             }
         };
-        let result = self.send_copy(&row, key).await;
+        let limit = std::time::Duration::from_secs(SEND_LIMIT_SECS);
+        // Too slow (L3): ended here, before its claim could be thought
+        // stale. May Have Been Sent once the message may have been handed
+        // over, else tried again as any temporary failure.
+        let result = if let Ok(result) =
+            tokio::time::timeout(limit, self.send_copy(&row, &key, budget)).await
+        {
+            result
+        } else {
+            let owner = self.owner.clone();
+            let id = row.id;
+            let handed = self
+                .db()
+                .read(move |s| s.later_item(&owner, id))
+                .await?
+                .is_some_and(|r| r.handed_at.is_some());
+            if handed {
+                Err(Error::SendOutcomeUnknown(
+                    "the scheduled send took too long".into(),
+                ))
+            } else {
+                Err(Error::Timeout("the scheduled send took too long"))
+            }
+        };
+        let mut recipients = 0;
         let (state, problem, next, refused) = match result {
-            Ok(Ok(outcome)) => {
+            Ok(Ok((outcome, count))) => {
+                recipients = count;
                 let refused: Vec<String> = outcome
                     .report
                     .rejected
@@ -698,7 +777,14 @@ impl Scope {
                 let problem = (!refused.is_empty()).then_some(ScheduleProblem::SomeRefused);
                 (ScheduleState::Sent, problem, None, refused)
             }
-            Ok(Err(problem)) => (ScheduleState::NotSent, Some(problem), None, Vec::new()),
+            Ok(Err((problem, retry))) => {
+                let (s, p, n) = if retry {
+                    fail(problem, true)
+                } else {
+                    (ScheduleState::NotSent, Some(problem), None)
+                };
+                (s, p, n, Vec::new())
+            }
             Err(Error::SendOutcomeUnknown(_)) => (ScheduleState::MaybeSent, None, None, Vec::new()),
             Err(err) => {
                 let (problem, retry) = classify(&err);
@@ -716,42 +802,87 @@ impl Scope {
             .finish_send_with(&row, &claim, state, problem, next, refused)
             .await?;
         Ok(if state == ScheduleState::Sent {
-            ScheduledRun::Sent { item }
+            ScheduledRun::Sent { item, recipients }
         } else {
             ScheduledRun::NotSent { item }
         })
     }
 
-    /// Reads the scheduled copy back and sends it. `Ok(Err(_))`: not sent,
-    /// for a reason that is not an error of the send (the copy changed or
-    /// is gone).
+    /// Reads the scheduled copy back and sends it, with the number of its
+    /// recipients. `Ok(Err((problem, retry)))`: not sent, for a reason that
+    /// is not an error of the send (the copy changed or is gone: never
+    /// tried again; over the sending limits: tried again later, D14).
     async fn send_copy(
         &self,
         row: &ScheduleRow,
-        key: String,
-    ) -> Result<std::result::Result<super::SendOutcome, ScheduleProblem>> {
-        let key = IdempotencyKey::new(key)
+        key: &str,
+        budget: Option<SendBudget>,
+    ) -> Result<std::result::Result<(super::SendOutcome, u32), (ScheduleProblem, bool)>> {
+        let key = IdempotencyKey::new(key.to_owned())
             .map_err(|_| Error::Internal("a scheduled send's key".into()))?;
+        let account = self.account(row.account).await?;
         // The Drafts folder as the server has it now: a copy changed or
         // removed elsewhere is not sent (D11).
         if let Some(place) = self.find_drafts_folder(row.account).await? {
-            self.sync_folder(place.folder.id).await?;
+            // A sync of the account already running (for example the one
+            // after the Sent copy of a send just before) is waited for, a
+            // few seconds at most, rather than failing this send.
+            let mut tries = 0;
+            loop {
+                match self.sync_folder(place.folder.id).await {
+                    Err(Error::Busy(_)) if tries < SYNC_BUSY_TRIES => {
+                        tries += 1;
+                        tokio::time::sleep(SYNC_BUSY_WAIT).await;
+                    }
+                    other => {
+                        other?;
+                        break;
+                    }
+                }
+            }
         } else {
-            return Ok(Err(ScheduleProblem::DraftGone));
+            return Ok(Err((ScheduleProblem::DraftGone, false)));
         }
         let opened = match self.open_draft(row.message).await {
             Ok(o) => o,
-            Err(Error::NotFound { .. }) => return Ok(Err(ScheduleProblem::DraftGone)),
+            Err(Error::NotFound { .. }) => return Ok(Err((ScheduleProblem::DraftGone, false))),
             Err(e) => return Err(e),
         };
         if opened.draft_id.as_deref() != Some(row.draft_id.as_str())
             || opened.revision != Some(row.revision)
         {
-            return Ok(Err(ScheduleProblem::ChangedElsewhere));
+            return Ok(Err((ScheduleProblem::ChangedElsewhere, false)));
         }
-        let draft = draft_from_copy(&opened, &row.draft_id);
+        let mut draft = draft_from_copy(&opened, &row.draft_id);
+        // Only the account's own address, as for every send (L5): the copy's
+        // name is kept, its address is the account's.
+        if let Some(from) = draft.from.as_mut() {
+            if !from.address.eq_ignore_ascii_case(&account.config.email) {
+                tracing::info!(
+                    owner = %self.owner,
+                    item = row.id,
+                    "a scheduled copy's sender was not the account's address: the account's is used"
+                );
+            }
+            from.address.clone_from(&account.config.email);
+        }
+        // The person's sending limits with the exact copy (M1).
+        let recipients = recipient_count(&draft);
+        if budget.is_some_and(|fits| !fits(recipients)) {
+            return Ok(Err((ScheduleProblem::Limits, true)));
+        }
+        // From here on the message may be handed over (L2).
+        let owner = self.owner.clone();
+        let (id, claim) = (row.id, row.claim.clone().unwrap_or_default());
+        let held = self
+            .db()
+            .call(move |s| s.later_handed(&owner, id, &claim, unix_now()))
+            .await?;
+        if !held {
+            return Err(Error::Busy("the claim was taken back".into()));
+        }
         let outcome = self.send_message(row.account, draft, Some(key)).await?;
-        Ok(Ok(outcome))
+        Ok(Ok((outcome, recipients)))
     }
 
     /// Ends the claim of item `id` left by a sender that stopped (the host
@@ -944,7 +1075,7 @@ impl Scope {
         check_wake_time(wake_at, now).map_err(time_refused)?;
         let (source, targets) = self.action_source(&selection).await?;
         let account = source.folder.account_id;
-        let Some((snoozed, _)) = self.snoozed_place(account).await? else {
+        let Some((snoozed, snoozed_path)) = self.snoozed_place(account).await? else {
             return Err(Error::InvalidAction {
                 field: SNOOZED_FOLDER_FIELD,
                 reason: "Create a Snoozed folder or choose one first.".into(),
@@ -969,12 +1100,10 @@ impl Scope {
             })
             .await?;
         let mut failed = Vec::new();
-        let mut movable = Vec::new();
         let mut groups: Vec<(crate::model::ConversationId, Vec<(MessageId, String)>)> = Vec::new();
         for (id, m) in found {
             match m.and_then(|m| m.message_id_header.clone().map(|h| (m.conversation_id, h))) {
                 Some((conversation, header)) if !header.is_empty() => {
-                    movable.push(id);
                     match groups.iter_mut().find(|(c, _)| *c == conversation) {
                         Some((_, list)) => list.push((id, header)),
                         None => groups.push((conversation, vec![(id, header)])),
@@ -983,11 +1112,43 @@ impl Scope {
                 _ => failed.push(id),
             }
         }
-        if movable.is_empty() {
+        if groups.is_empty() {
             return Ok(SnoozeReport {
                 snoozed: Vec::new(),
                 failed,
             });
+        }
+        // The records first (M2): the limit is checked for every group at
+        // once, and mail that moves always has a record that brings it back.
+        let write = SnoozeWrite {
+            account,
+            origin_path: source.path.clone(),
+            snoozed_path,
+            wake_at,
+            time_zone: clean_zone(&time_zone),
+            host_scope,
+        };
+        let headers: Vec<Vec<String>> = groups
+            .iter()
+            .map(|(_, list)| list.iter().map(|(_, h)| h.clone()).collect())
+            .collect();
+        let owner = self.owner.clone();
+        let rows = self
+            .db()
+            .call(move |s| s.snooze_insert_many(&owner, &write, &headers, now))
+            .await?
+            .map_err(|r| refusal(r, snooze_not_found(0)))?;
+        // Only the messages a record kept move (a Message-ID already in
+        // another open snooze stays where it is, L10).
+        let mut movable = Vec::new();
+        for ((_, list), row) in groups.iter().zip(&rows) {
+            for (id, h) in list {
+                if row.headers.contains(h) {
+                    movable.push(*id);
+                } else {
+                    failed.push(*id);
+                }
+            }
         }
         // The mark first (in the folder they are in; a move keeps it). Best
         // effort: a server that keeps no keywords still snoozes.
@@ -995,64 +1156,63 @@ impl Scope {
             keyword: Keyword::snoozed_mark(),
             add: true,
         };
-        let marked = ActionSelection {
-            folder: source.folder.id,
-            messages: movable.clone(),
-            conversations: Vec::new(),
-        };
-        if let Err(err) = self.set_keyword(marked, mark).await {
-            tracing::debug!(error = %err, "the snoozed mark was not set");
-        }
-        let report = self
-            .move_messages(
-                ActionSelection {
-                    folder: source.folder.id,
-                    messages: movable,
-                    conversations: Vec::new(),
-                },
-                MoveTarget::Folder(snoozed.id),
-            )
-            .await?;
-        let moved: Vec<MessageId> = report
-            .results
-            .iter()
-            .filter(|r| !matches!(r.outcome, ActionOutcome::Failed | ActionOutcome::Gone))
-            .map(|r| r.message)
-            .collect();
-        failed.extend(
+        let moved: Vec<MessageId> = if movable.is_empty() {
+            Vec::new()
+        } else {
+            let marked = ActionSelection {
+                folder: source.folder.id,
+                messages: movable.clone(),
+                conversations: Vec::new(),
+            };
+            if let Err(err) = self.set_keyword(marked, mark).await {
+                tracing::debug!(error = %err, "the snoozed mark was not set");
+            }
+            // A failed move keeps the records: the wake looks for the mail
+            // in the Snoozed folder, and ends a snooze none of whose mail
+            // is there.
+            let report = self
+                .move_messages(
+                    ActionSelection {
+                        folder: source.folder.id,
+                        messages: movable,
+                        conversations: Vec::new(),
+                    },
+                    MoveTarget::Folder(snoozed.id),
+                )
+                .await?;
+            failed.extend(
+                report
+                    .results
+                    .iter()
+                    .filter(|r| matches!(r.outcome, ActionOutcome::Failed | ActionOutcome::Gone))
+                    .map(|r| r.message),
+            );
             report
                 .results
                 .iter()
-                .filter(|r| matches!(r.outcome, ActionOutcome::Failed | ActionOutcome::Gone))
-                .map(|r| r.message),
-        );
+                .filter(|r| !matches!(r.outcome, ActionOutcome::Failed | ActionOutcome::Gone))
+                .map(|r| r.message)
+                .collect()
+        };
         // The Snoozed folder as the server has it now, so the list shows them.
-        if let Err(err) = self.sync_folder(snoozed.id).await {
-            tracing::debug!(error = %err, "the Snoozed folder was not synchronised");
-        }
-        let zone = clean_zone(&time_zone);
-        let mut snoozed_items = Vec::new();
-        for (_, list) in groups {
-            let headers: Vec<String> = list
-                .iter()
-                .filter(|(id, _)| moved.contains(id))
-                .map(|(_, h)| h.clone())
-                .collect();
-            if headers.is_empty() {
-                continue;
+        if !moved.is_empty() {
+            if let Err(err) = self.sync_folder(snoozed.id).await {
+                tracing::debug!(error = %err, "the Snoozed folder was not synchronised");
             }
-            let owner = self.owner.clone();
-            let (origin, zone, scope) = (source.path.clone(), zone.clone(), host_scope.clone());
-            let row = self
-                .db()
-                .call(move |s| {
-                    s.snooze_insert(
-                        &owner, account, &origin, wake_at, &zone, &scope, &headers, now,
-                    )
-                })
-                .await?
-                .map_err(|r| refusal(r, snooze_not_found(0)))?;
-            snoozed_items.push(self.snooze_view(row).await?);
+        }
+        let mut snoozed_items = Vec::new();
+        for ((_, list), row) in groups.iter().zip(rows) {
+            let any_moved = list.iter().any(|(id, _)| moved.contains(id));
+            if any_moved {
+                snoozed_items.push(self.snooze_view(row).await?);
+            } else {
+                // Nothing of it moved: nothing to bring back.
+                let owner = self.owner.clone();
+                let id = row.id;
+                self.db()
+                    .call(move |s| s.snooze_end(&owner, id, unix_now()))
+                    .await?;
+            }
         }
         Ok(SnoozeReport {
             snoozed: snoozed_items,
@@ -1076,7 +1236,35 @@ impl Scope {
 
     async fn snooze_view(&self, row: SnoozeRow) -> Result<SnoozedItem> {
         let folders = self.account_folders(row.account).await?;
-        let snoozed_path = self.snoozed_place(row.account).await?.map(|(_, p)| p);
+        self.snooze_view_in(row, &folders).await
+    }
+
+    /// The Snoozed folder snooze `row` waits in (M3): the one its mail went
+    /// to, kept on the row.
+    async fn snooze_path_of(&self, row: &SnoozeRow) -> Result<Option<String>> {
+        if row.snoozed_path.is_empty() {
+            let owner = self.owner.clone();
+            let account = row.account;
+            return self
+                .db()
+                .read(move |s| s.snoozed_folder_path(&owner, account))
+                .await;
+        }
+        Ok(Some(row.snoozed_path.clone()))
+    }
+
+    /// [`Self::snooze_view`] with the account's folders read already (L9:
+    /// the list reads them once per account).
+    async fn snooze_view_in(
+        &self,
+        row: SnoozeRow,
+        folders: &[(Folder, String)],
+    ) -> Result<SnoozedItem> {
+        let snoozed_path = self.snooze_path_of(&row).await?;
+        let folder_missing = matches!(row.state, SnoozeState::Snoozed | SnoozeState::Waking)
+            && !snoozed_path
+                .as_ref()
+                .is_some_and(|p| folders.iter().any(|(f, fp)| fp == p && f.selectable));
         let here = match row.state {
             SnoozeState::Woken => row.back_path.clone(),
             _ => snoozed_path,
@@ -1125,6 +1313,7 @@ impl Scope {
             subject: newest.and_then(|m| m.subject.clone()).unwrap_or_default(),
             from: newest.and_then(|m| m.from.first().cloned()),
             count: u32::try_from(row.headers.len()).unwrap_or(u32::MAX),
+            folder_missing,
         })
     }
 
@@ -1135,9 +1324,17 @@ impl Scope {
         let owner = self.owner.clone();
         let now = unix_now();
         let rows = self.db().read(move |s| s.snooze_list(&owner, now)).await?;
+        let mut folders: Vec<(AccountId, Vec<(Folder, String)>)> = Vec::new();
         let mut items = Vec::new();
         for row in rows.into_iter().filter(|r| seen.contains(&r.account)) {
-            items.push(self.snooze_view(row).await?);
+            if !folders.iter().any(|(a, _)| *a == row.account) {
+                folders.push((row.account, self.account_folders(row.account).await?));
+            }
+            let list = folders
+                .iter()
+                .find(|(a, _)| *a == row.account)
+                .map_or(&[][..], |(_, l)| l.as_slice());
+            items.push(self.snooze_view_in(row, list).await?);
         }
         Ok(items)
     }
@@ -1214,17 +1411,18 @@ impl Scope {
         let seen: Vec<crate::model::Account> = self.accounts().await?;
         let owner = self.owner.clone();
         let now = unix_now();
-        let rows = self.db().read(move |s| s.snooze_list(&owner, now)).await?;
+        // The ones looked at longest ago first (M4): every snooze gets its
+        // turn, however many the owner has.
+        let rows = self
+            .db()
+            .call(move |s| s.snooze_reply_turn(&owner, REPLY_CHECKS, now))
+            .await?;
         let mut woken = Vec::new();
-        for row in rows
-            .into_iter()
-            .filter(|r| r.state == SnoozeState::Snoozed)
-            .take(REPLY_CHECKS)
-        {
+        for row in rows {
             let Some(account) = seen.iter().find(|a| a.id == row.account) else {
                 continue;
             };
-            let Some((_, snoozed_path)) = self.snoozed_place(row.account).await? else {
+            let Some(snoozed_path) = self.snooze_path_of(&row).await? else {
                 continue;
             };
             let own = account.config.email.to_ascii_lowercase();
@@ -1333,89 +1531,99 @@ impl Scope {
             ));
         };
         let to_inbox_instead = origin_path != row.origin_path;
-        let snoozed = self.snoozed_place(row.account).await?;
-        let mut in_snoozed = Vec::new();
-        if let Some((folder, path)) = &snoozed {
-            if let Err(err) = self.sync_folder(folder.id).await {
-                retry(self, &row).await?;
-                return Err(err);
-            }
-            let owner = self.owner.clone();
-            let (acc, path, headers) = (row.account, path.clone(), row.headers.clone());
-            in_snoozed = self
-                .db()
-                .read(move |s| s.snooze_messages_in(&owner, acc, &path, &headers))
-                .await?;
-        }
-        if let (Some((folder, _)), false) = (&snoozed, in_snoozed.is_empty()) {
-            let report = self
-                .move_messages(
-                    ActionSelection {
-                        folder: folder.id,
-                        messages: in_snoozed.iter().map(|m| m.id).collect(),
-                        conversations: Vec::new(),
-                    },
-                    MoveTarget::Folder(origin.id),
-                )
-                .await;
-            let all_failed = report.as_ref().map_or(true, |r| {
-                r.results.iter().all(|x| x.outcome == ActionOutcome::Failed)
-            });
-            if all_failed {
-                retry(self, &row).await?;
-                return Err(report.err().unwrap_or_else(|| {
-                    Error::Refused("The mail server did not move the mail back.".into())
-                }));
-            }
-        }
-        // Where they are now: unread, without the mark (best effort).
-        if let Err(err) = self.sync_folder(origin.id).await {
-            tracing::debug!(error = %err, "the folder woken mail went to was not synchronised");
+        // The Snoozed folder this snooze's mail went to (M3). Gone (renamed
+        // or removed on the mail server): the snooze stays open and is
+        // tried again; it is never ended for that.
+        let snoozed_path = self.snooze_path_of(&row).await?;
+        let Some((snoozed_folder, _)) = snoozed_path
+            .as_ref()
+            .and_then(|p| folders.iter().find(|(f, fp)| fp == p && f.selectable))
+            .cloned()
+        else {
+            retry(self, &row).await?;
+            return Err(Error::Refused(
+                "The Snoozed folder this mail waits in is not there any more.".into(),
+            ));
+        };
+        if let Err(err) = self.sync_folder(snoozed_folder.id).await {
+            retry(self, &row).await?;
+            return Err(err);
         }
         let owner = self.owner.clone();
-        let (acc, path, headers) = (row.account, origin_path.clone(), row.headers.clone());
-        let back = self
+        let snoozed_at = snoozed_path.unwrap_or_default();
+        let (acc, headers) = (row.account, row.headers.clone());
+        let in_snoozed = self
             .db()
-            .read(move |s| s.snooze_messages_in(&owner, acc, &path, &headers))
+            .read(move |s| s.snooze_messages_in(&owner, acc, &snoozed_at, &headers))
             .await?;
-        let state = if back.is_empty() && in_snoozed.is_empty() {
+        if in_snoozed.is_empty() {
             // Moved out of Snoozed by hand (or gone): the snooze ends.
-            SnoozeState::Ended
-        } else {
-            SnoozeState::Woken
+            let row = self
+                .finish_wake(&row, SnoozeState::Ended, Some(because), None, None)
+                .await?;
+            return Ok(WakeReport {
+                item: self.snooze_view(row).await?,
+                to_inbox_instead: false,
+            });
+        }
+        let report = self
+            .move_messages(
+                ActionSelection {
+                    folder: snoozed_folder.id,
+                    messages: in_snoozed.iter().map(|m| m.id).collect(),
+                    conversations: Vec::new(),
+                },
+                MoveTarget::Folder(origin.id),
+            )
+            .await;
+        // Any message still in Snoozed keeps the snooze open (M2): tried
+        // again later, so nothing is left there without a record.
+        let left = report.as_ref().map_or(true, |r| {
+            r.results.iter().any(|x| x.outcome == ActionOutcome::Failed)
+        });
+        // The ones moved back now (by their Message-ID): only these are
+        // marked unread.
+        let moved_headers: Vec<String> = match &report {
+            Ok(r) => in_snoozed
+                .iter()
+                .filter(|m| {
+                    r.results
+                        .iter()
+                        .any(|x| x.message == m.id && x.outcome != ActionOutcome::Failed)
+                })
+                .map(|m| m.header.clone())
+                .collect(),
+            Err(_) => Vec::new(),
         };
-        if !back.is_empty() {
-            let selection = ActionSelection {
-                folder: origin.id,
-                messages: back.iter().map(|m| m.id).collect(),
-                conversations: Vec::new(),
-            };
-            if let Err(err) = self
-                .set_flags(
-                    selection.clone(),
-                    FlagChange {
-                        seen: Some(false),
-                        flagged: None,
-                    },
-                )
-                .await
-            {
-                tracing::debug!(error = %err, "woken mail was not marked unread");
-            }
-            let unmark = KeywordChange {
-                keyword: Keyword::snoozed_mark(),
-                add: false,
-            };
-            if let Err(err) = self.set_keyword(selection, unmark).await {
-                tracing::debug!(error = %err, "the snoozed mark was not taken off");
+        // Where they are now: unread, without the mark (best effort).
+        if !moved_headers.is_empty() {
+            if let Err(err) = self.sync_folder(origin.id).await {
+                tracing::debug!(error = %err, "the folder woken mail went to was not synchronised");
             }
         }
+        let owner = self.owner.clone();
+        let (acc, path) = (row.account, origin_path.clone());
+        let back = if moved_headers.is_empty() {
+            Vec::new()
+        } else {
+            self.db()
+                .read(move |s| s.snooze_messages_in(&owner, acc, &path, &moved_headers))
+                .await?
+        };
+        if left {
+            self.mark_woken(&back, origin.id).await;
+            retry(self, &row).await?;
+            return Err(report.err().unwrap_or_else(|| {
+                Error::Refused("The mail server did not move all the mail back.".into())
+            }));
+        }
+        self.mark_woken(&back, origin.id).await;
         let row = self
             .finish_wake(
                 &row,
-                state,
+                SnoozeState::Woken,
                 Some(because),
-                (state == SnoozeState::Woken).then(|| origin_path.clone()),
+                Some(origin_path.clone()),
                 None,
             )
             .await?;
@@ -1423,5 +1631,37 @@ impl Scope {
             item: self.snooze_view(row).await?,
             to_inbox_instead,
         })
+    }
+
+    /// Marks mail moved back from Snoozed unread and takes the snoozed mark
+    /// off (D21; best effort).
+    async fn mark_woken(&self, back: &[crate::store::later::SnoozedMessage], folder: FolderId) {
+        if back.is_empty() {
+            return;
+        }
+        let selection = ActionSelection {
+            folder,
+            messages: back.iter().map(|m| m.id).collect(),
+            conversations: Vec::new(),
+        };
+        if let Err(err) = self
+            .set_flags(
+                selection.clone(),
+                FlagChange {
+                    seen: Some(false),
+                    flagged: None,
+                },
+            )
+            .await
+        {
+            tracing::debug!(error = %err, "woken mail was not marked unread");
+        }
+        let unmark = KeywordChange {
+            keyword: Keyword::snoozed_mark(),
+            add: false,
+        };
+        if let Err(err) = self.set_keyword(selection, unmark).await {
+            tracing::debug!(error = %err, "the snoozed mark was not taken off");
+        }
     }
 }

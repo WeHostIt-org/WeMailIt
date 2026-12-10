@@ -61,8 +61,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
   signature goes where, pictures, the "-- " line), Settings → Templates (subject, files,
   placeholders), the Signature and Templates menus in the composer, Recently Removed,
   limits, and where they are kept.
-- [Send Later And Snooze](send-later-snooze.md): scheduling a message, the Scheduled And
-  Snoozed list, snoozing mail into a Snoozed folder, and the administrator's switch.
+- [Send Later And Snooze](send-later-snooze.md): scheduling a message, the Scheduled and
+  Snoozed views, Held For Your Check, snoozing mail into a Snoozed folder, and the
+  administrator's switch.
 - [Releases](releases.md): what a release contains (the web client image and its tags,
   the Windows desktop app, release notes, source code), when one is made, and how to
   use it.

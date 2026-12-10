@@ -8,9 +8,11 @@
 //! - `mail_schedule_send` `{ accountId, request: { draft, sendAt, timeZone } }`
 //!   (`ScheduleSavedView`): the draft is saved exactly as `mail_save_draft`
 //!   saves it, with its time;
-//! - `mail_scheduled_pause`, `mail_scheduled_send_now`,
-//!   `mail_scheduled_keep` `{ scheduledId }`; `mail_scheduled_time`
-//!   `{ scheduledId, request: { sendAt, timeZone } }`;
+//! - `mail_scheduled_pause`, `mail_scheduled_keep` `{ scheduledId }`;
+//!   `mail_scheduled_send_now` `{ scheduledId, maySendTwice? }`;
+//!   `mail_scheduled_time` `{ scheduledId, request: { sendAt, timeZone,
+//!   maySendTwice? } }` (a message that May Have Been Sent goes again only
+//!   with `maySendTwice`, the person's confirmation that it may go twice);
 //! - `mail_snoozed` `{}`; `mail_snooze` `{ folderId, request: { messageIds,
 //!   conversationIds, wakeAt, timeZone } }`; `mail_snooze_time`
 //!   `{ snoozeId, request }`; `mail_snooze_wake` `{ snoozeId }`;
@@ -24,7 +26,10 @@
 //! (Late) for the person's choice. Each message is claimed in one write
 //! before it is sent, so it goes out at most once (also with the app
 //! started twice on the same mail store), and the draft leaves Drafts only
-//! after the Sent copy is saved.
+//! after the Sent copy is saved. The sending limits count every recipient
+//! of the copy, checked right before it goes. Held For Your Check (a
+//! server's sign-in events) never happens here: the desktop app has no
+//! administrator and no WeMailIt password.
 //!
 //! **Security.** An id that is not the owner's (or of an account not on this
 //! computer) is `404`, the same as a missing one. Nothing of a message is
@@ -35,8 +40,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wemailit_core::later::{
-    HostCheck, ScheduleProblem, ScheduleState, ScheduledRun, ScheduledSend, SnoozeState,
-    SnoozedFolderChoice, SnoozedItem, WakeReason, WakeReport,
+    HostCheck, ScheduleProblem, ScheduleState, ScheduledRun, ScheduledSend, SendBudget,
+    SnoozeState, SnoozedFolderChoice, SnoozedItem, WakeReason, WakeReport,
 };
 use wemailit_core::{AccountId, ErrorCode as MailCode, FolderId, MailError, OwnerId};
 
@@ -85,6 +90,7 @@ pub enum ScheduleStateView {
     NotSent,
     Kept,
     MaybeSent,
+    Held,
 }
 
 /// The server's `ScheduleProblemView`.
@@ -104,6 +110,7 @@ pub enum ScheduleProblemView {
     PausedByAdministrator,
     Late,
     TimePassedWhileEditing,
+    CredentialsChanged,
 }
 
 fn state_view(s: ScheduleState) -> ScheduleStateView {
@@ -115,6 +122,7 @@ fn state_view(s: ScheduleState) -> ScheduleStateView {
         ScheduleState::NotSent => ScheduleStateView::NotSent,
         ScheduleState::Kept => ScheduleStateView::Kept,
         ScheduleState::MaybeSent => ScheduleStateView::MaybeSent,
+        ScheduleState::Held => ScheduleStateView::Held,
     }
 }
 
@@ -134,6 +142,7 @@ fn problem_view(p: ScheduleProblem) -> ScheduleProblemView {
         P::PausedByAdministrator => V::PausedByAdministrator,
         P::Late => V::Late,
         P::TimePassedWhileEditing => V::TimePassedWhileEditing,
+        P::CredentialsChanged => V::CredentialsChanged,
     }
 }
 
@@ -213,6 +222,8 @@ pub struct ScheduleRequest {
     pub send_at: i64,
     #[serde(default)]
     pub time_zone: String,
+    #[serde(default)]
+    pub may_send_twice: bool,
 }
 
 /// `{ accountId, request }`.
@@ -252,6 +263,19 @@ pub struct ScheduleTimeRequest {
     pub send_at: i64,
     #[serde(default)]
     pub time_zone: String,
+    #[serde(default)]
+    pub may_send_twice: bool,
+}
+
+/// `{ scheduledId, maySendTwice? }` (the server's query `maySendTwice`).
+#[allow(missing_docs)] // the server's fields, described there
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendNowArgs {
+    pub scheduled_id: i64,
+    #[serde(default)]
+    pub may_send_twice: bool,
 }
 
 /// `{ scheduledId, request }`.
@@ -322,6 +346,7 @@ pub struct SnoozedView {
     pub subject: String,
     pub from: Option<MailAddressView>,
     pub count: u32,
+    pub folder_missing: bool,
 }
 
 impl From<&SnoozedItem> for SnoozedView {
@@ -353,6 +378,7 @@ impl From<&SnoozedItem> for SnoozedView {
                 .as_ref()
                 .and_then(|f| addresses(std::slice::from_ref(f)).into_iter().next()),
             count: s.count,
+            folder_missing: s.folder_missing,
         }
     }
 }
@@ -505,6 +531,9 @@ fn later_error(err: &MailError, time_field: &str) -> CommandError {
         (MailCode::TooLarge, _) if err.message.contains("At most 100") => {
             CommandError::problem(time_field, "too_many", &err.message)
         }
+        (MailCode::InvalidInput, Some("may_send_twice")) => {
+            CommandError::problem("maySendTwice", "confirm_required", &err.message)
+        }
         _ => mail_error(err),
     }
 }
@@ -567,6 +596,7 @@ async fn schedule_send(host: &MailHost, args: Value) -> Result<ScheduleSavedView
         draft,
         send_at,
         time_zone,
+        may_send_twice,
     } = args.request;
     let PreparedSave {
         draft,
@@ -586,6 +616,7 @@ async fn schedule_send(host: &MailHost, args: Value) -> Result<ScheduleSavedView
             send_at,
             time_zone,
             SCOPE.into(),
+            may_send_twice,
         )
         .await
     });
@@ -594,7 +625,11 @@ async fn schedule_send(host: &MailHost, args: Value) -> Result<ScheduleSavedView
             item: (&s.item).into(),
             saved: s.saved.into(),
         }),
-        Ok(Err(e)) if e.field == Some("time") || e.message.contains("At most 100") => {
+        Ok(Err(e))
+            if e.field == Some("time")
+                || e.field == Some("may_send_twice")
+                || e.message.contains("At most 100") =>
+        {
             Err(later_error(&e, "sendAt"))
         }
         Ok(Err(e)) => Err(save_error(&e, has_link, &limits)),
@@ -625,6 +660,7 @@ async fn reschedule(
         args.request.send_at,
         args.request.time_zone,
         SCOPE.into(),
+        args.request.may_send_twice,
     )
     .await
     .map(|i| (&i).into())
@@ -642,25 +678,34 @@ async fn keep(host: &MailHost, args: ScheduledArgs) -> Result<ScheduledView, Com
         .map_err(|e| mail_error(&e))
 }
 
-async fn send_now(host: &MailHost, args: ScheduledArgs) -> Result<ScheduledRunView, CommandError> {
+/// The sending limits for every recipient of a scheduled copy, asked right
+/// before it goes (as the server's).
+fn budget(host: &MailHost) -> SendBudget {
+    let host = host.clone();
+    std::sync::Arc::new(move |n| host.check_send_budget(n).is_ok())
+}
+
+async fn send_now(host: &MailHost, args: SendNowArgs) -> Result<ScheduledRunView, CommandError> {
     host.hit_action()?;
     let id = id(args.scheduled_id)?;
+    let twice = args.may_send_twice;
     let mail = host.mail()?;
     host.check_send_budget(1)?;
     let slot = host.send_slot()?;
     let guard = host.in_flight().start();
+    let budget = budget(host);
     let task = tokio::spawn(async move {
         let _slot = slot;
         let _guard = guard;
-        mail.send_scheduled_now(id).await
+        mail.send_scheduled_now(id, twice, Some(budget)).await
     });
     let run = match task.await {
-        Ok(r) => r.map_err(|e| mail_error(&e))?,
+        Ok(r) => r.map_err(|e| later_error(&e, "sendAt"))?,
         Err(_) => return Err(CommandError::internal()),
     };
     match run {
-        ScheduledRun::Sent { item } => {
-            host.count_send(1);
+        ScheduledRun::Sent { item, recipients } => {
+            host.count_send(recipients);
             Ok(ScheduledRunView {
                 outcome: RunOutcomeView::Sent,
                 item: (&item).into(),
@@ -806,13 +851,11 @@ pub async fn run_once(host: &MailHost, replies: bool) {
     match engine.due_scheduled(now, 50).await {
         Ok(due) => {
             for item in due.into_iter().filter(|i| i.owner == local) {
-                let check = if host.check_send_budget(1).is_err() {
-                    HostCheck::Hold(ScheduleProblem::Limits)
-                } else {
-                    HostCheck::Allowed
-                };
-                match mail.run_scheduled_send(item.id, check).await {
-                    Ok(ScheduledRun::Sent { .. }) => host.count_send(1),
+                let run = mail
+                    .run_scheduled_send(item.id, HostCheck::Allowed, Some(budget(host)))
+                    .await;
+                match run {
+                    Ok(ScheduledRun::Sent { recipients, .. }) => host.count_send(recipients),
                     Ok(_) => {}
                     Err(err) => tracing::info!(
                         code = err.code.as_str(),

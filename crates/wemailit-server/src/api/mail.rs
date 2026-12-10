@@ -617,6 +617,23 @@ mod access {
             }
         }
 
+        /// What a Send Later item made by this session keeps: its reach and
+        /// the mark of the person's credentials now (M5, `crate::later`).
+        ///
+        /// # Errors
+        ///
+        /// `500` when the store fails.
+        pub(crate) async fn later_stamp(&self) -> Result<String, AppError> {
+            crate::later::current_stamp(
+                &self.ctx.state,
+                self.ctx.user_id,
+                self.handle.owner(),
+                &self.host_scope(),
+            )
+            .await
+            .map_err(AppError::Internal)
+        }
+
         /// The server's state (for reading the administrator's settings).
         pub(crate) fn state(&self) -> &AppState {
             &self.ctx.state

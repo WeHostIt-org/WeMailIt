@@ -312,7 +312,9 @@ again, checked again, at the next sync.
 
 A message can wait and go at a time you choose: see [Send Later And
 Snooze](send-later-snooze.md). The web server sends it with your saved mailbox password,
-at most once, and removes the copy in Drafts only after the copy in Sent is saved.
+at most once, and removes the copy in Drafts only after the copy in Sent is saved. Your
+sending limits count every recipient of the scheduled copy, and the sender is always the
+account's own address.
 
 ## Your Password
 
