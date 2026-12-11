@@ -308,6 +308,14 @@ this way: replacing or sending it moves it to Trash. If a check fails, nothing i
 and the old copy is kept. A removal that could not be done (a lost connection) is tried
 again, checked again, at the next sync.
 
+## Send Later
+
+A message can wait and go at a time you choose: see [Send Later And
+Snooze](send-later-snooze.md). The web server sends it with your saved mailbox password,
+at most once, and removes the copy in Drafts only after the copy in Sent is saved. Your
+sending limits count every recipient of the scheduled copy, and the sender is always the
+account's own address.
+
 ## Your Password
 
 The same rules as for reading mail apply: passwords are never written to the local mail

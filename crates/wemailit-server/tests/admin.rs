@@ -506,18 +506,18 @@ async fn general_settings_and_audit_paging() {
     let mut a = s.set_up().await;
     assert_eq!(
         a.get("/api/v1/admin/settings/general").await.json(),
-        json!({ "language": "en-US", "theme": "system" })
+        json!({ "language": "en-US", "theme": "system", "sendWhileAway": true })
     );
     let r = a
         .put(
             "/api/v1/admin/settings/general",
-            &json!({ "language": "de", "theme": "dark" }),
+            &json!({ "language": "de", "theme": "dark", "sendWhileAway": false }),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(
         a.get("/api/v1/admin/settings/general").await.json(),
-        json!({ "language": "de", "theme": "dark" })
+        json!({ "language": "de", "theme": "dark", "sendWhileAway": false })
     );
     assert_eq!(
         a.put(

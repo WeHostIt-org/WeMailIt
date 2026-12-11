@@ -284,9 +284,33 @@ impl SecretStore for MailSecrets {
             .seal(&key_name(key), secret.expose().as_bytes())
             .map_err(store_error("sealing a mail password"))?;
         let now = self.clock.now();
-        let version = crate::crypto::random_bytes::<8>()
-            .map(i64::from_le_bytes)
-            .map_err(store_error("making a mail password version"))?;
+        // The same password saved again (every Mailbox Login sign-in does)
+        // keeps its version: only a password that changed gets a new one,
+        // which holds the person's scheduled messages for a check (Send
+        // Later M5, `crate::later`).
+        let unchanged = self
+            .db
+            .call_sync(|c| {
+                let Some(sealed) = store::get_mail_secret(c, &row)? else {
+                    return Ok(None);
+                };
+                let same = self
+                    .keys
+                    .open(&key_name(key), &sealed)
+                    .is_ok_and(|old| crate::crypto::ct_eq(&old, secret.expose().as_bytes()));
+                if same {
+                    store::mail_secret_version(c, &row)
+                } else {
+                    Ok(None)
+                }
+            })
+            .map_err(store_error("reading a mail password"))?;
+        let version = match unchanged {
+            Some(v) => v,
+            None => crate::crypto::random_bytes::<8>()
+                .map(i64::from_le_bytes)
+                .map_err(store_error("making a mail password version"))?,
+        };
         let stored = self
             .db
             .call_sync(|c| {

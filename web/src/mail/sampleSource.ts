@@ -330,7 +330,10 @@ export class SampleMailSource implements MailSource {
       case "tag":
         return c.tagIds.includes(view.tagId);
       case "quarantine":
-        // Quarantined messages live on the Mailcow server, not in a folder.
+      case "scheduled":
+      case "snoozed":
+        // Quarantined messages live on the Mailcow server; Scheduled and Snoozed list
+        // their own items, not conversations.
         return false;
     }
   }

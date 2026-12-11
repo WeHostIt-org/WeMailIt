@@ -50,6 +50,8 @@ import { ROLE_ICON } from "./folderIcons.ts";
 import { FolderPane } from "./FolderPane.tsx";
 import { useMailSource } from "./mailSourceContext.ts";
 import { CreateRuleDialog, type RuleSource } from "../settings/CreateRuleDialog.tsx";
+import { SnoozeDialog } from "../later/LaterParts.tsx";
+import { laterCounts, useLaterLists, useLaterView } from "../later/useLaterView.tsx";
 import { useFiltersClient } from "../settings/filtersClientContext.ts";
 import { MessageList, type ListChoice, type TouchChoice } from "./MessageList.tsx";
 import {
@@ -314,6 +316,10 @@ function viewTitle(view: MailboxView, overview: MailboxOverview): { title: strin
       const account = overview.accounts.find((a) => a.id === view.accountId);
       return { title: "Quarantine", meta: account?.address ?? "" };
     }
+    case "scheduled":
+      return { title: "Scheduled", meta: "All Accounts" };
+    case "snoozed":
+      return { title: "Snoozed", meta: "All Accounts" };
   }
 }
 
@@ -504,6 +510,29 @@ export function MailView({
   const filtersOfMail = useFiltersClient();
   const ruleFilters = source.kind === "engine" ? filtersOfMail : null;
   const [ruleFrom, setRuleFrom] = useState<RuleSource | null>(null);
+  // Send Later and Snooze (send-later-snooze.html): the list, and what is being snoozed.
+  const laterClient = compose.client?.laterStore;
+  const [laterOffered, setLaterOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    laterClient?.isOffered().then(
+      (on) => {
+        if (live) setLaterOffered(on);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [laterClient]);
+  const laterStore = laterOffered ? laterClient : undefined;
+  const [laterReloads, setLaterReloads] = useState(0);
+  const laterLists = useLaterLists(laterClient, laterReloads);
+  const [snoozing, setSnoozing] = useState<{
+    accountId: string;
+    folderId: string;
+    conversationIds: string[];
+  } | null>(null);
   const readerMoreRef = useRef<HTMLButtonElement>(null);
   const choiceMoreRef = useRef<HTMLButtonElement>(null);
   const junkInMore = useMediaQuery(JUNK_IN_MORE_QUERY) && twoPane;
@@ -844,7 +873,9 @@ export function MailView({
     setActionSheet(null);
   // Several chosen; while choosing by touch, one chosen is a choice too (decision 20).
   const multi = choosingNow || chosenList.length >= 2;
-  const actionsAllowed = !(view.kind === "quarantine" && !searching);
+  // Scheduled and Snoozed list their own items (send-later-snooze.html D5, D21).
+  const laterView = (view.kind === "scheduled" || view.kind === "snoozed") && !searching;
+  const actionsAllowed = !(view.kind === "quarantine" && !searching) && !laterView;
   const actionsOn = actionsAllowed ? selected : null;
   /** What the toolbar and the keys change: every chosen conversation, or the open one. */
   const targets: Conversation[] = !actionsAllowed
@@ -2109,6 +2140,19 @@ export function MailView({
             ]
           : []),
       ],
+      ...(laterStore
+        ? [
+            [
+              {
+                key: "snooze",
+                label: "Snooze…",
+                icon: "clock" as const,
+                // One folder of one account at a time (the mail moves to its Snoozed folder).
+                enabled: moves && new Set(list.map((c) => c.folderId)).size === 1,
+              },
+            ],
+          ]
+        : []),
       ...(ruleFilters ? [[createRuleItem(list.length)]] : []),
     ];
   };
@@ -2157,6 +2201,14 @@ export function MailView({
         return;
       case "createRule":
         openCreateRule(list);
+        return;
+      case "snooze":
+        if (!one) return;
+        setSnoozing({
+          accountId: one.accountId,
+          folderId: one.folderId,
+          conversationIds: list.map((c) => c.id),
+        });
         return;
     }
   };
@@ -2845,6 +2897,39 @@ export function MailView({
     else if (key === "contact" && actionsOn) setContactFor(actionsOn.id);
   };
 
+  const laterPanes = useLaterView({
+    kind: view.kind === "snoozed" ? "snoozed" : "scheduled",
+    store: laterClient,
+    lists: laterLists,
+    onChanged: () => {
+      setReloads((n) => n + 1);
+      recount();
+    },
+    onOpenSent: (accountId) => {
+      const sent = overview.folders.find((f) => f.accountId === accountId && f.role === "sent");
+      if (sent) showView({ kind: "folder", folderId: sent.id });
+    },
+    onNotice: (text) => {
+      setNotice({ text });
+    },
+    onEdit: (item) => {
+      const drafts =
+        overview.folders.find((f) => f.id === compose.draftsFolderIds.get(item.accountId)) ??
+        overview.folders.find((f) => f.accountId === item.accountId && f.role === "drafts");
+      if (!drafts) {
+        setNotice({ text: "This account's Drafts folder is not known yet. Try again shortly." });
+        return;
+      }
+      void compose.openDraft(item.messageId, drafts.id, { toast: isPhone }).then((r) => {
+        if (isPhone) return;
+        if (r.kind === "busy")
+          setNotice({
+            text: "Another message is open. Send, close or discard it, then choose Edit again.",
+          });
+        else if (r.kind === "error") setNotice({ text: `Could not open it: ${r.message}` });
+      });
+    },
+  });
   const folderPane = (
     <FolderPane
       overview={shown}
@@ -2852,6 +2937,7 @@ export function MailView({
       onSelect={showView}
       // Settings → Tags exists only where tags can be changed (the web client).
       onManageTags={source.setTag ? onManageTags : undefined}
+      later={laterClient ? laterCounts(laterLists) : undefined}
       savedSearches={
         ms && source.savedSearches ? (
           <SavedSearches source={source} overview={overview} onChosen={onFolderChosen} />
@@ -2859,6 +2945,26 @@ export function MailView({
       }
     />
   );
+  const laterDialogs = laterClient ? (
+    <>
+      {snoozing && laterStore && (
+        <SnoozeDialog
+          store={laterStore}
+          {...snoozing}
+          onClose={() => {
+            setSnoozing(null);
+          }}
+          onDone={(text) => {
+            setSnoozing(null);
+            setNotice({ text });
+            setReloads((n) => n + 1);
+            setLaterReloads((n) => n + 1);
+            recount();
+          }}
+        />
+      )}
+    </>
+  ) : null;
   const folderTitle = viewTitle(view, shown);
   const syncBusy = phone?.sync?.state.kind === "syncing";
   const phoneSync =
@@ -3415,6 +3521,11 @@ export function MailView({
           )}
           {view.kind === "quarantine" && !searching ? (
             quarantinePane
+          ) : laterView ? (
+            <div className="later-pane">
+              {laterPanes.list}
+              {laterPanes.detail}
+            </div>
           ) : (
             <>
               {!choosingNow && filterBar}
@@ -3552,6 +3663,7 @@ export function MailView({
         {movePicker}
         {tagPickerView}
         {createRuleDialog}
+        {laterDialogs}
       </main>
     );
   }
@@ -3592,6 +3704,8 @@ export function MailView({
         </div>
         {view.kind === "quarantine" && !searching ? (
           quarantinePane
+        ) : laterView ? (
+          <div className="later-pane">{laterPanes.list}</div>
         ) : (
           <>
             {multi ? (
@@ -3639,7 +3753,20 @@ export function MailView({
         )}
       </section>
 
-      {contactOpen ? (
+      {laterView ? (
+        <article className="reader later-reader" aria-label={folderTitle.title}>
+          {notice && (
+            <NoticeStrip
+              notice={notice}
+              onDismiss={() => {
+                setNotice(null);
+              }}
+              onUndo={undoNotice}
+            />
+          )}
+          <div className="reader-scroll">{laterPanes.detail}</div>
+        </article>
+      ) : contactOpen ? (
         <ContactPage
           conversation={actionsOn}
           accounts={overview.accounts}
@@ -3703,6 +3830,7 @@ export function MailView({
       {movePicker}
       {tagPickerView}
       {createRuleDialog}
+      {laterDialogs}
 
       {layout.mode === "desktop" && (
         <ContactSidebar

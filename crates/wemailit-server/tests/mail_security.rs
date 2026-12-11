@@ -103,6 +103,10 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("signatureId", "1".to_owned()),
         ("templateId", "1".to_owned()),
         ("fileId", "1".to_owned()),
+        // Scheduled messages and snoozes: the first ids they would get
+        // (tests/later.rs covers real ones of another person).
+        ("scheduledId", "1".to_owned()),
+        ("snoozeId", "1".to_owned()),
     ])
 }
 
@@ -246,6 +250,9 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if let Some(body) = tag_body(path) {
         return Some(body);
     }
+    if let Some(body) = later_body(path, ids) {
+        return Some(body);
+    }
     // Search On The Mail Server and saved searches: valid ones.
     match path {
         "/mail/search/server" => {
@@ -271,10 +278,30 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
         body["add"] = json!(true);
     } else if path.ends_with("/move") {
         body["target"] = json!("trash");
+    } else if path == "/mail/folders/{folderId}/snooze" {
+        body["wakeAt"] = json!(LATER);
     } else {
         return None;
     }
     Some(body)
+}
+
+/// An hour past 1 January 2100: a time far ahead (the ids are refused first).
+const LATER: i64 = 4_102_448_400;
+
+/// Send Later and Snooze: valid bodies (the time aside: never reached), so
+/// only the session or the ids can be what is refused. The snooze itself is
+/// built with the other message changes in [`action_body`].
+fn later_body(path: &str, ids: &HashMap<&'static str, String>) -> Option<Value> {
+    match path {
+        "/mail/accounts/{accountId}/scheduled" => Some(json!({
+            "draft": { "to": [{ "address": "eve@example.net" }], "text": "Spy" },
+            "sendAt": LATER, "timeZone": "UTC" })),
+        "/mail/scheduled/{scheduledId}/time" => Some(json!({ "sendAt": LATER })),
+        "/mail/snoozed/{snoozeId}/time" => Some(json!({ "wakeAt": LATER })),
+        "/mail/accounts/{accountId}/snoozed-folder" => Some(json!({ "folderId": ids["folderId"] })),
+        _ => None,
+    }
 }
 
 /// Tags: a valid change of the person's tag list (the tag put on messages is
@@ -637,6 +664,8 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "signatureId",
         "templateId",
         "fileId",
+        "scheduledId",
+        "snoozeId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
@@ -752,6 +781,18 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/templates/{templateId}/files/{fileId}",
         "/mail/templates/{templateId}/remove",
         "/mail/templates/{templateId}/restore",
+        "/mail/scheduled",
+        "/mail/accounts/{accountId}/scheduled",
+        "/mail/scheduled/{scheduledId}/pause",
+        "/mail/scheduled/{scheduledId}/time",
+        "/mail/scheduled/{scheduledId}/send-now",
+        "/mail/scheduled/{scheduledId}/keep-as-draft",
+        "/mail/scheduled/resume-held",
+        "/mail/snoozed",
+        "/mail/folders/{folderId}/snooze",
+        "/mail/snoozed/{snoozeId}/time",
+        "/mail/snoozed/{snoozeId}/wake",
+        "/mail/accounts/{accountId}/snoozed-folder",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

@@ -1199,5 +1199,8 @@ pub async fn sign_out_other_sessions(
         .await?;
     // The person's pending sign-ins ended: so do the mailboxes waiting for them.
     state.deferred_mailboxes().forget_user(uid, None);
+    // Sign Out Everywhere holds their scheduled messages for a check
+    // (Send Later M5).
+    crate::later::hold_for_check(&state, uid).await;
     Ok(Json(SignedOutResponse { signed_out }).into_response())
 }

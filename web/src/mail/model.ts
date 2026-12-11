@@ -304,7 +304,10 @@ export type MailboxView =
   | { kind: "flagged" }
   | { kind: "folder"; folderId: string }
   | { kind: "tag"; tagId: string }
-  | { kind: "quarantine"; accountId: string };
+  | { kind: "quarantine"; accountId: string }
+  // Send Later and Snooze (send-later-snooze.html D5, D21): across every account.
+  | { kind: "scheduled" }
+  | { kind: "snoozed" };
 
 export type ListFilter = "all" | "unread" | "flagged" | "attachments";
 export type ListSort = "newest" | "oldest";
@@ -375,6 +378,8 @@ export function sameView(a: MailboxView, b: MailboxView): boolean {
   switch (a.kind) {
     case "unified-inbox":
     case "flagged":
+    case "scheduled":
+    case "snoozed":
       return b.kind === a.kind;
     case "folder":
       return b.kind === "folder" && b.folderId === a.folderId;

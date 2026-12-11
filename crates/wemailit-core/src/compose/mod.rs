@@ -826,6 +826,10 @@ pub(crate) struct DraftHeaders {
     pub revision: u32,
     /// The forwarded original's `Message-ID`, without angle brackets.
     pub forwarded: Option<String>,
+    /// For a scheduled draft (Send Later, D4): when it is sent, Unix seconds
+    /// ([`crate::later::SEND_AT_HEADER`]). Only a mark for other devices and
+    /// for the person: what is sent and when is decided by the store's record.
+    pub send_at: Option<i64>,
 }
 
 /// Builds a draft to save in the Drafts folder: the same message writer as
@@ -974,6 +978,10 @@ fn build(
             "X-WeMailIt-Draft-Id: {}\r\nX-WeMailIt-Draft-Rev: {}\r\n",
             h.draft_id, h.revision
         );
+        if let Some(at) = h.send_at {
+            // A number: nothing here can break a header line.
+            let _ = write!(after_bcc, "{}: {at}\r\n", crate::later::SEND_AT_HEADER);
+        }
         if let Some(original) = h.forwarded.as_deref().filter(|i| usable_msg_id(i)) {
             fold(
                 &mut after_bcc,

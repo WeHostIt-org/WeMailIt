@@ -3800,6 +3800,21 @@ pub fn delete_mail_secrets_verified_at(conn: &Conn, endpoint: &str) -> Result<us
     )?)
 }
 
+/// The version of the mail secret stored for `row`.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn mail_secret_version(conn: &Conn, row: &MailSecretRow) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT version FROM mail_secrets WHERE owner = ?1 AND account = ?2 AND kind = ?3",
+            params![row.owner, row.account, row.kind],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Loads the sealed mail secret of `row`.
 ///
 /// # Errors

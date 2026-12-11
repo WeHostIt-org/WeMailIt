@@ -87,6 +87,7 @@ mod html;
 mod html_cache;
 pub mod html_worker;
 mod imap;
+pub mod later;
 pub mod link_http;
 pub mod managesieve;
 mod mime;
@@ -142,6 +143,8 @@ pub use engine::{
     SERVER_SEARCH_DEFAULT_RESULTS, SERVER_SEARCH_FOLDERS, SERVER_SEARCH_FOLDER_TIME,
     SERVER_SEARCH_MAX_RESULTS, SERVER_SEARCH_TIME,
 };
+pub use engine::{ScheduledSaved, SnoozedFolder, LATE_FIRST_TRY_SECS};
+pub use store::later::DueItem;
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
 // from `[dev-dependencies]`). Refuse to build it optimised, so no release binary
@@ -221,6 +224,8 @@ mod drafts_tests;
 mod filter_apply_tests;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod later_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]

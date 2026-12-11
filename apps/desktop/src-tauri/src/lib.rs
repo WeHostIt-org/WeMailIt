@@ -223,6 +223,8 @@ pub fn run() -> ExitCode {
                 commands::mail::background_sync_config(),
                 tauri::async_runtime::handle().inner(),
             );
+            // Send Later and Snooze while the app runs (D9, D10).
+            commands::later::spawn_scheduler(mail.clone(), tauri::async_runtime::handle().inner());
             app.manage(mail);
             app.manage(state);
             open_main_window(app.handle())?;
@@ -367,6 +369,18 @@ pub fn run() -> ExitCode {
             commands::mail_template_save,
             commands::mail_template_remove,
             commands::mail_template_restore,
+            commands::mail_scheduled,
+            commands::mail_schedule_send,
+            commands::mail_scheduled_pause,
+            commands::mail_scheduled_time,
+            commands::mail_scheduled_send_now,
+            commands::mail_scheduled_keep,
+            commands::mail_snoozed,
+            commands::mail_snooze,
+            commands::mail_snooze_time,
+            commands::mail_snooze_wake,
+            commands::mail_snoozed_folder,
+            commands::mail_set_snoozed_folder,
             commands::account_list,
             commands::account_detect,
             commands::account_lookup,

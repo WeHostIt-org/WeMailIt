@@ -161,6 +161,8 @@ const SYSTEM_KEYWORDS: &[&str] = &[
     "$mailflagbit0",
     "$mailflagbit1",
     "$mailflagbit2",
+    // Snooze's own mark (design/mockups/send-later-snooze.html D20).
+    "$wemailitsnoozed",
 ];
 
 /// Whether `keyword` is a system flag or a mark other programs use for
@@ -241,6 +243,12 @@ impl Keyword {
             return Err(KeywordProblem::NotATag);
         }
         Ok(Self(text.to_owned()))
+    }
+
+    /// Snooze's own mark [`crate::later::SNOOZED_KEYWORD`] (D20): a keyword
+    /// that is never a tag, set only by the engine.
+    pub(crate) fn snoozed_mark() -> Self {
+        Self(crate::later::SNOOZED_KEYWORD.to_owned())
     }
 
     /// The keyword's text.

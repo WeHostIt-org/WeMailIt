@@ -6,7 +6,8 @@
 
 import { Icon, type IconName } from "../ui/Icon.tsx";
 
-export type AdminPage = "people" | "devices" | "two-step" | "single-sign-on" | "mailcow";
+export type AdminPage =
+  "people" | "devices" | "two-step" | "single-sign-on" | "mailcow" | "general";
 
 const GROUPS: { label: string; pages: { page: AdminPage; icon: IconName; label: string }[] }[] = [
   {
@@ -25,7 +26,10 @@ const GROUPS: { label: string; pages: { page: AdminPage; icon: IconName; label: 
   },
   {
     label: "Mail Server",
-    pages: [{ page: "mailcow", icon: "server", label: "Mailcow" }],
+    pages: [
+      { page: "mailcow", icon: "server", label: "Mailcow" },
+      { page: "general", icon: "settings", label: "General" },
+    ],
   },
 ];
 

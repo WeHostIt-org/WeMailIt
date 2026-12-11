@@ -457,6 +457,24 @@ export function ComposeProvider({
     [close, followCopy, services],
   );
 
+  const scheduled = useCallback(
+    (key: DraftKey, when: string, undo: () => void) => {
+      close(key);
+      showToast({ kind: "scheduled", when, undo });
+      services?.onSent();
+    },
+    [close, showToast, services],
+  );
+
+  const laterDone = useCallback(
+    (key: DraftKey, text: string) => {
+      close(key);
+      showToast({ kind: "laterDone", text });
+      services?.onSent();
+    },
+    [close, showToast, services],
+  );
+
   useEffect(
     () => () => {
       polling.current += 1;
@@ -993,6 +1011,8 @@ export function ComposeProvider({
             hideNew,
             setPopped,
             sent,
+            scheduled,
+            laterDone,
             dismissNotice,
             openSentFolder,
             savesDrafts,
@@ -1043,6 +1063,8 @@ export function ComposeProvider({
       hideNew,
       setPopped,
       sent,
+      scheduled,
+      laterDone,
       dismissNotice,
       openSentFolder,
       savesDrafts,

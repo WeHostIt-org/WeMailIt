@@ -28,6 +28,7 @@ import { parseMailSettingsLookup } from "./lookup.ts";
 import { HttpMailcowClient } from "./mailcow.ts";
 import { HttpPasswordLinksClient } from "./passwordLinks.ts";
 import { type SignatureOp, SignatureStore, signatureRoute } from "./signatures.ts";
+import { type LaterOp, LaterStore, laterRoute } from "./later.ts";
 import {
   ApiError,
   type ImportAddedWire,
@@ -159,6 +160,7 @@ import {
   type OldCopyWire,
   type OpenedDraftWire,
   type SaveDraftRequestWire,
+  type GeneralSettingsWire,
   type SaveDraftResult,
   type ChooseDraftCopyRequestWire,
   type DraftChosenWire,
@@ -1588,11 +1590,37 @@ function parseAdmin(body: unknown): TwoStepAdmin {
 }
 
 /** Administration of two-step verification (`/admin/two-step*`, administrators only). */
+function isGeneral(v: unknown): v is GeneralSettingsWire {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    typeof (v as { sendWhileAway?: unknown }).sendWhileAway === "boolean" &&
+    typeof (v as { language?: unknown }).language === "string" &&
+    typeof (v as { theme?: unknown }).theme === "string"
+  );
+}
+
 class HttpAdminClient implements AdminClient {
   private readonly http: Transport;
 
   constructor(http: Transport) {
     this.http = http;
+  }
+
+  /** GET /admin/settings/general: 200 `GeneralSettings`. */
+  async general(): Promise<GeneralSettingsWire> {
+    const reply = await this.http.request("GET", "/admin/settings/general", "none");
+    if (reply.status !== 200 || !isGeneral(reply.body))
+      throw accountFailure(reply, "Loading the general settings");
+    return reply.body;
+  }
+
+  /** PUT /admin/settings/general `GeneralSettings`: 200 `GeneralSettings`. */
+  async saveGeneral(settings: GeneralSettingsWire): Promise<GeneralSettingsWire> {
+    const reply = await this.http.request("PUT", "/admin/settings/general", "session", settings);
+    if (reply.status !== 200 || !isGeneral(reply.body))
+      throw accountFailure(reply, "Saving the general settings");
+    return reply.body;
   }
 
   /** GET /admin/two-step → 200 `TwoStepAdminResponse`. */
@@ -2693,6 +2721,8 @@ export interface MailExchange {
   tagPlaces?(tagId: string): Promise<Reply>;
   /** Signatures and templates (`api/signatures.ts`); exchanges without them have none. */
   signatures?(op: SignatureOp): Promise<Reply>;
+  /** Send Later and Snooze (one operation: a route or a desktop command). */
+  later?(op: LaterOp): Promise<Reply>;
   limits(): Promise<Reply>;
   /** Throws when the request may or may not have reached the engine. */
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
@@ -2978,6 +3008,11 @@ class HttpMailExchange implements MailExchange {
 
   signatures(op: SignatureOp): Promise<Reply> {
     const route = signatureRoute(op);
+    return this.http.request(route.method, route.path, "session", route.body);
+  }
+
+  later(op: LaterOp): Promise<Reply> {
+    const route = laterRoute(op);
     return this.http.request(route.method, route.path, "session", route.body);
   }
 
@@ -3715,6 +3750,8 @@ export class ReplyMailClient implements MailClient {
   private readonly texts: MailTexts;
   /** Signatures and templates, when the exchange has them. */
   readonly signatureStore?: SignatureStore;
+  /** Send Later and Snooze, when the exchange has them. */
+  readonly laterStore?: LaterStore;
 
   constructor(
     private readonly exchange: MailExchange,
@@ -3724,6 +3761,8 @@ export class ReplyMailClient implements MailClient {
     const signatures = exchange.signatures?.bind(exchange);
     if (signatures)
       this.signatureStore = new SignatureStore(signatures, options.keptOn ?? "server");
+    const later = exchange.later?.bind(exchange);
+    if (later) this.laterStore = new LaterStore(later);
   }
 
   private async get(request: Promise<Reply>, what: string): Promise<unknown> {

@@ -1207,6 +1207,81 @@ CREATE TABLE saved_searches (
 );
 CREATE INDEX saved_searches_owner ON saved_searches (owner, removed_at);
 ",
+    // 36: Send Later and Snooze (`store/later.rs`, design/mockups/
+    //    send-later-snooze.html D4 and D20). `scheduled_sends`: one row per
+    //    scheduled draft of an owner, naming the exact copy (local message
+    //    id, draft id, revision) and when; `claim` is the random token of
+    //    the sender that moved it to `sending` (at most once: the move is
+    //    one conditional write). `snoozes`: one row per snoozed
+    //    conversation of a folder, with the folder it came from (by path)
+    //    and when it comes back; `snoozed_messages` names its messages by
+    //    their `Message-ID`, which survives the moves. The rows are the
+    //    app's own bookkeeping: nothing here is mail, and nothing in Mailcow
+    //    is removed with them. The same tables on PostgreSQL (15).
+    r"
+CREATE TABLE scheduled_sends (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner       TEXT    NOT NULL,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    message_id  INTEGER NOT NULL,
+    draft_id    TEXT    NOT NULL CHECK (length(draft_id) = 32),
+    revision    INTEGER NOT NULL CHECK (revision >= 1),
+    send_at     INTEGER NOT NULL,
+    time_zone   TEXT    NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 64),
+    state       TEXT    NOT NULL CHECK (state IN ('waiting', 'paused', 'sending', 'sent',
+                                                  'not_sent', 'kept', 'maybe_sent', 'held')),
+    problem     TEXT    CHECK (problem IN ('unavailable', 'password_refused', 'no_password',
+                                           'changed_elsewhere', 'draft_gone', 'limits',
+                                           'recipients_refused', 'some_refused', 'held',
+                                           'paused_by_administrator', 'late',
+                                           'time_passed_while_editing',
+                                           'credentials_changed')),
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    next_try_at INTEGER NOT NULL,
+    claim       TEXT,
+    claimed_at  INTEGER,
+    sent_at     INTEGER,
+    refused     TEXT    NOT NULL DEFAULT '[]',
+    host_scope  TEXT    NOT NULL DEFAULT '',
+    handed_at   INTEGER,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX scheduled_sends_owner ON scheduled_sends (owner, state);
+CREATE INDEX scheduled_sends_due ON scheduled_sends (state, next_try_at);
+CREATE UNIQUE INDEX scheduled_sends_one_per_draft ON scheduled_sends (owner, draft_id)
+    WHERE state IN ('waiting', 'paused', 'sending', 'not_sent', 'maybe_sent', 'held');
+CREATE TABLE snoozes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner       TEXT    NOT NULL,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    origin_path TEXT    NOT NULL,
+    wake_at     INTEGER NOT NULL,
+    time_zone   TEXT    NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 64),
+    state       TEXT    NOT NULL CHECK (state IN ('snoozed', 'waking', 'woken', 'ended')),
+    woke_because TEXT   CHECK (woke_because IN ('time', 'by_hand', 'new_reply')),
+    woke_at     INTEGER,
+    back_path   TEXT,
+    claim       TEXT,
+    claimed_at  INTEGER,
+    host_scope  TEXT    NOT NULL DEFAULT '',
+    snoozed_path TEXT   NOT NULL DEFAULT '',
+    reply_checked_at INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX snoozes_owner ON snoozes (owner, state);
+CREATE INDEX snoozes_due ON snoozes (state, wake_at);
+CREATE TABLE snoozed_messages (
+    snooze_id         INTEGER NOT NULL REFERENCES snoozes(id) ON DELETE CASCADE,
+    message_id_header TEXT    NOT NULL,
+    PRIMARY KEY (snooze_id, message_id_header)
+);
+CREATE TABLE snoozed_folders (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    path       TEXT    NOT NULL
+);
+",
 ];
 
 /// The part of migration 34 the import runs (no search index there).

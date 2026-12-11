@@ -61,6 +61,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
   signature goes where, pictures, the "-- " line), Settings → Templates (subject, files,
   placeholders), the Signature and Templates menus in the composer, Recently Removed,
   limits, and where they are kept.
+- [Send Later And Snooze](send-later-snooze.md): scheduling a message, the Scheduled and
+  Snoozed views, Held For Your Check, snoozing mail into a Snoozed folder, and the
+  administrator's switch.
 - [Releases](releases.md): what a release contains (the web client image and its tags,
   the Windows desktop app, release notes, source code), when one is made, and how to
   use it.
@@ -116,6 +119,7 @@ run by hand.
 | Writing, replying and forwarding, with the original's attachments on a forward (see [The Mail Window](mail-window.md#writing-and-sending)) | Available in the web client and the desktop app |
 | Archive, Delete (move to Trash; nothing is deleted permanently), Junk and Not Junk, Move To (with Recent Folders and nested folders), Mark Read and Mark Unread, Flag, on one conversation or several chosen at once, from the toolbar, the right-click menu or the keyboard, and Undo of the last change (Z) (see [Changing Mail](mail-window.md#changing-mail) and [Undo](mail-window.md#undo)) | Available |
 | Tags: one list of up to 20 tags for all your accounts, kept on the mail as IMAP keywords that Thunderbird and SOGo see; Tag (T), the right-click menu, chips in the list and the reading pane, the folder pane's Tags section, the Tag filter, Undo, and Settings → Tags with Found In Your Mail and Recently Removed (see [Tags](mail-window.md#tags)) | Available; the desktop app keeps its own tag list on the computer, not copied to or from a WeMailIt server |
+| Send Later and Snooze: sent at most once at its time, snoozed mail back unread; the web server acts while you are signed out, the desktop app while it runs (see [Send Later And Snooze](send-later-snooze.md)) | Available; not yet tried against a real Mailcow |
 | Drafts saved on the mail server: saved as you write, Changed On Another Device with Compare Copies, Save To Sent (see [Drafts](sending.md#drafts)) | Available |
 | Filters: rules kept on the mail server over ManageSieve, in Settings → Filters (see [Filters](filters.md)) | Available when the mail server offers ManageSieve on port 4190; rules made elsewhere are shown read only |
 | Vacation replies (out of office), kept on the mail server with the filters, in Settings → Vacation Reply (see [Vacation Reply](vacation-reply.md)) | Available when the mail server offers ManageSieve with Sieve `vacation`; dates need `date` and `relational`; replies made elsewhere are shown read only |

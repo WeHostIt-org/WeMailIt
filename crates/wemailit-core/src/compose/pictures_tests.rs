@@ -693,6 +693,7 @@ fn a_saved_draft_carries_its_pictures_the_same_way() {
             draft_id: "0123456789abcdef0123456789abcdef".into(),
             revision: 1,
             forwarded: None,
+            send_at: None,
         },
     )
     .unwrap();

@@ -260,6 +260,20 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/templates/{templateId}/files/{fileId}"),
     ("POST", "/mail/templates/{templateId}/remove"),
     ("POST", "/mail/templates/{templateId}/restore"),
+    // Send Later and Snooze (send-later-snooze.html).
+    ("GET", "/mail/scheduled"),
+    ("POST", "/mail/accounts/{accountId}/scheduled"),
+    ("POST", "/mail/scheduled/{scheduledId}/pause"),
+    ("PUT", "/mail/scheduled/{scheduledId}/time"),
+    ("POST", "/mail/scheduled/{scheduledId}/send-now"),
+    ("POST", "/mail/scheduled/{scheduledId}/keep-as-draft"),
+    ("POST", "/mail/scheduled/resume-held"),
+    ("GET", "/mail/snoozed"),
+    ("POST", "/mail/folders/{folderId}/snooze"),
+    ("PUT", "/mail/snoozed/{snoozeId}/time"),
+    ("POST", "/mail/snoozed/{snoozeId}/wake"),
+    ("GET", "/mail/accounts/{accountId}/snoozed-folder"),
+    ("PUT", "/mail/accounts/{accountId}/snoozed-folder"),
     // Tags on mail: each person's own list (removing keeps it 30 days under
     // Recently Removed, nothing is deleted); tagging names a tag id, never a
     // keyword, and only removes or adds that keyword on the server.

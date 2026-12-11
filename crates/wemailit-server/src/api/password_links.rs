@@ -575,6 +575,9 @@ pub async fn make(
         // Their pending sign-ins ended: so do the mailboxes waiting for them.
         state.deferred_mailboxes().forget_user(target.id, None);
     }
+    // A password link holds their scheduled messages for a check (Send
+    // Later M5).
+    crate::later::hold_for_check(&state, target.id).await;
     Ok(Json(PasswordLinkMade {
         link_token: made.token.value.to_string(),
         expires_at: made.expires_at,
@@ -968,6 +971,8 @@ pub async fn set(
     };
     // Their pending sign-ins ended: so do the mailboxes waiting for them.
     state.deferred_mailboxes().forget_user(user_id, None);
+    // The new password holds their scheduled messages for a check (M5).
+    crate::later::hold_for_check(&state, user_id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

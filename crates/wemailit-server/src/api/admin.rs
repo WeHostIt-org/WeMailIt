@@ -551,7 +551,7 @@ pub async fn get_general(State(state): State<AppState>) -> ApiResult<Json<Genera
     path = "/admin/settings/general",
     tag = "admin",
     security(("session" = [], "csrf" = [])),
-    request_body = GeneralSettings,
+    request_body = GeneralSettingsUpdate,
     responses(
         (status = 200, description = "Saved", body = GeneralSettings),
         (status = 400, description = "`invalid_body`", body = ApiError),
@@ -563,14 +563,22 @@ pub async fn put_general(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     current: CurrentSession,
-    ApiJson(body): ApiJson<GeneralSettings>,
+    ApiJson(update): ApiJson<GeneralSettingsUpdate>,
 ) -> ApiResult<Json<GeneralSettings>> {
     let now = state.clock().now();
     let ip = ip.to_string();
-    state
+    let body = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Left out, Send And Wake Mail While People Are Signed Out keeps
+            // its stored value (an older page never switches it back on).
+            let stored = store::general(&tx)?;
+            let body = GeneralSettings {
+                language: update.language,
+                theme: update.theme,
+                send_while_away: update.send_while_away.unwrap_or(stored.send_while_away),
+            };
             store::put_general(&tx, &body, now)?;
             audit_admin(
                 &tx,
@@ -581,10 +589,26 @@ pub async fn put_general(
                 now,
             )?;
             tx.commit()?;
-            Ok(())
+            Ok(body)
         })
         .await?;
     Ok(Json(body))
+}
+
+/// The body of `PUT /admin/settings/general`.
+#[derive(Debug, Clone, Copy, serde::Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GeneralSettingsUpdate {
+    /// Default language. Default `en-US`.
+    #[serde(default)]
+    pub language: crate::settings::Language,
+    /// Default theme. Default `system`.
+    #[serde(default)]
+    pub theme: crate::settings::Theme,
+    /// Send And Wake Mail While People Are Signed Out (D31). Left out: the
+    /// stored value is kept.
+    #[serde(default)]
+    pub send_while_away: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1738,5 +1762,7 @@ pub async fn reset_two_step(
         .await??;
     // Their pending sign-ins ended: so do the mailboxes waiting for them.
     state.deferred_mailboxes().forget_user(target, None);
+    // The reset holds their scheduled messages for a check (Send Later M5).
+    crate::later::hold_for_check(&state, target).await;
     Ok(StatusCode::NO_CONTENT)
 }

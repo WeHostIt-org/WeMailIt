@@ -995,6 +995,7 @@ async fn open_session(
         ip_text,
     );
     let st = state.clone();
+    let uid = user.id;
     let opened = state
         .db()
         .call(move |c| {
@@ -1016,6 +1017,12 @@ async fn open_session(
             Ok(opened)
         })
         .await?;
+    if matches!(mode, Mode::Recovery) {
+        // A recovery sign-in holds the person's scheduled messages for a
+        // check (Send Later M5); the recovery code it uses also changes
+        // their mark.
+        crate::later::hold_for_check(state, uid).await;
+    }
     Ok(super::two_step::opened_response(state, opened, Vec::new()))
 }
 
@@ -1380,6 +1387,9 @@ pub async fn change_password(
     };
     // Its pending sign-ins ended: so do the mailboxes waiting for them.
     state.deferred_mailboxes().forget_user(uid, None);
+    // A new password holds their scheduled messages for a check (Send
+    // Later M5).
+    crate::later::hold_for_check(&state, uid).await;
     Ok(signed_in_response(&state, &token, resp, None))
 }
 

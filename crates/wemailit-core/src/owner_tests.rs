@@ -130,6 +130,14 @@ struct Ids {
     list_undo: i64,
 }
 
+/// An hour from now (Unix seconds).
+fn in_an_hour() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    i64::try_from(now).unwrap_or(0) + 3600
+}
+
 /// Fields of a valid new contact.
 fn contact_fields() -> crate::contacts::edit::ContactFields {
     crate::contacts::edit::ContactFields {
@@ -212,7 +220,108 @@ async fn attempt(
         | Operation::CreateTemplate
         | Operation::SaveTemplate
         | Operation::RemoveTemplate
-        | Operation::RestoreTemplate => Vec::new(),
+        | Operation::RestoreTemplate
+        // The owner's own lists (filtered by the accounts the handle sees).
+        | Operation::ScheduledSends
+        | Operation::SnoozedItems
+        | Operation::WakeForReplies
+        // Only the owner's own rows are changed (every statement names the
+        // owner); covered in `later_tests`.
+        | Operation::HoldScheduledForCheck
+        | Operation::ResumeHeldScheduled
+        // The worker's: an id that is not this owner's is never claimed (the
+        // claim names the owner) and reads as "not due"; covered in
+        // `later_tests`.
+        | Operation::RunScheduledSend
+        | Operation::RunSnoozeWake => Vec::new(),
+        Operation::ScheduleSend => {
+            let draft = Draft {
+                to: vec![EmailAddress {
+                    name: None,
+                    address: "x@example.com".into(),
+                }],
+                text: "hi".into(),
+                ..Draft::default()
+            };
+            let at = in_an_hour();
+            vec![
+                handle
+                    .schedule_send(
+                        ids.account,
+                        None,
+                        draft,
+                        at,
+                        "UTC".into(),
+                        String::new(),
+                        false,
+                    )
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::PauseScheduled => vec![handle.pause_scheduled(ids.deleted).await.map(drop)],
+        Operation::RescheduleSend => {
+            let at = in_an_hour();
+            vec![
+                handle
+                    .reschedule_send(ids.deleted, at, "UTC".into(), String::new(), true)
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::KeepScheduledAsDraft => {
+            vec![handle.keep_scheduled_as_draft(ids.deleted).await.map(drop)]
+        }
+        Operation::SendScheduledNow => {
+            vec![
+                handle
+                    .send_scheduled_now(ids.deleted, true, None)
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::ReleaseStaleSend => {
+            vec![handle.release_stale_send(ids.deleted).await.map(drop)]
+        }
+        Operation::SnoozedFolderOf => vec![handle.snoozed_folder(ids.account).await.map(drop)],
+        Operation::SetSnoozedFolder => vec![
+            handle
+                .set_snoozed_folder(ids.account, crate::later::SnoozedFolderChoice::Create)
+                .await
+                .map(drop),
+            handle
+                .set_snoozed_folder(own, crate::later::SnoozedFolderChoice::Choose(ids.folder))
+                .await
+                .map(drop),
+        ],
+        Operation::SnoozeMessages => {
+            let at = in_an_hour();
+            vec![
+                handle
+                    .snooze_messages(
+                        ActionSelection {
+                            folder: ids.folder,
+                            messages: vec![ids.message],
+                            conversations: Vec::new(),
+                        },
+                        at,
+                        "UTC".into(),
+                        String::new(),
+                    )
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::ChangeSnoozeTime => {
+            let at = in_an_hour();
+            vec![
+                handle
+                    .change_snooze_time(ids.deleted, at, "UTC".into())
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::WakeSnoozed => vec![handle.wake_snoozed(ids.deleted).await.map(drop)],
         Operation::CreateSavedSearch => {
             let account = crate::model::SavedSearchQuery {
                 text: "plan".into(),

@@ -1702,6 +1702,15 @@ export class FakeServer implements ApiClients {
   readonly contacts = new FakeContacts(() => this.now);
   /** Signatures and templates (`fakeSignatures.ts`); `failNext` for a refused write. */
   readonly signatures = new FakeSignatures(() => this.now);
+  /** Send Later and Snooze: scheduled messages (sent by `runScheduled`, not by itself). */
+  readonly scheduledItems: FakeScheduled[] = [];
+  /** Snoozed mail (woken by `runSnoozes`, not by itself). */
+  readonly snoozeItems: FakeSnooze[] = [];
+  /** Each account's Snoozed folder (D19): none until made or chosen. */
+  private readonly snoozedFolders = new Map<string, string>();
+  /** The administrator's switch Send And Wake Mail While People Are Signed Out (D31). */
+  sendWhileAway = true;
+  private laterSeq = 0;
   /**
    * Calendar (round one): every person's calendars, calendar sync, show/hide and the
    * events, with test knobs (`nextOutcomes`, `runningPolls`, `holdRunning`, `forbidden`,
@@ -2389,6 +2398,10 @@ export class FakeServer implements ApiClients {
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>
             this.accountRoute(method, path, token, session, body),
+          );
+        if (path === "/admin/settings/general")
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.generalRoute(method, session, body),
           );
         if (path === "/admin/two-step" || path.startsWith("/admin/two-step/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
@@ -3628,6 +3641,26 @@ export class FakeServer implements ApiClients {
         you: a.id === you.id,
       })),
     };
+  }
+
+  /** `/admin/settings/general` (administrators only): language, theme, Send While Away. */
+  private generalRoute(method: string, session: Session, body: unknown): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    const view = () => ({ language: "en-US", theme: "system", sendWhileAway: this.sendWhileAway });
+    if (method === "GET") return ok(view());
+    if (method !== "PUT") return err(405, "method_not_allowed", "Method not allowed.");
+    const known = ["language", "theme", "sendWhileAway"];
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => !known.includes(k)) ||
+      (body.sendWhileAway !== undefined && typeof body.sendWhileAway !== "boolean")
+    )
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    // Left out: the stored value is kept (security review L4).
+    if (typeof body.sendWhileAway === "boolean") this.sendWhileAway = body.sendWhileAway;
+    return ok(view());
   }
 
   /** `/admin/two-step*` (administrators only; changes need a fresh proof). */
@@ -6799,6 +6832,361 @@ export class FakeServer implements ApiClients {
     });
   }
 
+  // ------------------------------------------------------------ Send Later and Snooze
+
+  private scheduledView(s: FakeScheduled): Record<string, unknown> {
+    const view: Partial<FakeScheduled> = { ...s };
+    delete view.owner;
+    delete view.request;
+    return view;
+  }
+
+  private snoozedView(s: FakeSnooze): Record<string, unknown> {
+    const view: Partial<FakeSnooze> = { ...s };
+    delete view.owner;
+    delete view.originId;
+    return { ...view, count: s.messageIds.length, folderMissing: s.folderMissing ?? false };
+  }
+
+  /** The routes of `crates/wemailit-server/src/api/later.rs`; null for any other path. */
+  private laterRoute(
+    owner: string,
+    box: FakeMailbox | undefined,
+    method: string,
+    parts: string[],
+    body: unknown,
+    query = "",
+  ): Answer | null {
+    const head = parts[0];
+    const notFound = err(404, "not_found", "Not found.");
+    const field = (name: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: name, code, message }],
+      });
+    const off = () =>
+      err(
+        403,
+        "method_disabled",
+        "Your administrator has switched off Send Later and Snooze on this server.",
+      );
+    const now = this.now;
+    const mine = (id: string | undefined) =>
+      this.scheduledItems.find((s) => s.id === id && s.owner === owner);
+    const listed = ["waiting", "paused", "sending", "not_sent", "maybe_sent", "held"];
+    const twice = () =>
+      field(
+        "maySendTwice",
+        "confirm_required",
+        "It may have been sent already. Confirm that it may go out twice.",
+      );
+    if (method === "POST" && head === "scheduled" && parts[1] === "resume-held") {
+      if (!this.sendWhileAway) return off();
+      const resumed = this.scheduledItems.filter((s) => s.owner === owner && s.state === "held");
+      for (const s of resumed) Object.assign(s, { state: "waiting", problem: null });
+      return ok({ items: resumed.map((s) => this.scheduledView(s)) });
+    }
+    if (method === "GET" && head === "scheduled" && parts.length === 1)
+      return ok({
+        items: this.scheduledItems
+          .filter((s) => s.owner === owner && listed.includes(s.state))
+          .map((s) => this.scheduledView(s)),
+        accounts: box
+          ? [
+              {
+                accountId: box.account.id,
+                canSchedule: this.sendWhileAway,
+                canSnooze: this.sendWhileAway,
+                reason: this.sendWhileAway ? null : "paused_by_administrator",
+              },
+            ]
+          : [],
+        pausedByAdministrator: !this.sendWhileAway,
+      });
+    if (method === "POST" && head === "accounts" && parts[2] === "scheduled") {
+      if (!box || parts[1] !== box.account.id) return notFound;
+      if (!this.sendWhileAway) return off();
+      if (!isObject(body) || !isObject(body.draft) || typeof body.sendAt !== "number")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (body.sendAt < now + 120 || body.sendAt > now + 366 * 86_400)
+        return field(
+          "sendAt",
+          "out_of_range",
+          "Choose a time at least 2 minutes and at most a year ahead.",
+        );
+      const draft = body.draft;
+      const existing = this.scheduledItems.find(
+        (s) => s.owner === owner && s.draftId === draft.draftId && listed.includes(s.state),
+      );
+      const saved = this.saveDraft(box, draft);
+      if (saved.status !== 200 || !isObject(saved.body)) return saved;
+      const to = Array.isArray(draft.to) ? (draft.to as { address: string }[]) : [];
+      const item: FakeScheduled = existing ?? {
+        id: String(++this.laterSeq),
+        owner,
+        accountId: box.account.id,
+        messageId: "",
+        messageStored: true,
+        draftId: "",
+        sendAt: 0,
+        timeZone: "UTC",
+        state: "waiting",
+        problem: null,
+        attempts: 0,
+        nextTryAt: 0,
+        sentAt: null,
+        refused: [],
+        subject: "",
+        to: [],
+        request: {},
+      };
+      Object.assign(item, {
+        messageId: String(saved.body.messageId),
+        draftId: String(saved.body.draftId),
+        sendAt: body.sendAt,
+        nextTryAt: body.sendAt,
+        timeZone: typeof body.timeZone === "string" && body.timeZone ? body.timeZone : "UTC",
+        state: "waiting",
+        problem: null,
+        subject: typeof draft.subject === "string" ? draft.subject : "",
+        to: to.map((a) => ({ name: null, address: a.address })),
+        request: draft,
+      });
+      if (!existing) this.scheduledItems.push(item);
+      return ok({ saved: saved.body, item: this.scheduledView(item) });
+    }
+    if (head === "scheduled" && parts.length === 3) {
+      const item = mine(parts[1]);
+      if (!item || item.state === "sent") return notFound;
+      const action = `${method} ${parts[2] ?? ""}`;
+      if (item.state === "sending") return err(429, "mail_busy", "It is being sent now.");
+      if (action === "POST pause") {
+        if (item.state === "kept") return notFound;
+        item.state = "paused";
+        return ok(this.scheduledView(item));
+      }
+      if (action === "PUT time") {
+        if (!this.sendWhileAway) return off();
+        if (!isObject(body) || typeof body.sendAt !== "number")
+          return err(
+            400,
+            "invalid_body",
+            "The request body is not valid JSON or is missing fields.",
+          );
+        if (body.sendAt < now + 120 || body.sendAt > now + 366 * 86_400)
+          return field(
+            "sendAt",
+            "out_of_range",
+            "Choose a time at least 2 minutes and at most a year ahead.",
+          );
+        if (item.state === "maybe_sent" && body.maySendTwice !== true) return twice();
+        Object.assign(item, {
+          sendAt: body.sendAt,
+          nextTryAt: body.sendAt,
+          state: "waiting",
+          problem: null,
+        });
+        return ok(this.scheduledView(item));
+      }
+      if (action === "POST keep-as-draft") {
+        item.state = "kept";
+        item.problem = null;
+        return ok(this.scheduledView(item));
+      }
+      if (action === "POST send-now") {
+        if (item.state === "kept") return err(429, "mail_busy", "It is being sent now.");
+        if (query !== "" && query !== "maySendTwice=true" && query !== "maySendTwice=false")
+          return field("maySendTwice", "invalid", "Give maySendTwice=true or nothing.");
+        if (item.state === "maybe_sent" && query !== "maySendTwice=true") return twice();
+        item.state = "sent";
+        item.sentAt = now;
+        item.problem = null;
+        return ok({ outcome: "sent", item: this.scheduledView(item) });
+      }
+      return null;
+    }
+    if (method === "GET" && head === "snoozed" && parts.length === 1)
+      return ok({
+        items: this.snoozeItems
+          .filter(
+            (s) =>
+              s.owner === owner &&
+              (s.state === "snoozed" || (s.wokeAt !== null && s.wokeAt > now - 7 * 86_400)),
+          )
+          .map((s) => this.snoozedView(s)),
+        pausedByAdministrator: !this.sendWhileAway,
+      });
+    if (head === "accounts" && parts[2] === "snoozed-folder" && parts.length === 3) {
+      if (!box || parts[1] !== box.account.id) return notFound;
+      const suggested = box.folders.find((f) => f.name.toLowerCase() === "snoozed")?.id ?? null;
+      if (method === "GET")
+        return ok({
+          folderId: this.snoozedFolders.get(box.account.id) ?? null,
+          suggestedFolderId: suggested,
+        });
+      if (method !== "PUT") return null;
+      if (!isObject(body))
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      let chosen: string;
+      if (body.create === true) {
+        chosen =
+          suggested ??
+          (() => {
+            const id = `snoozed-${box.account.id}`;
+            box.folders.push({
+              id,
+              accountId: box.account.id,
+              name: "Snoozed",
+              delimiter: "/",
+              role: null,
+              selectable: true,
+              totalCount: 0,
+              unreadCount: 0,
+              lastSyncedAt: now,
+            });
+            return id;
+          })();
+      } else {
+        const f = box.folders.find((x) => x.id === body.folderId);
+        if (!f) return notFound;
+        if (f.role !== null && f.role !== "archive")
+          return field("folderId", "not_allowed", "Snoozed mail cannot be kept in that folder.");
+        chosen = f.id;
+      }
+      this.snoozedFolders.set(box.account.id, chosen);
+      return ok({ folderId: chosen, suggestedFolderId: suggested });
+    }
+    if (method === "POST" && head === "folders" && parts[2] === "snooze" && parts.length === 3) {
+      const folder = box?.folders.find((f) => f.id === parts[1]);
+      if (!box || !folder) return notFound;
+      if (!this.sendWhileAway) return off();
+      if (!isObject(body) || typeof body.wakeAt !== "number")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (body.wakeAt <= now || body.wakeAt > now + 366 * 86_400)
+        return field(
+          "wakeAt",
+          "out_of_range",
+          "Choose a time in the future, at most a year ahead.",
+        );
+      const snoozedId = this.snoozedFolders.get(box.account.id);
+      if (!snoozedId)
+        return field("snoozedFolder", "required", "Create a Snoozed folder or choose one first.");
+      if (
+        ["drafts", "sent", "trash", "junk"].includes(folder.role ?? "") ||
+        folder.id === snoozedId
+      )
+        return field("folderId", "not_allowed", "Mail in this folder cannot be snoozed.");
+      const moved = this.mailAction(box, folder, "move", {
+        messageIds: body.messageIds ?? [],
+        conversationIds: body.conversationIds ?? [],
+        targetFolderId: snoozedId,
+      });
+      if (moved.status !== 200 || !isObject(moved.body)) return moved;
+      const results = (moved.body.results ?? []) as {
+        messageId: string;
+        outcome: string;
+        movedToMessageId?: string;
+      }[];
+      const ids = results.flatMap((r) => (r.movedToMessageId ? [r.movedToMessageId] : []));
+      const conv = box.conversations.find((c) => c.messages.some((m) => ids.includes(m.meta.id)));
+      const snooze: FakeSnooze = {
+        id: String(++this.laterSeq),
+        owner,
+        accountId: box.account.id,
+        wakeAt: body.wakeAt,
+        timeZone: typeof body.timeZone === "string" && body.timeZone ? body.timeZone : "UTC",
+        state: "snoozed",
+        originName: folder.name,
+        originId: folder.id,
+        wokeBecause: null,
+        wokeAt: null,
+        backInFolderId: null,
+        messageIds: ids,
+        conversationId: conv?.summary.id ?? null,
+        subject: typeof conv?.summary.subject === "string" ? conv.summary.subject : "",
+        from: null,
+      };
+      if (ids.length > 0) this.snoozeItems.push(snooze);
+      return ok({
+        snoozed: ids.length > 0 ? [this.snoozedView(snooze)] : [],
+        failed: results.filter((r) => !r.movedToMessageId).map((r) => r.messageId),
+      });
+    }
+    if (head === "snoozed" && parts.length === 3) {
+      const item = this.snoozeItems.find((s) => s.id === parts[1] && s.owner === owner);
+      if (!item || !box || item.state !== "snoozed") return notFound;
+      if (method === "PUT" && parts[2] === "time") {
+        if (!isObject(body) || typeof body.wakeAt !== "number")
+          return err(
+            400,
+            "invalid_body",
+            "The request body is not valid JSON or is missing fields.",
+          );
+        if (body.wakeAt <= now || body.wakeAt > now + 366 * 86_400)
+          return field(
+            "wakeAt",
+            "out_of_range",
+            "Choose a time in the future, at most a year ahead.",
+          );
+        item.wakeAt = body.wakeAt;
+        return ok(this.snoozedView(item));
+      }
+      if (method === "POST" && parts[2] === "wake")
+        return ok(this.wakeSnooze(box, item, "by_hand"));
+    }
+    return null;
+  }
+
+  /** Brings snooze `item` back to its folder (or the Inbox), unread. */
+  private wakeSnooze(
+    box: FakeMailbox,
+    item: FakeSnooze,
+    because: "time" | "by_hand" | "new_reply",
+  ): Record<string, unknown> {
+    const snoozed = box.folders.find((f) => f.id === this.snoozedFolders.get(item.accountId));
+    const origin = box.folders.find((f) => f.id === item.originId);
+    const back = origin ?? box.folders.find((f) => f.role === "inbox");
+    const moved = this.mailAction(box, snoozed, "move", {
+      messageIds: item.messageIds,
+      targetFolderId: back?.id,
+    });
+    const results =
+      isObject(moved.body) && Array.isArray(moved.body.results)
+        ? (moved.body.results as { movedToMessageId?: string }[])
+        : [];
+    item.messageIds = results.flatMap((r) => (r.movedToMessageId ? [r.movedToMessageId] : []));
+    for (const c of box.conversations)
+      for (const m of c.messages)
+        if (item.messageIds.includes(m.meta.id)) (m.meta.flags as { seen: boolean }).seen = false;
+    for (const c of box.conversations) refreshSummary(c);
+    recount(box);
+    Object.assign(item, {
+      state: "woken",
+      wokeBecause: because,
+      wokeAt: this.now,
+      backInFolderId: back?.id ?? null,
+    });
+    return { item: this.snoozedView(item), toInboxInstead: origin === undefined };
+  }
+
+  /** Tests: sends the scheduled messages whose time came (the server's worker). */
+  runScheduled(): void {
+    for (const s of this.scheduledItems)
+      if (s.state === "waiting" && s.sendAt <= this.now) {
+        // Switched off: it waits, and goes once switched on again (L8).
+        if (!this.sendWhileAway) continue;
+        s.state = "sent";
+        s.sentAt = this.now;
+      }
+  }
+
+  /** Tests: wakes the snoozes whose time came. */
+  runSnoozes(): void {
+    for (const s of this.snoozeItems) {
+      const box = [...this.mailboxes.values()].find((b) => b.account.id === s.accountId);
+      if (box && s.state === "snoozed" && s.wakeAt <= this.now) this.wakeSnooze(box, s, "time");
+    }
+  }
+
   /**
    * POST /mail/search/server like the server's: the account is required and must be the
    * person's; the words or a condition; what it finds is `serverSearchHits` (tests).
@@ -7944,6 +8332,8 @@ export class FakeServer implements ApiClients {
       box ? [box.account.id] : [],
     );
     if (signatures) return signatures;
+    const later = this.laterRoute(session.email, box, method, parts, body, query);
+    if (later) return later;
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
     if (route === "POST search/{id}" && id === "server") return this.searchServer(box, body);
@@ -8490,6 +8880,48 @@ function fakeRuleMatches(rule: FilterRuleWire, m: FakeMeta): boolean {
     }
   };
   return rule.match === "all" ? rule.conditions.every(one) : rule.conditions.some(one);
+}
+
+/** A scheduled message of the fake (the server's `ScheduledView`, with its owner). */
+interface FakeScheduled {
+  id: string;
+  owner: string;
+  accountId: string;
+  messageId: string;
+  messageStored: boolean;
+  draftId: string;
+  sendAt: number;
+  timeZone: string;
+  state: string;
+  problem: string | null;
+  attempts: number;
+  nextTryAt: number;
+  sentAt: number | null;
+  refused: string[];
+  subject: string;
+  to: { name: string | null; address: string }[];
+  request: unknown;
+}
+
+/** Snoozed mail of the fake (the server's `SnoozedView`, with its owner). */
+interface FakeSnooze {
+  id: string;
+  owner: string;
+  accountId: string;
+  wakeAt: number;
+  timeZone: string;
+  state: string;
+  originName: string;
+  originId: string;
+  wokeBecause: string | null;
+  wokeAt: number | null;
+  backInFolderId: string | null;
+  messageIds: string[];
+  conversationId: string | null;
+  subject: string;
+  from: { name: string | null; address: string } | null;
+  /** Tests: its Snoozed folder is gone. */
+  folderMissing?: boolean;
 }
 
 interface FakeMailbox {

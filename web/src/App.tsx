@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
+import { GeneralPage } from "./admin/GeneralPage.tsx";
 import { MailcowPage } from "./admin/mailcow/MailcowPage.tsx";
 import { DevicesPage } from "./admin/DevicesPage.tsx";
 import { LinkDevicePage } from "./admin/LinkDevicePage.tsx";
@@ -615,6 +616,8 @@ export function App({
               <SingleSignOnPage toast={showToast} you={user.email} recovery={user.recovery} />
             ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
               <MailcowPage toast={showToast} onOpenPeople={openInPeople} />
+            ) : page === "admin" && user.administrator && adminPage === "general" ? (
+              <GeneralPage toast={showToast} />
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}

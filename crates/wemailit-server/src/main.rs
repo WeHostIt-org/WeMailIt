@@ -401,6 +401,8 @@ async fn serve(config: Config) -> Result<()> {
     let engine_limits = options.mail.limits.clone();
     let state = AppState::open(options, keys)?;
     let _housekeeping = state.spawn_housekeeping();
+    // Send Later and Snooze while people are signed out (`later`).
+    let _later = wemailit_server::later::spawn(&state);
     let background =
         state.start_configured_background_sync(config.background_sync_minutes, &engine_limits)?;
     if background.is_none() {

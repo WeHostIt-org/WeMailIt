@@ -8,7 +8,10 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
+import { problemText, type ScheduledWire, unix, whenText } from "../api/later.ts";
 import type { PictureInputWire, SendRequestWire } from "../api/types.ts";
+import { isTauri } from "../engine.ts";
+import { ChooseTimeDialog, SendLaterMenu } from "../later/LaterParts.tsx";
 import { clock, fileBadge } from "../mail/format.ts";
 import { useContactsClient } from "../contacts/contactsClient.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -62,6 +65,7 @@ import {
   NO_PICTURE_PLAN,
   pictureInputs,
   picturePlan,
+  savePlan,
   sentDraft,
   toggleForward,
   widthOf,
@@ -164,6 +168,14 @@ function forwardProblem(
       return "The attachments of the original could not be included. Nothing was sent.";
   }
 }
+
+/** Now, in milliseconds (read when a scheduled message is settled, not while drawing). */
+function nowMs(): number {
+  return Date.now();
+}
+
+/** The states of a scheduled message that can be edited in the composer (D6). */
+const EDITABLE_STATES = new Set<ScheduledWire["state"]>(["waiting", "paused", "held", "not_sent"]);
 
 export function Composer({
   draftKey,
@@ -438,6 +450,61 @@ export function Composer({
       else editor.current?.focus();
     }, 0);
   };
+
+  // Send Later (send-later-snooze.html D1): only where drafts are saved on the server, and
+  // not while the administrator has switched it off (D31).
+  const laterClient = compose.savesDrafts ? compose.client?.laterStore : undefined;
+  const [laterOffered, setLaterOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    laterClient?.isOffered().then(
+      (on) => {
+        if (live) setLaterOffered(on);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [laterClient]);
+  const [laterOpen, setLaterOpen] = useState(false);
+  // The Send Later menu of the arrow beside Send (D1, D2).
+  const [laterMenu, setLaterMenu] = useState(false);
+  // A quick choice that could not be scheduled: said under the buttons.
+  const [laterError, setLaterError] = useState<string | null>(null);
+  const laterArrow = useRef<HTMLButtonElement>(null);
+  // Editing a scheduled message (D6): it is paused while it is open here, so it never goes
+  // out half-edited; Keep Schedule saves it and puts it back on its time.
+  const schedDraftId = laterClient ? (draft?.server.draftId ?? null) : null;
+  const schedAccount = draft?.accountId ?? null;
+  const [sched, setSched] = useState<ScheduledWire | null>(null);
+  // Its time passed while it was being edited: closing asks what to do (nothing was sent).
+  const [timePassed, setTimePassed] = useState(false);
+  useEffect(() => {
+    if (!laterClient || schedDraftId === null) return;
+    const run = { live: true };
+    laterClient.scheduled().then(
+      (list) => {
+        const item = list.items.find(
+          (i) =>
+            i.draftId === schedDraftId &&
+            i.accountId === schedAccount &&
+            EDITABLE_STATES.has(i.state),
+        );
+        if (!item || !run.live) return;
+        const pausing =
+          item.state === "waiting" ? laterClient.pause(item.id) : Promise.resolve(item);
+        return pausing.then((paused) => {
+          if (run.live) setSched(paused);
+        });
+      },
+      () => undefined,
+    );
+    return () => {
+      run.live = false;
+    };
+  }, [laterClient, schedDraftId, schedAccount]);
+  const editing = sched !== null && sched.draftId === schedDraftId ? sched : null;
 
   // A draft closed with Save Draft while offline is kept on this device, out of sight.
   if (!draft || draft.parked) return null;
@@ -761,6 +828,10 @@ export function Composer({
       fields[badField].current?.focusBad();
       return;
     }
+    if (editing) {
+      sendEditedNow().catch(laterFailed);
+      return;
+    }
     if (!limits) {
       if (compose.limits.status === "error") compose.reloadLimits();
       update(draftKey, (d) => ({
@@ -928,7 +999,11 @@ export function Composer({
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (e.key === "Enter" && mod) {
+    if (e.key === "Enter" && mod && e.shiftKey) {
+      // Ctrl+Shift+Enter opens Send Later (D28).
+      e.preventDefault();
+      if (laterStore) openSendLater("menu");
+    } else if (e.key === "Enter" && mod) {
       e.preventDefault();
       void trySend();
     } else if (mod && !e.shiftKey && !e.altKey && e.code === "KeyS") {
@@ -946,6 +1021,223 @@ export function Composer({
       togglePop();
     }
   };
+
+  const laterStore = laterOffered ? laterClient : undefined;
+  /** Checks the recipients as Send does, then opens the menu or Choose Date And Time. */
+  const openSendLater = (what: "menu" | "dialog") => {
+    if (!recipientsReady()) return;
+    if (what === "menu") setLaterMenu(true);
+    else setLaterOpen(true);
+  };
+  /** As Send checks them: someone to send to, and no address that cannot be used. */
+  const recipientsReady = (): boolean => {
+    if (busy || quotePending || pics.working) return false;
+    const to = fields.to.current?.commit() ?? draft.to;
+    const cc = fields.cc.current?.commit() ?? draft.cc;
+    const bcc = fields.bcc.current?.commit() ?? draft.bcc;
+    if ([...to, ...cc, ...bcc].length === 0) {
+      setRequired(true);
+      fields.to.current?.focus();
+      return false;
+    }
+    const badField = (["to", "cc", "bcc"] as const).find((f) =>
+      (f === "to" ? to : f === "cc" ? cc : bcc).some((r) => r.bad),
+    );
+    if (badField) {
+      fields[badField].current?.focusBad();
+      return false;
+    }
+    update(draftKey, (d) => ({ ...d, to, cc, bcc }));
+    return true;
+  };
+  const closeLaterMenu = () => {
+    setLaterMenu(false);
+    setLaterError(null);
+    laterArrow.current?.focus();
+  };
+  /** Saves the draft with its time: it then waits in Scheduled (the draft stays in Drafts). */
+  const scheduleAt = async (at: Date, zone?: string) => {
+    const store = laterClient;
+    if (!store) return;
+    const answer = await saveWithTime(store, at, zone);
+    setLaterOpen(false);
+    const item = answer.item;
+    compose.scheduled(draftKey, whenText(item.sendAt), () => {
+      // Undo: it stays a draft and opens again in the composer.
+      store.keepAsDraft(item.id).then(
+        (kept) => {
+          void compose.openDraft(kept.messageId, answer.saved.folderId);
+        },
+        () => undefined,
+      );
+    });
+  };
+  /** Saves the draft as it is now with its time `at` (a scheduled one keeps its item). */
+  const saveWithTime = async (store: NonNullable<typeof laterClient>, at: Date, zone?: string) => {
+    const server = await compose.whenSaved(draftKey);
+    const current: Draft = { ...draft, server: { ...draft.server, ...(server ?? {}) } };
+    const plan = await savePlan(current, account, new Date());
+    return store.schedule(draft.accountId, plan.request, unix(at), zone);
+  };
+  const laterFailed = (e: unknown) => {
+    setLaterError(e instanceof Error && e.message ? e.message : "That did not work. Try again.");
+  };
+  /** Keep Schedule (D6): saved, and back on its time; a time gone by asks first. */
+  const keepSchedule = () => {
+    if (!editing || !recipientsReady()) return;
+    if (editing.sendAt * 1000 <= nowMs() + 120_000) {
+      setTimePassed(true);
+      return;
+    }
+    setLaterError(null);
+    scheduleAt(new Date(editing.sendAt * 1000), editing.timeZone).catch(laterFailed);
+  };
+  /**
+   * Send for a scheduled message being edited: its copy is saved as it is now, then sent
+   * at once through its schedule (so it is sent once, and leaves Drafts after its Sent copy).
+   */
+  const sendEditedNow = async () => {
+    if (!editing || !laterClient || !recipientsReady()) return;
+    setLaterError(null);
+    const answer = await saveWithTime(laterClient, new Date(nowMs() + 600_000), editing.timeZone);
+    const r = await laterClient.sendNow(answer.item.id);
+    if (r.outcome === "sent") compose.laterDone(draftKey, "Sent.");
+    else {
+      setSched(r.item);
+      setLaterError(problemText(r.item.problem));
+    }
+  };
+  /** Keep As Draft for a scheduled message being edited: off the schedule, kept in Drafts. */
+  const keepEditedAsDraft = async () => {
+    if (!editing || !laterClient) return;
+    setLaterError(null);
+    await compose.whenSaved(draftKey);
+    await laterClient.keepAsDraft(editing.id);
+    compose.laterDone(draftKey, "Kept as a draft. It stays in Drafts.");
+  };
+  const scheduledNote = editing && (
+    <div className="callout later-edit-note">
+      <Icon name="clock" />
+      <div>
+        <p>
+          <strong>Scheduled for {whenText(editing.sendAt)}.</strong> Paused while you edit: it is
+          not sent while this is open. Keep Schedule saves it and keeps the time.
+        </p>
+        <div className="acts">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={busy}
+            onClick={keepSchedule}
+          >
+            Keep Schedule
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  const timePassedDialog = timePassed && editing && (
+    <ConfirmDialog
+      title="Its Time Passed While You Edited"
+      sheet={phone}
+      text={
+        <>
+          This message was due {whenText(editing.sendAt)}, while you were editing it. It was{" "}
+          <strong>not sent</strong>. Your changes are saved in Drafts.
+        </>
+      }
+      onCancel={() => {
+        setTimePassed(false);
+      }}
+    >
+      <button
+        type="button"
+        className="btn btn-primary"
+        data-autofocus
+        onClick={() => {
+          setTimePassed(false);
+          sendEditedNow().catch(laterFailed);
+        }}
+      >
+        Send Now
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          setTimePassed(false);
+          setLaterOpen(true);
+        }}
+      >
+        Choose A New Time
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          setTimePassed(false);
+          keepEditedAsDraft().catch(laterFailed);
+        }}
+      >
+        Keep As Draft
+      </button>
+    </ConfirmDialog>
+  );
+  const laterBlocked = busy || quotePending || pics.working;
+  const sendLaterArrow = laterStore ? (
+    <>
+      <button
+        ref={laterArrow}
+        type="button"
+        className="btn btn-primary split-arrow"
+        aria-label="Send Later"
+        title="Send Later (Ctrl+Shift+Enter)"
+        aria-haspopup="menu"
+        aria-expanded={laterMenu}
+        aria-disabled={laterBlocked || undefined}
+        onClick={() => {
+          if (laterMenu) closeLaterMenu();
+          else openSendLater("menu");
+        }}
+      >
+        <Icon name="chevronDown" size="sm" />
+      </button>
+      {laterMenu && (
+        <SendLaterMenu
+          note={
+            isTauri()
+              ? "This computer has to be on, with WeMailIt running, at that time."
+              : undefined
+          }
+          onClose={closeLaterMenu}
+          onPick={(at) => {
+            setLaterMenu(false);
+            scheduleAt(at).catch((e: unknown) => {
+              setLaterError(
+                e instanceof Error && e.message ? e.message : "That did not work. Try again.",
+              );
+            });
+          }}
+          onCustom={() => {
+            setLaterMenu(false);
+            setLaterOpen(true);
+          }}
+        />
+      )}
+    </>
+  ) : null;
+  const sendLaterDialog = laterOpen ? (
+    <ChooseTimeDialog
+      title="Send Later"
+      action="Schedule"
+      minSeconds={120}
+      split={phone}
+      onChoose={scheduleAt}
+      onClose={() => {
+        setLaterOpen(false);
+      }}
+    />
+  ) : null;
 
   const recipientsText = `${String(total)} ${total === 1 ? "Recipient" : "Recipients"}`;
   const inline = layout === "inline";
@@ -982,7 +1274,7 @@ export function Composer({
   const sendButton = (
     <button
       type="button"
-      className="btn btn-primary send"
+      className={laterStore && !phone ? "btn btn-primary send split-main" : "btn btn-primary send"}
       title={
         // On a phone a tap on a greyed Send shows why it waits (the title is the reason).
         pics.working
@@ -2039,6 +2331,14 @@ export function Composer({
       )}
       {phone && quoteWait}
 
+      {scheduledNote}
+      {timePassedDialog}
+      {phone && sendLaterDialog}
+      {phone && laterError !== null && (
+        <p className="later-problem" role="alert">
+          {laterError}
+        </p>
+      )}
       <footer className="cmp-actions">
         {draft.status === "maybe" ? (
           <>
@@ -2059,7 +2359,20 @@ export function Composer({
           </>
         ) : phone ? null : (
           <>
-            {sendButton}
+            {laterStore ? (
+              <span className="split">
+                {sendButton}
+                {sendLaterArrow}
+              </span>
+            ) : (
+              sendButton
+            )}
+            {sendLaterDialog}
+            {laterError !== null && (
+              <span className="later-problem" role="alert">
+                {laterError}
+              </span>
+            )}
             {quoteWait}
             <button
               type="button"
@@ -2152,6 +2465,18 @@ export function Composer({
             setSheet(null);
           }}
         >
+          {laterStore && (
+            // Send Later is the first item of More on a phone (D30).
+            <SheetItem
+              icon="clock"
+              label="Send Later"
+              disabled={laterBlocked}
+              onClick={() => {
+                setSheet(null);
+                openSendLater("dialog");
+              }}
+            />
+          )}
           <SheetItem
             icon="bold"
             label="Formatted"

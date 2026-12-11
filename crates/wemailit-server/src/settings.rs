@@ -376,8 +376,9 @@ pub enum Theme {
     Dark,
 }
 
-/// Server-wide defaults chosen on the Welcome step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+/// Server-wide defaults chosen on the Welcome step, and the switch for
+/// sending and waking mail while people are signed out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GeneralSettings {
     /// Default language. Default `en-US`.
@@ -386,6 +387,28 @@ pub struct GeneralSettings {
     /// Default theme. Default `system`.
     #[serde(default)]
     pub theme: Theme,
+    /// Send And Wake Mail While People Are Signed Out
+    /// (design/mockups/send-later-snooze.html D31): this server sends
+    /// scheduled messages and wakes snoozed mail with the saved mailbox
+    /// password. Off: Send Later and Snooze are hidden in the web app and
+    /// what is waiting shows "Paused By Your Administrator" (nothing is
+    /// sent or woken by itself). Default on; left out means on.
+    #[serde(default = "default_true")]
+    pub send_while_away: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::default(),
+            theme: Theme::default(),
+            send_while_away: true,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

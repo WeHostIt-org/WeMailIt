@@ -12,6 +12,12 @@ interface FolderPaneProps {
   onSelect: (view: MailboxView) => void;
   /** Manage Tags… under the tags (Settings → Tags); without it the row is not shown. */
   onManageTags?: (() => void) | undefined;
+  /**
+   * Scheduled and Snoozed (send-later-snooze.html D5, D21), under Flagged: how many wait,
+   * how many were Not Sent (the count turns red) and how many are snoozed. Without it the
+   * rows are not shown.
+   */
+  later?: { waiting: number; problems: number; snoozed: number } | undefined;
   /** Saved Searches (design/mockups/search.html D24), after the accounts. */
   savedSearches?: ReactNode;
 }
@@ -109,6 +115,7 @@ export function FolderPane({
   view,
   onSelect,
   onManageTags,
+  later,
   savedSearches,
 }: FolderPaneProps) {
   // Accounts that are not syncing (background-sync.html, view 3): a key or alert mark.
@@ -142,6 +149,31 @@ export function FolderPane({
             }
             {...row({ kind: "flagged" })}
           />
+          {later && (
+            <>
+              <FolderRow
+                label="Scheduled"
+                icon={<Icon name="clock" />}
+                count={later.waiting > 0 ? { value: later.waiting, unread: false } : null}
+                className={later.problems > 0 ? "later-problems" : undefined}
+                {...(later.problems > 0
+                  ? {
+                      extra: {
+                        node: <span className="badge-bad">Not Sent</span>,
+                        label: `${String(later.problems)} Not Sent`,
+                      },
+                    }
+                  : {})}
+                {...row({ kind: "scheduled" })}
+              />
+              <FolderRow
+                label="Snoozed"
+                icon={<Icon name="away" />}
+                count={later.snoozed > 0 ? { value: later.snoozed, unread: false } : null}
+                {...row({ kind: "snoozed" })}
+              />
+            </>
+          )}
         </ul>
       </div>
 

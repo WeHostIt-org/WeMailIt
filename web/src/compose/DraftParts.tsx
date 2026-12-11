@@ -1246,6 +1246,43 @@ export function DraftToastView({ draftKey }: { draftKey?: string } = {}) {
           {close}
         </div>
       );
+    case "laterDone":
+      return (
+        <div className="toast" {...hold}>
+          <Icon name="clock" />
+          <div>
+            <div role="status">
+              <strong>{toast.text}</strong>
+            </div>
+          </div>
+          {close}
+        </div>
+      );
+    case "scheduled":
+      return (
+        <div className="toast" {...hold}>
+          <Icon name="clock" />
+          <div>
+            <div role="status">
+              <strong>Scheduled For {toast.when}.</strong>
+              <p>It waits in Scheduled until then.</p>
+            </div>
+            <div className="acts">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  compose.dismissDraftToast();
+                  toast.undo();
+                }}
+              >
+                Undo
+              </button>
+            </div>
+          </div>
+          {close}
+        </div>
+      );
     case "keptBoth":
       return (
         <div className="toast" role="status" {...hold}>

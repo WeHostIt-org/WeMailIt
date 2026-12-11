@@ -81,6 +81,7 @@ import {
   type SyncChoice,
 } from "./types.ts";
 import { type SignatureOp, signatureCommand } from "./signatures.ts";
+import { type LaterOp, laterCommand } from "./later.ts";
 import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
 import { TauriLinkClient, type DesktopLinkClient } from "./tauriLink.ts";
 
@@ -391,6 +392,15 @@ export class TauriMailExchange implements MailExchange {
   signatures(op: SignatureOp): Promise<Reply> {
     const command = signatureCommand(op);
     return this.call(command.name, () => command.args as Record<string, unknown>);
+  }
+
+  // Send Later and Snooze (D9, D10): sent and woken by this app while it runs.
+
+  later(op: LaterOp): Promise<Reply> {
+    // Nothing is ever Held For Your Check in the desktop app: Resume All resumes nothing.
+    if (op.op === "resumeHeld") return Promise.resolve(reply(200, { items: [] }));
+    const command = laterCommand(op);
+    return this.call(command.name, () => command.args);
   }
 
   // Tags (D5): the list is kept on this computer, not synced with a linked server.
