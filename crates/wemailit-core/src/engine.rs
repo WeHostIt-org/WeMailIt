@@ -8755,7 +8755,7 @@ owner_operations! {
     /// # Errors
     ///
     /// [`ErrorCode::Internal`] if the store fails.
-    RunScheduledSend => fn run_scheduled_send(id: i64, check: crate::later::HostCheck, budget: Option<crate::later::SendBudget>) -> crate::later::ScheduledRun;
+    RunScheduledSend => fn run_scheduled_send(id: i64, check: crate::later::HostCheck, checks: Option<crate::later::SendChecks>) -> crate::later::ScheduledRun;
 
     /// Holds For Your Check every waiting (or paused) scheduled message of
     /// the owner (the host calls it when the person's sign-in or saved

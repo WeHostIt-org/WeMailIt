@@ -64,6 +64,11 @@ export interface ComposeApi {
   sent: (key: DraftKey, notice: Notice) => void;
   /** Send Later went through: removes the draft and says when it goes (`when`), with Undo. */
   scheduled: (key: DraftKey, when: string, undo: () => void) => void;
+  /**
+   * A scheduled message edited in the composer was settled (Send Now, Keep As Draft):
+   * removes the draft from the composer and says `text`.
+   */
+  laterDone: (key: DraftKey, text: string) => void;
   dismissNotice: () => void;
   openSentFolder: (accountId: string) => void;
   // ---------------------------------------------------- drafts saved on the server
@@ -238,6 +243,8 @@ export type DraftToast = { n: number } & (
   | { kind: "keptBoth"; key: DraftKey }
   /** Send Later (send-later-snooze.html D1): it waits in Scheduled; Undo keeps it a draft. */
   | { kind: "scheduled"; when: string; undo: () => void }
+  /** A scheduled message edited here was sent now or kept as a draft. */
+  | { kind: "laterDone"; text: string }
   /** Save To Sent worked; `draft`: what became of the draft. */
   | { kind: "savedToSent"; accountId: string; draft: SavedToSentWire["draft"] }
 );
@@ -275,6 +282,7 @@ export const UNAVAILABLE: ComposeApi = {
   setPopped: noop,
   sent: noop,
   scheduled: noop,
+  laterDone: noop,
   dismissNotice: noop,
   openSentFolder: noop,
   savesDrafts: false,

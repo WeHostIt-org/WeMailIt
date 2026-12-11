@@ -8,7 +8,7 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
-import type { LaterStore } from "../api/later.ts";
+import type { LaterStore, ScheduledWire } from "../api/later.ts";
 import type { SaveDraftRequestWire } from "../api/types.ts";
 import { ChooseTimeDialog, SendLaterMenu } from "./LaterParts.tsx";
 import { useLaterLists, useLaterView } from "./useLaterView.tsx";
@@ -43,10 +43,12 @@ function Panes({
   kind,
   onOpenSent = () => undefined,
   onNotice = () => undefined,
+  onEdit,
 }: {
   kind: "scheduled" | "snoozed";
   onOpenSent?: (accountId: string) => void;
   onNotice?: (text: string) => void;
+  onEdit?: (item: ScheduledWire) => void;
 }) {
   const [reloads] = useState(0);
   const lists = useLaterLists(store, reloads);
@@ -57,6 +59,7 @@ function Panes({
     onChanged: () => undefined,
     onOpenSent,
     onNotice,
+    onEdit,
   });
   return (
     <>
@@ -145,7 +148,44 @@ describe("Choose Date And Time", () => {
   });
 });
 
+describe("Choose Date And Time on a phone", () => {
+  it("uses the phone's own date and time pickers and says the result in words", () => {
+    render(
+      <ChooseTimeDialog
+        title="Send Later"
+        action="Schedule"
+        minSeconds={120}
+        split
+        onChoose={vi.fn(() => Promise.resolve())}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText("Date").getAttribute("type")).toBe("date");
+    expect(screen.getByLabelText("Time").getAttribute("type")).toBe("time");
+    fireEvent.change(screen.getByLabelText("Time"), { target: { value: "08:30" } });
+    expect(screen.getByText(/^That is /).textContent).toMatch(/08:30|8:30/);
+  });
+});
+
 describe("the Scheduled view", () => {
+  it("pauses one before opening it for editing (D6)", async () => {
+    const { item } = await store.schedule("a1", draft("Edit Me"), fake.now + 3600);
+    const onEdit = vi.fn();
+    render(<Panes kind="scheduled" onEdit={onEdit} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Edit Me/ }));
+    const bar = screen.getByRole("toolbar", { name: "Scheduled Message" });
+    expect(
+      within(bar)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Send Now", "Edit", "Change Time", "Pause", "Keep As Draft"]);
+    fireEvent.click(within(bar).getByRole("button", { name: "Edit" }));
+    await waitFor(() => {
+      expect(onEdit).toHaveBeenCalledOnce();
+    });
+    expect(fake.scheduledItems.find((s) => s.id === item.id)?.state).toBe("paused");
+  });
+
   it("lists what waits, soonest first, and acts on the chosen one", async () => {
     const late = await store.schedule("a1", draft("Later One"), fake.now + 7200);
     await store.schedule("a1", draft("Sooner One"), fake.now + 3600);

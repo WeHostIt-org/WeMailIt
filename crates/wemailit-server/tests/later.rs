@@ -14,7 +14,25 @@ use axum::http::{Method, StatusCode};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD};
 use serde_json::{json, Value};
-use wemailit_server::later::run_once;
+use wemailit_server::later::{run_once, start_round};
+
+/// The longest a test waits for one worker round, or for anything the
+/// worker should do: a hang fails the test instead of stopping the run.
+const BOUND: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// One worker round, within [`BOUND`].
+async fn round(s: &TestServer) {
+    tokio::time::timeout(BOUND, run_once(&s.state, false))
+        .await
+        .expect("a worker round did not end");
+}
+
+/// `f`, within [`BOUND`].
+async fn bounded<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(BOUND, f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not happen in time"))
+}
 
 /// Signs in with Mailbox Login and syncs.
 async fn signed_in<'a>(s: &'a TestServer, email: &str, password: &str) -> Client<'a> {
@@ -171,16 +189,16 @@ async fn a_scheduled_message_goes_out_once_and_only_its_owner_sees_it() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     // Not yet due: the worker sends nothing.
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(fakes.smtp.messages().len(), 0);
 
     // Due, with two workers at once (a second server on the same store):
     // sent once, and never again.
     make_due(&s, id);
-    tokio::join!(run_once(&s.state, false), run_once(&s.state, false));
+    tokio::join!(round(&s), round(&s));
     assert_eq!(fakes.smtp.messages().len(), 1);
     assert_eq!(fakes.smtp.messages()[0].from, ADA);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(fakes.smtp.messages().len(), 1, "never sent twice");
     let list = a.get("/api/v1/mail/scheduled").await.json();
     assert_eq!(
@@ -217,7 +235,7 @@ async fn a_blocked_person_or_the_switch_off_never_sends() {
     let mut admin = admin(&s).await;
     set_switch(&mut admin, false).await;
     make_due(&s, first);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(fakes.smtp.messages().len(), 0);
     assert_eq!(state_of(&s, first), ("waiting".to_owned(), None));
     let list = a.get("/api/v1/mail/scheduled").await.json();
@@ -244,11 +262,11 @@ async fn a_blocked_person_or_the_switch_off_never_sends() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["sendWhileAway"], false, "{}", r.body);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(fakes.smtp.messages().len(), 0);
     // On again: the switch-off was temporary, it goes by itself (L8).
     set_switch(&mut admin, true).await;
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(fakes.smtp.messages().len(), 1);
     assert_eq!(state_of(&s, first).0, "sent");
 
@@ -263,8 +281,8 @@ async fn a_blocked_person_or_the_switch_off_never_sends() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     make_due(&s, second);
-    run_once(&s.state, false).await;
-    run_once(&s.state, false).await;
+    round(&s).await;
+    round(&s).await;
     assert_eq!(
         fakes.smtp.messages().len(),
         1,
@@ -351,7 +369,7 @@ async fn snoozed_mail_comes_back_at_its_time_unread() {
 
     // Its time comes: the worker brings it back, unread.
     make_wake(&s, id);
-    run_once(&s.state, false).await;
+    round(&s).await;
     let list = a.get("/api/v1/mail/snoozed").await.json();
     assert_eq!(list["items"][0]["state"], "woken", "{list}");
     assert_eq!(list["items"][0]["wokeBecause"], "time", "{list}");
@@ -415,7 +433,7 @@ async fn the_sending_limits_count_every_recipient_of_a_scheduled_copy() {
     // Unattended: four recipients over a budget of three are not sent, and
     // tried again later (security review M1).
     make_due(&s, id);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(fakes.smtp.messages().len(), 0);
     assert_eq!(
         state_of(&s, id),
@@ -491,7 +509,7 @@ async fn the_worker_holds_what_its_checks_refuse() {
     let mark = kept.split_once('#').unwrap().1.to_owned();
     set_scope(&s, other, &format!("checked:imap.example.net:993#{mark}"));
     make_due(&s, other);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(state_of(&s, other), held());
 
     // Single sign-on scope for a person with no single sign-on: held.
@@ -501,7 +519,7 @@ async fn the_worker_holds_what_its_checks_refuse() {
     let fp = scope.strip_prefix("checked:").unwrap_or(scope).to_owned();
     set_scope(&s, sso, &format!("sso:{fp}#{mark}"));
     make_due(&s, sso);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(state_of(&s, sso), held());
 
     // The person is gone: held.
@@ -514,7 +532,7 @@ async fn the_worker_holds_what_its_checks_refuse() {
         )
         .unwrap();
     });
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(state_of(&s, gone), held());
 
     // No saved mailbox password: No Password.
@@ -527,7 +545,7 @@ async fn the_worker_holds_what_its_checks_refuse() {
         )
         .unwrap();
     });
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(
         state_of(&s, nopass),
         ("not_sent".to_owned(), Some("no_password".to_owned()))
@@ -551,7 +569,7 @@ async fn the_worker_holds_what_its_checks_refuse() {
         )
         .await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(state_of(&s, unlinked), held());
     assert_eq!(fakes.smtp.messages().len(), 0, "nothing was sent");
 }
@@ -582,7 +600,7 @@ async fn changed_credentials_hold_scheduled_mail_for_a_check() {
     assert_eq!(state_of(&s, first), check());
     assert_eq!(state_of(&s, second), check());
     make_due(&s, first);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(
         fakes.smtp.messages().len(),
         0,
@@ -605,7 +623,7 @@ async fn changed_credentials_hold_scheduled_mail_for_a_check() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["items"].as_array().unwrap().len(), 2, "{}", r.body);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(fakes.smtp.messages().len(), 1);
     assert_eq!(state_of(&s, first).0, "sent");
 
@@ -615,7 +633,7 @@ async fn changed_credentials_hold_scheduled_mail_for_a_check() {
     let scope = kept.split_once('#').unwrap().0.to_owned();
     set_scope(&s, second, &format!("{scope}#p0.0.l0.t0.r0.0.m"));
     make_due(&s, second);
-    run_once(&s.state, false).await;
+    round(&s).await;
     assert_eq!(state_of(&s, second), check());
     assert_eq!(fakes.smtp.messages().len(), 1);
 
@@ -720,4 +738,211 @@ async fn a_recovery_session_keeps_the_switch_when_it_is_left_out() {
     let r = a.get("/api/v1/admin/settings/general").await;
     assert_eq!(r.json()["sendWhileAway"], false, "{}", r.body);
     assert_eq!(r.json()["theme"], "dark", "{}", r.body);
+}
+
+/// Re-review R1: one person's slow send never holds up the next round of
+/// anyone else; a person gets one item per round, never two at once.
+#[tokio::test]
+async fn one_slow_person_never_holds_up_anyone_else() {
+    let (fakes, s) = mailfake::start_with_smtp(
+        wemailit_core::testing::FakeSmtpOptions {
+            hold_after_data: true,
+            ..wemailit_core::testing::FakeSmtpOptions::default()
+        },
+        |o| o,
+    )
+    .await;
+    let (reached, release) = fakes.smtp.held().unwrap();
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let mut b = signed_in(&s, BEA, BEA_PASSWORD).await;
+    let ada = a.first_account().await;
+    let bea = b.first_account().await;
+    let first = schedule(&mut a, &ada, "Slow One").await;
+    let second = schedule(&mut a, &ada, "Slow Two").await;
+    make_due(&s, first);
+    make_due(&s, second);
+    // One of Ada's per round; its hand-off stalls.
+    let round1 = bounded("round 1", start_round(&s.state, false)).await;
+    assert_eq!(round1.len(), 1);
+    bounded("Ada's hand-off", reached.notified()).await;
+    // Bea's comes due meanwhile: the next round starts it at once, and not
+    // Ada's second one (she is still in flight).
+    let theirs = schedule(&mut b, &bea, "On Time").await;
+    make_due(&s, theirs);
+    let round2 = bounded("round 2", start_round(&s.state, false)).await;
+    assert_eq!(round2.len(), 1, "only Bea's starts");
+    bounded("Bea's hand-off", reached.notified()).await;
+    assert_eq!(
+        fakes.smtp.messages().len(),
+        2,
+        "Bea's reached the mail server while Ada's was still stalled"
+    );
+    release.notify_one();
+    release.notify_one();
+    for task in round1.into_iter().chain(round2) {
+        bounded("a worker task", task).await.unwrap();
+    }
+    assert_eq!(state_of(&s, first).0, "sent");
+    assert_eq!(state_of(&s, theirs).0, "sent");
+    assert_eq!(state_of(&s, second).0, "waiting");
+    // The next round takes Ada's second one.
+    release.notify_one();
+    round(&s).await;
+    assert_eq!(state_of(&s, second).0, "sent");
+    assert_eq!(fakes.smtp.messages().len(), 3, "each sent once");
+}
+
+/// Gives person `email` a WeMailIt password (a Mailbox Login person has none).
+async fn give_password(s: &TestServer, public_id: &str, password: &str) {
+    let phc = s
+        .state
+        .hasher()
+        .hash(
+            zeroize::Zeroizing::new(password.to_owned()),
+            wemailit_server::password::Lane::Authenticated,
+        )
+        .await
+        .unwrap();
+    let public_id = public_id.to_owned();
+    s.state
+        .db()
+        .call(move |c| {
+            let user = wemailit_server::store::user_by_public_id(c, &public_id)?.unwrap();
+            wemailit_server::store::set_password(c, user.id, &phc, 1)
+        })
+        .await
+        .unwrap();
+}
+
+/// Re-review: every event that holds scheduled mail For Your Check, each
+/// tested by itself, and a recovery session cannot release a held one.
+#[tokio::test]
+async fn each_credential_event_holds_scheduled_mail() {
+    const PW: &str = "Ada-WeMailIt-Pa55phrase-Lake";
+    const PW2: &str = "Ada-Second-Pa55phrase-Hill";
+    const PW3: &str = "Ada-Third-Pa55phrase-Moor";
+    let (fakes, s) = mailfake::start_sending().await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = a.first_account().await;
+    let me = a.get("/api/v1/auth/session").await.json();
+    let person = me["user"]["id"].as_str().unwrap().to_owned();
+    give_password(&s, &person, PW).await;
+    // The recovery sign-in is for administrators only: Ada is one for that
+    // step, then an ordinary person again.
+    let role = |role: &'static str| {
+        s.dir.sql(move |c| {
+            c.execute(
+                "UPDATE users SET role = ?1 WHERE email = ?2",
+                wemailit_sql::params![role, ADA],
+            )
+            .unwrap();
+        });
+    };
+    role("administrator");
+    let check = || ("held".to_owned(), Some("credentials_changed".to_owned()));
+
+    // A recovery sign-in.
+    let before = schedule(&mut a, &account, "Before Recovery").await;
+    let mut rec = s.client();
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADA, "password": PW }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    assert_eq!(state_of(&s, before), check());
+    // The recovery session cannot release it, send it or change its time.
+    let r = rec
+        .post("/api/v1/mail/scheduled/resume-held", &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let r = rec
+        .send(
+            Method::POST,
+            &format!("/api/v1/mail/scheduled/{before}/send-now"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let r = rec
+        .put(
+            &format!("/api/v1/mail/scheduled/{before}/time"),
+            &json!({ "sendAt": now() + 7200 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(state_of(&s, before), check());
+    role("user");
+
+    // A password change.
+    let changed = schedule(&mut a, &account, "Before Change").await;
+    let mut p = s.client();
+    assert_eq!(p.login(ADA, PW).await.status, StatusCode::OK);
+    let r = p
+        .post(
+            "/api/v1/auth/password",
+            &json!({ "currentPassword": PW, "newPassword": PW2 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(state_of(&s, changed), check());
+
+    // An administrator's password link, made (the password not stopped)…
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let made = schedule(&mut a, &account, "Before Link").await;
+    let mut admin = admin(&s).await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
+    let r = admin
+        .post(
+            &format!("/api/v1/admin/people/{person}/password-link"),
+            &json!({ "stopCurrentPassword": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let token = r.json()["linkToken"].as_str().unwrap().to_owned();
+    assert_eq!(state_of(&s, made), check());
+    // …and used.
+    let used = schedule(&mut a, &account, "Before Use").await;
+    let mut anon = s.client();
+    let r = anon
+        .post(
+            "/api/v1/set-password/set",
+            &json!({ "token": token, "password": PW3 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(state_of(&s, used), check());
+
+    // Sign Out Everywhere leaves its mark too (re-review N2): one that was
+    // being sent at that moment and came back to waiting is held at its time.
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let racing = schedule(&mut a, &account, "Racing").await;
+    a.confirm_password(PW3).await;
+    let r = a
+        .send(Method::DELETE, "/api/v1/account/sessions", None, &[])
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    s.dir.mail_sql(move |c| {
+        c.execute(
+            "UPDATE scheduled_sends SET state = 'waiting', problem = NULL WHERE id = ?1",
+            wemailit_sql::params![racing],
+        )
+        .unwrap();
+    });
+    make_due(&s, racing);
+    round(&s).await;
+    assert_eq!(state_of(&s, racing), check());
+
+    // A replaced mailbox password: no hook, held by the mark at its time.
+    let replaced = schedule(&mut a, &account, "Before New Mailbox Password").await;
+    fakes.imap.add_user(ADA, "Ada-New-Mailbox-Pa55");
+    let _again = signed_in(&s, ADA, "Ada-New-Mailbox-Pa55").await;
+    assert_eq!(state_of(&s, replaced).0, "waiting");
+    make_due(&s, replaced);
+    round(&s).await;
+    assert_eq!(state_of(&s, replaced), check());
+    assert_eq!(fakes.smtp.messages().len(), 0, "nothing was sent");
 }

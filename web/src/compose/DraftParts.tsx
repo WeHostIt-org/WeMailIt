@@ -1246,6 +1246,18 @@ export function DraftToastView({ draftKey }: { draftKey?: string } = {}) {
           {close}
         </div>
       );
+    case "laterDone":
+      return (
+        <div className="toast" {...hold}>
+          <Icon name="clock" />
+          <div>
+            <div role="status">
+              <strong>{toast.text}</strong>
+            </div>
+          </div>
+          {close}
+        </div>
+      );
     case "scheduled":
       return (
         <div className="toast" {...hold}>

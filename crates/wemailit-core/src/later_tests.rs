@@ -32,10 +32,14 @@ struct Fixture {
 }
 
 async fn setup() -> Fixture {
+    setup_smtp(FakeSmtpConfig::default()).await
+}
+
+async fn setup_smtp(smtp: FakeSmtpConfig) -> Fixture {
     let imap_config = FakeConfig::default();
     let password = imap_config.password.clone();
     let imap = FakeServer::start(imap_config).await;
-    let smtp = FakeSmtpServer::start(FakeSmtpConfig::default()).await;
+    let smtp = FakeSmtpServer::start(smtp).await;
     let engine = Engine::with_limits(
         Connector::for_tests(TlsSource::Platform, true),
         SmtpConnector::for_tests(TlsSource::Platform, true),
@@ -695,7 +699,11 @@ async fn the_sending_limits_are_checked_with_every_recipient_of_the_copy() {
     // Over the limit at its time: not sent, tried again later (D14).
     let run = f
         .engine
-        .run_scheduled_send(id, HostCheck::Allowed, Some(refuse.clone()))
+        .run_scheduled_send(
+            id,
+            HostCheck::Allowed,
+            Some(crate::later::SendChecks::budget(refuse.clone())),
+        )
         .await
         .unwrap();
     let ScheduledRun::NotSent { item } = run else {
@@ -1046,4 +1054,104 @@ async fn a_snooze_whose_folder_is_gone_stays_snoozed_and_says_so() {
     assert!(item.folder_missing);
     // Nothing was deleted.
     assert_eq!(f.messages("Snoozed Old").len(), 1);
+}
+
+/// The host's last check before the hand-off, answering `ok`.
+fn hand_off(ok: bool) -> crate::later::SendChecks {
+    crate::later::SendChecks {
+        budget: std::sync::Arc::new(|_| true),
+        hand_off: Some(std::sync::Arc::new(move || Box::pin(async move { ok }))),
+    }
+}
+
+// Re-review N1: an event between the claim and the hand-off holds that one
+// message For Your Check; nothing is sent, and never by itself.
+#[tokio::test]
+async fn a_change_between_the_claim_and_the_hand_off_holds_it() {
+    let f = setup().await;
+    let id = f.schedule("Late change", now() + 3600).await.item.id;
+    f.due(id, 30).await;
+    let run = f
+        .engine
+        .run_scheduled_send(id, HostCheck::Allowed, Some(hand_off(false)))
+        .await
+        .unwrap();
+    let ScheduledRun::NotSent { item } = run else {
+        panic!("sent: {run:?}");
+    };
+    assert_eq!(item.state, ScheduleState::Held);
+    assert_eq!(item.problem, Some(ScheduleProblem::CredentialsChanged));
+    assert_eq!(f.smtp.messages().len(), 0);
+    assert!(matches!(
+        f.engine
+            .run_scheduled_send(id, HostCheck::Allowed, Some(hand_off(true)))
+            .await
+            .unwrap(),
+        ScheduledRun::NotDue
+    ));
+    assert_eq!(f.smtp.messages().len(), 0);
+}
+
+// Re-review: the send's time limit firing before anything was handed over
+// is a temporary failure, tried again later; nothing was sent.
+#[tokio::test]
+async fn the_time_limit_before_the_hand_off_tries_again_later() {
+    crate::later::SEND_LIMIT_FOR_TESTS.with(|c| c.set(Some(Duration::from_secs(2))));
+    let f = setup().await;
+    let id = f.schedule("Slow", now() + 3600).await.item.id;
+    f.due(id, 30).await;
+    let stall = crate::later::SendChecks {
+        budget: std::sync::Arc::new(|_| true),
+        hand_off: Some(std::sync::Arc::new(|| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                true
+            })
+        })),
+    };
+    let run = f
+        .engine
+        .run_scheduled_send(id, HostCheck::Allowed, Some(stall))
+        .await
+        .unwrap();
+    let ScheduledRun::NotSent { item } = run else {
+        panic!("sent: {run:?}");
+    };
+    assert_eq!(item.state, ScheduleState::Waiting);
+    assert!(item.next_try_at > now());
+    assert_eq!(f.smtp.messages().len(), 0);
+}
+
+// Re-review: the send's time limit firing after the hand-off began is May
+// Have Been Sent, never sent again by itself.
+#[tokio::test]
+async fn the_time_limit_after_the_hand_off_is_may_have_been_sent() {
+    crate::later::SEND_LIMIT_FOR_TESTS.with(|c| c.set(Some(Duration::from_secs(8))));
+    let hold = crate::imap::fake::Hold::new("DATA");
+    let f = setup_smtp(FakeSmtpConfig {
+        hold_after_data: Some(hold.clone()),
+        ..FakeSmtpConfig::default()
+    })
+    .await;
+    let id = f.schedule("Stalled", now() + 3600).await.item.id;
+    f.due(id, 30).await;
+    let run = f
+        .engine
+        .run_scheduled_send(id, HostCheck::Allowed, None)
+        .await
+        .unwrap();
+    let ScheduledRun::NotSent { item } = run else {
+        panic!("sent: {run:?}");
+    };
+    assert_eq!(item.state, ScheduleState::MaybeSent);
+    assert_eq!(f.smtp.messages().len(), 1);
+    assert!(matches!(
+        f.engine
+            .run_scheduled_send(id, HostCheck::Allowed, None)
+            .await
+            .unwrap(),
+        ScheduledRun::NotDue
+    ));
+    hold.release.notify_waiters();
+    assert_eq!(f.smtp.messages().len(), 1);
 }

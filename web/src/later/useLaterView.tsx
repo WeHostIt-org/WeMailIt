@@ -98,6 +98,11 @@ interface LaterViewProps {
   onOpenSent: (accountId: string) => void;
   /** A short note, as after any mail action. */
   onNotice: (text: string) => void;
+  /**
+   * Edit (D6): opens the scheduled copy in the composer. It is paused first, so it is
+   * never sent half-edited; Keep Schedule in the composer puts it back on its time.
+   */
+  onEdit?: ((item: ScheduledWire) => void) | undefined;
 }
 
 /**
@@ -111,6 +116,7 @@ export function useLaterView({
   onChanged,
   onOpenSent,
   onNotice,
+  onEdit,
 }: LaterViewProps): { list: React.ReactNode; detail: React.ReactNode } {
   const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -336,6 +342,15 @@ export function useLaterView({
                 },
                 true,
               )}
+              {onEdit &&
+                open.messageStored &&
+                button("Edit", () => {
+                  act(async () => {
+                    if (open.state === "waiting") await store.pause(open.id);
+                    onEdit(open);
+                    return "";
+                  });
+                })}
               {button("Change Time", () => {
                 setTiming({ kind: "send", item: open });
               })}

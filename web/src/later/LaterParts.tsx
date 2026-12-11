@@ -40,6 +40,11 @@ interface ChooseTimeProps {
   children?: React.ReactNode;
   /** The choices are not offered yet (the question above them must be answered). */
   waiting?: boolean;
+  /**
+   * A phone (D30): the phone's own date and time pickers, apart, with the result said in
+   * words under them.
+   */
+  split?: boolean;
 }
 
 /** Quick choices and Choose Date And Time, in the browser's time zone (shown, D3). */
@@ -51,6 +56,7 @@ export function ChooseTimeDialog({
   onClose,
   children,
   waiting = false,
+  split = false,
 }: ChooseTimeProps) {
   const id = useId();
   const [now] = useState(() => new Date());
@@ -104,18 +110,53 @@ export function ChooseTimeDialog({
               </li>
             ))}
           </ul>
-          <label className="field" htmlFor={`${id}-at`}>
-            <span>Choose Date And Time</span>
-            <input
-              id={`${id}-at`}
-              type="datetime-local"
-              value={value}
-              disabled={busy}
-              onChange={(e) => {
-                setValue(e.target.value);
-              }}
-            />
-          </label>
+          {split ? (
+            <fieldset className="later-pickers">
+              <legend>Choose Date And Time</legend>
+              <label className="field" htmlFor={`${id}-date`}>
+                <span>Date</span>
+                <input
+                  id={`${id}-date`}
+                  type="date"
+                  value={value.slice(0, 10)}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setValue(`${e.target.value}T${value.slice(11, 16)}`);
+                  }}
+                />
+              </label>
+              <label className="field" htmlFor={`${id}-time`}>
+                <span>Time</span>
+                <input
+                  id={`${id}-time`}
+                  type="time"
+                  value={value.slice(11, 16)}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setValue(`${value.slice(0, 10)}T${e.target.value}`);
+                  }}
+                />
+              </label>
+              <p className="dlg-text" aria-live="polite">
+                {Number.isNaN(new Date(value).getTime())
+                  ? "Choose a date and a time."
+                  : `That is ${whenText(unix(new Date(value)))}.`}
+              </p>
+            </fieldset>
+          ) : (
+            <label className="field" htmlFor={`${id}-at`}>
+              <span>Choose Date And Time</span>
+              <input
+                id={`${id}-at`}
+                type="datetime-local"
+                value={value}
+                disabled={busy}
+                onChange={(e) => {
+                  setValue(e.target.value);
+                }}
+              />
+            </label>
+          )}
           <p className="dlg-text">Times are in {browserZone()}.</p>
         </>
       )}

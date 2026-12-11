@@ -12,9 +12,12 @@
 //!    waiting messages are listed as Paused By Your Administrator and go on
 //!    by themselves once it is on again.
 //! 3. Takes the scheduled messages that are due, fairly across people
-//!    (every person's oldest first), works on at most [`OWNERS_AT_ONCE`]
-//!    people at once, one message of a person at a time, each within
-//!    [`ITEM_LIMIT`]. For each, **before anything is sent**, it checks
+//!    (every person's oldest first), and starts one message per person per
+//!    round, none for a person still in flight from an earlier round; at
+//!    most [`OWNERS_AT_ONCE`] people at once, each message within
+//!    [`ITEM_LIMIT`]. The rounds do not wait for that work, so one person's
+//!    slow send never holds up anyone else (re-review R1). For each,
+//!    **before anything is sent**, it checks
 //!    (`check_item`):
 //!    - the person exists and is not blocked (`users.disabled`), the mailbox
 //!      is still linked (not unlinked), and its account is still in the
@@ -26,7 +29,8 @@
 //!      ([`credential_mark`]) still matches, else **Held For Your Check**;
 //!    - a mailbox password is saved, else No Password (D8);
 //!    - the person's sending limits have room for every recipient of the
-//!      copy (D14), else it is tried again later (Limits).
+//!      copy (D14), else it is tried again later (Limits);
+//!    - right before the hand-off, the mark once more (re-review N1).
 //!
 //!    A held message is **Not Sent** (or Held For Your Check) and never sent
 //!    by itself: the person decides (Send Now, Change Time, Keep As Draft,
@@ -53,7 +57,9 @@
 
 use std::time::Duration;
 
-use wemailit_core::later::{HostCheck, ScheduleProblem, ScheduledRun, SendBudget};
+use wemailit_core::later::{
+    HandOffCheck, HostCheck, ScheduleProblem, ScheduledRun, SendBudget, SendChecks,
+};
 use wemailit_core::{DueItem, OwnerId};
 
 use crate::api::mail::{MailAccess, MailScope};
@@ -93,8 +99,8 @@ pub async fn switch_on(state: &AppState) -> anyhow::Result<bool> {
         .send_while_away)
 }
 
-/// The most owners worked on at once in one round (M4); each owner's items
-/// one after another, never two sends of one owner at once.
+/// The most owners worked on at once, for each kind of work (M4); never two
+/// items of one owner at once.
 pub const OWNERS_AT_ONCE: usize = 4;
 
 /// The longest one item (its checks, its send or wake) may take in the
@@ -114,10 +120,9 @@ pub fn stamp(scope: &str, mark: &str) -> String {
 /// by an administrator's password link), an administrator's password link
 /// made for them, an administrator's reset of their
 /// two-step verification, their recovery codes (one used to sign in, or new
-/// ones), and the version of each saved mailbox password (a new version only
-/// when the password itself changed). Sign Out Everywhere leaves no trace
-/// here: it holds them when it happens ([`hold_for_check`]). Only numbers and
-/// times: never a secret, a hash of one, or a code.
+/// ones), their last Sign Out Everywhere, and the version of each saved
+/// mailbox password (a new version only when the password itself changed).
+/// Only numbers and times: never a secret, a hash of one, or a code.
 ///
 /// # Errors
 ///
@@ -154,12 +159,23 @@ pub fn credential_mark(
         params![user_id],
         |r| r.get(0),
     )?;
+    // Sign Out Everywhere (re-review N2): the time of the person's last one,
+    // from their own audit entries (found through the `actor` index). Once
+    // the audit log no longer keeps any, the mark changes and holds their
+    // messages: a false hold, never a missed one.
+    let signed_out: i64 = c.query_row(
+        "SELECT COALESCE(MAX(a.at), 0) FROM audit_log a JOIN users u ON u.email = a.actor
+          WHERE u.id = ?1 AND a.actor_user_id = ?1 AND a.action = 'account.session_signed_out'
+            AND a.details LIKE '%\"allOthers\":true%'",
+        params![user_id],
+        |r| r.get(0),
+    )?;
     let mut versions = store::mail_secret_versions(c, owner)?;
     versions.sort_unstable();
     let versions: Vec<String> = versions.iter().map(|(a, v)| format!("{a}:{v}")).collect();
     let (changed, stopped) = password.unwrap_or((0, None));
     Ok(format!(
-        "p{changed}.{}.l{link}.t{}.r{codes}.{newest}.m{}",
+        "p{changed}.{}.l{link}.t{}.r{codes}.{newest}.s{signed_out}.m{}",
         stopped.unwrap_or(0),
         reset.flatten().unwrap_or(0),
         versions.join(",")
@@ -374,6 +390,25 @@ async fn audit(state: &AppState, person: Option<i64>, action: &'static str, item
     }
 }
 
+/// The last check before the hand-off of `item` (re-review N1): the mark of
+/// person `user_id`'s credentials still the one kept with it. A store error
+/// holds it too (fails closed).
+fn mark_still(state: &AppState, item: &DueItem, user_id: i64) -> HandOffCheck {
+    let state = state.clone();
+    let owner = item.owner.as_str().to_owned();
+    let kept = item.host_scope.split_once('#').map(|(_, m)| m.to_owned());
+    std::sync::Arc::new(move || {
+        let (state, owner, kept) = (state.clone(), owner.clone(), kept.clone());
+        Box::pin(async move {
+            let now = state
+                .db()
+                .call(move |c| credential_mark(c, user_id, &owner))
+                .await;
+            matches!((now, kept), (Ok(now), Some(kept)) if now == kept)
+        })
+    })
+}
+
 /// One due scheduled message: checked, then held or sent.
 async fn send_one(state: &AppState, item: &DueItem) {
     let checked = match check_item(state, item, true, true).await {
@@ -413,9 +448,15 @@ async fn send_one(state: &AppState, item: &DueItem) {
             let budget_mail = mail.clone();
             let budget: SendBudget =
                 std::sync::Arc::new(move |n| budget_mail.check_send_budget(n).is_ok());
+            // The mark once more, right before the hand-off (re-review N1):
+            // a change since the checks above holds it For Your Check.
+            let checks = SendChecks {
+                budget,
+                hand_off: person.map(|user_id| mark_still(state, item, user_id)),
+            };
             match mail
                 .mail()
-                .run_scheduled_send(item.id, HostCheck::Allowed, Some(budget))
+                .run_scheduled_send(item.id, HostCheck::Allowed, Some(checks))
                 .await
             {
                 Ok(ScheduledRun::Sent { recipients, .. }) => {
@@ -464,44 +505,135 @@ async fn wake_one(state: &AppState, item: &DueItem) {
     }
 }
 
-/// Works through `items` (M4): the owners at most [`OWNERS_AT_ONCE`] at a
-/// time, each owner's items one after another (never two sends of one
-/// person at once), each item within [`ITEM_LIMIT`]. A slow item delays
-/// only its own owner's next ones.
-async fn run_fairly<F, Fut>(state: &AppState, items: Vec<DueItem>, what: &'static str, one: F)
+/// The kinds of work of the worker, each with its own places
+/// ([`OWNERS_AT_ONCE`]) and its own owners in flight.
+#[derive(Clone, Copy)]
+enum Work {
+    Send = 0,
+    Wake = 1,
+    Replies = 2,
+}
+
+impl Work {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Send => "send",
+            Self::Wake => "wake",
+            Self::Replies => "replies",
+        }
+    }
+}
+
+/// The places of each kind of work: at most [`OWNERS_AT_ONCE`] owners at
+/// once, across rounds.
+static PLACES: std::sync::LazyLock<[std::sync::Arc<tokio::sync::Semaphore>; 3]> =
+    std::sync::LazyLock::new(|| {
+        std::array::from_fn(|_| std::sync::Arc::new(tokio::sync::Semaphore::new(OWNERS_AT_ONCE)))
+    });
+
+/// The owners with an item of each kind of work being worked on (R1): a
+/// round skips them, so one person's slow item never holds up the rounds of
+/// everyone else, and a person never has two at once.
+static IN_FLIGHT: std::sync::LazyLock<std::sync::Mutex<[std::collections::HashSet<String>; 3]>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Default::default()));
+
+/// An owner's place in [`IN_FLIGHT`], given back when dropped (also when
+/// the task is ended by [`ITEM_LIMIT`] or a shutdown).
+struct InFlight(Work, String);
+
+impl InFlight {
+    /// The owner's place, or `None` when the owner is in flight already.
+    ///
+    /// The lock is let go before a guard is made: a guard dropped while it
+    /// is held would take it again in `drop` and wait for itself for ever
+    /// (the hang of the first version, which built the guard with
+    /// `then_some` even for an owner in flight).
+    fn take(work: Work, owner: &OwnerId) -> Option<Self> {
+        let owner = owner.as_str().to_owned();
+        let fresh = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[work as usize]
+            .insert(owner.clone());
+        fresh.then(|| Self(work, owner))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[self.0 as usize]
+            .remove(&self.1);
+    }
+}
+
+/// Starts the work on `items` (M4, re-review R1): **one item per owner per
+/// round** (an owner's next ones wait for the next round), none for an owner
+/// still in flight from an earlier round, at most [`OWNERS_AT_ONCE`] owners
+/// at once (the others wait for a place), each item within [`ITEM_LIMIT`].
+/// Returns at once: the tasks go on across rounds, so a slow person never
+/// holds up the next round of anyone else. The handles are for
+/// [`run_once`], which waits for them.
+fn start_fairly<F, Fut>(
+    state: &AppState,
+    items: Vec<DueItem>,
+    work: Work,
+    one: F,
+) -> Vec<tokio::task::JoinHandle<()>>
 where
     F: Fn(AppState, DueItem) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    let mut by_owner: Vec<(OwnerId, Vec<DueItem>)> = Vec::new();
+    let mut seen: std::collections::HashSet<OwnerId> = std::collections::HashSet::new();
+    let mut started = Vec::new();
     for item in items {
-        match by_owner.iter_mut().find(|(o, _)| *o == item.owner) {
-            Some((_, list)) => list.push(item),
-            None => by_owner.push((item.owner.clone(), vec![item])),
+        if !seen.insert(item.owner.clone()) {
+            continue;
         }
-    }
-    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(OWNERS_AT_ONCE));
-    let mut tasks = tokio::task::JoinSet::new();
-    for (_, list) in by_owner {
-        let (state, permits, one) = (state.clone(), permits.clone(), one.clone());
-        tasks.spawn(async move {
-            let Ok(_permit) = permits.acquire_owned().await else {
+        let Some(flight) = InFlight::take(work, &item.owner) else {
+            continue;
+        };
+        let (state, one) = (state.clone(), one.clone());
+        let places = PLACES[work as usize].clone();
+        started.push(tokio::spawn(async move {
+            let _flight = flight;
+            // A place within ITEM_LIMIT, else this round's turn is given up
+            // (the item stays due for the next one): no task waits for ever.
+            let Ok(Ok(_place)) = tokio::time::timeout(ITEM_LIMIT, places.acquire_owned()).await
+            else {
                 return;
             };
-            for item in list {
-                let id = item.id;
-                if tokio::time::timeout(ITEM_LIMIT, one(state.clone(), item))
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(item = id, what, "send later: an item took too long");
-                }
+            let id = item.id;
+            if tokio::time::timeout(ITEM_LIMIT, one(state, item))
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    item = id,
+                    what = work.name(),
+                    "send later: an item took too long"
+                );
             }
-        });
+        }));
     }
-    while let Some(done) = tasks.join_next().await {
-        if let Err(err) = done {
-            tracing::warn!(error = %err, what, "send later: a worker task failed");
+    started
+}
+
+/// The longest [`run_once`] waits for one task: its wait for a place and its
+/// item, each bounded by [`ITEM_LIMIT`], and a margin. A task still running
+/// then is ended (its claim, if any, is settled by the stale-claim rule).
+const TASK_WAIT: Duration = Duration::from_mins(25);
+
+/// Waits for the tasks `start_fairly` started, each at most [`TASK_WAIT`].
+async fn wait_for(tasks: Vec<tokio::task::JoinHandle<()>>) {
+    for mut task in tasks {
+        match tokio::time::timeout(TASK_WAIT, &mut task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(error = %err, "send later: a worker task failed"),
+            Err(_) => {
+                task.abort();
+                tracing::warn!("send later: a worker task did not end in time; ended");
+            }
         }
     }
 }
@@ -509,13 +641,23 @@ where
 /// Where the new-reply check goes on from (the owner last checked).
 static REPLY_CURSOR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-/// One round of the worker (see the module docs). `replies`: also look for
-/// new replies to snoozed mail (D25).
+/// One round of the worker (see the module docs), waiting for the work it
+/// started. `replies`: also look for new replies to snoozed mail (D25).
 ///
 /// Public for the integration tests.
 #[doc(hidden)]
 pub async fn run_once(state: &AppState, replies: bool) {
+    wait_for(start_round(state, replies).await).await;
+}
+
+/// One round of the worker: starts the work that is due and returns without
+/// waiting for it (re-review R1); the tasks are returned for [`run_once`].
+///
+/// Public for the integration tests.
+#[doc(hidden)]
+pub async fn start_round(state: &AppState, replies: bool) -> Vec<tokio::task::JoinHandle<()>> {
     let engine = state.engine();
+    let mut started = Vec::new();
     // The engine's own clock (it checks each claim against the real time).
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -524,7 +666,7 @@ pub async fn run_once(state: &AppState, replies: bool) {
         Ok(on) => on,
         Err(err) => {
             tracing::warn!(error = %err, "send later: cannot read the administrator's switch");
-            return;
+            return started;
         }
     };
     match engine.stale_scheduled(now).await {
@@ -546,23 +688,31 @@ pub async fn run_once(state: &AppState, replies: bool) {
     // waiting (listed as Paused By Your Administrator) and go on by
     // themselves once it is on again, within the usual hour (L8).
     if !on {
-        return;
+        return started;
     }
     match engine.due_scheduled(now, PER_TICK).await {
         Ok(due) => {
-            run_fairly(state, due, "send", |state, item| async move {
-                send_one(&state, &item).await;
-            })
-            .await;
+            started.extend(start_fairly(
+                state,
+                due,
+                Work::Send,
+                |state, item| async move {
+                    send_one(&state, &item).await;
+                },
+            ));
         }
         Err(err) => tracing::warn!(error = %err, "send later: cannot list due messages"),
     }
     match engine.due_snoozes(now, PER_TICK).await {
         Ok(due) => {
-            run_fairly(state, due, "wake", |state, item| async move {
-                wake_one(&state, &item).await;
-            })
-            .await;
+            started.extend(start_fairly(
+                state,
+                due,
+                Work::Wake,
+                |state, item| async move {
+                    wake_one(&state, &item).await;
+                },
+            ));
         }
         Err(err) => tracing::warn!(error = %err, "snooze: cannot list due snoozes"),
     }
@@ -585,21 +735,27 @@ pub async fn run_once(state: &AppState, replies: bool) {
                 *REPLY_CURSOR
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
-                run_fairly(state, owners, "replies", |state, item| async move {
-                    if let Ok(Checked::Act(mail)) = check_item(&state, &item, true, false).await {
-                        if let Err(err) = mail.mail().wake_for_replies().await {
-                            tracing::info!(
-                                code = err.code.as_str(),
-                                "snooze: new replies not checked now"
-                            );
+                started.extend(start_fairly(
+                    state,
+                    owners,
+                    Work::Replies,
+                    |state, item| async move {
+                        if let Ok(Checked::Act(mail)) = check_item(&state, &item, true, false).await
+                        {
+                            if let Err(err) = mail.mail().wake_for_replies().await {
+                                tracing::info!(
+                                    code = err.code.as_str(),
+                                    "snooze: new replies not checked now"
+                                );
+                            }
                         }
-                    }
-                })
-                .await;
+                    },
+                ));
             }
             Err(err) => tracing::warn!(error = %err, "snooze: cannot list snoozes"),
         }
     }
+    started
 }
 
 /// Starts the worker on the current Tokio runtime.
@@ -611,7 +767,9 @@ pub fn spawn(state: &AppState) -> tokio::task::JoinHandle<()> {
         let mut n: u32 = 0;
         loop {
             tick.tick().await;
-            run_once(&state, n.is_multiple_of(REPLY_EVERY)).await;
+            // Not waited for (R1): the work goes on across ticks, each
+            // owner at most once at a time.
+            drop(start_round(&state, n.is_multiple_of(REPLY_EVERY)).await);
             n = n.wrapping_add(1);
         }
     })

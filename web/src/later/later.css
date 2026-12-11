@@ -177,3 +177,24 @@
   color: var(--color-danger);
   font-size: var(--font-size-2xs);
 }
+
+/* Choose Date And Time on a phone: the phone's own date and time pickers (D30). */
+.later-pickers {
+  display: grid;
+  gap: var(--space-3);
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.later-pickers legend {
+  font-weight: var(--font-weight-semibold);
+  margin-bottom: var(--space-2);
+}
+
+/* Editing a scheduled message in the composer (D6). */
+.later-edit-note {
+  margin: var(--space-3) var(--space-5);
+}
+.later-edit-note .acts {
+  margin-top: var(--space-3);
+}

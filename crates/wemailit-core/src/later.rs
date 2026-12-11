@@ -98,6 +98,52 @@ pub const SEND_LIMIT_SECS: u64 = 10 * 60;
 /// copy, right before it is sent.
 pub type SendBudget = std::sync::Arc<dyn Fn(u32) -> bool + Send + Sync>;
 
+#[cfg(test)]
+thread_local! {
+    /// A shorter [`SEND_LIMIT_SECS`] for the tests on this thread (the time
+    /// limit firing before and after the hand-off).
+    pub(crate) static SEND_LIMIT_FOR_TESTS: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The host's last check of an unattended send, right before the message is
+/// handed to the mail server (N1): `true` when it may still go out. A
+/// `false` holds it For Your Check (the person's credentials changed after
+/// it was claimed); nothing is sent.
+pub type HandOffCheck = std::sync::Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
+>;
+
+/// What the host's worker checks with the exact copy of an unattended send:
+/// the person's sending limits, and (optionally) the last check before the
+/// hand-off.
+#[derive(Clone)]
+pub struct SendChecks {
+    /// The sending limits.
+    pub budget: SendBudget,
+    /// The last check before the hand-off.
+    pub hand_off: Option<HandOffCheck>,
+}
+
+impl SendChecks {
+    /// Only the sending limits.
+    #[must_use]
+    pub fn budget(budget: SendBudget) -> Self {
+        Self {
+            budget,
+            hand_off: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for SendChecks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendChecks")
+            .field("hand_off", &self.hand_off.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// How long a woken snooze is listed as Back From Snooze.
 pub const WOKEN_SHOWN_SECS: i64 = 7 * 24 * 60 * 60;
 

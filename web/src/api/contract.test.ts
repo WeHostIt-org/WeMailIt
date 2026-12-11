@@ -456,6 +456,11 @@ describe("contract with api/openapi.json", () => {
     // in the body; it changes nothing and keeps nothing. Saved searches are WeMailIt's own
     // list (a name and the words and filters, never mail); removing one only marks it, to
     // put back, and it is never deleted.
+    // Send Later and Snooze (send-later-snooze.html): scheduling writes the person's own
+    // draft and a row WeMailIt keeps; pause, Send Now, Change Time, Keep As Draft and
+    // Resume All act only on the person's own scheduled mail (Keep As Draft leaves the
+    // draft in Drafts). Snoozing moves messages to the Snoozed folder and Wake or the time
+    // moves them back; nothing is deleted. The Snoozed-folder choice remembers one folder.
     expect(mail.sort()).toEqual([
       "DELETE /mail/calendars/imports/{token}",
       "DELETE /mail/calendars/{calendarId}/subscription",
@@ -466,6 +471,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/accounts/{accountId}/drafts",
       "POST /mail/accounts/{accountId}/drafts-folder",
       "POST /mail/accounts/{accountId}/filters/apply",
+      "POST /mail/accounts/{accountId}/scheduled",
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/address-books/{bookId}/contacts",
@@ -503,6 +509,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/contacts/{contactId}/copy",
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
+      "POST /mail/folders/{folderId}/snooze",
       "POST /mail/folders/{folderId}/sync",
       "POST /mail/folders/{folderId}/tags",
       "POST /mail/list-changes/{changeId}/undo",
@@ -518,12 +525,17 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/saved-searches",
       "POST /mail/saved-searches/{savedSearchId}/remove",
       "POST /mail/saved-searches/{savedSearchId}/restore",
+      "POST /mail/scheduled/resume-held",
+      "POST /mail/scheduled/{scheduledId}/keep-as-draft",
+      "POST /mail/scheduled/{scheduledId}/pause",
+      "POST /mail/scheduled/{scheduledId}/send-now",
       "POST /mail/search",
       "POST /mail/search/server",
       "POST /mail/search/server/open",
       "POST /mail/signatures",
       "POST /mail/signatures/{signatureId}/remove",
       "POST /mail/signatures/{signatureId}/restore",
+      "POST /mail/snoozed/{snoozeId}/wake",
       "POST /mail/tags",
       "POST /mail/tags/adopt",
       "POST /mail/tags/common",
@@ -533,6 +545,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/templates/{templateId}/remove",
       "POST /mail/templates/{templateId}/restore",
       "PUT /mail/accounts/{accountId}/filters",
+      "PUT /mail/accounts/{accountId}/snoozed-folder",
       "PUT /mail/accounts/{accountId}/vacation",
       "PUT /mail/calendar-settings",
       "PUT /mail/calendars/events/{eventId}",
@@ -540,9 +553,11 @@ describe("contract with api/openapi.json", () => {
       "PUT /mail/contacts/{contactId}",
       "PUT /mail/lists/{listId}",
       "PUT /mail/saved-searches/{savedSearchId}",
+      "PUT /mail/scheduled/{scheduledId}/time",
       "PUT /mail/signature-defaults",
       "PUT /mail/signature-settings",
       "PUT /mail/signatures/{signatureId}",
+      "PUT /mail/snoozed/{snoozeId}/time",
       "PUT /mail/sync-settings",
       "PUT /mail/tags/{tagId}",
       "PUT /mail/templates/{templateId}",

@@ -26,7 +26,7 @@ use crate::error::{Error, Result};
 use crate::imap::conn::TaggedStatus;
 use crate::later::{
     check_time, check_wake_time, clean_zone, next_try, schedule_key, HostCheck, ScheduleProblem,
-    ScheduleState, ScheduledRun, ScheduledSend, SendBudget, SnoozeReport, SnoozeState,
+    ScheduleState, ScheduledRun, ScheduledSend, SendBudget, SendChecks, SnoozeReport, SnoozeState,
     SnoozedFolderChoice, SnoozedItem, WakeReason, WakeReport, SEND_LIMIT_SECS,
     SNOOZED_FOLDER_FIELD, SNOOZED_FOLDER_NAME, SNOOZE_FOLDER_FIELD, TIME_FIELD,
 };
@@ -132,6 +132,16 @@ fn snooze_offered(role: Option<FolderRole>) -> bool {
 /// Whether a folder may be chosen as the Snoozed folder.
 fn may_be_snoozed_folder(folder: &Folder) -> bool {
     folder.selectable && matches!(folder.role, None | Some(FolderRole::Archive))
+}
+
+/// The longest one scheduled send may take ([`SEND_LIMIT_SECS`]; shorter in
+/// a test that sets `SEND_LIMIT_FOR_TESTS` on its thread).
+fn send_limit() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(limit) = crate::later::SEND_LIMIT_FOR_TESTS.with(std::cell::Cell::get) {
+        return limit;
+    }
+    std::time::Duration::from_secs(SEND_LIMIT_SECS)
 }
 
 /// How many times a scheduled send waits for a sync of its account already
@@ -582,7 +592,8 @@ impl Scope {
         } else {
             schedule_key(row.id, &row.draft_id, row.revision)
         };
-        self.send_claimed(row, key, true, budget).await
+        self.send_claimed(row, key, true, budget.map(SendChecks::budget))
+            .await
     }
 
     /// Holds For Your Check every waiting or paused item of the owner (M5).
@@ -629,7 +640,7 @@ impl Scope {
         &self,
         id: i64,
         check: HostCheck,
-        budget: Option<SendBudget>,
+        checks: Option<SendChecks>,
     ) -> Result<ScheduledRun> {
         let owner = self.owner.clone();
         let now = unix_now();
@@ -668,7 +679,7 @@ impl Scope {
                 .map(|item| ScheduledRun::NotSent { item });
         }
         let key = schedule_key(row.id, &row.draft_id, row.revision);
-        self.send_claimed(row, key, false, budget).await
+        self.send_claimed(row, key, false, checks).await
     }
 
     /// Writes the outcome of the claimed send `row` and returns the item.
@@ -727,7 +738,7 @@ impl Scope {
         row: ScheduleRow,
         key: String,
         by_hand: bool,
-        budget: Option<SendBudget>,
+        checks: Option<SendChecks>,
     ) -> Result<ScheduledRun> {
         let claim = row.claim.clone().unwrap_or_default();
         let fail = |problem: ScheduleProblem, retry: bool| {
@@ -740,12 +751,12 @@ impl Scope {
                 None => (ScheduleState::NotSent, Some(problem), None),
             }
         };
-        let limit = std::time::Duration::from_secs(SEND_LIMIT_SECS);
+        let limit = send_limit();
         // Too slow (L3): ended here, before its claim could be thought
         // stale. May Have Been Sent once the message may have been handed
         // over, else tried again as any temporary failure.
         let result = if let Ok(result) =
-            tokio::time::timeout(limit, self.send_copy(&row, &key, budget)).await
+            tokio::time::timeout(limit, self.send_copy(&row, &key, checks)).await
         {
             result
         } else {
@@ -777,6 +788,13 @@ impl Scope {
                 let problem = (!refused.is_empty()).then_some(ScheduleProblem::SomeRefused);
                 (ScheduleState::Sent, problem, None, refused)
             }
+            // Held For Your Check at the last moment (N1): never sent by itself.
+            Ok(Err((ScheduleProblem::CredentialsChanged, _))) => (
+                ScheduleState::Held,
+                Some(ScheduleProblem::CredentialsChanged),
+                None,
+                Vec::new(),
+            ),
             Ok(Err((problem, retry))) => {
                 let (s, p, n) = if retry {
                     fail(problem, true)
@@ -816,7 +834,7 @@ impl Scope {
         &self,
         row: &ScheduleRow,
         key: &str,
-        budget: Option<SendBudget>,
+        checks: Option<SendChecks>,
     ) -> Result<std::result::Result<(super::SendOutcome, u32), (ScheduleProblem, bool)>> {
         let key = IdempotencyKey::new(key.to_owned())
             .map_err(|_| Error::Internal("a scheduled send's key".into()))?;
@@ -868,8 +886,18 @@ impl Scope {
         }
         // The person's sending limits with the exact copy (M1).
         let recipients = recipient_count(&draft);
-        if budget.is_some_and(|fits| !fits(recipients)) {
-            return Ok(Err((ScheduleProblem::Limits, true)));
+        if let Some(checks) = &checks {
+            if !(checks.budget)(recipients) {
+                return Ok(Err((ScheduleProblem::Limits, true)));
+            }
+            // The host's last check, right before the hand-off (N1): an event
+            // since the claim (a password changed, Sign Out Everywhere) holds
+            // it For Your Check.
+            if let Some(hand_off) = &checks.hand_off {
+                if !hand_off().await {
+                    return Ok(Err((ScheduleProblem::CredentialsChanged, false)));
+                }
+            }
         }
         // From here on the message may be handed over (L2).
         let owner = self.owner.clone();

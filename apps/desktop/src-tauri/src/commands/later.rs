@@ -40,7 +40,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wemailit_core::later::{
-    HostCheck, ScheduleProblem, ScheduleState, ScheduledRun, ScheduledSend, SendBudget,
+    HostCheck, ScheduleProblem, ScheduleState, ScheduledRun, ScheduledSend, SendBudget, SendChecks,
     SnoozeState, SnoozedFolderChoice, SnoozedItem, WakeReason, WakeReport,
 };
 use wemailit_core::{AccountId, ErrorCode as MailCode, FolderId, MailError, OwnerId};
@@ -830,6 +830,10 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// The longest one snooze wake may take in the desktop's scheduler, below
+/// the 15-minute stale rule of a wake.
+const WAKE_LIMIT: std::time::Duration = std::time::Duration::from_mins(12);
+
 /// One round of the desktop's scheduler (see the module docs): sends the
 /// due scheduled messages of this computer's owner, wakes the due snoozes,
 /// and with `replies` brings back the snoozes that got a new reply.
@@ -852,7 +856,11 @@ pub async fn run_once(host: &MailHost, replies: bool) {
         Ok(due) => {
             for item in due.into_iter().filter(|i| i.owner == local) {
                 let run = mail
-                    .run_scheduled_send(item.id, HostCheck::Allowed, Some(budget(host)))
+                    .run_scheduled_send(
+                        item.id,
+                        HostCheck::Allowed,
+                        Some(SendChecks::budget(budget(host))),
+                    )
                     .await;
                 match run {
                     Ok(ScheduledRun::Sent { recipients, .. }) => host.count_send(recipients),
@@ -869,8 +877,14 @@ pub async fn run_once(host: &MailHost, replies: bool) {
     }
     if let Ok(due) = engine.due_snoozes(now, 50).await {
         for item in due.into_iter().filter(|i| i.owner == local) {
-            if let Err(err) = mail.run_snooze_wake(item.id).await {
-                tracing::info!(code = err.code.as_str(), "a snooze was not woken now");
+            // Within a time limit, below the stale rule for `waking`
+            // (re-review N7): a second wake only repeats the same move.
+            match tokio::time::timeout(WAKE_LIMIT, mail.run_snooze_wake(item.id)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    tracing::info!(code = err.code.as_str(), "a snooze was not woken now");
+                }
+                Err(_) => tracing::info!(item = item.id, "a snooze wake took too long"),
             }
         }
     }

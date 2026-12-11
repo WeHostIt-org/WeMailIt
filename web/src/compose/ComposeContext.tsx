@@ -466,6 +466,15 @@ export function ComposeProvider({
     [close, showToast, services],
   );
 
+  const laterDone = useCallback(
+    (key: DraftKey, text: string) => {
+      close(key);
+      showToast({ kind: "laterDone", text });
+      services?.onSent();
+    },
+    [close, showToast, services],
+  );
+
   useEffect(
     () => () => {
       polling.current += 1;
@@ -1003,6 +1012,7 @@ export function ComposeProvider({
             setPopped,
             sent,
             scheduled,
+            laterDone,
             dismissNotice,
             openSentFolder,
             savesDrafts,
@@ -1054,6 +1064,7 @@ export function ComposeProvider({
       setPopped,
       sent,
       scheduled,
+      laterDone,
       dismissNotice,
       openSentFolder,
       savesDrafts,
