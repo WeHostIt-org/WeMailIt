@@ -393,6 +393,66 @@ async fn paused_and_kept_messages_are_not_sent_and_kept_drafts_stay() {
     );
 }
 
+/// Re-review E4: while a scheduled message is being sent, an ordinary send,
+/// save or move (Discard) of its draft is refused: nothing goes out twice by
+/// hand. Afterwards (not being sent) they work again.
+#[tokio::test]
+async fn a_draft_being_sent_from_scheduled_is_not_sent_saved_or_moved_by_hand() {
+    let f = setup().await;
+    let made = f.schedule("Going Out", now() + 3600).await;
+    let id = made.item.id;
+    f.due(id, 30).await;
+    let owner = OwnerId::local();
+    let t = now();
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.later_claim(&owner, id, &[ScheduleState::Waiting], Some(t), t))
+        .await
+        .unwrap()
+        .expect("claimed");
+    let draft_id = made.saved.draft_id.clone();
+    let mut by_hand = draft("Going Out");
+    by_hand.saved_draft_id = Some(draft_id.clone());
+    let err = f
+        .engine
+        .send_message(f.account.id, by_hand.clone(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, Error::ScheduledSending);
+    let err = f
+        .engine
+        .save_draft(f.account.id, Some(draft_id.clone()), draft("Changed"), true)
+        .await
+        .unwrap_err();
+    assert_eq!(err, Error::ScheduledSending);
+    let drafts = f.folder(Some(FolderRole::Drafts), "").await;
+    let selection = ActionSelection {
+        folder: drafts,
+        messages: vec![made.saved.message_id],
+        conversations: Vec::new(),
+    };
+    let err = f
+        .engine
+        .move_messages(selection, crate::model::MoveTarget::Trash)
+        .await
+        .unwrap_err();
+    assert_eq!(err, Error::ScheduledSending);
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent by hand");
+    assert_eq!(f.messages(DRAFTS).len(), 1, "the draft is where it was");
+    // The claim ends (here: put back to waiting): a save is taken again.
+    let old = now() - 3600;
+    f.engine
+        .db_for_tests()
+        .call(move |s| s.later_times_for_tests(id, old, Some(old)))
+        .await
+        .unwrap();
+    assert!(f.engine.release_stale_send(id).await.unwrap());
+    f.engine
+        .save_draft(f.account.id, Some(draft_id), draft("Changed"), true)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_stale_claim_returns_to_waiting_only_when_nothing_was_handed_over() {
     let f = setup().await;

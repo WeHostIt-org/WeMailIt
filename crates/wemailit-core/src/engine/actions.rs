@@ -691,6 +691,10 @@ impl Scope {
                 "Messages cannot be moved out of this folder; open the folder they are in.",
             ));
         }
+        // Not moved (Discard is a move to Trash) while its scheduled send is
+        // going out (E4).
+        self.refuse_while_scheduled_sending(None, targets.iter().map(|t| t.id.0).collect())
+            .await?;
         let (target_folder, target_path) = self.move_target(&source, target).await?;
         let account = source.folder.account_id;
         let plan = MovePlan {

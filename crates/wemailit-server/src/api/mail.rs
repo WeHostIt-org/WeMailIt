@@ -2022,6 +2022,9 @@ pub(super) fn not_found() -> AppError {
 /// Maps an engine error to the API (see the table in `docs/development.md`).
 /// `authentication_failed` is handled by the callers that know the account.
 pub(super) fn mail_error(err: &MailError) -> AppError {
+    if let Some(answer) = scheduled_sending(err) {
+        return answer;
+    }
     match err.code {
         MailCode::NotFound => not_found(),
         MailCode::InvalidInput => AppError::new(
@@ -2063,6 +2066,19 @@ pub(super) fn mail_error(err: &MailError) -> AppError {
         }
         _ => AppError::Internal(anyhow::anyhow!("mail engine error {}", err.code.as_str())),
     }
+}
+
+/// `409 conflict`: the draft or message is a scheduled message being sent from
+/// Scheduled right now (re-review E4); nothing was done. Checked first by every
+/// mapping of a send, save or move.
+pub(super) fn scheduled_sending(err: &MailError) -> Option<AppError> {
+    (err.field == Some(wemailit_core::SCHEDULED_SENDING_FIELD)).then(|| {
+        AppError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "This message is being sent from Scheduled right now. Nothing else was done.",
+        )
+    })
 }
 
 /// Parses a path id. Anything that is not a positive number is "not found", like an

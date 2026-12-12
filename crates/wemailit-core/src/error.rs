@@ -308,6 +308,12 @@ pub enum Error {
     #[error("the account has no Drafts folder")]
     DraftsFolderMissing,
 
+    /// The draft (or message) is a scheduled message being sent from
+    /// Scheduled right now: an ordinary send, save or move of it is refused,
+    /// so it is never sent twice by hand (re-review E4). Nothing was done.
+    #[error("the scheduled message is being sent right now")]
+    ScheduledSending,
+
     /// The mail server refused to store the draft because the mailbox is full
     /// (`[OVERQUOTA]`, RFC 5530). Nothing was saved there.
     #[error("the mailbox is full")]
@@ -451,6 +457,10 @@ pub(crate) fn server_text(text: &str) -> String {
 /// [`MailError::field`] of the error for an account without a Drafts folder
 /// ([`ErrorCode::Refused`]): hosts answer it with their own code.
 pub const DRAFTS_FOLDER_FIELD: &str = "drafts_folder";
+
+/// [`MailError::field`] of the error for a draft or message whose scheduled
+/// send is being sent right now ([`ErrorCode::Refused`]): hosts answer 409.
+pub const SCHEDULED_SENDING_FIELD: &str = "scheduled_sending";
 
 /// [`MailError::field`] of [`ErrorCode::InvalidInput`] / [`ErrorCode::TooLarge`]
 /// errors about kept files of a saved draft that is there; the places are in
@@ -1074,6 +1084,13 @@ impl MailError {
                     C::Busy,
                     "A draft this large can be saved by hand at most every 10 seconds. Try \
                      again in a moment.",
+                )
+            },
+            Error::ScheduledSending => Self {
+                field: Some(SCHEDULED_SENDING_FIELD),
+                ..Self::new(
+                    C::Refused,
+                    "This message is being sent from Scheduled right now. Nothing else was done.",
                 )
             },
             Error::DraftsFolderMissing => Self {

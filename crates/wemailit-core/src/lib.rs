@@ -182,7 +182,7 @@ pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{
     AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result, TlsProblem,
     DRAFTS_FOLDER_FIELD, DRAFT_MANUAL_PACE_FIELD, DRAFT_PACE_FIELD, KEPT_FILES_FIELD,
-    MAILBOX_FULL_FIELD, PICTURES_FIELD, SAVED_COPY_FIELD,
+    MAILBOX_FULL_FIELD, PICTURES_FIELD, SAVED_COPY_FIELD, SCHEDULED_SENDING_FIELD,
 };
 pub use html::{is_plain_link_host, HtmlProblem, RemoteSource, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};

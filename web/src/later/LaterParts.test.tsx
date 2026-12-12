@@ -48,7 +48,7 @@ function Panes({
   kind: "scheduled" | "snoozed";
   onOpenSent?: (accountId: string) => void;
   onNotice?: (text: string) => void;
-  onEdit?: (item: ScheduledWire) => void;
+  onEdit?: (item: ScheduledWire) => Promise<boolean>;
 }) {
   const [reloads] = useState(0);
   const lists = useLaterLists(store, reloads);
@@ -170,7 +170,7 @@ describe("Choose Date And Time on a phone", () => {
 describe("the Scheduled view", () => {
   it("pauses one before opening it for editing (D6)", async () => {
     const { item } = await store.schedule("a1", draft("Edit Me"), fake.now + 3600);
-    const onEdit = vi.fn();
+    const onEdit = vi.fn(() => Promise.resolve(true));
     render(<Panes kind="scheduled" onEdit={onEdit} />);
     fireEvent.click(await screen.findByRole("button", { name: /Edit Me/ }));
     const bar = screen.getByRole("toolbar", { name: "Scheduled Message" });
@@ -184,6 +184,23 @@ describe("the Scheduled view", () => {
       expect(onEdit).toHaveBeenCalledOnce();
     });
     expect(fake.scheduledItems.find((s) => s.id === item.id)?.state).toBe("paused");
+  });
+
+  it("puts it back on its time when the composer did not open (E2)", async () => {
+    const { item } = await store.schedule("a1", draft("Not Opened"), fake.now + 3600);
+    const onEdit = vi.fn(() => Promise.resolve(false));
+    render(<Panes kind="scheduled" onEdit={onEdit} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Not Opened/ }));
+    const bar = screen.getByRole("toolbar", { name: "Scheduled Message" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Edit" }));
+    await waitFor(() => {
+      expect(onEdit).toHaveBeenCalledOnce();
+    });
+    await waitFor(() => {
+      const back = fake.scheduledItems.find((s) => s.id === item.id);
+      expect(back?.state).toBe("waiting");
+      expect(back?.sendAt).toBe(item.sendAt);
+    });
   });
 
   it("lists what waits, soonest first, and acts on the chosen one", async () => {

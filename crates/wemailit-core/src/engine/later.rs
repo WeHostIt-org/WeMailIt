@@ -314,6 +314,28 @@ impl Scope {
         Ok(row)
     }
 
+    /// Refuses an ordinary send, save or move of draft `draft_id` or of
+    /// `messages` while a scheduled send of it is being sent (re-review E4):
+    /// it is never sent a second time by hand in those seconds.
+    pub(crate) async fn refuse_while_scheduled_sending(
+        &self,
+        draft_id: Option<String>,
+        messages: Vec<i64>,
+    ) -> Result<()> {
+        if draft_id.is_none() && messages.is_empty() {
+            return Ok(());
+        }
+        let owner = self.owner.clone();
+        let sending = self
+            .db()
+            .read(move |s| s.later_sending_for(&owner, draft_id.as_deref(), &messages))
+            .await?;
+        if sending {
+            return Err(Error::ScheduledSending);
+        }
+        Ok(())
+    }
+
     async fn schedule_view(&self, row: ScheduleRow) -> Result<ScheduledSend> {
         self.db().read(move |s| s.later_view(row)).await
     }
@@ -909,7 +931,9 @@ impl Scope {
         if !held {
             return Err(Error::Busy("the claim was taken back".into()));
         }
-        let outcome = self.send_message(row.account, draft, Some(key)).await?;
+        let outcome = self
+            .send_message_unguarded(row.account, draft, Some(key))
+            .await?;
         Ok(Ok((outcome, recipients)))
     }
 

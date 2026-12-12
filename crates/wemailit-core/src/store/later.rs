@@ -659,6 +659,25 @@ impl Store {
         Ok(resumed)
     }
 
+    /// Whether a scheduled message of `owner` is being sent right now for
+    /// draft `draft_id` or with one of `messages` as its copy (re-review E4).
+    pub(crate) fn later_sending_for(
+        &self,
+        owner: &OwnerId,
+        draft_id: Option<&str>,
+        messages: &[i64],
+    ) -> Result<bool> {
+        let sending: Vec<(String, i64)> = self.conn.query_map(
+            "SELECT draft_id, message_id FROM scheduled_sends
+              WHERE owner = ?1 AND state = 'sending'",
+            params![owner.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(sending
+            .iter()
+            .any(|(d, m)| draft_id == Some(d.as_str()) || messages.contains(m)))
+    }
+
     /// Pauses item `id` before its copy is saved again for Change Time (L7):
     /// from then on no sender can claim it, so the copy is never sent at the
     /// old time while the new one is being saved. Refused while it is being

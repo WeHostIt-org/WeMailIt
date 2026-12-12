@@ -441,6 +441,9 @@ fn refused(err: &MailError) -> AppError {
 
 /// Maps a failed save. Nothing was saved, and nothing removed.
 pub(super) fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> AppError {
+    if let Some(answer) = super::mail::scheduled_sending(err) {
+        return answer;
+    }
     match err.code {
         MailCode::Refused if err.field == Some(DRAFTS_FOLDER_FIELD) => drafts_folder_missing(),
         MailCode::ServerRejected if err.field == Some(MAILBOX_FULL_FIELD) => mailbox_full(),
@@ -1247,6 +1250,16 @@ mod tests {
         assert_eq!((s, c), (413, ErrorCode::MessageTooLarge));
         let (s, c, _) = save(&engine(MailCode::Refused, None), false);
         assert_eq!((s, c), (422, ErrorCode::MailActionRefused));
+        // Its scheduled send is going out right now (E4): 409, for a save and
+        // for every other mail action.
+        let sending = engine(
+            MailCode::Refused,
+            Some(wemailit_core::SCHEDULED_SENDING_FIELD),
+        );
+        let (s, c, _) = save(&sending, false);
+        assert_eq!((s, c), (409, ErrorCode::Conflict));
+        let (s, c, _) = answer(crate::api::mail::mail_error(&sending));
+        assert_eq!((s, c), (409, ErrorCode::Conflict));
     }
 
     #[test]

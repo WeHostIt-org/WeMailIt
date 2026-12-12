@@ -296,6 +296,9 @@ pub(super) async fn action_error(
     account: AccountId,
     err: &MailError,
 ) -> AppError {
+    if let Some(answer) = super::mail::scheduled_sending(err) {
+        return answer;
+    }
     match err.code {
         MailCode::AuthenticationFailed => mail.password_rejected(account, err).await,
         // Engine texts only (no server or message data): safe to show.

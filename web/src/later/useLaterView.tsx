@@ -101,8 +101,9 @@ interface LaterViewProps {
   /**
    * Edit (D6): opens the scheduled copy in the composer. It is paused first, so it is
    * never sent half-edited; Keep Schedule in the composer puts it back on its time.
+   * Answers whether the composer opened: when not, the pause is undone (E2).
    */
-  onEdit?: ((item: ScheduledWire) => void) | undefined;
+  onEdit?: ((item: ScheduledWire) => Promise<boolean>) | undefined;
 }
 
 /**
@@ -346,9 +347,17 @@ export function useLaterView({
                 open.messageStored &&
                 button("Edit", () => {
                   act(async () => {
-                    if (open.state === "waiting") await store.pause(open.id);
-                    onEdit(open);
-                    return "";
+                    const paused = open.state === "waiting";
+                    if (paused) await store.pause(open.id);
+                    if ((await onEdit(open)) || !paused) return "";
+                    // Not opened (E2): back on its time as it was. When that is refused
+                    // (its time has come), it stays paused, and the person is told.
+                    try {
+                      await store.changeTime(open.id, open.sendAt, open.timeZone);
+                      return "";
+                    } catch {
+                      return "It was not opened, and it could not go back on its time: it is paused. Choose Change Time to send it.";
+                    }
                   });
                 })}
               {button("Change Time", () => {
