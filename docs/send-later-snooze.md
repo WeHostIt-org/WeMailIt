@@ -37,8 +37,19 @@ is ever deleted by either.
   says so, with **Keep Schedule**: it saves your changes and puts the message back on its
   time. **Send** sends it at once through its schedule. If its time passed while you were
   editing, nothing was sent, and Keep Schedule asks: **Send Now**, **Choose A New Time**
-  or **Keep As Draft**. Closing the composer without Keep Schedule leaves it paused in
-  Scheduled.
+  or **Keep As Draft**. Closing the composer while it is paused asks **Keep It
+  Scheduled?** (**Keep Schedule** or **Leave It Paused**), so it never stays paused
+  without you knowing. When Edit cannot open the composer (another message is open), the
+  pause is undone and the message is back on its time. If it could not be paused at all
+  (it was going out right then), the composer says it is not paused.
+- **Send while editing** saves your changes with a time 10 minutes ahead, then sends at
+  once. If that send fails, the message is **paused again** and the composer says it was
+  not sent, so it never goes out 10 minutes later without you knowing; if even the pause
+  fails, it says when it would go and how to stop it. Recipients typed but not yet turned
+  into chips are part of what Keep Schedule and Send save.
+- **While a message is being sent from Scheduled** (a few seconds), an ordinary Send,
+  save or Discard of its draft is refused (`409 conflict`), so it is never sent a second
+  time by hand.
 - **Your sending limits** count every recipient (To, Cc and Bcc) of the scheduled copy,
   checked right before it goes, also for Send Now. Over them, it is tried again later.
 - **The sender** is always the account's own address.
@@ -117,10 +128,12 @@ people (each person's oldest first), and starts **one per person per round**: a 
 next ones wait for the next round. A person whose message is still being worked on is
 skipped, so one person's slow send never holds up anyone else's: the rounds go on every
 30 seconds while it runs. At most 4 people are worked on at once, never two messages of
-one person, each within 12 minutes (the send itself ends after 10). No wait in the worker is
-unbounded: a message waits at most 12 minutes for one of the 4 places (else it waits for the
-next round), and a caller waiting on a round's tasks ends any task still running after 25
-minutes (a claim it left is settled by the stale-claim rule). Before sending, it reads the
+one person, each within 12 minutes (the send itself ends after 10). A person waiting for
+one of the 4 places keeps their turn in the line (first come, first served) until one is
+free; every place is given back within 12 minutes, so the wait ends. An item that panics
+is logged (ids only) and its person's place given back; a claim it left is settled by the
+stale-claim rule. The last check before the hand-off always runs: the person is the one
+the first checks read, so a failed second lookup can no longer skip it. Before sending, it reads the
 Drafts folder again; if a sync of that account is already running (for example the one
 that saves the Sent copy of the message before), it waits up to 5 seconds for it rather
 than failing the send. The new-reply check pages

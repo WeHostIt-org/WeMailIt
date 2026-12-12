@@ -1261,6 +1261,9 @@ fn send_error(
     (has_link, has_draft): (bool, bool),
     limits: &EngineLimits,
 ) -> AppError {
+    if let Some(answer) = super::mail::scheduled_sending(err) {
+        return answer;
+    }
     match err.code {
         MailCode::Busy => mail_busy("The mail connections are busy. Wait a moment and try again."),
         MailCode::OutcomeUnknown => AppError::new(

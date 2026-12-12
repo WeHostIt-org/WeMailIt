@@ -176,6 +176,8 @@ function nowMs(): number {
 
 /** The states of a scheduled message that can be edited in the composer (D6). */
 const EDITABLE_STATES = new Set<ScheduledWire["state"]>(["waiting", "paused", "held", "not_sent"]);
+/** A draft's committed recipient lists. */
+type Recipients = Pick<Draft, "to" | "cc" | "bcc">;
 
 export function Composer({
   draftKey,
@@ -480,6 +482,9 @@ export function Composer({
   const [sched, setSched] = useState<ScheduledWire | null>(null);
   // Its time passed while it was being edited: closing asks what to do (nothing was sent).
   const [timePassed, setTimePassed] = useState(false);
+  // Closing while it is paused asks first (E2): it never stays paused without the person
+  // knowing.
+  const [leavePaused, setLeavePaused] = useState(false);
   useEffect(() => {
     if (!laterClient || schedDraftId === null) return;
     const run = { live: true };
@@ -494,9 +499,15 @@ export function Composer({
         if (!item || !run.live) return;
         const pausing =
           item.state === "waiting" ? laterClient.pause(item.id) : Promise.resolve(item);
-        return pausing.then((paused) => {
-          if (run.live) setSched(paused);
-        });
+        return pausing.then(
+          (paused) => {
+            if (run.live) setSched(paused);
+          },
+          // Not paused (it may be going out right now): shown as it is, never hidden.
+          () => {
+            if (run.live) setSched(item);
+          },
+        );
       },
       () => undefined,
     );
@@ -589,6 +600,11 @@ export function Composer({
 
   const requestClose = () => {
     if (draft.status === "sending") return;
+    if (editing?.state === "paused") setLeavePaused(true);
+    else closeNow();
+  };
+  /** Closes as Close does once nothing about a schedule is left to ask. */
+  const closeNow = () => {
     if (draft.status === "maybe" || !hasContent(draft)) close();
     // With drafts on the server: ask only when something changed since the last save
     // (drafts.html, view 4); a draft already in Drafts closes at once.
@@ -1029,26 +1045,29 @@ export function Composer({
     if (what === "menu") setLaterMenu(true);
     else setLaterOpen(true);
   };
-  /** As Send checks them: someone to send to, and no address that cannot be used. */
-  const recipientsReady = (): boolean => {
-    if (busy || quotePending || pics.working) return false;
+  /**
+   * As Send checks them: someone to send to, and no address that cannot be used. The
+   * committed lists, for a save in this same render (E3), or `null`.
+   */
+  const recipientsReady = (): Recipients | null => {
+    if (busy || quotePending || pics.working) return null;
     const to = fields.to.current?.commit() ?? draft.to;
     const cc = fields.cc.current?.commit() ?? draft.cc;
     const bcc = fields.bcc.current?.commit() ?? draft.bcc;
     if ([...to, ...cc, ...bcc].length === 0) {
       setRequired(true);
       fields.to.current?.focus();
-      return false;
+      return null;
     }
     const badField = (["to", "cc", "bcc"] as const).find((f) =>
       (f === "to" ? to : f === "cc" ? cc : bcc).some((r) => r.bad),
     );
     if (badField) {
       fields[badField].current?.focusBad();
-      return false;
+      return null;
     }
     update(draftKey, (d) => ({ ...d, to, cc, bcc }));
-    return true;
+    return { to, cc, bcc };
   };
   const closeLaterMenu = () => {
     setLaterMenu(false);
@@ -1056,10 +1075,10 @@ export function Composer({
     laterArrow.current?.focus();
   };
   /** Saves the draft with its time: it then waits in Scheduled (the draft stays in Drafts). */
-  const scheduleAt = async (at: Date, zone?: string) => {
+  const scheduleAt = async (at: Date, zone?: string, lists?: Recipients) => {
     const store = laterClient;
     if (!store) return;
-    const answer = await saveWithTime(store, at, zone);
+    const answer = await saveWithTime(store, at, zone, lists);
     setLaterOpen(false);
     const item = answer.item;
     compose.scheduled(draftKey, whenText(item.sendAt), () => {
@@ -1072,39 +1091,88 @@ export function Composer({
       );
     });
   };
-  /** Saves the draft as it is now with its time `at` (a scheduled one keeps its item). */
-  const saveWithTime = async (store: NonNullable<typeof laterClient>, at: Date, zone?: string) => {
+  /**
+   * Saves the draft as it is now with its time `at` (a scheduled one keeps its item);
+   * `lists`: the recipients just committed, which this render's draft does not have yet.
+   */
+  const saveWithTime = async (
+    store: NonNullable<typeof laterClient>,
+    at: Date,
+    zone?: string,
+    lists?: Recipients,
+  ) => {
     const server = await compose.whenSaved(draftKey);
-    const current: Draft = { ...draft, server: { ...draft.server, ...(server ?? {}) } };
+    const current: Draft = {
+      ...draft,
+      ...(lists ?? {}),
+      server: { ...draft.server, ...(server ?? {}) },
+    };
     const plan = await savePlan(current, account, new Date());
     return store.schedule(draft.accountId, plan.request, unix(at), zone);
   };
+  const failureText = (e: unknown) =>
+    e instanceof Error && e.message ? e.message : "That did not work. Try again.";
   const laterFailed = (e: unknown) => {
-    setLaterError(e instanceof Error && e.message ? e.message : "That did not work. Try again.");
+    setLaterError(failureText(e));
   };
   /** Keep Schedule (D6): saved, and back on its time; a time gone by asks first. */
   const keepSchedule = () => {
-    if (!editing || !recipientsReady()) return;
+    if (!editing) return;
+    const lists = recipientsReady();
+    if (!lists) return;
     if (editing.sendAt * 1000 <= nowMs() + 120_000) {
       setTimePassed(true);
       return;
     }
     setLaterError(null);
-    scheduleAt(new Date(editing.sendAt * 1000), editing.timeZone).catch(laterFailed);
+    scheduleAt(new Date(editing.sendAt * 1000), editing.timeZone, lists).catch(laterFailed);
   };
   /**
    * Send for a scheduled message being edited: its copy is saved as it is now, then sent
    * at once through its schedule (so it is sent once, and leaves Drafts after its Sent copy).
    */
   const sendEditedNow = async () => {
-    if (!editing || !laterClient || !recipientsReady()) return;
+    if (!editing || !laterClient) return;
+    const lists = recipientsReady();
+    if (!lists) return;
+    const store = laterClient;
     setLaterError(null);
-    const answer = await saveWithTime(laterClient, new Date(nowMs() + 600_000), editing.timeZone);
-    const r = await laterClient.sendNow(answer.item.id);
+    // Saved with a time 10 minutes ahead, so the copy is the one sent; then sent at once.
+    const answer = await saveWithTime(store, new Date(nowMs() + 600_000), editing.timeZone, lists);
+    let r: Awaited<ReturnType<typeof store.sendNow>>;
+    try {
+      r = await store.sendNow(answer.item.id);
+    } catch (e) {
+      await pauseAgain(store, answer.item, failureText(e));
+      return;
+    }
     if (r.outcome === "sent") compose.laterDone(draftKey, "Sent.");
+    // Not sent and back to waiting (to be tried again): paused, never sent later unseen.
+    else if (r.item.state === "waiting")
+      await pauseAgain(store, r.item, problemText(r.item.problem));
     else {
       setSched(r.item);
       setLaterError(problemText(r.item.problem));
+    }
+  };
+  /**
+   * Send failed after the save put it on a time 10 minutes ahead (E1): it is paused again
+   * and the person is told, so it never goes out later without them knowing. When even the
+   * pause fails, they are told when it would go and how to stop it.
+   */
+  const pauseAgain = async (
+    store: NonNullable<typeof laterClient>,
+    item: ScheduledWire,
+    why: string,
+  ) => {
+    try {
+      setSched(await store.pause(item.id));
+      setLaterError(`${why} It was not sent, and it is paused: nothing goes out until you choose.`);
+    } catch {
+      setSched(item);
+      setLaterError(
+        `${why} It was not sent, and it could not be paused: it goes out ${whenText(item.sendAt)} unless you choose Keep As Draft or pause it in Scheduled.`,
+      );
     }
   };
   /** Keep As Draft for a scheduled message being edited: off the schedule, kept in Drafts. */
@@ -1120,8 +1188,10 @@ export function Composer({
       <Icon name="clock" />
       <div>
         <p>
-          <strong>Scheduled for {whenText(editing.sendAt)}.</strong> Paused while you edit: it is
-          not sent while this is open. Keep Schedule saves it and keeps the time.
+          <strong>Scheduled for {whenText(editing.sendAt)}.</strong>{" "}
+          {editing.state === "waiting"
+            ? "It is not paused: it goes out at that time. Keep Schedule saves your changes first."
+            : "It is not sent while you edit. Keep Schedule saves it and keeps the time."}
         </p>
         <div className="acts">
           <button
@@ -1135,6 +1205,43 @@ export function Composer({
         </div>
       </div>
     </div>
+  );
+  const leavePausedDialog = leavePaused && editing && (
+    <ConfirmDialog
+      title="Keep It Scheduled?"
+      sheet={phone}
+      text={
+        <>
+          This message is <strong>paused</strong>: it is not sent at {whenText(editing.sendAt)}{" "}
+          unless you choose Keep Schedule.
+        </>
+      }
+      onCancel={() => {
+        setLeavePaused(false);
+      }}
+    >
+      <button
+        type="button"
+        className="btn btn-primary"
+        data-autofocus
+        onClick={() => {
+          setLeavePaused(false);
+          keepSchedule();
+        }}
+      >
+        Keep Schedule
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          setLeavePaused(false);
+          closeNow();
+        }}
+      >
+        Leave It Paused
+      </button>
+    </ConfirmDialog>
   );
   const timePassedDialog = timePassed && editing && (
     <ConfirmDialog
@@ -2332,6 +2439,7 @@ export function Composer({
       {phone && quoteWait}
 
       {scheduledNote}
+      {leavePausedDialog}
       {timePassedDialog}
       {phone && sendLaterDialog}
       {phone && laterError !== null && (

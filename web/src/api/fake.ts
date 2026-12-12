@@ -1704,6 +1704,8 @@ export class FakeServer implements ApiClients {
   readonly signatures = new FakeSignatures(() => this.now);
   /** Send Later and Snooze: scheduled messages (sent by `runScheduled`, not by itself). */
   readonly scheduledItems: FakeScheduled[] = [];
+  /** The next Send Now of a scheduled message fails as an unreachable mail server would. */
+  failNextSendNow = false;
   /** Snoozed mail (woken by `runSnoozes`, not by itself). */
   readonly snoozeItems: FakeSnooze[] = [];
   /** Each account's Snoozed folder (D19): none until made or chosen. */
@@ -6993,6 +6995,10 @@ export class FakeServer implements ApiClients {
         return ok(this.scheduledView(item));
       }
       if (action === "POST send-now") {
+        if (this.failNextSendNow) {
+          this.failNextSendNow = false;
+          return err(502, "mail_server_unavailable", "The mail server could not be reached.");
+        }
         if (item.state === "kept") return err(429, "mail_busy", "It is being sent now.");
         if (query !== "" && query !== "maySendTwice=true" && query !== "maySendTwice=false")
           return field("maySendTwice", "invalid", "Give maySendTwice=true or nothing.");

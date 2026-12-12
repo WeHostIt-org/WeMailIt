@@ -5755,6 +5755,21 @@ impl Scope {
         draft: Draft,
         key: Option<IdempotencyKey>,
     ) -> Result<SendOutcome> {
+        // A draft whose scheduled send is going out right now is not sent
+        // again by hand (re-review E4).
+        self.refuse_while_scheduled_sending(draft.saved_draft_id.clone(), Vec::new())
+            .await?;
+        self.send_message_unguarded(account, draft, key).await
+    }
+
+    /// [`Self::send_message`] without the scheduled-send guard: the
+    /// scheduled send itself (`engine/later.rs`), which holds the claim.
+    pub(crate) async fn send_message_unguarded(
+        &self,
+        account: AccountId,
+        draft: Draft,
+        key: Option<IdempotencyKey>,
+    ) -> Result<SendOutcome> {
         check_draft(&draft, &self.inner().limits)?;
         let access = self.access(account, Access::Uninterruptible).await?;
         self.inner()

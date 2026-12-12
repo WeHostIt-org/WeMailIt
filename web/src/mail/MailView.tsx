@@ -2912,22 +2912,26 @@ export function MailView({
     onNotice: (text) => {
       setNotice({ text });
     },
-    onEdit: (item) => {
+    onEdit: async (item) => {
       const drafts =
         overview.folders.find((f) => f.id === compose.draftsFolderIds.get(item.accountId)) ??
         overview.folders.find((f) => f.accountId === item.accountId && f.role === "drafts");
       if (!drafts) {
         setNotice({ text: "This account's Drafts folder is not known yet. Try again shortly." });
-        return;
+        return false;
       }
-      void compose.openDraft(item.messageId, drafts.id, { toast: isPhone }).then((r) => {
-        if (isPhone) return;
-        if (r.kind === "busy")
+      const r = await compose.openDraft(item.messageId, drafts.id, { toast: isPhone });
+      if (r.kind === "busy" || r.kind === "error") {
+        if (!isPhone)
           setNotice({
-            text: "Another message is open. Send, close or discard it, then choose Edit again.",
+            text:
+              r.kind === "busy"
+                ? "Another message is open. Send, close or discard it, then choose Edit again."
+                : `Could not open it: ${r.message}`,
           });
-        else if (r.kind === "error") setNotice({ text: `Could not open it: ${r.message}` });
-      });
+        return false;
+      }
+      return true;
     },
   });
   const folderPane = (

@@ -278,7 +278,9 @@ async fn person_of(state: &AppState, owner: &OwnerId) -> anyhow::Result<Option<U
 /// this mail access.
 enum Checked {
     Hold(ScheduleProblem),
-    Act(Box<MailAccess>),
+    /// Allowed, with the person's mail access and their id (re-review W2:
+    /// the last check before the hand-off needs the id, read once here).
+    Act(Box<MailAccess>, i64),
 }
 
 /// The checks before an item of `item.owner` is sent (`send`) or woken
@@ -362,7 +364,7 @@ async fn check_item(
     }
     let now = state.clock().now();
     let mail = MailAccess::new(state, &person, &scope, &hidden, versions, now, None, None)?;
-    Ok(Checked::Act(Box::new(mail)))
+    Ok(Checked::Act(Box::new(mail), user_id))
 }
 
 /// Records what the worker did with a scheduled message (ids only).
@@ -419,11 +421,15 @@ async fn send_one(state: &AppState, item: &DueItem) {
             return;
         }
     };
-    let person = person_of(state, &item.owner)
-        .await
-        .ok()
-        .flatten()
-        .map(|p| p.id);
+    // For the audit log only; the checks use the id `check_item` read.
+    let person = match &checked {
+        Checked::Act(_, user_id) => Some(*user_id),
+        Checked::Hold(_) => person_of(state, &item.owner)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.id),
+    };
     match checked {
         Checked::Hold(problem) => {
             let handle = state.engine().for_owner(item.owner.clone());
@@ -442,17 +448,18 @@ async fn send_one(state: &AppState, item: &DueItem) {
                 ),
             }
         }
-        Checked::Act(mail) => {
+        Checked::Act(mail, user_id) => {
             // The person's sending limits, with every recipient of the exact
             // copy (M1), as an ordinary send.
             let budget_mail = mail.clone();
             let budget: SendBudget =
                 std::sync::Arc::new(move |n| budget_mail.check_send_budget(n).is_ok());
-            // The mark once more, right before the hand-off (re-review N1):
-            // a change since the checks above holds it For Your Check.
+            // The mark once more, right before the hand-off (re-review N1),
+            // always (W2): a change since the checks above, or a store error,
+            // holds it For Your Check.
             let checks = SendChecks {
                 budget,
-                hand_off: person.map(|user_id| mark_still(state, item, user_id)),
+                hand_off: Some(mark_still(state, item, user_id)),
             };
             match mail
                 .mail()
@@ -491,7 +498,7 @@ async fn send_one(state: &AppState, item: &DueItem) {
 /// wait when it may not be (the person blocked, the mailbox unlinked).
 async fn wake_one(state: &AppState, item: &DueItem) {
     match check_item(state, item, true, false).await {
-        Ok(Checked::Act(mail)) => {
+        Ok(Checked::Act(mail, _)) => {
             if let Err(err) = mail.mail().run_snooze_wake(item.id).await {
                 tracing::info!(
                     code = err.code.as_str(),
@@ -567,10 +574,20 @@ impl Drop for InFlight {
     }
 }
 
+/// A task ended when this is dropped: an item's task never outlives the
+/// task that holds its owner's in-flight entry and place.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Starts the work on `items` (M4, re-review R1): **one item per owner per
 /// round** (an owner's next ones wait for the next round), none for an owner
 /// still in flight from an earlier round, at most [`OWNERS_AT_ONCE`] owners
-/// at once (the others wait for a place), each item within [`ITEM_LIMIT`].
+/// at once (the others wait for a place, in turn), each item within [`ITEM_LIMIT`].
 /// Returns at once: the tasks go on across rounds, so a slow person never
 /// holds up the next round of anyone else. The handles are for
 /// [`run_once`], which waits for them.
@@ -584,6 +601,24 @@ where
     F: Fn(AppState, DueItem) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
+    start_each(state, items, work, &PLACES[work as usize], ITEM_LIMIT, one)
+}
+
+/// [`start_fairly`] with its context, places and item limit given (the
+/// unit tests use their own).
+fn start_each<C, F, Fut>(
+    ctx: &C,
+    items: Vec<DueItem>,
+    work: Work,
+    places: &std::sync::Arc<tokio::sync::Semaphore>,
+    limit: Duration,
+    one: F,
+) -> Vec<tokio::task::JoinHandle<()>>
+where
+    C: Clone + Send + 'static,
+    F: Fn(C, DueItem) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
     let mut seen: std::collections::HashSet<OwnerId> = std::collections::HashSet::new();
     let mut started = Vec::new();
     for item in items {
@@ -593,34 +628,41 @@ where
         let Some(flight) = InFlight::take(work, &item.owner) else {
             continue;
         };
-        let (state, one) = (state.clone(), one.clone());
-        let places = PLACES[work as usize].clone();
+        let (ctx, one, places) = (ctx.clone(), one.clone(), places.clone());
         started.push(tokio::spawn(async move {
             let _flight = flight;
-            // A place within ITEM_LIMIT, else this round's turn is given up
-            // (the item stays due for the next one): no task waits for ever.
-            let Ok(Ok(_place)) = tokio::time::timeout(ITEM_LIMIT, places.acquire_owned()).await
-            else {
+            // The owner keeps their turn in the line until a place is free
+            // (re-review W1): the semaphore is first come first served and is
+            // never closed, and every place is given back within the limit,
+            // so the wait ends. The wait holds nothing but the owner's
+            // in-flight entry.
+            let Ok(_place) = places.acquire_owned().await else {
                 return;
             };
             let id = item.id;
-            if tokio::time::timeout(ITEM_LIMIT, one(state, item))
-                .await
-                .is_err()
-            {
-                tracing::warn!(
+            // The item in a task of its own, so a panic is seen and logged
+            // (W3; ids only); ended with this task (`AbortOnDrop`).
+            let mut inner = AbortOnDrop(tokio::spawn(one(ctx, item)));
+            match tokio::time::timeout(limit, &mut inner.0).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => tracing::warn!(
+                    item = id,
+                    what = work.name(),
+                    panicked = err.is_panic(),
+                    "send later: an item's task failed"
+                ),
+                Err(_) => tracing::warn!(
                     item = id,
                     what = work.name(),
                     "send later: an item took too long"
-                );
+                ),
             }
         }));
     }
     started
 }
 
-/// The longest [`run_once`] waits for one task: its wait for a place and its
-/// item, each bounded by [`ITEM_LIMIT`], and a margin. A task still running
+/// The longest [`run_once`] (tests) waits for one task. A task still running
 /// then is ended (its claim, if any, is settled by the stale-claim rule).
 const TASK_WAIT: Duration = Duration::from_mins(25);
 
@@ -740,7 +782,8 @@ pub async fn start_round(state: &AppState, replies: bool) -> Vec<tokio::task::Jo
                     owners,
                     Work::Replies,
                     |state, item| async move {
-                        if let Ok(Checked::Act(mail)) = check_item(&state, &item, true, false).await
+                        if let Ok(Checked::Act(mail, _)) =
+                            check_item(&state, &item, true, false).await
                         {
                             if let Err(err) = mail.mail().wake_for_replies().await {
                                 tracing::info!(
@@ -792,5 +835,189 @@ mod tests {
         );
         assert_eq!(parse_scope(""), None);
         assert_eq!(parse_scope("anything"), None);
+    }
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{Notify, Semaphore};
+
+    /// The longest a worker test waits for anything: a hang fails it.
+    const BOUND: Duration = Duration::from_secs(60);
+
+    fn item(owner: &str, id: i64) -> DueItem {
+        DueItem {
+            owner: OwnerId::new(owner).unwrap(),
+            id,
+            account: wemailit_core::AccountId(1),
+            host_scope: String::new(),
+        }
+    }
+
+    /// A fresh owner per test (the in-flight entries are per process).
+    fn owner(test: &str, n: u32) -> String {
+        format!("user:worker-test-{test}-{n}")
+    }
+
+    /// Whether `owner` is in flight (a free entry is taken and given back).
+    fn in_flight(work: Work, owner: &str) -> bool {
+        InFlight::take(work, &OwnerId::new(owner).unwrap()).is_none()
+    }
+
+    async fn ended(tasks: Vec<tokio::task::JoinHandle<()>>) {
+        for task in tasks {
+            tokio::time::timeout(BOUND, task)
+                .await
+                .expect("a worker task did not end")
+                .expect("a worker task failed");
+        }
+    }
+
+    /// Sets its flag when dropped: shows a future was ended.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_owner_is_given_back_after_the_item_limit() {
+        let who = owner("limit", 1);
+        let places = Arc::new(Semaphore::new(1));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let tasks = start_each(
+            &stopped,
+            vec![item(&who, 1)],
+            Work::Send,
+            &places,
+            Duration::from_millis(100),
+            |stopped: Arc<AtomicBool>, _| async move {
+                let _d = Dropped(stopped);
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            },
+        );
+        assert!(in_flight(Work::Send, &who));
+        ended(tasks).await;
+        assert!(stopped.load(Ordering::SeqCst), "the slow item was ended");
+        assert!(!in_flight(Work::Send, &who), "the owner was given back");
+        assert_eq!(places.available_permits(), 1, "the place was given back");
+    }
+
+    /// Re-review W3: a panic stays in the item's task (logged there) and the
+    /// owner and place are given back.
+    #[tokio::test]
+    async fn a_panic_is_caught_and_the_owner_given_back() {
+        let who = owner("panic", 1);
+        let places = Arc::new(Semaphore::new(1));
+        let tasks = start_each(
+            &(),
+            vec![item(&who, 2)],
+            Work::Wake,
+            &places,
+            BOUND,
+            |(), _| async move { panic!("a test panic") },
+        );
+        ended(tasks).await;
+        assert!(!in_flight(Work::Wake, &who));
+        assert_eq!(places.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_ended_task_ends_its_item_and_gives_the_owner_back() {
+        let who = owner("abort", 1);
+        let places = Arc::new(Semaphore::new(1));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(Notify::new());
+        let tasks = start_each(
+            &(stopped.clone(), started.clone()),
+            vec![item(&who, 3)],
+            Work::Replies,
+            &places,
+            BOUND,
+            |(stopped, started): (Arc<AtomicBool>, Arc<Notify>), _| async move {
+                let _d = Dropped(stopped);
+                started.notify_one();
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            },
+        );
+        tokio::time::timeout(BOUND, started.notified())
+            .await
+            .expect("the item started");
+        for task in tasks {
+            task.abort();
+            let ended = tokio::time::timeout(BOUND, task).await.expect("ended");
+            assert!(ended.is_err_and(|e| e.is_cancelled()));
+        }
+        tokio::time::timeout(BOUND, async {
+            while !stopped.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the item's task was ended with it");
+        assert!(!in_flight(Work::Replies, &who));
+        assert_eq!(places.available_permits(), 1);
+    }
+
+    /// Re-review W1: with no free place an owner waits in turn and keeps its
+    /// turn, even for longer than the item limit; nobody is skipped.
+    #[tokio::test]
+    async fn owners_wait_in_turn_for_a_place_and_keep_their_turn() {
+        let places = Arc::new(Semaphore::new(1));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let owners: Vec<String> = (1..=4).map(|n| owner("turn", n)).collect();
+        let items = owners.iter().zip(10..).map(|(o, id)| item(o, id)).collect();
+        let tasks = start_each(
+            &order,
+            items,
+            Work::Send,
+            &places,
+            // Each item ends well within it; the fourth owner waits about
+            // 3 x 80 ms for its place, longer than the limit.
+            Duration::from_millis(150),
+            |order: Arc<Mutex<Vec<i64>>>, item| async move {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                order.lock().unwrap().push(item.id);
+            },
+        );
+        assert_eq!(tasks.len(), 4);
+        ended(tasks).await;
+        let mut done = order.lock().unwrap().clone();
+        done.sort_unstable();
+        assert_eq!(done, vec![10, 11, 12, 13], "every owner was served");
+        for o in &owners {
+            assert!(!in_flight(Work::Send, o));
+        }
+    }
+
+    /// One item per owner per round, and none for an owner in flight.
+    #[tokio::test]
+    async fn one_item_per_owner_and_none_for_one_in_flight() {
+        let (a, b) = (owner("once", 1), owner("once", 2));
+        let places = Arc::new(Semaphore::new(4));
+        let gate = Arc::new(Notify::new());
+        let first = start_each(
+            &gate,
+            vec![item(&a, 20), item(&a, 21)],
+            Work::Wake,
+            &places,
+            BOUND,
+            |gate: Arc<Notify>, _| async move { gate.notified().await },
+        );
+        assert_eq!(first.len(), 1, "one item of the owner per round");
+        let second = start_each(
+            &gate,
+            vec![item(&a, 21), item(&b, 22)],
+            Work::Wake,
+            &places,
+            BOUND,
+            |_gate: Arc<Notify>, _| async move {},
+        );
+        assert_eq!(second.len(), 1, "the owner in flight is skipped");
+        ended(second).await;
+        gate.notify_one();
+        ended(first).await;
+        assert!(!in_flight(Work::Wake, &a));
     }
 }

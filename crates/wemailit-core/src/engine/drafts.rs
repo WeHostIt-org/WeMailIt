@@ -727,6 +727,10 @@ impl Scope {
         draft: Draft,
         manual: bool,
     ) -> Result<DraftSaved> {
+        // Not saved over while its scheduled send is going out (E4); the
+        // Send Later paths refuse that on their own.
+        self.refuse_while_scheduled_sending(draft_id.clone(), Vec::new())
+            .await?;
         self.save_draft_at(account, draft_id, draft, manual, None)
             .await
     }
