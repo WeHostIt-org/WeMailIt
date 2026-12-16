@@ -734,7 +734,18 @@ async fn large_attachment(ada: &mut Client<'_>) -> (String, u64) {
 /// `size` bytes (sending time: 1 second plus one per `rate` bytes) with `GET
 /// /api/v1/health` pipelined behind it, and reads about 40 KiB a second
 /// (always within the write timeout) until the connection ends.
-async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
+///
+/// `socket_buffer` fixes the size of the operating system's buffers on both
+/// ends of the connection; `None` leaves them to the system. A client on Linux
+/// still reads what its own receive buffer took before the server reset the
+/// connection, and that buffer may be several MiB where the system allows it:
+/// at 40 KiB a second, more than half a minute of reading after the server's
+/// end is gone.
+async fn slow_pipelined_download(
+    size: usize,
+    rate: u64,
+    socket_buffer: Option<u32>,
+) -> SlowDownload {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use wemailit_server::serve::{serve, ServeLimits};
     let (fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
@@ -748,7 +759,15 @@ async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
         .add_raw_message("INBOX", &large_attachment_message(size));
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let (path, length) = large_attachment(&mut ada).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // Set before listening: accepted connections take the listener's size.
+    let server_socket = tokio::net::TcpSocket::new_v4().unwrap();
+    let client_socket = tokio::net::TcpSocket::new_v4().unwrap();
+    if let Some(bytes) = socket_buffer {
+        server_socket.set_send_buffer_size(bytes).unwrap();
+        client_socket.set_recv_buffer_size(bytes).unwrap();
+    }
+    server_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = server_socket.listen(16).unwrap();
     let addr = listener.local_addr().unwrap();
     let limits = ServeLimits {
         write_timeout: std::time::Duration::from_secs(30),
@@ -771,7 +790,7 @@ async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
         cookies.join("; ")
     );
     let deadline = std::time::Duration::from_secs(1 + length.div_ceil(rate));
-    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut stream = client_socket.connect(addr).await.unwrap();
     let started = tokio::time::Instant::now();
     stream.write_all(requests.as_bytes()).await.unwrap();
     let mut received = Vec::new();
@@ -837,7 +856,7 @@ async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
 /// operating system already took still reaches the client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pipelined_request_does_not_lift_the_download_deadline() {
-    let seen = slow_pipelined_download(512 * 1024, 64 * 1024).await;
+    let seen = slow_pipelined_download(512 * 1024, 64 * 1024, None).await;
     let text = String::from_utf8_lossy(&seen.received);
     assert!(
         text.starts_with("HTTP/1.1 200"),
@@ -865,11 +884,13 @@ async fn a_pipelined_request_does_not_lift_the_download_deadline() {
 /// the deadline while the server still sends, and the slot is held until then.
 /// The client may see the end a little later: it reads slowly, and first gets
 /// what the operating system had already taken from the server. What must hold
-/// at the deadline is the server's side: the slot is free again.
+/// at the deadline is the server's side: the slot is free again. Small socket
+/// buffers keep both true whatever the system's defaults: the server cannot
+/// hand everything over early, and the client has little left to read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slow_reader_is_cut_off_at_the_download_deadline() {
     const SIZE: usize = 4 * 1024 * 1024;
-    let seen = slow_pipelined_download(SIZE, 512 * 1024).await;
+    let seen = slow_pipelined_download(SIZE, 512 * 1024, Some(64 * 1024)).await;
     assert_eq!(seen.responses(), 1);
     assert!(
         seen.ended + std::time::Duration::from_millis(500) >= seen.deadline
