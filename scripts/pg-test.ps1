@@ -216,7 +216,8 @@ switch ($Command) {
                 throw "127.0.0.1:$Port is in use by another program; set WEMAILIT_PG_PORT to a free port"
             }
             $options = "-p $Port -h 127.0.0.1 -c fsync=off -c synchronous_commit=off " +
-                "-c full_page_writes=off -c max_connections=200 -c shared_buffers=64MB"
+                "-c full_page_writes=off -c max_connections=200 -c max_locks_per_transaction=512 " +
+                "-c shared_buffers=64MB"
             $log = Join-Path $Data 'server.log'
             $code = Invoke-PgCtl "-D $(QuoteArg $Data) -l $(QuoteArg $log) -w -o $(QuoteArg $options) start"
             if ($code -ne 0) { throw "pg_ctl start failed ($code); see $Data\server.log" }

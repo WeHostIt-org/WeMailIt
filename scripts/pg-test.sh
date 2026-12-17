@@ -98,7 +98,7 @@ start)
         echo "Already running on 127.0.0.1:$(running_port)"
     else
         "$PG_CTL" -D "$DATA" -l "$DATA/server.log" -w \
-            -o "-p $PORT -h 127.0.0.1 -k '' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200 -c shared_buffers=64MB" \
+            -o "-p $PORT -h 127.0.0.1 -k '' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200 -c max_locks_per_transaction=512 -c shared_buffers=64MB" \
             start
         echo "Running on 127.0.0.1:$(running_port)"
     fi

@@ -7,6 +7,8 @@ pub mod feed_site;
 pub mod mailcow_fake;
 pub mod mailcowfake;
 pub mod mailfake;
+#[cfg(unix)]
+pub mod read_only;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

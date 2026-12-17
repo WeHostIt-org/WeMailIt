@@ -2145,26 +2145,11 @@ fn hold_open(path: &Path) -> Held {
     )
 }
 
-/// While it lives, the files in a directory cannot be removed.
-#[cfg(unix)]
-struct Held(PathBuf);
-
-#[cfg(unix)]
-impl Drop for Held {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-}
-
 /// Keeps `path` from being removed while the guard lives: its directory
-/// without write permission (unless the tests run as root).
+/// without write permission.
 #[cfg(unix)]
-fn hold_open(path: &Path) -> Held {
-    use std::os::unix::fs::PermissionsExt as _;
-    let dir = path.parent().unwrap().to_owned();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    Held(dir)
+fn hold_open(path: &Path) -> common::read_only::ReadOnlyDir {
+    common::read_only::ReadOnlyDir::new(path.parent().unwrap())
 }
 
 /// The rename never replaces a file: a different file at the new name is

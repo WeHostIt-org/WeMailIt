@@ -2086,17 +2086,8 @@ fn block_rename(dir: &Path) -> std::fs::File {
 
 /// Makes renaming `mail.db` in `dir` fail until the returned guard drops.
 #[cfg(unix)]
-fn block_rename(dir: &Path) -> impl Drop {
-    /// Gives the directory its permissions back.
-    use std::os::unix::fs::PermissionsExt as _;
-    struct ReadOnly(PathBuf);
-    impl Drop for ReadOnly {
-        fn drop(&mut self) {
-            std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-    }
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    ReadOnly(dir.to_path_buf())
+fn block_rename(dir: &Path) -> common::read_only::ReadOnlyDir {
+    common::read_only::ReadOnlyDir::new(dir)
 }
 
 /// A side file whose new name is taken stays under its old name, said in a

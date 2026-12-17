@@ -159,6 +159,9 @@ rust:clippy:
 # a test fail, instead of printing SKIPPED, when the database is missing, so
 # a green job proves those tests ran. max_connections leaves room for one to
 # three connections per test with the runner's default test threads.
+# max_locks_per_transaction: setting up or dropping a test's schemas locks every
+# table and index in them at once, and many tests do that at the same time; the
+# default of 64 ran out (error 53200).
 rust:test:
   extends: .rust
   stage: test
@@ -166,7 +169,7 @@ rust:test:
     - name: postgres:18-alpine
       alias: postgres
       command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
-                "-c", "max_connections=200", "-c", "shared_buffers=32MB"]
+                "-c", "max_connections=200", "-c", "max_locks_per_transaction=512", "-c", "shared_buffers=32MB"]
   variables:
     POSTGRES_USER: wemailit_test
     # Not a secret: the password of a throwaway service that lives for one job.
@@ -222,7 +225,7 @@ rust:linux-containment:
     - name: postgres:18-alpine
       alias: postgres
       command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
-                "-c", "max_connections=200", "-c", "shared_buffers=32MB"]
+                "-c", "max_connections=200", "-c", "max_locks_per_transaction=512", "-c", "shared_buffers=32MB"]
   variables:
     POSTGRES_USER: wemailit_test
     # Not a secret: the password of a throwaway service that lives for one job.

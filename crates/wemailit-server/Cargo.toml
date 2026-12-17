@@ -73,6 +73,10 @@ tokio = { workspace = true, features = ["test-util", "io-util", "process"] }
 # The local fake identity provider of the single sign-on tests: its certificate.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
+# A directory that is read-only for root too (tests/common/read_only.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "thread"] }
+
 # A misbehaving HTML worker for the containment tests (tests/html_worker.rs). It
 # needs the engine's test-support feature, which only the dev-dependency above
 # enables, so it is built for tests and never by `cargo build --release -p
