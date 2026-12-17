@@ -1,0 +1,1946 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · More Mail Actions Mockup (Undo, Recent And Nested Folders)</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite"), as desktop-accounts.html. Tokens added for these screens
+   are grouped under "Mail actions" at the end; "mockup-only" ones belong
+   to the review strip and notes, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --quick-reply-h: 64px;
+  --menu-min-w: 176px;
+  --z-sticky: 1;
+  --z-menu: 10;
+
+  /* Mail actions (new) */
+  --ctx-menu-w: 248px;                   /* right-click menu */
+  --picker-w: 304px;                     /* Move To folder picker */
+  --picker-list-h: 272px;                /* picker folder list, scrolls beyond */
+  --summary-w: 440px;                    /* reading pane while several are chosen */
+  --keys-col-w: 210px;                   /* shortcut table: keys column */
+
+  /* Mockup-only */
+  --strip-h: 40px;                       /* review control strip */
+  --notes-w: 340px;                      /* review notes column */
+  --mock-folders-w: 200px;               /* folder pane, narrowed so the notes fit beside it */
+  --mock-list-w: 340px;                  /* message list, narrowed likewise */
+  --mock-shell-min-w: 1040px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+
+/* Mockup marker on controls this mockup adds (switch off in the strip) */
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost:disabled { color: var(--color-text-faint); }
+.btn-danger:hover:not(:disabled) { color: var(--color-danger); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.kbd {
+  font-family: var(--font-mono); font-size: var(--font-size-2xs);
+  padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs);
+  border: var(--border-width) solid var(--color-border); color: var(--color-text-faint);
+  white-space: nowrap;
+}
+
+.tag {
+  display: inline-flex; align-items: center;
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-cyan { background: var(--tag-cyan-bg); color: var(--tag-cyan-fg); }
+.tag-green { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.tag-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.tag-amber { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.tag-pink { background: var(--tag-pink-bg); color: var(--tag-pink-fg); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+.av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+
+/* =====================================================================
+   MOCKUP STRIP (review controls, not part of the product)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+/* =====================================================================
+   STAGE, VIEWS AND NOTES (as desktop-accounts.html)
+   ===================================================================== */
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes .btn-secondary { margin-top: var(--space-5); }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .rec { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .alt { display: block; margin-top: var(--space-2); color: var(--color-text-muted); font-style: italic; }
+
+/* =====================================================================
+   MAIL WINDOW (as main-window.html and web/src/mail/mail.css)
+   ===================================================================== */
+.shell {
+  position: relative;
+  display: grid; height: 100%;
+  min-width: var(--mock-shell-min-w); min-height: var(--mock-shell-min-h);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h);
+  grid-template-areas: "rail top" "rail main" "status status";
+  overflow: hidden;
+}
+.workspace {
+  grid-area: main;
+  display: grid; min-height: 0;
+  grid-template-columns: var(--mock-folders-w) var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed);
+}
+
+/* Rail */
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute;
+  left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4);
+  width: var(--stripe-width); border-radius: var(--radius-pill);
+  background: var(--color-rail-indicator);
+}
+
+/* Top bar */
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+  min-width: var(--space-0);
+}
+.topbar .new-msg { min-width: calc(var(--mock-folders-w) - var(--space-9)); }
+.search {
+  flex: 0 1 var(--search-w); min-width: 0;
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-faint);
+}
+.search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.topbar .spacer { flex: 1; }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+/* Folder pane */
+.folders {
+  background: var(--color-bg-chrome);
+  border-right: var(--border-width) solid var(--color-border);
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-4) var(--space-8);
+}
+.folder-section + .folder-section { margin-top: var(--space-7); }
+.folder-heading {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  color: var(--color-text-faint); border-radius: var(--radius-xs);
+}
+.folder-heading .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; }
+.folder-heading .acct-addr { font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: left; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+.folder {
+  display: flex; align-items: center; gap: var(--space-4); width: 100%;
+  padding: var(--folder-pad-y) var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.folder .icon { color: var(--color-text-muted); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected-strong); font-weight: var(--font-weight-semibold); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+.folder .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder.indent { padding-left: calc(var(--space-4) + var(--space-9)); }
+.folder.quarantine .icon { color: var(--color-flag); }
+.folder .pill-warn { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); padding: var(--space-1) var(--space-4); border-radius: var(--radius-pill); background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* Message list */
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-2); display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y));
+  padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.list-toolbar .spacer { flex: 1; }
+.chip-filter {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border-strong);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.chip-filter:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.chip-filter[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.sort-btn { font-size: var(--font-size-xs); }
+
+/* Selection bar: replaces the filter row while several conversations are chosen (new) */
+.sel-bar { gap: var(--space-4); background: var(--color-accent-soft); }
+.sel-bar .sel-count { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.sel-bar .btn { padding: var(--space-0) var(--space-4); }
+.sel-bar .sel-box { display: inline-grid; place-items: center; width: var(--avatar-md); height: var(--control-h); border-radius: var(--radius-xs); }
+
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg-scroll:focus-visible { outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.date-group {
+  position: sticky; top: var(--space-0); z-index: var(--z-sticky);
+  padding: var(--space-3) var(--row-pad-x);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps); text-transform: uppercase;
+  color: var(--color-text-muted);
+  display: flex; justify-content: space-between;
+}
+.date-group .n { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-medium); letter-spacing: normal; }
+.msg {
+  position: relative; display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5);
+  width: 100%;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width));
+  text-align: left; cursor: default;
+  border-bottom: var(--border-width) solid var(--color-divider);
+  transition: background var(--transition-fast);
+}
+.msg:hover { background: var(--color-surface-hover); }
+.msg:focus-visible, .msg.menu-target { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); }
+.msg.acct-1::before { background: var(--color-account-1); }
+.msg .avatar, .msg .row-check { grid-row: 1 / span 3; grid-column: 1; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); }
+.msg .thread-count { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); background: var(--color-surface-sunken); color: var(--color-text-muted); border: var(--border-width) solid var(--color-border); font-variant-numeric: tabular-nums; }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.msg .ind { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg .ind .flag { color: var(--color-flag); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.msg.unread .subject { font-weight: var(--font-weight-semibold); }
+.msg.unread .time { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.unread-dot { position: absolute; left: calc(var(--stripe-width) + var(--space-2)); top: calc(var(--row-pad-y) + var(--space-3)); width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-unread); }
+.msg:not(.unread) .unread-dot { visibility: hidden; }
+
+/* Row checkbox (new): takes the avatar's place on hover, and on every row while several are chosen */
+.row-check { width: var(--avatar-md); height: var(--avatar-md); display: none; place-items: center; border-radius: var(--radius-pill); }
+.msg:hover .row-check, .msg-scroll[data-checking="true"] .row-check { display: grid; }
+.msg:hover .avatar, .msg-scroll[data-checking="true"] .avatar { display: none; }
+.box {
+  width: var(--icon-md); height: var(--icon-md);
+  display: grid; place-items: center;
+  border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-xs);
+  background: var(--color-surface-raised); color: transparent;
+}
+.box svg.icon { width: var(--icon-sm); height: var(--icon-sm); stroke-width: var(--border-width-strong); }
+.box.on, .box.mixed { background: var(--color-action); border-color: var(--color-action); color: var(--color-text-on-accent); }
+.row-check:hover .box { border-color: var(--color-accent); }
+
+/* Reading pane */
+.reader { container-type: inline-size; container-name: reader; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--toolbar-pad-y) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  flex-wrap: nowrap; overflow: hidden;
+}
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-toolbar .btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+
+/* Result strip under the toolbar: the same element as today's ".reader-error.action-error" */
+.action-error {
+  display: flex; align-items: flex-start; gap: var(--space-4);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+  color: var(--color-danger);
+}
+.action-error .msgs { flex: 1; padding-top: var(--space-1); }
+.action-error ul { list-style: disc; padding-left: var(--space-8); margin-top: var(--space-2); }
+.action-error ul + p { margin-top: var(--space-2); }
+
+.conv-head { margin-bottom: var(--space-7); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.conv-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.card { background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.thread { display: flex; flex-direction: column; gap: var(--space-4); }
+.mail { padding: var(--msg-card-pad); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); width: 100%; text-align: left; }
+.mail-head .who { flex: 1; min-width: 0; overflow: hidden; }
+.mail-head .who > span { display: block; }
+.mail-head .name { font-weight: var(--font-weight-semibold); font-size: var(--font-size-md); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.mail-head .to, .mail-head .preview { color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mail.collapsed { padding-top: var(--space-5); padding-bottom: var(--space-5); background: var(--color-surface); }
+.mail.collapsed .mail-head { align-items: center; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.mail-body p + p { margin-top: var(--space-5); }
+.mail-body .sig { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.quick-reply { border-top: var(--border-width) solid var(--color-border); background: var(--color-surface); padding: var(--space-5) var(--space-9); }
+.quick-reply .inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.qr-box { display: flex; flex-direction: column; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.qr-box .qr-to { font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-3) var(--space-5) var(--space-0); }
+.qr-box .qr-ph { min-height: calc(var(--quick-reply-h) / 2); padding: var(--space-3) var(--space-5); font-size: var(--font-size-md); color: var(--color-text-faint); }
+
+.pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: var(--space-4); height: 100%; color: var(--color-text-muted); padding: var(--space-10); }
+.pane-empty h3 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+
+/* Several chosen: the reading pane says so (new) */
+.summary { max-width: var(--summary-w); margin: var(--space-10) auto var(--space-0); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); }
+.summary-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.summary h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.summary-meta { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.summary-list { align-self: stretch; margin-top: var(--space-4); text-align: left; }
+.summary-list li { display: grid; grid-template-columns: var(--avatar-sm) minmax(0, 1fr) auto; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-5); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); }
+.summary-list li:first-child { border-top: var(--space-0); }
+.summary-list .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary-list .f { color: var(--color-text-muted); font-size: var(--font-size-xs); white-space: nowrap; }
+.summary-list .more { grid-template-columns: minmax(0, 1fr); color: var(--color-text-muted); }
+.summary-hint { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-top: var(--space-2); }
+
+/* Collapsed contact sidebar */
+.sidebar { background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; align-items: center; padding: var(--toolbar-pad-y) var(--space-0); }
+.sidebar svg { transform: scaleX(-1); }
+
+/* Status bar */
+.statusbar {
+  grid-area: status;
+  display: flex; align-items: center; gap: var(--space-8);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-top: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap;
+}
+.statusbar .item { display: inline-flex; align-items: center; gap: var(--space-3); }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); }
+.statusbar .spacer { flex: 1; }
+
+/* Menus (as web/src/App.css .menu, .menu-item; .menu-sep as twostep.css) */
+.menu {
+  position: absolute; z-index: var(--z-menu);
+  min-width: var(--menu-min-w);
+  display: flex; flex-direction: column; gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+.ctx-menu { width: var(--ctx-menu-w); }
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.menu-item svg.icon { color: var(--color-text-muted); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--color-surface-hover); }
+.menu-item:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
+.menu-item:disabled, .menu-item:disabled svg.icon { color: var(--color-text-faint); }
+.menu-item.danger:hover:not(:disabled) { color: var(--color-danger); }
+.menu-item__label { flex: 1; }
+.menu-kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.menu-label { padding: var(--space-2) var(--space-4) var(--space-1); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+
+/* Move To picker (new) */
+.picker {
+  position: absolute; z-index: var(--z-menu);
+  width: var(--picker-w); margin-top: var(--space-2);
+  display: flex; flex-direction: column; gap: var(--space-4);
+  padding: var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.picker-h { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); padding: var(--space-0) var(--space-1); }
+.picker-h span { display: block; font-weight: var(--font-weight-regular); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.picker .search { flex: none; }
+.picker-list { max-height: var(--picker-list-h); overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-1); }
+.picker-opt {
+  display: flex; align-items: center; gap: var(--space-4); width: 100%;
+  min-height: var(--control-h); padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left;
+}
+.picker-opt .icon { color: var(--color-text-muted); }
+.picker-opt .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-opt .parent { color: var(--color-text-muted); }
+.picker-opt .nm b { font-weight: var(--font-weight-bold); color: var(--color-accent-text); }
+.picker-opt .hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); white-space: nowrap; }
+.picker-opt:hover:not(:disabled) { background: var(--color-surface-hover); }
+.picker-opt[aria-selected="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.picker-opt[aria-selected="true"] .icon { color: var(--color-accent-text); }
+.picker-opt:disabled, .picker-opt:disabled .icon { color: var(--color-text-faint); }
+.picker-opt.indent { padding-left: calc(var(--space-4) + var(--space-9)); }
+.picker-group { padding: var(--space-3) var(--space-4) var(--space-1); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.picker-empty { padding: var(--space-7) var(--space-4); text-align: center; font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.picker-empty b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.picker-foot { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+
+/* Reader toolbar narrowing (as main-window.html) */
+@container reader (max-width: 520px) { .reader-toolbar .opt-narrow { display: none; } .reader-toolbar { padding-left: var(--space-4); padding-right: var(--space-4); } }
+@container reader (max-width: 440px) { .reader-toolbar .lbl-core { display: none; } }
+@container reader (max-width: 640px) { .reader-toolbar .lbl-opt { display: none; } .reader-toolbar .btn { padding: var(--space-0) var(--space-4); } }
+
+/* =====================================================================
+   KEYBOARD SHORTCUTS PAGE
+   ===================================================================== */
+.page { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.page h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.page .lede { margin-top: var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.keys-block { margin-top: var(--space-8); }
+.keys-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+table.keys { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
+.keys th, .keys td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.keys th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.keys td:first-child { width: var(--keys-col-w); }
+.keys td:first-child .kbd + .kbd { margin-left: var(--space-2); }
+.keys td.st { width: var(--keys-col-w); white-space: nowrap; }
+.keys .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.st-new { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.st-changed { background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* =====================================================================
+   MORE MAIL ACTIONS (this mockup): Undo, Recent Folders, nested folders,
+   phone frames. Tokens below mirror web/src/styles/tokens.css where they
+   exist there; "new" ones are proposed; "mockup-only" ones are not product.
+   ===================================================================== */
+:root {
+  /* From tokens.css (compose notes, phone layout) */
+  --toast-w: 460px;
+  --z-toast: 6;
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --fab-size: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --row-touch-pad-y: 12px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+  --z-fab: 5;
+  --z-scrim: 19;
+  --z-sheet: 20;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  --spin: 900ms linear infinite;
+  /* New */
+  --folder-indent-step: var(--space-7);  /* one nesting level, in the picker and the folder pane */
+  /* Mockup-only */
+  --mock-phone-w: 375px;
+  --mock-phone-h: 700px;
+  --mock-audit-col-w: 200px;
+}
+.decisions li::before { content: "D" counter(d) ". "; }
+
+/* ---------- Undo note (the same note as "Draft Moved To Trash", web/src/compose/composer.css .toast) ---------- */
+.toast {
+  position: absolute; z-index: var(--z-toast);
+  left: var(--space-0); right: var(--space-0); bottom: calc(var(--statusbar-h) + var(--space-8));
+  margin: var(--space-0) auto;
+  width: var(--toast-w); max-width: calc(100% - 2 * var(--space-8));
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: start;
+  padding: var(--space-5) var(--space-4) var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+.toast.busy > .icon { color: var(--color-text-muted); animation: spin var(--spin); }
+.toast.warn > .icon { color: var(--color-warning-text); }
+.toast.err > .icon { color: var(--color-danger); }
+.toast strong { font-weight: var(--font-weight-semibold); display: block; }
+.toast p { margin: var(--space-0); color: var(--color-text-muted); }
+.toast .acts { display: flex; gap: var(--space-2); margin-top: var(--space-3); margin-left: calc(-1 * var(--space-5)); }
+.toast .close { margin-top: calc(-1 * var(--space-1)); }
+.btn-sm { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-5); }
+.toast .btn-undo { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Undo inside the result strip (partly done) */
+.action-error .strip-acts { display: flex; gap: var(--space-2); margin-top: var(--space-3); margin-left: calc(-1 * var(--space-5)); }
+.action-error .strip-acts .btn { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.action-error.calm { color: var(--color-text); }
+
+/* ---------- Picker: groups, nesting, paths (new) ---------- */
+.picker-opt.lvl { padding-left: calc(var(--space-4) + var(--depth) * var(--folder-indent-step)); }
+.picker-opt .path { color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
+.picker-opt.nosel { cursor: default; }
+.picker-list [role="group"] + [role="group"] { margin-top: var(--space-3); border-top: var(--border-width) solid var(--color-divider); padding-top: var(--space-2); }
+.folder.lvl { padding-left: calc(var(--space-4) + var(--depth) * var(--folder-indent-step)); }
+.picker-opt.is-new, .picker-group.is-new { outline-offset: calc(-1 * var(--border-width)); }
+
+/* ---------- What exists (audit) ---------- */
+.audit td:first-child { width: var(--mock-audit-col-w); font-weight: var(--font-weight-medium); }
+.audit td { font-size: var(--font-size-sm); }
+.audit code { white-space: nowrap; }
+.st-built { background: var(--color-success-soft); color: var(--color-success); }
+.st-gap { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.st-bug { background: var(--color-danger-soft); color: var(--color-danger); }
+.page h2.section { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); margin-top: var(--space-10); }
+.page p.para { margin-top: var(--space-4); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page ol.steps { list-style: decimal; padding-left: var(--space-8); margin-top: var(--space-4); display: grid; gap: var(--space-3); line-height: var(--line-height-body); }
+.page ul.dots { list-style: disc; padding-left: var(--space-8); margin-top: var(--space-4); display: grid; gap: var(--space-3); line-height: var(--line-height-body); color: var(--color-text-muted); }
+.page ul.dots b, .page ol.steps b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+
+/* ---------- Phone frames (mockup-only frame; insides as phone-layout.html) ---------- */
+.phones { display: flex; flex-wrap: wrap; gap: var(--space-10); padding: var(--space-9) var(--space-10); align-items: flex-start; }
+.phone-cap { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.phone {
+  position: relative; overflow: hidden;
+  width: var(--mock-phone-w); height: var(--mock-phone-h);
+  display: flex; flex-direction: column;
+  background: var(--color-surface);
+  border: var(--border-width-strong) solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  font-size: var(--font-size-touch-md);
+  --control-h: var(--touch-min);
+  --font-size-sm: var(--font-size-touch-sm);
+  --font-size-xs: var(--font-size-touch-xs);
+}
+.p-appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-2); padding: var(--space-0) var(--space-2); border-bottom: var(--border-width) solid var(--color-border); background: var(--color-bg-chrome); }
+.p-appbar.sel { background: var(--color-accent-soft); }
+.p-appbar .ttl { flex: 1; min-width: 0; }
+.p-appbar .ttl b { display: block; font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); }
+.p-appbar .ttl span { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-appbar.sel .ttl b { color: var(--color-accent-text); }
+.p-appbar .icon-btn { width: var(--touch-min); height: var(--touch-min); }
+.p-list { flex: 1; overflow: hidden; }
+.p-row { position: relative; display: grid; grid-template-columns: var(--avatar-touch) minmax(0, 1fr); column-gap: var(--space-6); padding: var(--row-touch-pad-y) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); }
+.p-row[aria-selected="true"] { background: var(--color-surface-selected); }
+.p-row .avatar, .p-row .p-check { width: var(--avatar-touch); height: var(--avatar-touch); grid-row: 1 / span 3; }
+.p-check { display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-action); color: var(--color-text-on-accent); }
+.p-check svg.icon { stroke-width: var(--border-width-strong); }
+.p-row .l1 { display: flex; gap: var(--space-3); min-width: 0; }
+.p-row .from { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-row.unread .from { font-weight: var(--font-weight-bold); }
+.p-row .tm { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.p-row .sj, .p-row .sn { font-size: var(--font-size-touch-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-row .sn { color: var(--color-text-muted); }
+.p-fab { position: absolute; z-index: var(--z-fab); right: var(--gutter-touch); bottom: var(--gutter-touch); width: var(--fab-size); height: var(--fab-size); border-radius: var(--radius-pill); display: grid; place-items: center; background: var(--color-action); color: var(--color-text-on-accent); }
+.p-fab.up { bottom: calc(var(--gutter-touch) + var(--fab-size) + var(--space-9)); }
+.phone .toast { bottom: var(--gutter-touch); width: auto; left: var(--gutter-touch); right: var(--gutter-touch); max-width: none; font-size: var(--font-size-touch-sm); }
+.phone .toast .btn { height: var(--touch-min); }
+.p-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.p-sheet { position: absolute; z-index: var(--z-sheet); left: var(--space-0); right: var(--space-0); bottom: var(--space-0); max-height: 85%; display: flex; flex-direction: column; background: var(--color-surface-raised); border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); }
+.p-handle { width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) auto var(--space-2); }
+.p-sheet-h { display: flex; align-items: flex-start; gap: var(--space-4); padding: var(--space-2) var(--gutter-touch) var(--space-4); }
+.p-sheet-h div { flex: 1; }
+.p-sheet-h b { display: block; font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); }
+.p-sheet-h span { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.p-filter { margin: var(--space-0) var(--gutter-touch) var(--space-4); height: var(--touch-min); display: flex; align-items: center; gap: var(--space-4); padding: var(--space-0) var(--space-5); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); font-size: var(--font-size-touch-input); }
+.p-sheet-list { overflow-y: auto; padding-bottom: var(--space-6); }
+.p-group { padding: var(--space-4) var(--gutter-touch) var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.p-item { display: flex; align-items: center; gap: var(--space-6); width: 100%; min-height: var(--sheet-item-h); padding: var(--space-0) var(--gutter-touch); text-align: left; font-size: var(--font-size-touch-md); }
+.p-item.lvl { padding-left: calc(var(--gutter-touch) + var(--depth) * var(--folder-indent-step)); }
+.p-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-item .path { color: var(--color-text-muted); }
+.p-item .hint { font-size: var(--font-size-touch-xs); color: var(--color-text-faint); }
+.p-item:disabled { color: var(--color-text-faint); }
+.view-main .phones-ctl { padding: var(--space-0) var(--space-10); }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6.5 12h11"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></symbol>
+    <symbol id="i-inboxes" viewBox="0 0 24 24"><path d="M4 11.5 6 5h12l2 6.5V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 11.5h4.5a3.5 3.5 0 0 0 7 0H20"/><path d="M7 2.5h10"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-draft" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="m10 16 1-3 4.5-4.5 2 2L13 15z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-spam" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v5M12 16.2v.1"/></symbol>
+    <symbol id="i-not-junk" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+    <symbol id="i-folder-move" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/><path d="M8.5 13h7M13 10.5l2.5 2.5-2.5 2.5"/></symbol>
+    <symbol id="i-mail-open" viewBox="0 0 24 24"><path d="M3.5 10 12 4.5l8.5 5.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="m3.5 10 8.5 5.5 8.5-5.5"/></symbol>
+    <symbol id="i-mail-dot" viewBox="0 0 24 24"><path d="M14 6.5H5a2 2 0 0 0-2 2V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="m3.5 8 7 5 4-2.8"/><circle cx="18.5" cy="6.5" r="2.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="M12 8.5v4M12 15.5v.1"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2.5 4 2.5 4h-11"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5.5l-4 1.5v-7z"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M14 6h6.5M14 11h4.5M14 16h2.5"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 4 12l6 6"/><path d="M4.5 12H14a6 6 0 0 1 6 6v1"/></symbol>
+    <symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 7 3 12l5 5"/><path d="M13 7l-5 5 5 5"/><path d="M8.5 12H15a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 6 6 6-6 6"/><path d="M19.5 12H10a6 6 0 0 0-6 6v1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8.5" cy="8.5" r="1.3"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M9 10l2 2-2 2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-stack" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M6.5 6h11M9 3h6"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 6 4.5 10.5 9 15"/><path d="M5 10.5h9a5.5 5.5 0 0 1 0 11h-2"/></symbol>
+    <symbol id="i-spinner" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.3v.1"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1"/><path d="M17.5 3.5v3.4h-3.4M6.5 20.5v-3.4h3.4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="exists" aria-pressed="true">1 What Exists</button>
+    <button type="button" data-view="undo" aria-pressed="false">2 Undo</button>
+    <button type="button" data-view="picker" aria-pressed="false">3 Move To: Recent And Nested</button>
+    <button type="button" data-view="phone" aria-pressed="false">4 Phone</button>
+    <button type="button" data-view="partial" aria-pressed="false">5 Partly Done</button>
+    <button type="button" data-view="keys" aria-pressed="false">6 Keys And Screen Readers</button>
+    <button type="button" data-view="plan" aria-pressed="false">7 Build Plan</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to a mail server; all names are fictional.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. What exists ===================== -->
+  <section class="view" data-view="exists" aria-label="What Exists Today">
+    <div class="view-main">
+      <div class="page">
+        <h1>What Exists Today</h1>
+        <p class="lede">The job asked for Move To, Mark Unread, Junk and Not Junk, and choosing several conversations in the web client. Almost all of it was mocked up in <code>design/mockups/mail-actions.html</code> (approved) and built in commit 8ec0f99 ("Add Junk, Move To, Mark Unread and choosing several conversations"). It is on <code>claude/next-wave</code> today and documented in <code>docs/mail-window.md</code>. Only the line in <code>docs/index.md</code> still said "planned"; this branch corrects it.</p>
+
+        <div class="keys-block">
+          <h2>Asked For, Item By Item</h2>
+          <table class="keys audit">
+            <thead><tr><th scope="col">Asked For</th><th scope="col">Where It Is</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              <tr><td>Move To Any Folder</td><td>mail-actions.html view 3. <code>web/src/mail/MoveToPicker.tsx</code> (desktop width), <code>MoveToSheet.tsx</code> (phone), <code>MailView.tsx</code> <code>chooseFolder</code>; server <code>POST /mail/folders/{id}/move</code> with <code>targetFolderId</code>.</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Mark Unread</td><td>mail-actions.html view 1: one toggle beside Flag (Shift+U, Shift+I). <code>ReadingPane.tsx</code>, <code>ConversationMenu.tsx</code>; server <code>POST /mail/folders/{id}/flags</code> with <code>seen: false</code>.</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Mark As Junk, Not Junk</td><td>mail-actions.html views 1 and 5 (Ctrl+Alt+J). The engine moves to Junk and sets <code>$Junk</code> (out of Junk: <code>$NotJunk</code>) where the folder allows keywords.</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Choosing Several Conversations</td><td>mail-actions.html view 2. <code>MessageList.tsx</code>: checkbox in the avatar's place, Ctrl+click, Shift+click range, X, Shift+Up/Down, Ctrl+A, Select All N (the listed rows), Clear, Escape. <code>choosing.test.tsx</code>.</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Archive, Delete, Move To, Read/Unread, Flag, Junk On All Chosen</td><td>Reading pane toolbar and right-click menu act on every chosen conversation; one request per folder; limit <code>maxActionMessages</code> (1,000).</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Toolbar And Right-Click Menu</td><td>mail-actions.html views 1 and 4; <code>ConversationMenu.tsx</code> (Menu key, Shift+F10).</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Bar With A Count</td><td>List header "3 Selected", Select All 14, Clear; the reading pane's "3 Conversations Selected" summary; on a phone the top bar.</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Phone: Long Press</td><td>phone-layout.html; <code>MessageList.tsx</code> <code>longPress</code> (and Android's <code>contextmenu</code>); phone bar: Archive, Delete, Mark Read or Unread, More (Flag, Move To, Junk, Select All).</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Partly Done</td><td>mail-actions.html view 6; <code>actionNotice.ts</code>: one sentence per kind, counted in messages.</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Keyboard Shortcuts</td><td>mail-actions.html view 7; docs/mail-window.md "Keyboard Shortcuts".</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Delete Means Trash</td><td>Always a move to Trash; Trash to Trash is refused by the engine ("WeMailIt does not delete mail permanently").</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Picker: Search</td><td>Filter box: any part of the name or the parent's name.</td><td class="st"><span class="tag st-built">Built</span></td></tr>
+              <tr><td>Picker: Recent Folders</td><td>mail-actions.html D3 of view 3 said "not now". Not built. Proposed in view 3.</td><td class="st"><span class="tag st-gap">Missing</span></td></tr>
+              <tr><td>Picker: Nested Folders</td><td>One indent for any depth, and only the parent's name, so two folders called "2026" look alike. Same in <code>FolderPane.tsx</code>. Proposed in view 3.</td><td class="st"><span class="tag st-gap">Partly</span></td></tr>
+              <tr><td>Undo</td><td>Not built: docs/mail-window.md lists "undoing a change" as not available yet; mail-actions.html view 6 D4 said "there is no undo yet". Proposed in views 2, 4 and 5.</td><td class="st"><span class="tag st-gap">Missing</span></td></tr>
+              <tr><td>Screen-Reader Labels</td><td>Rows, menu name with the count ("Conversation Actions, 3 Conversations"), picker combobox: built. Undo announcements and folder paths: proposed in view 6.</td><td class="st"><span class="tag st-gap">Partly</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="keys-block">
+          <h2>Server Facts That Shape This</h2>
+          <table class="keys audit">
+            <thead><tr><th scope="col">Fact</th><th scope="col">Detail</th><th scope="col">Effect</th></tr></thead>
+            <tbody>
+              <tr><td>One Folder Per Request</td><td><code>crates/wemailit-server/src/api/mail_actions.rs</code>: each request names one source folder; conversations stand for their messages in it. A choice from All Inboxes, Flagged or a search is one request per folder.</td><td class="st"><span class="tag">Fine</span></td></tr>
+              <tr><td>Two At Once Per Person</td><td><code>ACTIONS_PER_PERSON = 2</code> (<code>crates/wemailit-server/src/mail.rs</code>); a third answers <code>429 mail_busy</code> at once. <code>MailView.tsx</code> sends every folder's request together (<code>Promise.allSettled</code>), so a choice from three or more folders gets "Other changes to your mail are still being made" for the rest. Not covered by a test today.</td><td class="st"><span class="tag st-bug">Gap</span></td></tr>
+              <tr><td>Limits</td><td>At most 1,000 ids of each kind and <code>maxActionMessages</code> (1,000) messages per request; 120 actions a minute per person; 24 at once server-wide.</td><td class="st"><span class="tag">Fine</span></td></tr>
+              <tr><td>Where Moved Mail Went</td><td>Each moved message's new id comes back as <code>movedToMessageId</code> when the mail server reports it (MOVE or UIDPLUS; Mailcow's Dovecot does). This is what Undo needs; no new route.</td><td class="st"><span class="tag">Fine</span></td></tr>
+              <tr><td>Flags Before The Change</td><td>The flags report says only "done" per message, also for messages that were already read or flagged. Undoing Mark Read exactly needs each message's earlier state: the engine has it (<code>ActionTarget.flags</code>) but does not return it.</td><td class="st"><span class="tag st-gap">Small Change</span></td></tr>
+              <tr><td>What Junk Does</td><td>A move to the Junk folder, then <code>$Junk</code> on the copies (out of Junk, except to Trash: <code>$NotJunk</code>), best effort. Mailcow's own spam learning reacts to the move into or out of Junk; that part needs a check on a real Mailcow.</td><td class="st"><span class="tag">Fine</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-ex-h">
+      <h2 class="notes-h" id="n-ex-h">About This View</h2>
+      <p class="notes-p">A review page, not a screen. It answers "what is already there" before anything new is proposed, so nothing approved is drawn twice.</p>
+      <p class="notes-p">This mockup is a <b>new file</b> beside <code>mail-actions.html</code> and does not change that one: <code>mail-actions.html</code> is approved and built, and stays the record of what was agreed. Extending it would mix approved and unapproved screens in one file.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">What This Mockup Proposes</h3>
+        <ul class="notes-list">
+          <li><b>Undo</b> for every change you make by hand, one or several conversations (views 2, 4, 5).</li>
+          <li><b>Recent Folders</b> at the top of Move To, and <b>nested folders</b> shown at their real depth with their path (view 3).</li>
+          <li><b>Two requests at a time</b> when the chosen conversations come from several folders (view 7).</li>
+          <li>The screen-reader wording for all of it (view 6).</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Undo ===================== -->
+  <section class="view fill" data-view="undo" aria-label="Undo" hidden>
+    <div class="view-main" data-host="undo"></div>
+    <aside class="notes" aria-labelledby="n-un-h">
+      <h2 class="notes-h" id="n-un-h">About This View</h2>
+      <p class="notes-p">Three conversations are chosen in the Inbox. Press Archive, Delete, Junk, Move To, Mark Read, Mark Unread or Flag (or E, Delete, V): the note at the bottom offers <b>Undo</b>. Press Undo or Z. Reset puts the view back.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-un">What Undo Finds</span>
+          <div class="segmented" role="group" aria-labelledby="c-un" data-ctl="undo">
+            <button type="button" data-v="works" aria-pressed="true">Works</button>
+            <button type="button" data-v="none" aria-pressed="false">Server Did Not Say Where</button>
+            <button type="button" data-v="fails" aria-pressed="false">Undo Fails</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The note</b> is the one the mail window already shows for "Draft Moved To Trash": bottom centre, 10 seconds, kept while the pointer or the keyboard focus is on it, Dismiss (×). It appears once the server has answered; until then it says "Moving 3 Conversations To Archive…".</li>
+          <li><b>Only the last change</b> can be undone. A new change replaces the note. Leaving the folder, searching or a sync does not remove it.</li>
+          <li><b>Undo of a move</b> moves the messages back from where they went to the folder each came from, using the ids the server reported. Undo of Delete takes them out of Trash; of Junk, out of Junk; of Not Junk, back into Junk.</li>
+          <li><b>Undo of Mark Read, Mark Unread, Flag, Remove Flag</b> puts each message back as it was, so a conversation that was half read is half read again.</li>
+          <li><b>After Undo</b> the rows come back in their places and are chosen again, so another action can follow; the reading pane is not changed and nothing is marked read. The note says "3 Conversations Moved Back To Inbox." for 4 seconds, without Undo.</li>
+          <li><b>Server did not say where</b> (a mail server without MOVE reporting; not Mailcow): the note offers no Undo and says where they are, with Open Projects.</li>
+          <li><b>Undo fails</b>: the note says why, and where the messages are now; no second Undo.</li>
+          <li>Marking read by opening a conversation (the one-second rule) gets no note: it is not a change you asked for, and Mark Unread undoes it.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions" style="counter-reset: d 0">
+          <li><b>Undo for every change made by hand</b>: Archive, Delete, Junk, Not Junk, Move To, Mark Read, Mark Unread, Flag and Remove Flag, for one or several conversations.<span class="rec">Recommended: yes. One rule; people do not have to remember which actions can be taken back.</span><span class="alt">Or: only for moves (Archive, Delete, Junk, Move To)?</span></li>
+          <li><b>The note: the existing draft note, 10 seconds, kept under the pointer or focus, last change only.</b><span class="rec">Recommended: yes, the same timing and look as Discard Draft and the calendar's moves.</span><span class="alt">Or: a stack of notes, one per change?</span></li>
+          <li><b>Undo of a move uses the ids the server reported</b>, through the existing move route; messages without one cannot be undone and the note says where they are.<span class="rec">Recommended: yes. No new server route. Mailcow reports them, so in practice Undo always works there.</span></li>
+          <li><b>Undo of Junk marks the messages "not junk"</b> on the way out (the engine sets <code>$NotJunk</code> on any move out of Junk, and Mailcow's spam filter learns from the move itself).<span class="rec">Recommended: accept it. Taking a mistaken Junk back is a "this is not junk" signal anyway.</span><span class="alt">Or: server work so an Undo only removes <code>$Junk</code> without adding <code>$NotJunk</code> (cannot stop Mailcow's own learning from the move).</span></li>
+          <li><b>Undo of read and flag changes restores each message's own earlier state</b>, which needs the server to report it (<code>wasSeen</code>, <code>wasFlagged</code> per message).<span class="rec">Recommended: yes, a small server change (view 7).</span><span class="alt">Or: no server change, restore per conversation: a half-read conversation would come back all unread.</span></li>
+          <li><b>Keys: Z and Ctrl+Z</b>, only while the note shows, and not while typing in a field or the composer.<span class="rec">Recommended: yes. Z as in Gmail, beside E, V and X; Ctrl+Z because people try it.</span></li>
+          <li><b>After Undo the conversations are chosen again</b>, in their places, and the open conversation stays as it is.<span class="rec">Recommended: yes, so a wrong action can be followed by the right one at once.</span><span class="alt">Or: end the choice and leave the list as it was before?</span></li>
+          <li><b>The wording says where, never "deleted"</b>: "Moved To Trash", "Moved Back To Inbox".<span class="rec">Recommended: yes, as the rest of the window.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="undo">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Move To: recent and nested ===================== -->
+  <section class="view fill" data-view="picker" aria-label="Move To With Recent And Nested Folders" hidden>
+    <div class="view-main" data-host="picker"></div>
+    <aside class="notes" aria-labelledby="n-pk-h">
+      <h2 class="notes-h" id="n-pk-h">About This View</h2>
+      <p class="notes-p">Move To pressed with three conversations chosen. The picker works: type in the filter, Up and Down, Enter or click moves (with the Undo note of view 2), Escape closes. The folder pane on the left shows the same depth.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-pk">Picker</span>
+          <div class="segmented" role="group" aria-labelledby="c-pk" data-ctl="picker">
+            <button type="button" data-v="open" aria-pressed="true">Just Opened</button>
+            <button type="button" data-v="same" aria-pressed="false">Filter: Two Called 2026</button>
+            <button type="button" data-v="first" aria-pressed="false">No Recent Folders Yet</button>
+            <button type="button" data-v="nomatch" aria-pressed="false">No Match</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Recent Folders</b>: the last three folders you moved to with Move To in this account, newest first, each with its path. Shown only while the filter is empty. Archive, Trash, Junk and the Inbox are left out (they have their own buttons). The current folder is left out of Recent.</li>
+          <li>Kept in this browser (or the desktop app) only, as folder ids, never names. A folder that no longer exists drops out. If the browser blocks site storage, there are no recent folders and nothing else changes.</li>
+          <li><b>All Folders</b> follows the folder pane's order, each level indented one step deeper (up to four steps; deeper folders stay at the fourth with their path shown).</li>
+          <li><b>Filtering</b> matches any part of the whole path, so "vendor" finds Vendor Contracts and every folder inside it. Matches show without indent and with their path ("Projects / Vendor Contracts / 2026"), so two folders with the same name can be told apart.</li>
+          <li><b>A parent that cannot hold mail</b> (a folder only for folders, such as Shared here) is shown greyed with "Cannot Hold Mail", so the tree under it reads right; it cannot be chosen.</li>
+          <li>Unchanged: the heading, Current Folder, Same As Junk, Same As Delete, the keys, the no-match text, and that choosing Junk or Trash does the same as Junk or Delete.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions" style="counter-reset: d 8">
+          <li><b>Recent Folders: three, per account, Move To choices only, kept on this device.</b><span class="rec">Recommended: yes. Three keep the list short; the filter finds the rest.</span><span class="alt">Or: five? Or kept on the server, shared by every device (a new setting)?</span></li>
+          <li><b>Real depth and full paths</b> in the picker, the phone's Move To sheet and the folder pane.<span class="rec">Recommended: yes, all three, from one shared helper, so the same folder looks the same everywhere.</span><span class="alt">Or: the picker only, leaving the folder pane at one indent?</span></li>
+          <li><b>Parents that cannot hold mail are shown greyed</b>, not left out.<span class="rec">Recommended: yes; left out, their folders would look like top-level ones.</span></li>
+          <li><b>No collapsing of folders in the picker.</b><span class="rec">Recommended: no collapsing; the filter is quicker, and the picker stays one list for the keyboard.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="picker">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone Width" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">Three phone screens (375 pixels wide). Choosing by long press, the bar with the count and the sheets are as built (phone-layout.html); new here are the Undo note and Recent Folders in the Move To sheet.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-ph">Second Screen</span>
+          <div class="segmented" role="group" aria-labelledby="c-ph" data-ctl="phone">
+            <button type="button" data-v="moving" aria-pressed="false">Moving</button>
+            <button type="button" data-v="moved" aria-pressed="true">Moved, With Undo</button>
+            <button type="button" data-v="back" aria-pressed="false">Moved Back</button>
+            <button type="button" data-v="fails" aria-pressed="false">Undo Fails</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Choosing</b> (as built): press and hold a conversation or tap its avatar; tap others to add them. The top bar shows "3 Selected" with Archive, Delete, Mark Read or Unread and More (Flag, Move To, Junk, Select All). X or Back ends it.</li>
+          <li><b>After an action</b> the choice ends and the note sits at the bottom, across the width; the New Message button moves up above it while it shows. Undo is a full 44-pixel button.</li>
+          <li>On a phone the note stays 10 seconds and is not kept by a touch (there is no hover); the timer starts again when the screen comes back from the background.</li>
+          <li><b>Move To sheet</b>: Recent Folders first, then all folders at their depth, as on the desktop. One tap moves.</li>
+          <li>The phone's Back does not undo: it closes the note's screen only as it does today (one step back).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions" style="counter-reset: d 12">
+          <li><b>On a phone the note is full width at the bottom and the New Message button moves up while it shows.</b><span class="rec">Recommended: yes; the note never covers the button or the last row's actions.</span></li>
+          <li><b>The phone's Move To sheet gets Recent Folders too.</b><span class="rec">Recommended: yes; it saves the most typing on a phone.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Partly done ===================== -->
+  <section class="view fill" data-view="partial" aria-label="Partly Done With Undo" hidden>
+    <div class="view-main" data-host="partial"></div>
+    <aside class="notes" aria-labelledby="n-pa-h">
+      <h2 class="notes-h" id="n-pa-h">About This View</h2>
+      <p class="notes-p">Three conversations (7 messages) were moved to Projects; 5 moved, 2 were copied but could not be removed from Inbox. The red strip under the toolbar is the one built today; new is Undo inside it.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-pa">Outcome</span>
+          <div class="segmented" role="group" aria-labelledby="c-pa" data-ctl="partial">
+            <button type="button" data-v="part" aria-pressed="true">Partly Moved</button>
+            <button type="button" data-v="undopart" aria-pressed="false">Undo Partly Failed</button>
+            <button type="button" data-v="refused" aria-pressed="false">Refused (Nothing Moved)</button>
+            <button type="button" data-v="busy" aria-pressed="false">Several Folders, Busy</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Partly done</b>: the strip keeps today's sentences and gets <b>Undo The 5 That Moved</b>. There is no separate note, so there is one message, not two. Z works for it too while it shows. It stays until Dismiss or the next action, as today.</li>
+          <li>Undo moves back only what moved. The 2 that are in both folders stay where they are: they never left the Inbox.</li>
+          <li><b>Undo partly fails</b>: the strip says how many could not be moved back and where they are. No Undo of an Undo.</li>
+          <li><b>Refused</b>: nothing changed, the rows came back (as today); nothing to undo, so no Undo.</li>
+          <li><b>Several folders</b> (All Inboxes, Flagged, a search): at most two folders' changes run at once and the rest wait their turn, so "Other changes to your mail are still being made" no longer appears for the third folder. If the server is busy with something else, the strip says so as today.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions" style="counter-reset: d 14">
+          <li><b>When partly done, Undo sits in the red strip</b> ("Undo The 5 That Moved"), not in a second note.<span class="rec">Recommended: yes, one place to read what happened and to take it back.</span></li>
+          <li><b>An Undo that partly fails says what stayed and where</b>, and offers nothing more.<span class="rec">Recommended: yes; Move To from that folder is the way on.</span></li>
+          <li><b>Changes over several folders run two at a time</b> in the web client (and the desktop app), instead of all at once.<span class="rec">Recommended: yes, a client fix only; the server's limit of two per person stays.</span><span class="alt">Or: raise the server's limit, or add one request that spans folders (a new route)?</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="partial">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Keys and screen readers ===================== -->
+  <section class="view" data-view="keys" aria-label="Keys And Screen Readers" hidden>
+    <div class="view-main">
+      <div class="page">
+        <h1>Keys And Screen Readers</h1>
+        <p class="lede">The keys and wording this mockup adds. Every other key stays as in docs/mail-window.md "Keyboard Shortcuts". Like E and V, the new keys do nothing while you type in a field, while the composer, a menu, the picker or a dialog is open, and they go by the key's place on the keyboard.</p>
+
+        <div class="keys-block">
+          <h2>Keys</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">Keys</th><th scope="col">Action</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              <tr><td><span class="kbd">Z</span> <span class="kbd">Ctrl+Z</span></td><td>Undo the last change, while its note (or the red strip's Undo) shows<span class="why">As in Gmail; Ctrl+Z because people try it. Inside a text field Ctrl+Z keeps undoing typing.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td>Typing in Move To</td><td>Filters by any part of the folder's path<span class="why">Was: the name or the parent's name.</span></td><td class="st"><span class="tag st-changed">Changed</span></td></tr>
+              <tr><td><span class="kbd">Up</span> <span class="kbd">Down</span> in Move To</td><td>Go through Recent Folders, then All Folders, as one list; greyed folders are skipped</td><td class="st"><span class="tag st-changed">Changed</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="keys-block">
+          <h2>What A Screen Reader Hears</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">When</th><th scope="col">What It Hears</th><th scope="col">How</th></tr></thead>
+            <tbody>
+              <tr><td>A move has been made</td><td>"3 conversations moved to Archive. Undo, Z."<span class="why">Not while it is under way, so it does not hear two messages for one change.</span></td><td class="st">Note, <code>role="status"</code></td></tr>
+              <tr><td>A read or flag change</td><td>"3 conversations marked unread. Undo, Z."</td><td class="st">Note, <code>role="status"</code></td></tr>
+              <tr><td>The Undo button</td><td>"Undo: move 3 conversations back to Inbox", key Z</td><td class="st"><code>aria-label</code>, <code>aria-keyshortcuts</code></td></tr>
+              <tr><td>After Undo</td><td>"3 conversations moved back to Inbox." The focus goes to the first of them in the list, which is chosen again ("3 Selected").</td><td class="st">Note, then focus</td></tr>
+              <tr><td>Undo not possible, Undo failed</td><td>The note's text as shown, for example "Cannot move these 3 conversations back to Inbox: …"</td><td class="st">Note, <code>role="status"</code></td></tr>
+              <tr><td>Partly done</td><td>The red strip's sentences, then its Undo button "Undo the 5 that moved"</td><td class="st">Strip, <code>role="alert"</code> (as today)</td></tr>
+              <tr><td>Move To options</td><td>"Cutover Weekend, in Projects, Harbor Migration"; "Junk, same as Junk"; "Inbox, current folder, unavailable"; "Shared, cannot hold mail, unavailable"</td><td class="st"><code>role="option"</code> with the path in its name</td></tr>
+              <tr><td>Move To groups</td><td>"Recent Folders" and "All Folders"</td><td class="st"><code>role="group"</code> with a label</td></tr>
+              <tr><td>Folder pane depth</td><td>"Renewals, level 4"</td><td class="st"><code>aria-level</code> on the folder tree items</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="para">The note never takes the keyboard focus by itself, so typing and arrowing through the list carry on; Tab reaches it after the reading pane. Pressing Undo with the keyboard moves the focus to the restored rows; Dismiss gives it back to where it was before the note.</p>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-ky-h">
+      <h2 class="notes-h" id="n-ky-h">About This View</h2>
+      <p class="notes-p">A list for review. Once built it goes into docs/mail-window.md ("Keyboard Shortcuts", "Changing Mail" and "Move To").</p>
+      <p class="notes-p">The decisions for these keys are D6 (view 2) and D10 (view 3).</p>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Build plan ===================== -->
+  <section class="view" data-view="plan" aria-label="Build Plan" hidden>
+    <div class="view-main">
+      <div class="page">
+        <h1>Build Plan</h1>
+        <p class="lede">One builder, one branch, after approval. Already built and not to be redone: Move To, Mark Unread, Junk and Not Junk, choosing several, the right-click menu, the phone's choosing and sheets, partial-result sentences, the keys of mail-actions.html.</p>
+
+        <h2 class="section">1. Server (Rust): Flags Before The Change</h2>
+        <ul class="dots">
+          <li><b>Core</b> (<code>crates/wemailit-core</code>): <code>ActionResult</code> gets the message's flags before the change for flag actions (from <code>ActionTarget.flags</code> in <code>engine/actions.rs</code> <code>store_flags_locked</code>); none for moves.</li>
+          <li><b>Server</b> (<code>crates/wemailit-server/src/api/mail_actions.rs</code>): <code>ActionResultView</code> gets optional <code>wasSeen</code> and <code>wasFlagged</code> (left out when not known). Regenerate <code>api/openapi.json</code>.</li>
+          <li><b>Desktop</b> (<code>apps/desktop/src-tauri/src/commands/wire.rs</code> <code>ActionReportView</code>, <code>contract_tests.rs</code>): the same two fields.</li>
+          <li><b>No new route for Undo</b>: Undo of a move is <code>POST /mail/folders/{target}/move</code> with <code>messageIds</code> = the reported <code>movedToMessageId</code>s and <code>targetFolderId</code> = the original folder.</li>
+          <li><b>Tests</b>: <code>tests/mail_actions.rs</code>: the earlier flags are reported (one read and one unread message in one conversation); a move and its Undo by <code>movedToMessageId</code> (Inbox to Archive and back; out of Trash; out of Junk sets <code>$NotJunk</code>; into Junk again sets <code>$Junk</code>); an Undo naming a message id that is not in the target folder is <code>404</code>. Entries in both <code>tests/mail.rs</code> and <code>tests/mail_security.rs</code> for the changed <code>/flags</code> answer. Core: <code>action_tests.rs</code> for the earlier flags.</li>
+        </ul>
+
+        <h2 class="section">2. Web Client</h2>
+        <ul class="dots">
+          <li><code>web/src/api/types.ts</code>, <code>http.ts</code>, <code>tauri.ts</code>, <code>fake.ts</code>: <code>wasSeen</code>, <code>wasFlagged</code>; the fake reports <code>movedToMessageId</code> and keeps moved messages so they can be moved back.</li>
+          <li><code>web/src/mail/model.ts</code>, <code>source.ts</code>, <code>serverSource.ts</code>, <code>sampleSource.ts</code>: <code>ActionOutcome</code> keeps per-message results (where each went, what it was); <code>ConversationSelection</code> may name messages (for Undo).</li>
+          <li><b>New</b> <code>web/src/mail/undo.ts</code>: from an action's outcomes, the Undo plan (one request per folder they went to and came from), its texts, and whether Undo is possible.</li>
+          <li><b>New</b> <code>web/src/mail/UndoNote.tsx</code>: the note (same CSS as the draft note, <code>.toast</code>), 10 seconds, held under pointer or focus; on a phone full width with the New Message button moved up.</li>
+          <li><code>MailView.tsx</code>: keep the last change; Z and Ctrl+Z; restore rows and the choice; run per-folder requests at most two at once (a small queue used by flags, moves and Undo).</li>
+          <li><code>actionNotice.ts</code>: "Undo The N That Moved" in the strip, and the sentences for an Undo that fails or partly fails.</li>
+          <li><b>New</b> <code>web/src/mail/recentFolders.ts</code>: three folder ids per account in local storage, newest first, safe when storage is blocked.</li>
+          <li><code>MoveToPicker.tsx</code>, <code>MoveToSheet.tsx</code>, <code>folderFilter.ts</code>: groups (Recent, All), depth, full paths, greyed parents; <code>FolderPane.tsx</code>: depth and <code>aria-level</code>; <code>mail.css</code>: <code>--folder-indent-step</code>.</li>
+          <li><b>Tests</b> (Vitest): <code>undo.test.ts</code>; <code>recentFolders.test.ts</code>; <code>folderFilter</code> paths and same-named folders; <code>actions.test.tsx</code> (note, Z, Ctrl+Z not in a field, 10 seconds with fake timers, held under pointer); <code>choosing.test.tsx</code> (Undo after several, chosen again); <code>inFlight.test.tsx</code> (three folders run two at a time; Undo while another change runs); <code>contract.test.ts</code> (the new fields); a phone test for the note and the moved button.</li>
+        </ul>
+
+        <h2 class="section">3. Docs</h2>
+        <ul class="dots">
+          <li><code>docs/mail-window.md</code>: an "Undo" part under "Changing Mail" (and take "undoing a change" out of "Not available yet"); Recent Folders and paths under "Move To"; Z in "Keyboard Shortcuts"; the phone part.</li>
+          <li><code>docs/index.md</code>: Undo in the feature table (this branch already corrects the stale "planned" line).</li>
+          <li><code>docs/mail-sync.md</code>: how Undo is carried out on the mail server.</li>
+        </ul>
+
+        <h2 class="section">4. Order Of Work</h2>
+        <ol class="steps">
+          <li>The two-at-a-time queue and its test (fixes the gap on its own).</li>
+          <li>Server and desktop fields, tests, <code>openapi.json</code>.</li>
+          <li>Outcome plumbing, <code>undo.ts</code>, the note, keys, restore; tests.</li>
+          <li>Partly done strip with Undo; tests.</li>
+          <li>Recent Folders, depth and paths in picker, sheet and folder pane; tests.</li>
+          <li>Docs. Merge check runs the server <code>mail</code> and <code>mail_security</code> tests.</li>
+        </ol>
+
+        <h2 class="section">Not In This Build</h2>
+        <ul class="dots">
+          <li>Undo after the note has gone (a history of changes), Undo of Send, Undo of marking read by opening.</li>
+          <li>Creating a folder from Move To (no folder creation exists yet).</li>
+          <li>Choosing every conversation in a folder beyond those listed ("Select all 2,345"): the 1,000-message limit would split it.</li>
+        </ul>
+
+        <h2 class="section">To Check On A Real Mailcow (Not Done Here)</h2>
+        <ul class="dots">
+          <li>That Dovecot reports <code>movedToMessageId</code> for every move (MOVE with UIDPLUS), so Undo is always offered.</li>
+          <li>How Mailcow's spam learning treats Junk then Undo (learn as spam, then as not spam) and whether it needs anything from WeMailIt.</li>
+        </ul>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-pl-h">
+      <h2 class="notes-h" id="n-pl-h">About This View</h2>
+      <p class="notes-p">Sized for one builder. The decisions are in the notes of views 2 to 5 (D1 to D17).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Summary Of Decisions</h3>
+        <ul class="notes-list">
+          <li><b>Undo</b>: D1 to D8 (view 2).</li>
+          <li><b>Move To</b>: D9 to D12 (view 3).</li>
+          <li><b>Phone</b>: D13, D14 (view 4).</li>
+          <li><b>Partly done, several folders</b>: D15 to D17 (view 5).</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function convWord(n) { return n === 1 ? 'Conversation' : n + ' Conversations'; }
+  function convWordLower(n) { return n === 1 ? 'this conversation' : 'these ' + n + ' conversations'; }
+  var NA = ' aria-disabled="true" title="Not Available Yet"';
+
+  /* ---------- Theme (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* ---------- Sample data (fictional; as mail-actions.html) ---------- */
+  var ACCT = 'dana.reyes@example.com';
+  var GROUPS = ['Today', 'Yesterday', 'Earlier This Week', 'Last Week'];
+  var FOLDERS = [
+    { id: 'inbox', name: 'Inbox', icon: 'i-inbox', role: 'inbox' },
+    { id: 'drafts', name: 'Drafts', icon: 'i-draft' },
+    { id: 'sent', name: 'Sent', icon: 'i-send' },
+    { id: 'archive', name: 'Archive', icon: 'i-archive', role: 'archive' },
+    { id: 'junk', name: 'Junk', icon: 'i-spam', role: 'junk', hint: 'Same As Junk' },
+    { id: 'trash', name: 'Trash', icon: 'i-trash', role: 'trash', hint: 'Same As Delete' },
+    { id: 'quarantine', name: 'Quarantine', icon: 'i-shield', quarantine: true },
+    { id: 'projects', name: 'Projects' },
+    { id: 'harbor', name: 'Harbor Migration', parent: 'projects' },
+    { id: 'cutover', name: 'Cutover Weekend', parent: 'harbor' },
+    { id: 'dns', name: 'DNS Records', parent: 'harbor' },
+    { id: 'vendor', name: 'Vendor Contracts', parent: 'projects' },
+    { id: 'v2026', name: '2026', parent: 'vendor' },
+    { id: 'renewals', name: 'Renewals', parent: 'v2026' },
+    { id: 'shared', name: 'Shared', noselect: true },
+    { id: 'oncall', name: 'On-Call Rota', parent: 'shared' },
+    { id: 'receipts', name: 'Receipts' },
+    { id: 'r2026', name: '2026', parent: 'receipts' },
+    { id: 'lists', name: 'Lists' },
+    { id: 'community', name: 'Mailcow Community', parent: 'lists' }
+  ];
+  var RECENT = ['cutover', 'r2026', 'vendor'];
+  function fol(id) { for (var i = 0; i < FOLDERS.length; i++) if (FOLDERS[i].id === id) return FOLDERS[i]; return null; }
+  function depth(f) { var d = 0, p = f.parent; while (p) { d++; p = fol(p).parent; } return d; }
+  function ancestors(f) { var a = [], p = f.parent; while (p) { a.unshift(fol(p).name); p = fol(p).parent; } return a; }
+  function fIcon(f) { return f.icon || 'i-folder'; }
+
+  function C(id, av, avc, from, n, time, subj, snip, o) {
+    o = o || {};
+    return { id: id, av: av, avc: avc, from: from, n: n, time: time, subj: subj, snip: snip,
+      unread: !!o.unread, flag: !!o.flag, clip: !!o.clip, tag: o.tag || null, g: o.g || 'Today' };
+  }
+  var INBOX = [
+    C('t1', 'TL', 1, 'Tomas Lindqvist, Hiro Tanaka', 3, '9:42', 'Re: Mailcow Cutover Weekend — Final Checklist', 'Attached the updated checklist and the DNS export. Rollback plan is in the doc…', { flag: true, clip: true, tag: ['cyan', 'Project Harbor'] }),
+    C('a1', 'AO', 2, 'Ada Okafor', 1, '9:15', 'Invoice #4471 for October Hosting', 'Hi Dana, please find the October invoice attached. Payment terms are net 30…', { unread: true, clip: true, tag: ['green', 'Finance'] }),
+    C('b1', 'CI', 6, 'Build Bot', 1, '8:03', 'Nightly Build Passed: wemail-core #812', 'All 1,284 tests passed in 6m 12s. Artifacts are available for 14 days.'),
+    C('h1', 'HT', 3, 'Hiro Tanaka', 5, 'Tue 17:20', 'Re: DKIM Key Rotation Schedule', 'New 2048-bit selector is published. Old key stays live until the 30th.', { unread: true, flag: true, tag: ['cyan', 'Project Harbor'], g: 'Yesterday' }),
+    C('l1', 'LB', 4, 'Lena Brandt', 3, 'Tue 15:04', 'Design Review Notes — Composer Toolbar', 'Summary from today: keep formatting collapsed by default, move templates…', { unread: true, clip: true, tag: ['blue', 'Design'], g: 'Yesterday' }),
+    C('p1', 'PN', 1, 'Priya Natarajan', 1, 'Tue 09:10', 'Invitation: Sprint Planning — Thu 10:00', 'Accepted · Room Juniper · Agenda in the shared notes.', { g: 'Yesterday' }),
+    C('j1', 'JP', 2, 'Juno Park', 1, 'Mon', 'Contract Draft v3 — Support Renewal', 'Redlines from legal are in section 4. Could you confirm the SLA numbers?', { unread: true, clip: true, flag: true, tag: ['amber', 'Legal'], g: 'Earlier This Week' }),
+    C('s1', 'SW', 3, 'Sam Whitfield', 2, 'Mon', 'Re: Spam Filter Thresholds', 'Dropping the reject score to 12 cut quarantine volume by about a third.', { g: 'Earlier This Week' }),
+    C('o1', 'OB', 5, 'Okafor & Bell Hardware', 3, '13 Nov', 'Your Order Has Shipped', 'Rack shelf kit (2) is on its way. Estimated delivery Friday.', { g: 'Last Week' }),
+    C('p2', 'PN', 1, 'Priya Natarajan', 1, '11 Nov', 'Welcome to the Infrastructure Team', 'Glad to have you on board. Here are the docs and the on-call rota.', { g: 'Last Week' })
+  ];
+
+  /* ---------- View state ---------- */
+  function base(sel) {
+    return { folder: 'inbox', rows: INBOX.map(function (c) { return Object.assign({}, c); }), sel: sel.slice(),
+      toast: null, last: null, picker: null, notice: null, timer: null, held: false };
+  }
+  var CTL = { undo: 'works', picker: 'open', phone: 'moved', partial: 'part' };
+  var INIT = {
+    undo: function () { return base(['a1', 'l1', 'o1']); },
+    picker: function (v) {
+      var s = base(['a1', 'l1', 'o1']);
+      s.recent = v === 'first' ? [] : RECENT.slice();
+      s.picker = { filter: v === 'same' ? '2026' : v === 'nomatch' ? 'quarterly' : '', active: 0 };
+      return s;
+    },
+    partial: function (v) {
+      var s = base(v === 'refused' ? ['a1', 'l1', 'o1'] : ['p2']);
+      if (v !== 'refused') s.rows = s.rows.filter(function (c) { return ['l1'].indexOf(c.id) < 0 && (v === 'busy' ? c.id !== 'a1' : true); });
+      s.notice = v;
+      return s;
+    }
+  };
+  var V = {};
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function reset(v) {
+    if (V[v] && V[v].timer) clearTimeout(V[v].timer);
+    if (v === 'phone') { renderPhone(); return; }
+    V[v] = INIT[v](CTL[v]); render(v);
+  }
+
+  function conv(st, id) { for (var i = 0; i < st.rows.length; i++) if (st.rows[i].id === id) return st.rows[i]; return null; }
+  function chosen(st) { return st.sel.map(function (id) { return conv(st, id); }).filter(Boolean); }
+
+  /* ---------- Shell ---------- */
+  var RAIL = '<aside class="rail" aria-label="Modules">' +
+    '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div>' +
+    '<ul>' +
+      '<li><button type="button" class="rail-btn" aria-current="page" aria-label="Mail" title="Mail (Ctrl+1)">' + icon('i-mail', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Calendar" title="Calendar (Ctrl+2)">' + icon('i-calendar', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Contacts" title="Contacts (Ctrl+3)">' + icon('i-contacts', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Tasks" title="Tasks (Ctrl+4)">' + icon('i-tasks', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Notes" title="Notes (Ctrl+5)">' + icon('i-notes', 'lg') + '</button></li>' +
+    '</ul><div class="rail-spacer"></div>' +
+    '<button type="button" class="rail-btn" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button></aside>';
+  var TOPBAR = '<header class="topbar">' +
+    '<button type="button" class="btn btn-primary new-msg">' + icon('i-pen') + 'New Message</button>' +
+    '<div class="search" role="search">' + icon('i-search') + '<input type="search" aria-label="Search Mail" placeholder="Search Mail"><span class="kbd" aria-hidden="true">Ctrl K</span></div>' +
+    '<span class="spacer"></span>' +
+    '<span class="sync-chip">' + icon('i-check-circle', 'sm') + 'Synced · 10:20</span>' +
+    '<button type="button" class="icon-btn" aria-label="Theme" title="Theme">' + icon('i-sun') + '</button>' +
+    '<button type="button" class="account-btn" aria-label="Account: Dana Reyes" title="Dana Reyes"><span class="avatar av-1">DR</span></button>' +
+    '</header>';
+
+  function foldersHtml(st) {
+    var unread = st.rows.filter(function (c) { return c.unread; }).length;
+    var h = '<nav class="folders" aria-label="Folders">' +
+      '<div class="folder-section"><ul>' +
+        '<li><button type="button" class="folder">' + icon('i-inboxes') + '<span class="label">All Inboxes</span><span class="count unread">' + (unread + 3) + '</span></button></li>' +
+        '<li><button type="button" class="folder">' + icon('i-flag') + '<span class="label">Flagged</span><span class="count">4</span></button></li>' +
+      '</ul></div>' +
+      '<div class="folder-section"><button type="button" class="folder-heading" aria-expanded="true"><span class="acct-dot dot-1"></span><span class="acct-addr">' + ACCT + '</span></button><ul role="tree" aria-label="' + ACCT + '">';
+    FOLDERS.forEach(function (f) {
+      var d = depth(f);
+      var cls = 'folder' + (d ? ' lvl' : '') + (d > 1 ? ' is-new' : '') + (f.quarantine ? ' quarantine' : '');
+      var right = '';
+      if (f.quarantine) right = '<span class="pill-warn">3 Held</span>';
+      else if (f.id === 'inbox' && unread) right = '<span class="count unread">' + unread + '</span>';
+      h += '<li role="none"><button type="button" role="treeitem" aria-level="' + (d + 1) + '" class="' + cls + '"' + (d ? ' style="--depth:' + Math.min(d, 4) + '"' : '') + (f.id === st.folder ? ' aria-current="page"' : '') + '>' +
+        icon(fIcon(f)) + '<span class="label">' + esc(f.name) + '</span>' + right + '</button></li>';
+    });
+    return h + '</ul></div></nav>';
+  }
+
+  function rowHtml(st, c) {
+    var on = st.sel.indexOf(c.id) >= 0;
+    var cls = 'msg acct-1' + (c.unread ? ' unread' : '');
+    var label = (c.unread ? 'Unread, ' : '') + c.from + ', ' + c.subj + ', ' + c.time;
+    return '<div role="option" class="' + cls + '" data-id="' + c.id + '" aria-selected="' + on + '" tabindex="' + (st.sel[0] === c.id ? '0' : '-1') + '" aria-label="' + esc(label) + '">' +
+      '<span class="row-check" data-check="' + c.id + '" title="' + (on ? 'Unchoose' : 'Choose') + ' (X)"><span class="box' + (on ? ' on' : '') + '">' + icon('i-check') + '</span></span>' +
+      '<span class="avatar av-' + c.avc + '" aria-hidden="true">' + c.av + '</span>' +
+      '<span class="msg-line"><span class="unread-dot" aria-hidden="true"></span><span class="sender">' + esc(c.from) + '</span>' +
+        (c.n > 1 ? '<span class="thread-count" aria-hidden="true">' + c.n + '</span>' : '') + '<span class="time">' + esc(c.time) + '</span></span>' +
+      '<span class="msg-line"><span class="subject">' + esc(c.subj) + '</span>' +
+        ((c.clip || c.flag) ? '<span class="ind">' + (c.clip ? icon('i-clip', 'sm') : '') + (c.flag ? icon('i-flag', 'sm flag') : '') + '</span>' : '') + '</span>' +
+      '<span class="msg-line"><span class="snippet">' + esc(c.snip) + '</span>' + (c.tag ? '<span class="tag tag-' + c.tag[0] + '">' + esc(c.tag[1]) + '</span>' : '') + '</span>' +
+    '</div>';
+  }
+
+  function listHtml(st) {
+    var multi = st.sel.length > 1;
+    var unread = st.rows.filter(function (c) { return c.unread; }).length;
+    var h = '<section class="list-pane" aria-label="Conversations List">' +
+      '<div class="list-header"><h2>Inbox</h2><span class="meta">' + ACCT + ' · ' + unread + ' Unread</span></div>';
+    if (multi) {
+      var all = st.sel.length === st.rows.length;
+      h += '<div class="list-toolbar sel-bar" role="toolbar" aria-label="Chosen Conversations">' +
+        '<button type="button" class="sel-box" aria-label="' + (all ? 'Unchoose All' : 'Choose All') + '"><span class="box ' + (all ? 'on' : 'mixed') + '">' + icon(all ? 'i-check' : 'i-minus') + '</span></button>' +
+        '<span class="sel-count" role="status">' + st.sel.length + ' Selected</span><span class="spacer"></span>' +
+        (all ? '' : '<button type="button" class="btn btn-ghost">Select All ' + st.rows.length + '</button>') +
+        '<button type="button" class="btn btn-ghost" data-act="clear" title="Clear (Escape)">Clear</button></div>';
+    } else {
+      h += '<div class="list-toolbar" role="toolbar" aria-label="Message List Tools">' +
+        '<button type="button" class="chip-filter" aria-pressed="true">All</button>' +
+        '<button type="button" class="chip-filter" aria-pressed="false">Unread</button>' +
+        '<button type="button" class="chip-filter" aria-pressed="false">' + icon('i-flag', 'sm') + 'Flagged</button>' +
+        '<span class="spacer"></span>' +
+        '<button type="button" class="btn btn-ghost sort-btn" aria-label="Sort: Newest First">' + icon('i-sort', 'sm') + 'Newest</button></div>';
+    }
+    h += '<div class="msg-scroll" role="listbox" aria-label="Conversations" aria-multiselectable="true" data-checking="' + multi + '">';
+    GROUPS.forEach(function (g) {
+      var rows = st.rows.filter(function (c) { return c.g === g; });
+      if (!rows.length) return;
+      h += '<div role="group" aria-label="' + g + '"><div class="date-group" role="presentation"><span>' + g + '</span><span class="n" aria-hidden="true">' + rows.length + '</span></div>';
+      rows.forEach(function (c) { h += rowHtml(st, c); });
+      h += '</div>';
+    });
+    if (!st.rows.length) h += '<div class="pane-empty">' + icon('i-inbox', 'lg') + '<h3>No Conversations</h3><p>This folder is empty.</p></div>';
+    return h + '</div></section>';
+  }
+
+  function toolbarHtml(st) {
+    var list = chosen(st), multi = list.length > 1, none = list.length === 0;
+    var anyUnread = list.some(function (c) { return c.unread; });
+    var allFlag = list.length > 0 && list.every(function (c) { return c.flag; });
+    var dis = none ? ' disabled' : '';
+    var h = '<div class="reader-toolbar" role="toolbar" aria-label="Message Actions">';
+    [['Reply', 'i-reply'], ['Reply All', 'i-reply-all'], ['Forward', 'i-forward']].forEach(function (b) {
+      h += '<button type="button" class="btn btn-ghost" aria-label="' + b[0] + '"' + (multi || none ? ' disabled title="' + b[0] + ' Works On One Conversation"' : '') + '>' + icon(b[1]) + '<span class="lbl-core">' + b[0] + '</span></button>';
+    });
+    h += '<span class="sep" aria-hidden="true"></span>' +
+      '<button type="button" class="btn btn-ghost" data-act="archive" aria-label="Archive" title="Archive (E)" aria-keyshortcuts="E"' + dis + '>' + icon('i-archive') + '<span class="lbl-opt">Archive</span></button>' +
+      '<button type="button" class="btn btn-ghost btn-danger" data-act="delete" aria-label="Delete" title="Delete: Move To Trash (Del)" aria-keyshortcuts="Delete"' + dis + '>' + icon('i-trash') + '<span class="lbl-opt">Delete</span></button>' +
+      '<button type="button" class="btn btn-ghost" data-act="junk" aria-label="Junk" title="Junk (Ctrl+Alt+J)" aria-keyshortcuts="Control+Alt+J"' + dis + '>' + icon('i-spam') + '<span class="lbl-opt">Junk</span></button>' +
+      '<button type="button" class="btn btn-ghost" data-act="move" data-move-btn aria-label="Move To" title="Move To (V)" aria-keyshortcuts="V" aria-haspopup="dialog" aria-expanded="' + !!st.picker + '"' + dis + '>' + icon('i-folder-move') + '<span class="lbl-opt">Move To</span>' + icon('i-chevron-down', 'sm') + '</button>' +
+      '<span class="spacer"></span>' +
+      (anyUnread
+        ? '<button type="button" class="icon-btn" data-act="read" aria-label="Mark Read" title="Mark Read (Shift+I)" aria-keyshortcuts="Shift+I"' + dis + '>' + icon('i-mail-open') + '</button>'
+        : '<button type="button" class="icon-btn" data-act="unread" aria-label="Mark Unread" title="Mark Unread (Shift+U)" aria-keyshortcuts="Shift+U"' + dis + '>' + icon('i-mail-dot') + '</button>') +
+      '<button type="button" class="icon-btn" data-act="' + (allFlag ? 'unflag' : 'flag') + '" aria-label="Flag" title="' + (allFlag ? 'Remove Flag' : 'Flag') + '" aria-pressed="' + allFlag + '"' + dis + '>' + icon('i-flag') + '</button>' +
+      '<button type="button" class="btn btn-ghost" aria-label="More Actions">' + icon('i-more') + '<span class="lbl-core">More</span></button>' +
+      '</div>';
+    return h;
+  }
+
+  function noticeHtml(st) {
+    var n = st.notice; if (!n) return '';
+    var lines = [], acts = '', calm = false;
+    if (n === 'part') {
+      lines = ['2 of 7 messages were copied to Projects but could not be removed from Inbox, so they are in both folders now. The list shows them as they are now.'];
+      acts = '<div class="strip-acts is-new"><button type="button" class="btn btn-ghost btn-sm" data-act="strip-undo" aria-label="Undo The 5 That Moved: Move Them Back To Inbox" aria-keyshortcuts="Z Control+Z" title="Undo (Z)">' + icon('i-undo', 'sm') + 'Undo The 5 That Moved</button></div>';
+    } else if (n === 'undoing') {
+      calm = true; lines = ['Moving 5 messages back to Inbox…'];
+    } else if (n === 'undopart') {
+      lines = ['2 of 5 messages could not be moved back to Inbox: The mail server cannot be reached right now. They are still in Projects. The list shows them as they are now.'];
+    } else if (n === 'refused') {
+      lines = ['Cannot move these 3 conversations to Projects: The mail server does not allow changes in this folder.'];
+    } else if (n === 'busy') {
+      lines = ['Cannot move 1 conversation from Receipts / 2026 to Archive: The server is making many mail changes right now. Wait a moment and try again.', 'The other 2 were moved.'];
+      acts = '<div class="strip-acts is-new"><button type="button" class="btn btn-ghost btn-sm" data-act="strip-undo" aria-label="Undo The 2 That Moved" title="Undo (Z)">' + icon('i-undo', 'sm') + 'Undo The 2 That Moved</button></div>';
+    }
+    return '<div class="action-error' + (calm ? ' calm' : '') + '" role="' + (calm ? 'status' : 'alert') + '"><div class="msgs">' + lines.map(function (l) { return '<p>' + esc(l) + '</p>'; }).join('') + acts + '</div>' +
+      (calm ? '' : '<button type="button" class="icon-btn" data-act="dismiss-strip" aria-label="Dismiss" title="Dismiss">' + icon('i-x', 'sm') + '</button>') + '</div>';
+  }
+
+  function readerHtml(st) {
+    var list = chosen(st);
+    var h = '<article class="reader" aria-label="Reading Pane">' + toolbarHtml(st) + noticeHtml(st);
+    if (list.length > 1) {
+      var msgs = list.reduce(function (s, c) { return s + c.n; }, 0);
+      h += '<div class="reader-scroll"><div class="summary"><div class="summary-icon">' + icon('i-stack', 'lg') + '</div>' +
+        '<h1>' + list.length + ' Conversations Selected</h1><p class="summary-meta">' + msgs + ' Messages · Inbox · ' + ACCT + '</p><ul class="summary-list card">';
+      list.forEach(function (c) { h += '<li><span class="avatar sm av-' + c.avc + '" aria-hidden="true">' + c.av + '</span><span class="s">' + esc(c.subj) + '</span><span class="f">' + esc(c.from) + '</span></li>'; });
+      h += '</ul><button type="button" class="btn btn-secondary" data-act="clear">Clear Selection</button></div></div>';
+    } else if (list.length === 1) {
+      var c = list[0];
+      h += '<div class="reader-scroll"><div class="reader-inner"><header class="conv-head"><h1>' + esc(c.subj.replace(/^Re: /, '')) + '</h1>' +
+        '<div class="conv-meta"><span>' + esc(c.from) + '</span><span aria-hidden="true">·</span><span>' + c.n + (c.n === 1 ? ' Message' : ' Messages') + '</span></div></header>' +
+        '<section class="card mail"><div class="mail-head"><span class="avatar av-' + c.avc + '">' + c.av + '</span><span class="who"><span class="name">' + esc(c.from.split(',')[0]) + '</span><span class="to">To Dana Reyes</span></span><span class="when">' + esc(c.time) + '</span></div>' +
+        '<div class="mail-body"><p>' + esc(c.snip) + '</p></div></section></div></div>';
+    } else {
+      h += '<div class="pane-empty">' + icon('i-mail', 'lg') + '<h3>No Conversation Open</h3><p>Choose a conversation in the list.</p></div>';
+    }
+    return h + '</article>';
+  }
+
+  function toastHtml(t) {
+    if (!t) return '';
+    var ic = t.kind === 'busy' ? 'i-spinner' : t.kind === 'err' ? 'i-alert' : t.kind === 'warn' ? 'i-alert' : 'i-check-circle';
+    var acts = '';
+    if (t.undo) acts += '<button type="button" class="btn btn-ghost btn-sm btn-undo" data-act="undo" aria-label="Undo: ' + esc(t.undo) + '" aria-keyshortcuts="Z Control+Z" title="Undo (Z)">' + icon('i-undo', 'sm') + 'Undo</button>';
+    if (t.open) acts += '<button type="button" class="btn btn-ghost btn-sm" data-act="noop">Open ' + esc(t.open) + '</button>';
+    return '<div class="toast is-new' + (t.kind ? ' ' + t.kind : '') + '" role="status" data-toast>' + icon(ic) +
+      '<div><strong>' + esc(t.title) + '</strong>' + (t.p ? '<p>' + esc(t.p) + '</p>' : '') + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>' +
+      (t.kind === 'busy' ? '<span></span>' : '<button type="button" class="icon-btn close" data-act="dismiss" aria-label="Dismiss" title="Dismiss">' + icon('i-x', 'sm') + '</button>') + '</div>';
+  }
+
+  /* ---------- Move To picker ---------- */
+  function hl(text, q) {
+    var at = q ? text.toLowerCase().indexOf(q) : -1;
+    if (at < 0) return esc(text);
+    return esc(text.slice(0, at)) + '<b>' + esc(text.slice(at, at + q.length)) + '</b>' + esc(text.slice(at + q.length));
+  }
+  function pickerHint(st, f) {
+    if (f.noselect) return 'Cannot Hold Mail';
+    if (f.id === st.folder) return 'Current Folder';
+    return f.hint || '';
+  }
+  function optHtml(st, f, key, mode, q, idx) {
+    var d = depth(f), anc = ancestors(f), hint = pickerHint(st, f);
+    var off = !!(f.noselect || f.id === st.folder);
+    var showPath = mode === 'recent' || !!q;
+    var lvl = !showPath && d ? ' lvl' : '';
+    var label = f.name + (anc.length ? ', in ' + anc.join(', ') : '') + (hint ? ', ' + hint.toLowerCase() : '');
+    var pathTxt = showPath && anc.length ? anc.join(' / ') + ' / ' : '';
+    return '<button type="button" role="option" id="' + key + '" class="picker-opt' + lvl + (mode === 'recent' || d > 1 || f.noselect ? ' is-new' : '') + '"' +
+      (lvl ? ' style="--depth:' + Math.min(d, 4) + '"' : '') +
+      ' aria-selected="' + (idx === st.picker.active && !off) + '"' + (off ? ' disabled aria-disabled="true"' : ' data-folder="' + f.id + '"') + ' tabindex="-1" aria-label="' + esc(label) + '">' +
+      icon(fIcon(f)) + '<span class="nm">' + (pathTxt ? '<span class="path">' + hl(pathTxt, q) + '</span>' : '') + hl(f.name, q) + '</span>' +
+      (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</button>';
+  }
+  function pickerListHtml(st, v) {
+    var q = st.picker.filter.trim().toLowerCase();
+    var offered = [], h = '';
+    var pool = FOLDERS.filter(function (f) { return !f.quarantine; });
+    if (!q && st.recent && st.recent.length) {
+      h += '<div role="group" aria-labelledby="g-rec-' + v + '"><div class="picker-group is-new" id="g-rec-' + v + '">Recent Folders</div>';
+      st.recent.forEach(function (id) { var f = fol(id); if (f && f.id !== st.folder) { h += optHtml(st, f, 'o-' + v + '-r-' + id, 'recent', q, offered.length); offered.push(id); } });
+      h += '</div><div role="group" aria-labelledby="g-all-' + v + '"><div class="picker-group is-new" id="g-all-' + v + '">All Folders</div>';
+    } else h += '<div role="group" aria-label="All Folders">';
+    var shown = pool.filter(function (f) { return !q || (ancestors(f).concat([f.name]).join(' / ').toLowerCase().indexOf(q) >= 0); });
+    shown.forEach(function (f) {
+      var off = f.noselect || f.id === st.folder;
+      h += optHtml(st, f, 'o-' + v + '-t-' + f.id, 'tree', q, off ? -1 : offered.length);
+      if (!off) offered.push(f.id);
+    });
+    h += '</div>';
+    st.picker.offered = offered;
+    if (!shown.length) return '<div class="picker-empty" role="status">No folder matches <b>“' + esc(st.picker.filter) + '”</b>.<br>Check the spelling, or clear the filter.</div>';
+    return h;
+  }
+  function pickerHtml(st, v) {
+    if (!st.picker) return '';
+    var n = st.sel.length;
+    return '<div class="picker" role="dialog" aria-label="Move To Folder" data-picker>' +
+      '<div class="picker-h">Move ' + convWord(n) + ' To<span>' + ACCT + '</span></div>' +
+      '<div class="search">' + icon('i-search', 'sm') + '<input type="text" role="combobox" aria-label="Filter Folders" placeholder="Filter Folders" aria-expanded="true" aria-autocomplete="list" aria-controls="pl-' + v + '" value="' + esc(st.picker.filter) + '" autocomplete="off" spellcheck="false" data-pfilter></div>' +
+      '<div class="picker-list" id="pl-' + v + '" role="listbox" aria-label="Folders">' + pickerListHtml(st, v) + '</div>' +
+      '<div class="picker-foot" aria-hidden="true"><span>↑↓ Choose</span><span>Enter Move</span><span>Esc Close</span></div></div>';
+  }
+  function placePicker(v) {
+    var host = hostOf(v), p = $('[data-picker]', host), b = $('[data-move-btn]', host), shell = $('.shell', host);
+    if (!p || !b || !shell) return;
+    var br = b.getBoundingClientRect(), sr = shell.getBoundingClientRect();
+    p.style.left = (br.left - sr.left) + 'px';
+    p.style.top = (br.bottom - sr.top) + 'px';
+    var act = st_active(V[v]);
+    var inp = $('[data-pfilter]', p);
+    if (act) inp.setAttribute('aria-activedescendant', act);
+  }
+  function st_active(st) {
+    if (!st || !st.picker || !st.picker.offered || !st.picker.offered.length) return null;
+    var sel = $('.picker-opt[aria-selected="true"]');
+    return sel ? sel.id : null;
+  }
+
+  function render(v) {
+    var st = V[v], host = hostOf(v);
+    var keepFocus = document.activeElement && document.activeElement.hasAttribute && document.activeElement.hasAttribute('data-pfilter');
+    host.innerHTML = '<div class="shell">' + RAIL + TOPBAR +
+      '<div class="workspace">' + foldersHtml(st) + listHtml(st) + readerHtml(st) +
+      '<aside class="sidebar" aria-label="Contact Sidebar"><button type="button" class="icon-btn" aria-label="Show Contact Details">' + icon('i-panel-right') + '</button></aside></div>' +
+      '<footer class="statusbar"><span class="item"><span class="ok"></span>Connected</span><span class="item">' + st.rows.length + ' Conversations</span><span class="spacer"></span><span class="item">' + (st.sel.length > 1 ? st.sel.length + ' Selected' : '') + '</span></footer>' +
+      pickerHtml(st, v) + toastHtml(st.toast) + '</div>';
+    if (st.picker) {
+      placePicker(v);
+      var inp = $('[data-pfilter]', host);
+      if (inp && (keepFocus || v === 'picker' || st.picker.focus)) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    }
+  }
+  function refreshPickerList(v) {
+    var st = V[v], host = hostOf(v);
+    $('#pl-' + v, host).innerHTML = pickerListHtml(st, v);
+    var inp = $('[data-pfilter]', host), a = $('.picker-opt[aria-selected="true"]', host);
+    if (a) { inp.setAttribute('aria-activedescendant', a.id); if (a.scrollIntoView) a.scrollIntoView({ block: 'nearest' }); }
+    else inp.removeAttribute('aria-activedescendant');
+  }
+
+  /* ---------- Actions ---------- */
+  var MOVES = {
+    archive: { to: 'archive', verb: 'Moved To Archive' },
+    delete: { to: 'trash', verb: 'Moved To Trash' },
+    junk: { to: 'junk', verb: 'Moved To Junk', p: 'The mail server’s spam filter is told they are junk, where it allows that.' }
+  };
+  function arm(v, ms) {
+    var st = V[v];
+    if (st.timer) clearTimeout(st.timer);
+    st.timer = setTimeout(function () {
+      if (V[v] !== st) return;
+      if (st.held) { arm(v, 1000); return; }
+      st.toast = null; st.last = null; render(v);
+    }, ms);
+  }
+  function later(v, st, fn) { setTimeout(function () { if (V[v] === st) fn(); }, 700); }
+
+  function doMove(v, destId) {
+    var st = V[v], list = chosen(st); if (!list.length) return;
+    var dest = fol(destId), n = list.length;
+    var removed = [];
+    st.rows.forEach(function (c, i) { if (st.sel.indexOf(c.id) >= 0) removed.push({ c: c, i: i }); });
+    var lastIdx = removed[removed.length - 1].i;
+    st.rows = st.rows.filter(function (c) { return st.sel.indexOf(c.id) < 0; });
+    var next = st.rows[Math.min(lastIdx - removed.length + 1, st.rows.length - 1)];
+    st.last = { kind: 'move', removed: removed, sel: st.sel.slice(), dest: dest, n: n };
+    st.sel = next ? [next.id] : [];
+    st.picker = null; st.notice = null;
+    if (st.recent && !dest.role) { st.recent = [destId].concat(st.recent.filter(function (r) { return r !== destId; })).slice(0, 3); }
+    var path = ancestors(dest).concat([dest.name]).join(' / ');
+    st.toast = { kind: 'busy', title: 'Moving ' + convWord(n) + ' To ' + path + '…' };
+    if (st.timer) clearTimeout(st.timer);
+    render(v);
+    later(v, st, function () {
+      var m = dest.role === 'trash' ? MOVES.delete : dest.role === 'junk' ? MOVES.junk : dest.role === 'archive' ? MOVES.archive : { verb: 'Moved To ' + path };
+      if (CTL.undo === 'none' && v === 'undo') {
+        st.toast = { kind: 'warn', title: convWord(n) + ' ' + m.verb + '.', p: 'Undo is not possible: the mail server did not say where they went. Open ' + dest.name + ' to move them back.', open: dest.name };
+        st.last = null;
+      } else {
+        st.toast = { title: convWord(n) + ' ' + m.verb + '.', p: m.p || '', undo: 'Move ' + convWord(n) + ' Back To Inbox' };
+      }
+      render(v); arm(v, 10000);
+    });
+  }
+  function doFlags(v, act) {
+    var st = V[v], list = chosen(st); if (!list.length) return;
+    var before = {};
+    list.forEach(function (c) { before[c.id] = { unread: c.unread, flag: c.flag }; });
+    list.forEach(function (c) {
+      if (act === 'read') c.unread = false; else if (act === 'unread') c.unread = true;
+      else if (act === 'flag') c.flag = true; else if (act === 'unflag') c.flag = false;
+    });
+    var words = { read: 'Marked Read', unread: 'Marked Unread', flag: 'Flagged', unflag: 'Flag Removed' };
+    st.last = { kind: 'flags', before: before, sel: st.sel.slice(), n: list.length, words: words[act] };
+    st.notice = null;
+    st.toast = { title: convWord(list.length) + ' ' + words[act] + '.', undo: 'Put ' + convWord(list.length) + ' Back As They Were' };
+    render(v); arm(v, 10000);
+  }
+  function doUndo(v) {
+    var st = V[v], last = st.last; if (!last) return;
+    if (st.timer) clearTimeout(st.timer);
+    var fails = v === 'undo' && CTL.undo === 'fails';
+    if (last.kind === 'move') {
+      st.toast = { kind: 'busy', title: 'Moving ' + convWord(last.n) + ' Back To Inbox…' };
+      render(v);
+      later(v, st, function () {
+        if (fails) {
+          st.toast = { kind: 'err', title: 'Cannot move ' + convWordLower(last.n) + ' back to Inbox: The mail server cannot be reached right now.', p: 'They are in ' + last.dest.name + '.', open: last.dest.name };
+        } else {
+          last.removed.forEach(function (r) { st.rows.splice(r.i, 0, r.c); });
+          st.sel = last.sel;
+          st.toast = { title: convWord(last.n) + ' Moved Back To Inbox.' };
+        }
+        st.last = null; render(v); arm(v, fails ? 10000 : 4000);
+      });
+    } else {
+      if (fails) {
+        st.toast = { kind: 'err', title: 'Cannot undo: The mail server cannot be reached right now.', p: 'The list shows them as they are now.' };
+      } else {
+        Object.keys(last.before).forEach(function (id) { var c = conv(st, id); if (c) { c.unread = last.before[id].unread; c.flag = last.before[id].flag; } });
+        st.sel = last.sel;
+        st.toast = { title: convWord(last.n) + ' Put Back As They Were.' };
+      }
+      st.last = null; render(v); arm(v, fails ? 10000 : 4000);
+    }
+  }
+  function stripUndo(v) {
+    var st = V[v];
+    st.notice = 'undoing'; render(v);
+    later(v, st, function () {
+      st.notice = null;
+      INBOX.forEach(function (c, i) { if (!conv(st, c.id)) st.rows.splice(Math.min(i, st.rows.length), 0, Object.assign({}, c)); });
+      st.toast = { title: '5 Messages Moved Back To Inbox.' };
+      render(v); arm(v, 4000);
+    });
+  }
+
+  /* ---------- Events on the desk views ---------- */
+  ['undo', 'picker', 'partial'].forEach(function (v) {
+    var host = hostOf(v);
+    host.addEventListener('click', function (e) {
+      var st = V[v];
+      var t = e.target.closest('[data-act],[data-folder],[data-check],.msg');
+      if (st.picker && !e.target.closest('[data-picker]') && !e.target.closest('[data-move-btn]')) { st.picker = null; render(v); if (!t) return; }
+      if (!t) return;
+      if (t.hasAttribute('data-folder')) { doMove(v, t.getAttribute('data-folder')); return; }
+      if (t.hasAttribute('data-check')) {
+        var id = t.getAttribute('data-check'), at = st.sel.indexOf(id);
+        if (at >= 0) st.sel.splice(at, 1); else st.sel.push(id);
+        render(v); return;
+      }
+      if (t.classList.contains('msg') && !t.hasAttribute('data-act')) {
+        var rid = t.getAttribute('data-id');
+        if (e.ctrlKey || e.metaKey) { var k = st.sel.indexOf(rid); if (k >= 0) st.sel.splice(k, 1); else st.sel.push(rid); }
+        else if (e.shiftKey && st.sel.length) {
+          var ids = st.rows.map(function (c) { return c.id; }), a = ids.indexOf(st.sel[st.sel.length - 1]), b = ids.indexOf(rid);
+          st.sel = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+        } else st.sel = [rid];
+        render(v); return;
+      }
+      var act = t.getAttribute('data-act');
+      if (act === 'archive') doMove(v, 'archive');
+      else if (act === 'delete') doMove(v, 'trash');
+      else if (act === 'junk') doMove(v, 'junk');
+      else if (act === 'move') { if (st.picker) st.picker = null; else { st.recent = st.recent || RECENT.slice(); st.picker = { filter: '', active: 0, focus: true }; } render(v); }
+      else if (act === 'read' || act === 'unread' || act === 'flag' || act === 'unflag') doFlags(v, act);
+      else if (act === 'undo') doUndo(v);
+      else if (act === 'strip-undo') stripUndo(v);
+      else if (act === 'dismiss') { if (st.timer) clearTimeout(st.timer); st.toast = null; st.last = null; render(v); }
+      else if (act === 'dismiss-strip') { st.notice = null; render(v); }
+      else if (act === 'clear') { st.sel = st.sel.slice(-1); render(v); }
+    });
+    host.addEventListener('input', function (e) {
+      if (!e.target.hasAttribute('data-pfilter')) return;
+      var st = V[v]; st.picker.filter = e.target.value; st.picker.active = 0; refreshPickerList(v);
+    });
+    host.addEventListener('keydown', function (e) {
+      if (!e.target.hasAttribute || !e.target.hasAttribute('data-pfilter')) return;
+      var st = V[v], off = st.picker.offered || [];
+      e.stopPropagation();
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault(); if (!off.length) return;
+        st.picker.active = (st.picker.active + (e.key === 'ArrowDown' ? 1 : off.length - 1)) % off.length; refreshPickerList(v);
+      } else if (e.key === 'Enter') { e.preventDefault(); if (off.length) doMove(v, off[Math.min(st.picker.active, off.length - 1)]); }
+      else if (e.key === 'Escape') { e.preventDefault(); st.picker = null; render(v); var b = $('[data-move-btn]', hostOf(v)); if (b) b.focus(); }
+    });
+    host.addEventListener('pointerover', function (e) { if (e.target.closest('[data-toast]')) V[v].held = true; });
+    host.addEventListener('pointerout', function (e) { if (e.target.closest('[data-toast]') && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('[data-toast]'))) V[v].held = false; });
+    host.addEventListener('focusin', function (e) { V[v].held = !!e.target.closest('[data-toast]'); });
+  });
+
+  document.addEventListener('keydown', function (e) {
+    var view = $('.view:not([hidden])'); if (!view) return;
+    var v = view.getAttribute('data-view'); if (!V[v] || v === 'phone') return;
+    var tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    var st = V[v];
+    if (e.code === 'KeyZ' && !e.altKey && !e.shiftKey) {
+      if (st.last) { e.preventDefault(); doUndo(v); }
+      else if (st.notice === 'part' || st.notice === 'busy') { e.preventDefault(); stripUndo(v); }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === 'KeyE') doMove(v, 'archive');
+    else if (e.key === 'Delete') doMove(v, 'trash');
+    else if (e.code === 'KeyV' && st.sel.length) { st.recent = st.recent || RECENT.slice(); st.picker = { filter: '', active: 0, focus: true }; render(v); }
+  });
+
+  /* ---------- Phone ---------- */
+  var PHONE_ROWS = ['t1', 'a1', 'b1', 'h1', 'l1', 'p1', 'j1', 's1'];
+  function pRow(c, chosenIds) {
+    var on = chosenIds && chosenIds.indexOf(c.id) >= 0;
+    return '<div class="p-row' + (c.unread ? ' unread' : '') + '" role="option" aria-selected="' + !!on + '" aria-label="' + esc((on ? 'Chosen, ' : '') + (c.unread ? 'Unread, ' : '') + c.from + ', ' + c.subj) + '">' +
+      (on ? '<span class="p-check" aria-hidden="true">' + icon('i-check') + '</span>' : '<span class="avatar av-' + c.avc + '" aria-hidden="true">' + c.av + '</span>') +
+      '<span class="l1"><span class="from">' + esc(c.from) + '</span><span class="tm">' + esc(c.time) + '</span></span>' +
+      '<span class="sj">' + esc(c.subj) + '</span><span class="sn">' + esc(c.snip) + '</span></div>';
+  }
+  function pListBar() {
+    return '<div class="p-appbar"><button type="button" class="icon-btn" aria-label="Folders">' + icon('i-menu', 'lg') + '</button>' +
+      '<span class="ttl"><b>Inbox</b><span>' + ACCT + '</span></span>' +
+      '<button type="button" class="icon-btn" aria-label="Search">' + icon('i-search', 'lg') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Sync">' + icon('i-sync', 'lg') + '</button></div>';
+  }
+  function phoneA() {
+    var ids = ['a1', 'l1', 'j1'];
+    return '<div class="p-appbar sel" role="toolbar" aria-label="Chosen Conversations"><button type="button" class="icon-btn" aria-label="End Choosing">' + icon('i-x', 'lg') + '</button>' +
+      '<span class="ttl" role="status"><b>3 Selected</b></span>' +
+      '<button type="button" class="icon-btn" aria-label="Archive">' + icon('i-archive', 'lg') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Delete">' + icon('i-trash', 'lg') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Mark Read">' + icon('i-mail-open', 'lg') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="More">' + icon('i-more', 'lg') + '</button></div>' +
+      '<div class="p-list" role="listbox" aria-multiselectable="true" aria-label="Conversations">' + PHONE_ROWS.map(function (id) { return pRow(INBOX.filter(function (c) { return c.id === id; })[0], ids); }).join('') + '</div>';
+  }
+  function phoneB(state) {
+    var gone = state === 'back' ? [] : ['a1', 'l1', 'j1'];
+    var rows = PHONE_ROWS.concat(['o1', 'p2']).filter(function (id) { return gone.indexOf(id) < 0; });
+    var t;
+    if (state === 'moving') t = { kind: 'busy', title: 'Moving 3 Conversations To Projects / Harbor Migration / Cutover Weekend…' };
+    else if (state === 'moved') t = { title: '3 Conversations Moved To Cutover Weekend.', undo: 'Move 3 Conversations Back To Inbox' };
+    else if (state === 'back') t = { title: '3 Conversations Moved Back To Inbox.' };
+    else t = { kind: 'err', title: 'Cannot move these 3 conversations back to Inbox: The mail server cannot be reached right now.', p: 'They are in Cutover Weekend.', open: 'Cutover Weekend' };
+    return pListBar() + '<div class="p-list" role="listbox" aria-label="Conversations">' +
+      rows.slice(0, 8).map(function (id) { return pRow(INBOX.filter(function (c) { return c.id === id; })[0], state === 'back' ? ['a1', 'l1', 'j1'] : null); }).join('') + '</div>' +
+      '<button type="button" class="p-fab up is-new" aria-label="New Message">' + icon('i-pen', 'lg') + '</button>' + toastHtml(t);
+  }
+  function phoneC() {
+    var st = { folder: 'inbox', picker: { active: 0 } };
+    var h = pListBar() + '<div class="p-list">' + PHONE_ROWS.map(function (id) { return pRow(INBOX.filter(function (c) { return c.id === id; })[0], ['a1', 'l1', 'j1']); }).join('') + '</div>' +
+      '<div class="p-scrim" aria-hidden="true"></div>' +
+      '<div class="p-sheet" role="dialog" aria-label="Move 3 Conversations"><div class="p-handle" aria-hidden="true"></div>' +
+      '<div class="p-sheet-h"><div><b>Move 3 Conversations</b><span>To a folder of ' + ACCT + '</span></div><button type="button" class="icon-btn" aria-label="Close">' + icon('i-x', 'lg') + '</button></div>' +
+      '<div class="p-filter">' + icon('i-search') + '<span>Filter Folders</span></div><div class="p-sheet-list">' +
+      '<div class="p-group is-new" id="pg-rec">Recent Folders</div><ul aria-labelledby="pg-rec">';
+    RECENT.forEach(function (id) {
+      var f = fol(id), anc = ancestors(f);
+      h += '<li><button type="button" class="p-item is-new" aria-label="' + esc(f.name + (anc.length ? ', in ' + anc.join(', ') : '')) + '">' + icon('i-folder', 'lg') + '<span class="nm">' + (anc.length ? '<span class="path">' + esc(anc.join(' / ')) + ' / </span>' : '') + esc(f.name) + '</span></button></li>';
+    });
+    h += '</ul><div class="p-group is-new" id="pg-all">All Folders</div><ul aria-labelledby="pg-all">';
+    FOLDERS.filter(function (f) { return !f.quarantine; }).forEach(function (f) {
+      var d = depth(f), hint = pickerHint(st, f), off = f.noselect || f.id === 'inbox';
+      h += '<li><button type="button" class="p-item' + (d ? ' lvl' : '') + (d > 1 || f.noselect ? ' is-new' : '') + '"' + (d ? ' style="--depth:' + Math.min(d, 4) + '"' : '') + (off ? ' disabled' : '') + '>' +
+        icon(fIcon(f), 'lg') + '<span class="nm">' + esc(f.name) + '</span>' + (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</button></li>';
+    });
+    return h + '</ul></div></div>';
+  }
+  function renderPhone() {
+    hostOf('phone').innerHTML = '<div class="phones">' +
+      '<div><p class="phone-cap">Choosing (As Built)</p><div class="phone" aria-label="Phone: Choosing">' + phoneA() + '</div></div>' +
+      '<div><p class="phone-cap">After Move To, With Undo</p><div class="phone" aria-label="Phone: After A Move">' + phoneB(CTL.phone) + '</div></div>' +
+      '<div><p class="phone-cap">Move To With Recent Folders</p><div class="phone" aria-label="Phone: Move To">' + phoneC() + '</div></div></div>';
+  }
+
+  /* ---------- View switching and mockup controls ---------- */
+  function show(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    if (v === 'picker' && V.picker) render('picker');
+  }
+  $$('#viewSwitch button').forEach(function (b) { b.addEventListener('click', function () { show(b.getAttribute('data-view')); }); });
+  $$('[data-ctl]').forEach(function (g) {
+    var v = g.getAttribute('data-ctl');
+    $$('button', g).forEach(function (b) {
+      b.addEventListener('click', function () {
+        CTL[v] = b.getAttribute('data-v');
+        $$('button', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+        reset(v);
+      });
+    });
+  });
+  $$('[data-reset]').forEach(function (b) { b.addEventListener('click', function () { reset(b.getAttribute('data-reset')); }); });
+  window.addEventListener('resize', function () { ['undo', 'picker'].forEach(function (v) { if (V[v] && V[v].picker) placePicker(v); }); });
+
+  ['undo', 'picker', 'partial', 'phone'].forEach(reset);
+})();
+</script>
+</body>
+</html>

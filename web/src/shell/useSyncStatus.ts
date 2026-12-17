@@ -19,6 +19,19 @@ export const STATUS_POLL_MS = 60_000;
 /** How often it asks while a sync by itself runs, to see it end soon after. */
 export const STATUS_POLL_BUSY_MS = 10_000;
 
+/** The longest delay a browser timer holds (2^31 - 1 ms, about 24.8 days). */
+export const MAX_TIMER_MS = 0x7fffffff;
+
+/**
+ * A timer delay for `ms` from now: never below 0 and never above `MAX_TIMER_MS`, so a
+ * time far away (or a clock far from the server's) cannot overflow into a timer that
+ * fires at once. Not a number: 0.
+ */
+export function timerDelay(ms: number): number {
+  if (Number.isNaN(ms)) return 0;
+  return Math.min(MAX_TIMER_MS, Math.max(0, Math.ceil(ms)));
+}
+
 /** An account that background sync cannot sync now. */
 export interface SyncProblem {
   accountId: string;
@@ -155,12 +168,19 @@ export function useSyncStatus(
   const [passed, setPassed] = useState<number | null>(null);
   useEffect(() => {
     if (nextAt === null) return;
-    const timer = window.setTimeout(
-      () => {
-        setPassed(nextAt);
-      },
-      Math.max(0, nextAt - Date.now()),
-    );
+    let timer: number | undefined;
+    // A timer longer than a browser can hold fires at once, so a far time (or a clock
+    // far from the server's) is waited for in steps; it is marked passed only once it is.
+    const wait = () => {
+      timer = window.setTimeout(
+        () => {
+          if (Date.now() >= nextAt) setPassed(nextAt);
+          else wait();
+        },
+        timerDelay(nextAt - Date.now()),
+      );
+    };
+    wait();
     return () => {
       window.clearTimeout(timer);
     };

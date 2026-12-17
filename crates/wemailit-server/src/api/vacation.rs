@@ -721,7 +721,7 @@ async fn save_and_record(
             } = &outcome
             {
                 if let Some((action, details)) = audit_event(id, replaced.as_deref(), saved) {
-                    if let Err(err) = mail.audit_vacation(action, details).await {
+                    if let Err(err) = mail.audit_mail(action, details).await {
                         tracing::error!(error = ?err, "recording a vacation reply save failed");
                     }
                 }
@@ -730,7 +730,7 @@ async fn save_and_record(
         }
         Err(e) => {
             if e.code == MailCode::Timeout {
-                if let Err(err) = mail.audit_vacation("mail.vacation_unknown", unknown).await {
+                if let Err(err) = mail.audit_mail("mail.vacation_unknown", unknown).await {
                     tracing::error!(error = ?err, "recording a timed-out vacation reply save failed");
                 }
             }

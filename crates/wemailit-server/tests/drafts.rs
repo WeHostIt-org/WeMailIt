@@ -26,8 +26,7 @@ async fn signed_in(s: &TestServer) -> (Client<'_>, String) {
     let mut c = s.client();
     let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let account = c.first_account().await;
     let r = c
         .send(
             Method::POST,
@@ -645,6 +644,216 @@ async fn a_sent_draft_kept_for_a_failed_sent_copy_is_tagged_in_the_list() {
         .await
         .json();
     assert_eq!(page["items"][0]["draft"]["sent"], "kept_here", "{page}");
+}
+
+/// Round two: after a save found the draft changed elsewhere, keeping one
+/// copy moves the other to Trash (never removed), Undo moves it back, and a
+/// copy that changed again is refused with the newest copy named.
+#[tokio::test]
+async fn keeping_one_copy_moves_the_other_to_trash_and_undo_brings_it_back() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let (mut a, account) = signed_in(&s).await;
+    let (mut b, _) = signed_in(&s).await;
+    let first = save(&mut a, &account, &json!({ "text": "one" })).await;
+    let draft_id = first.json()["draftId"].as_str().unwrap().to_owned();
+    let one = first.json()["messageId"].as_str().unwrap().to_owned();
+    let r = save(
+        &mut a,
+        &account,
+        &json!({ "draftId": draft_id, "savedCopyId": one, "text": "two from a" }),
+    )
+    .await;
+    let two = r.json()["messageId"].as_str().unwrap().to_owned();
+    let r = save(
+        &mut b,
+        &account,
+        &json!({ "draftId": draft_id, "savedCopyId": one, "text": "two from b" }),
+    )
+    .await;
+    assert_eq!(r.json()["note"], "newer_copy_elsewhere", "{}", r.body);
+    assert_eq!(r.json()["otherCopyId"], two.as_str(), "{}", r.body);
+    let mine = r.json()["messageId"].as_str().unwrap().to_owned();
+    let my_draft = r.json()["draftId"].as_str().unwrap().to_owned();
+    let choose = format!("/api/v1/mail/messages/{mine}/draft/choose");
+    let body = |keep: &str| json!({ "draftId": my_draft, "otherCopyId": two, "keep": keep });
+
+    // A bad draft id, and the copy named as its own other copy: refused.
+    let r = b
+        .post(
+            &choose,
+            &json!({ "draftId": "nope", "otherCopyId": two, "keep": "mine" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(fields(&r), vec![("draftId".into(), "invalid".into())]);
+    let r = b
+        .post(
+            &choose,
+            &json!({ "draftId": my_draft, "otherCopyId": mine, "keep": "mine" }),
+        )
+        .await;
+    assert_eq!(fields(&r), vec![("otherCopyId".into(), "invalid".into())]);
+    let r = b
+        .post(
+            &choose,
+            &json!({ "draftId": my_draft, "otherCopyId": two, "keep": "both" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    assert_eq!(fakes.imap.uids(DRAFTS).len(), 2, "nothing was moved");
+
+    // Keep My Copy.
+    let r = b.post(&choose, &body("mine")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let chosen = r.json();
+    assert_eq!(chosen["outcome"], "done", "{chosen}");
+    assert_eq!(chosen["keptId"], mine.as_str());
+    assert_eq!(chosen["trashed"][0]["messageId"], two.as_str());
+    assert_eq!(fakes.imap.uids(DRAFTS).len(), 1);
+    assert_eq!(fakes.imap.uids("Trash").len(), 1, "in Trash, not removed");
+    assert_eq!(fakes.imap.count("EXPUNGE"), 0, "never a plain EXPUNGE");
+    // Nothing of the drafts' content in the answer.
+    assert!(!r.body.contains("two from"), "{}", r.body);
+
+    // Undo: the copy moves back from Trash.
+    let in_trash = chosen["trashed"][0]["trashMessageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let trash = chosen["trashFolderId"].as_str().unwrap();
+    let r = b
+        .post(
+            &format!("/api/v1/mail/folders/{trash}/move"),
+            &json!({ "messageIds": [in_trash], "targetFolderId": chosen["draftsFolderId"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(fakes.imap.uids(DRAFTS).len(), 2, "both are back");
+    assert_eq!(fakes.imap.uids("Trash"), Vec::<u32>::new());
+}
+
+#[tokio::test]
+async fn a_choice_over_a_copy_changed_again_is_refused() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let (mut a, account) = signed_in(&s).await;
+    let (mut b, _) = signed_in(&s).await;
+    let first = save(&mut a, &account, &json!({ "text": "one" })).await;
+    let draft_id = first.json()["draftId"].as_str().unwrap().to_owned();
+    let one = first.json()["messageId"].as_str().unwrap().to_owned();
+    let r = save(
+        &mut a,
+        &account,
+        &json!({ "draftId": draft_id, "savedCopyId": one, "text": "two" }),
+    )
+    .await;
+    let two = r.json()["messageId"].as_str().unwrap().to_owned();
+    let r = save(
+        &mut b,
+        &account,
+        &json!({ "draftId": draft_id, "savedCopyId": one, "text": "mine" }),
+    )
+    .await;
+    let mine = r.json()["messageId"].as_str().unwrap().to_owned();
+    let my_draft = r.json()["draftId"].as_str().unwrap().to_owned();
+    // Another device saves on while B compares.
+    fakes.imap.add_raw_message(
+        DRAFTS,
+        format!(
+            "Message-ID: <device-three@example.org>\r\nX-WeMailIt-Draft-Id: {draft_id}\r\n\
+             X-WeMailIt-Draft-Rev: 3\r\nSubject: Plans\r\n\r\nthree\r\n"
+        )
+        .as_bytes(),
+    );
+    let choose = format!("/api/v1/mail/messages/{mine}/draft/choose");
+    let r = b
+        .post(
+            &choose,
+            &json!({ "draftId": my_draft, "otherCopyId": two, "keep": "mine" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"], "changed_again", "{}", r.body);
+    let three = r.json()["otherCopyId"].as_str().unwrap().to_owned();
+    assert_ne!(three, two);
+    let opened = b.get(&format!("/api/v1/mail/messages/{three}/draft")).await;
+    assert!(opened.json()["text"].as_str().unwrap().contains("three"));
+    assert_eq!(r.json()["trashed"], json!([]));
+    assert_eq!(fakes.imap.uids(DRAFTS).len(), 3, "nothing was moved");
+    assert_eq!(fakes.imap.uids("Trash"), Vec::<u32>::new());
+    // Compared anew: the choice goes through.
+    let r = b
+        .post(
+            &choose,
+            &json!({ "draftId": my_draft, "otherCopyId": three, "keep": "other" }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "done", "{}", r.body);
+    assert_eq!(r.json()["keptId"], three.as_str());
+    let uids = fakes.imap.uids(DRAFTS);
+    assert_eq!(uids.len(), 1, "only the copy kept is left: {uids:?}");
+    assert_eq!(fakes.imap.uids("Trash").len(), 2, "mine and two");
+    assert_eq!(fakes.imap.count("EXPUNGE"), 0, "never a plain EXPUNGE");
+}
+
+/// Save To Sent: the message as it was sent goes to Sent, then the draft
+/// leaves Drafts; a repeat with the same key answers the first outcome.
+#[tokio::test]
+async fn save_to_sent_saves_the_copy_then_removes_the_draft() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let (mut a, account) = signed_in(&s).await;
+    let r = save(&mut a, &account, &json!({ "text": "sent soon" })).await;
+    let copy = r.json()["messageId"].as_str().unwrap().to_owned();
+    let draft_id = r.json()["draftId"].as_str().unwrap().to_owned();
+    // Not sent yet: nothing to save.
+    let url = format!("/api/v1/mail/messages/{copy}/draft/save-to-sent");
+    let r = a.post(&url, &json!({ "idempotencyKey": "sts-0" })).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["code"], "mail_action_refused", "{}", r.body);
+    fakes.imap.fail_next("APPEND", "NO Sent is read-only");
+    let r = a
+        .post(
+            &format!("/api/v1/mail/accounts/{account}/send"),
+            &json!({
+                "idempotencyKey": "draft-kept-2", "to": [{ "address": BEA }],
+                "text": "sent soon", "draft": { "messageId": copy, "draftId": draft_id },
+            }),
+        )
+        .await;
+    assert_eq!(
+        r.json()["sentCopy"]["draftRemoval"],
+        "kept_here",
+        "{}",
+        r.body
+    );
+    let drafts = folder(&mut a, &account, "drafts").await;
+    let page = a
+        .get(&format!("/api/v1/mail/folders/{drafts}/conversations"))
+        .await
+        .json();
+    assert_eq!(page["items"][0]["draft"]["sentCopyMissing"], true, "{page}");
+    // A bad key is refused before anything is done.
+    let r = a
+        .post(&url, &json!({ "idempotencyKey": "no spaces" }))
+        .await;
+    assert_eq!(
+        fields(&r),
+        vec![("idempotencyKey".into(), "invalid".into())]
+    );
+
+    let r = a.post(&url, &json!({ "idempotencyKey": "sts-1" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["draft"], "removed", "{}", r.body);
+    assert_eq!(r.json()["alreadySaved"], false);
+    assert_eq!(r.json()["replayed"], false);
+    assert_eq!(fakes.imap.uids("Sent").len(), 1);
+    assert_eq!(fakes.imap.uids(DRAFTS), Vec::<u32>::new());
+    assert_eq!(fakes.imap.count("EXPUNGE"), 0, "never a plain EXPUNGE");
+    // The retry of a lost answer: the same outcome, no second copy.
+    let again = a.post(&url, &json!({ "idempotencyKey": "sts-1" })).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.json()["replayed"], true, "{}", again.body);
+    assert_eq!(again.json()["sentFolderId"], r.json()["sentFolderId"]);
+    assert_eq!(fakes.imap.uids("Sent").len(), 1, "never two copies");
 }
 
 /// Opening drafts and listing the Drafts folder have a window of their own,

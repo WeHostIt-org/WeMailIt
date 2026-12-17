@@ -22,6 +22,9 @@ const pending = (over: Partial<PendingSignIn>): PendingSignIn => ({
   trustBrowserOffered: true,
   requiredFor: null,
   codesReason: null,
+  securityKeyOffered: false,
+  codeOffered: true,
+  appOffered: true,
   expiresAt: 0,
   ...over,
 });

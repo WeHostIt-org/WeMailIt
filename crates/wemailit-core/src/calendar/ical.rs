@@ -201,7 +201,8 @@ pub(crate) fn content_line(line: &str) -> Option<Property> {
     }
 }
 
-/// Reads the `VCALENDAR` of `raw` (any bytes; invalid UTF-8 is replaced).
+/// Reads the `VCALENDAR` of `raw` (any bytes; invalid UTF-8 is replaced, and
+/// so is U+0000, which the store cannot keep: [`crate::nul_text`]).
 ///
 /// # Errors
 ///
@@ -209,6 +210,10 @@ pub(crate) fn content_line(line: &str) -> Option<Property> {
 /// `VCALENDAR`.
 pub fn parse(raw: &[u8]) -> Result<Component, Unreadable> {
     let text = String::from_utf8_lossy(raw);
+    let text = match text {
+        std::borrow::Cow::Borrowed(t) => crate::nul_text::clean_str(t),
+        std::borrow::Cow::Owned(t) => std::borrow::Cow::Owned(crate::nul_text::clean(t)),
+    };
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
     let lines = unfold(text)?;
     let mut stack: Vec<Component> = Vec::new();

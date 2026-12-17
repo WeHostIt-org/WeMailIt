@@ -1134,6 +1134,8 @@ describe("Settings → Filters: accounts and loading", () => {
     render(<FiltersPage client={c} />);
     await screen.findByText(`Saved On ${HOST}`);
     fireEvent.click(screen.getByRole("switch", { name: "Large Files" }));
+    // The click as soon as the list shows is a save (it once found the page not ready).
+    expect(requests).toHaveLength(1);
     fireEvent.change(screen.getByRole("combobox", { name: "Account" }), {
       target: { value: "a2" },
     });

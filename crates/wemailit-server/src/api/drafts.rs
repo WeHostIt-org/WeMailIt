@@ -4,6 +4,14 @@
 //! the composer (`GET /mail/messages/{messageId}/draft`). Sending a saved
 //! draft is `POST /mail/accounts/{accountId}/send` with `draft`.
 //!
+//! Round two: keeping one copy of a draft that changed elsewhere (`POST
+//! /mail/messages/{messageId}/draft/choose`; the copy not kept goes to Trash,
+//! fenced right before the move) and Save To Sent for a draft kept as the
+//! person's copy of a sent message (`POST
+//! /mail/messages/{messageId}/draft/save-to-sent`; the draft leaves Drafts
+//! only once the copy is in Sent). Both count towards `mail_drafts` and hold
+//! a mail-change slot.
+//!
 //! # How a draft is saved
 //!
 //! The engine ([`wemailit_core::OwnerHandle::save_draft`]) stores the draft in
@@ -165,6 +173,16 @@ pub struct SaveDraftRequest {
     #[serde(default)]
     #[schema(schema_with = kept_attachments_schema)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures in the text of the saved copy to keep, by their `index` in
+    /// it (the last save's `attachments` entry with the picture's
+    /// `contentId`). Only with `savedCopyId`. The server takes them from the
+    /// copy itself, so a picture is uploaded once.
+    #[serde(default)]
+    pub kept_pictures: Vec<super::send::KeptPictureInput>,
+    /// Pictures put in the text since the last save, with their bytes (as
+    /// in a send).
+    #[serde(default)]
+    pub pictures: Vec<super::send::PictureInput>,
     /// The sender. Only the account's own address is allowed.
     #[serde(default)]
     pub from: Option<AddressInput>,
@@ -351,6 +369,9 @@ pub struct OpenedDraftView {
     /// `false` for an encrypted or signed draft WeMailIt cannot rebuild: it
     /// opens to read only.
     pub editable: bool,
+    /// When it was saved, as its date says (Unix seconds); `null` when it has
+    /// none.
+    pub saved_at: Option<i64>,
 }
 
 impl From<OpenedDraft> for OpenedDraftView {
@@ -375,6 +396,7 @@ impl From<OpenedDraft> for OpenedDraftView {
                 message_id: l.message.map(|m| m.0.to_string()),
             }),
             editable: d.editable,
+            saved_at: d.saved_at,
         }
     }
 }
@@ -418,7 +440,10 @@ fn refused(err: &MailError) -> AppError {
 }
 
 /// Maps a failed save. Nothing was saved, and nothing removed.
-fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> AppError {
+pub(super) fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> AppError {
+    if let Some(answer) = super::mail::scheduled_sending(err) {
+        return answer;
+    }
     match err.code {
         MailCode::Refused if err.field == Some(DRAFTS_FOLDER_FIELD) => drafts_folder_missing(),
         MailCode::ServerRejected if err.field == Some(MAILBOX_FULL_FIELD) => mailbox_full(),
@@ -439,6 +464,9 @@ fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> AppErro
         MailCode::Busy => mail_busy(
             "This draft is being saved, or was saved moments ago. It is saved again shortly.",
         ),
+        // A picture in the text the engine refused, by its place.
+        _ if err.picture.is_some() => super::send::picture_refused(err, "keptPictures")
+            .unwrap_or_else(|| AppError::validation(Vec::new())),
         // Kept files the saved copy no longer has (or a saved copy that is
         // gone while files of it are kept), each by its place.
         _ if matches!(err.field, Some(KEPT_FILES_FIELD | SAVED_COPY_FIELD)) => {
@@ -491,7 +519,7 @@ fn folder_error(err: &MailError) -> AppError {
 // ---------------------------------------------------------------------------
 
 /// Checks the account is one of this session's.
-async fn own_account(mail: &MailAccess, raw: &str) -> ApiResult<wemailit_core::Account> {
+pub(super) async fn own_account(mail: &MailAccess, raw: &str) -> ApiResult<wemailit_core::Account> {
     let id = AccountId(parse_id(raw)?);
     mail.mail()
         .accounts()
@@ -620,9 +648,9 @@ pub async fn set_drafts_folder(
         (status = 404, description = "`not_found`: no such account of yours", body = ApiError),
         (status = 408, description = "The body did not arrive in time (no body)"),
         (status = 409, description = "`drafts_folder_missing`: the account has no Drafts folder; nothing was saved. Create or choose one with `POST /mail/accounts/{accountId}/drafts-folder`", body = ApiError),
-        (status = 413, description = "`payload_too_large` or `message_too_large` (over the draft limits; see `fields` as for a send)", body = ApiError),
+        (status = 413, description = "`payload_too_large` or `message_too_large` (over the draft limits; see `fields` as for a send, also `pictures[i]` `too_large` for a picture over `maxPictureBytes` or larger than 16384 pixels a side, `pictures` `too_many` for more than `maxPictures`)", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`", body = ApiError),
+        (status = 422, description = "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`; for pictures in the text `pictures[i]` `not_allowed` (not PNG, JPEG, GIF or WebP, or a moving WebP), `details_not_removed`, `not_in_text`, `duplicate`, `pictures[i].contentId` `invalid`, `keptPictures[i]` `kept_file_missing`, `not_in_text` or `duplicate`, `pictures` `not_found` (the HTML shows a `cid:…@wemailit` picture the request does not carry, which the save would lose)); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`", body = ApiError),
         (status = 429, description = "`rate_limited`, or `mail_busy` (this draft is being saved, an automatic save of a draft over 5 MB came less than two minutes after the last, or a `manual` one less than 10 seconds after the last manual one, with the real wait in `retryAfterSeconds` and `Retry-After`, or other changes of yours are running). Keep the text and save again later", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
@@ -636,6 +664,46 @@ pub async fn save_draft(
 ) -> ApiResult<Response> {
     mail.count_drafts()?;
     let account = own_account(&mail, &account).await?;
+    let limits = mail.limits();
+    let (request, slot): (SaveDraftRequest, _) = match read_save_body(&mail, req).await? {
+        Ok(read) => read,
+        Err(res) => return Ok(*res),
+    };
+    let PreparedSave {
+        draft,
+        has_link,
+        draft_id,
+        manual,
+    } = prepare_save(&mail, &account, request, &limits).await?;
+    // In a task of its own holding the slot: a client that goes away does
+    // not leave the save half done or free the slot early.
+    let task_mail = mail.clone();
+    let account_id = account.id;
+    let joined = tokio::spawn(async move {
+        let _slot = slot;
+        task_mail
+            .mail()
+            .save_draft(account_id, draft_id, draft, manual)
+            .await
+    })
+    .await
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("draft save task failed: {e}")))?;
+    match joined {
+        Ok(saved) => Ok(Json(DraftSavedView::from(saved)).into_response()),
+        Err(e) if e.code == MailCode::AuthenticationFailed => {
+            Err(mail.password_rejected(account_id, &e).await)
+        }
+        Err(e) => Err(save_error(&e, has_link, &limits)),
+    }
+}
+
+/// Reads a JSON body of a draft save (or of a schedule, which holds one),
+/// within the size of a draft, holding an action slot. `Ok(Err(_))`: the
+/// answer already made (too large).
+pub(super) async fn read_save_body<T: serde::de::DeserializeOwned>(
+    mail: &MailAccess,
+    req: Request,
+) -> ApiResult<Result<(T, super::mail::ActionSlot), Box<Response>>> {
     let (parts, body) = req.into_parts();
     require_json(&parts.headers)?;
     let limits = mail.limits();
@@ -647,10 +715,27 @@ pub async fn save_draft(
     let slot = mail.begin_action()?;
     let bytes = match read_body(body, max_request, declared).await {
         Ok(b) => b,
-        Err(res) => return Ok(*res),
+        Err(res) => return Ok(Err(res)),
     };
-    let request: SaveDraftRequest = parse_json(&bytes)?;
-    drop(bytes);
+    let request: T = parse_json(&bytes)?;
+    Ok(Ok((request, slot)))
+}
+
+/// A draft save's request, checked and turned into the engine's draft.
+pub(super) struct PreparedSave {
+    pub draft: wemailit_core::Draft,
+    pub has_link: bool,
+    pub draft_id: Option<String>,
+    pub manual: bool,
+}
+
+/// Checks a draft save's request (as `save_draft` does) for `account`.
+pub(super) async fn prepare_save(
+    mail: &MailAccess,
+    account: &wemailit_core::Account,
+    request: SaveDraftRequest,
+    limits: &EngineLimits,
+) -> ApiResult<PreparedSave> {
     let mut errors = Errors::default();
     let saved_copy = request
         .saved_copy_id
@@ -680,34 +765,19 @@ pub async fn save_draft(
         forward_attachments: request.forward_attachments,
         kept_attachments: request.kept_attachments,
         saved_copy,
+        pictures: request.pictures,
+        kept_pictures: request.kept_pictures,
     };
-    let (mut draft, _) = prepare_fields(fields, &account, &limits, errors, false)?;
+    let (mut draft, _) = prepare_fields(fields, account, limits, errors, false)?;
     if let Some((kind, raw)) = link {
-        draft.link = Some(resolve_link(&mail, account.id, kind, &raw).await?);
+        draft.link = Some(resolve_link(mail, account.id, kind, &raw).await?);
     }
-    let has_link = draft.link.is_some();
-    let manual = request.manual;
-    // In a task of its own holding the slot: a client that goes away does
-    // not leave the save half done or free the slot early.
-    let task_mail = mail.clone();
-    let account_id = account.id;
-    let draft_id = request.draft_id;
-    let joined = tokio::spawn(async move {
-        let _slot = slot;
-        task_mail
-            .mail()
-            .save_draft(account_id, draft_id, draft, manual)
-            .await
+    Ok(PreparedSave {
+        has_link: draft.link.is_some(),
+        draft,
+        draft_id: request.draft_id,
+        manual: request.manual,
     })
-    .await
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("draft save task failed: {e}")))?;
-    match joined {
-        Ok(saved) => Ok(Json(DraftSavedView::from(saved)).into_response()),
-        Err(e) if e.code == MailCode::AuthenticationFailed => {
-            Err(mail.password_rejected(account_id, &e).await)
-        }
-        Err(e) => Err(save_error(&e, has_link, &limits)),
-    }
 }
 
 /// Open a saved draft in the composer.
@@ -750,6 +820,343 @@ pub async fn open_draft(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Round two: choosing a copy, Save To Sent
+// ---------------------------------------------------------------------------
+
+/// Which copy to keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftKeepView {
+    /// Keep My Copy: the other copy goes to Trash.
+    Mine,
+    /// Use The Other Copy: this copy (`messageId`) goes to Trash.
+    Other,
+}
+
+/// The body of `POST /mail/messages/{messageId}/draft/choose`.
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChooseDraftCopyRequest {
+    /// This copy's draft id (`draftId` of the save that answered
+    /// `newer_copy_elsewhere`).
+    pub draft_id: String,
+    /// The other copy, as compared (`otherCopyId` of that save).
+    pub other_copy_id: String,
+    /// Which one to keep.
+    pub keep: DraftKeepView,
+}
+
+/// What became of a choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceOutcomeView {
+    /// Done: the copy not kept is in Trash.
+    Done,
+    /// A copy changed again (or is gone) while the person chose: nothing was
+    /// moved. Compare again with `otherCopyId`.
+    ChangedAgain,
+}
+
+/// A copy moved to Trash by a choice.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedCopyView {
+    /// The copy, as it was in Drafts.
+    pub message_id: String,
+    /// The copy in Trash, when the mail server named it: move it back to
+    /// Drafts for Undo. `null`: it is found at the next sync of Trash.
+    pub trash_message_id: Option<String>,
+}
+
+/// The outcome of a choice.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftChosenView {
+    /// Done, or changed again.
+    pub outcome: ChoiceOutcomeView,
+    /// With `done`: the copy kept, in Drafts.
+    pub kept_id: Option<String>,
+    /// The Drafts folder.
+    pub drafts_folder_id: String,
+    /// With `done`: the Trash folder.
+    pub trash_folder_id: Option<String>,
+    /// With `done`: what was moved to Trash, the copy not kept first (then
+    /// older copies of the other draft this app saved before it changed).
+    pub trashed: Vec<TrashedCopyView>,
+    /// With `changed_again`: the other draft's newest copy now (`null`: none
+    /// is left in Drafts).
+    pub other_copy_id: Option<String>,
+}
+
+impl From<wemailit_core::DraftChosen> for DraftChosenView {
+    fn from(c: wemailit_core::DraftChosen) -> Self {
+        Self {
+            outcome: match c.outcome {
+                wemailit_core::ChoiceOutcome::Done => ChoiceOutcomeView::Done,
+                // Any later outcome reads as the careful one.
+                _ => ChoiceOutcomeView::ChangedAgain,
+            },
+            kept_id: c.kept.map(|m| m.0.to_string()),
+            drafts_folder_id: c.drafts_folder.0.to_string(),
+            trash_folder_id: c.trash_folder.map(|f| f.0.to_string()),
+            trashed: c
+                .trashed
+                .into_iter()
+                .map(|t| TrashedCopyView {
+                    message_id: t.message.0.to_string(),
+                    trash_message_id: t.in_trash.map(|m| m.0.to_string()),
+                })
+                .collect(),
+            other_copy_id: c.other_copy.map(|m| m.0.to_string()),
+        }
+    }
+}
+
+/// The body of `POST /mail/messages/{messageId}/draft/save-to-sent`.
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveToSentRequest {
+    /// A new key per Save To Sent the person asks for, kept for its retries
+    /// (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat answers the
+    /// first outcome and never saves a second copy.
+    pub idempotency_key: String,
+}
+
+/// The outcome of Save To Sent.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedToSentView {
+    /// The Sent folder.
+    pub sent_folder_id: String,
+    /// The copy in Sent, when it is stored here already.
+    pub sent_message_id: Option<String>,
+    /// Sent held the message already (an earlier try got there): nothing was
+    /// added.
+    pub already_saved: bool,
+    /// What became of the draft: `removed`, `removing` (tried again at the
+    /// next sync) or `not_removed`.
+    pub draft: super::send::DraftRemovalView,
+    /// A repeat with the same key: this is the first answer.
+    pub replayed: bool,
+}
+
+impl From<wemailit_core::SavedToSent> for SavedToSentView {
+    fn from(s: wemailit_core::SavedToSent) -> Self {
+        Self {
+            sent_folder_id: s.sent_folder.0.to_string(),
+            sent_message_id: s.sent_message.map(|m| m.0.to_string()),
+            already_saved: s.already_saved,
+            draft: s.draft.into(),
+            replayed: s.replayed,
+        }
+    }
+}
+
+/// Maps a failed choice or Save To Sent. Nothing was moved or saved.
+fn round_two_error(err: &MailError, what: &str) -> AppError {
+    match err.code {
+        // As a save: the account has no Drafts folder (any more).
+        MailCode::Refused if err.field == Some(DRAFTS_FOLDER_FIELD) => drafts_folder_missing(),
+        MailCode::Refused => refused(err),
+        MailCode::ServerRejected if err.field == Some(MAILBOX_FULL_FIELD) => AppError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            ErrorCode::MailboxFull,
+            "The mailbox is full, so the copy was not saved in Sent. The draft stays.",
+        ),
+        MailCode::Busy => mail_busy(what),
+        MailCode::InvalidInput => match err.field {
+            Some("draft_id") => field("draftId", "invalid", "This is not a WeMailIt draft id."),
+            Some("other_copy") => field(
+                "otherCopyId",
+                "invalid",
+                "The other copy must be another message.",
+            ),
+            _ => field("keep", "invalid", "This choice cannot be made."),
+        },
+        _ => mail_error(err),
+    }
+}
+
+/// Reads a small JSON body of a round-two request.
+async fn small_body<T: serde::de::DeserializeOwned>(
+    req: Request,
+) -> ApiResult<Result<T, Response>> {
+    let (parts, body) = req.into_parts();
+    require_json(&parts.headers)?;
+    let bytes = match read_body(
+        body,
+        super::extract::MAX_BODY_BYTES,
+        content_length(&parts.headers),
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(res) => return Ok(Err(*res)),
+    };
+    Ok(Ok(parse_json(&bytes)?))
+}
+
+/// Keep one copy of a draft that changed elsewhere.
+///
+/// After a save answered `newer_copy_elsewhere`, both copies are in Drafts.
+/// Keeping one moves the other to Trash (never removed for good; move it back
+/// for Undo), with the older copies of the other draft this app saved before
+/// it changed. Right before the move, the mail server is checked: when
+/// either copy changed again, or is gone, nothing is moved and the answer is
+/// `changed_again` with the other draft's newest copy to compare.
+#[utoipa::path(
+    post,
+    path = "/mail/messages/{messageId}/draft/choose",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("messageId" = String, Path, description = "This copy: the `messageId` of the save that answered `newer_copy_elsewhere`")),
+    request_body = ChooseDraftCopyRequest,
+    responses(
+        (status = 200, description = "Done, or changed again (nothing moved; also when the other copy is no longer in this Drafts folder, then with `otherCopyId` `null`)", body = DraftChosenView),
+        (status = 400, description = "`invalid_body`", body = ApiError),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: this copy is not one of yours in Drafts saved here as `draftId`", body = ApiError),
+        (status = 409, description = "`drafts_folder_missing`: the account no longer has a Drafts folder; nothing was moved", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`", body = ApiError),
+        (status = 422, description = "`validation_failed` (`draftId` `invalid`, `otherCopyId` `invalid` when it is this copy), `mail_action_refused` (the account has no Trash folder, the mail server cannot move messages safely, the Drafts folder is read-only, or the copies cannot be told apart; both are kept) or `mail_authentication_failed`", body = ApiError),
+        (status = 429, description = "`rate_limited` (too many draft requests in a short time), or `mail_busy` (this draft is being saved, the account is being synced, or other changes of yours are running)", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn choose_draft_copy(
+    mail: MailAccess,
+    Path(message): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    mail.count_drafts()?;
+    let mine = MessageId(parse_id(&message)?);
+    // The single owner-scoped lookup, before the body is read (another
+    // person's message answers 404 whatever is sent); also tells which
+    // account a rejected password belongs to.
+    let summary = mail
+        .mail()
+        .message(mine)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    let request: ChooseDraftCopyRequest = match small_body(req).await? {
+        Ok(r) => r,
+        Err(res) => return Ok(res),
+    };
+    let other = MessageId(parse_id(&request.other_copy_id)?);
+    let slot = mail.begin_action()?;
+    let choice = wemailit_core::DraftChoice {
+        mine,
+        draft_id: request.draft_id,
+        other,
+        keep: match request.keep {
+            DraftKeepView::Mine => wemailit_core::DraftKeep::Mine,
+            DraftKeepView::Other => wemailit_core::DraftKeep::Other,
+        },
+    };
+    // In a task of its own holding the slot: a client that goes away does
+    // not leave the move half done.
+    let task_mail = mail.clone();
+    let joined = tokio::spawn(async move {
+        let _slot = slot;
+        task_mail.mail().choose_draft_copy(choice).await
+    })
+    .await
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("draft choice task failed: {e}")))?;
+    match joined {
+        Ok(chosen) => Ok(Json(DraftChosenView::from(chosen)).into_response()),
+        Err(e) if e.code == MailCode::AuthenticationFailed => {
+            Err(mail.password_rejected(summary.account_id, &e).await)
+        }
+        Err(e) => Err(round_two_error(
+            &e,
+            "This draft is being saved, or your mail is being synced. Try again in a moment.",
+        )),
+    }
+}
+
+/// Save the copy of a sent message in Sent, from its draft.
+///
+/// For a draft marked "Sent · Kept Here" whose copy in Sent could not be
+/// saved (`sentCopyMissing` in the Drafts list): the message exactly as it
+/// was sent is added to Sent (unless Sent holds it already), and only then
+/// does the draft leave Drafts. When saving fails, the draft stays.
+#[utoipa::path(
+    post,
+    path = "/mail/messages/{messageId}/draft/save-to-sent",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("messageId" = String, Path, description = "The draft")),
+    request_body = SaveToSentRequest,
+    responses(
+        (status = 200, description = "In Sent", body = SavedToSentView),
+        (status = 400, description = "`invalid_body`", body = ApiError),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such draft of yours", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`", body = ApiError),
+        (status = 422, description = "`validation_failed` (`idempotencyKey` `invalid`), `mail_action_refused` (nothing is waiting to be saved for this draft, the account has no Sent folder, Sent is read-only, or the mail server refused the copy; the draft stays) or `mail_authentication_failed`", body = ApiError),
+        (status = 429, description = "`rate_limited` (too many draft requests in a short time), or `mail_busy` (this draft is being saved or saved to Sent, or other changes of yours are running)", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+        (status = 507, description = "`mailbox_full`: the mail server refused the copy because the mailbox is full; the draft stays", body = ApiError),
+    )
+)]
+pub async fn save_draft_to_sent(
+    mail: MailAccess,
+    Path(message): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    mail.count_drafts()?;
+    let id = MessageId(parse_id(&message)?);
+    // The owner-scoped lookup first. A draft that is gone may still have
+    // been saved to Sent by this person with this key (a retry after a lost
+    // answer): the engine answers that from its record, anything else 404,
+    // and so does every problem with the body then.
+    let summary = match mail.mail().message(id).await {
+        Ok(s) => Some(s),
+        Err(e) if e.code == MailCode::NotFound => None,
+        Err(e) => return Err(mail_error(&e)),
+    };
+    let request: SaveToSentRequest = match small_body(req).await {
+        Ok(Ok(r)) => r,
+        _ if summary.is_none() => return Err(not_found()),
+        Ok(Err(res)) => return Ok(res),
+        Err(e) => return Err(e),
+    };
+    let Ok(key) = wemailit_core::IdempotencyKey::new(request.idempotency_key) else {
+        if summary.is_none() {
+            return Err(not_found());
+        }
+        return Err(field(
+            "idempotencyKey",
+            "invalid",
+            "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.",
+        ));
+    };
+    let slot = mail.begin_action()?;
+    let task_mail = mail.clone();
+    let joined = tokio::spawn(async move {
+        let _slot = slot;
+        task_mail.mail().save_draft_to_sent(id, key).await
+    })
+    .await
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("save to sent task failed: {e}")))?;
+    match joined {
+        Ok(saved) => Ok(Json(SavedToSentView::from(saved)).into_response()),
+        Err(e) if e.code == MailCode::AuthenticationFailed => match summary {
+            Some(s) => Err(mail.password_rejected(s.account_id, &e).await),
+            None => Err(mail_error(&e)),
+        },
+        Err(e) => Err(round_two_error(
+            &e,
+            "This draft is being saved to Sent. Try again in a moment.",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,7 +1171,45 @@ mod tests {
             auth: None,
             forward: Vec::new(),
             retry_after: None,
+            picture: None,
         }
+    }
+
+    #[test]
+    fn refused_pictures_are_answered_by_their_place() {
+        use wemailit_core::PictureProblem;
+        let limits = EngineLimits::default();
+        let picture = |kept, place, problem| MailError {
+            picture: Some((kept, place, problem)),
+            ..engine(MailCode::InvalidInput, Some(wemailit_core::PICTURES_FIELD))
+        };
+        let (status, code, f) = answer(save_error(
+            &picture(false, 1, PictureProblem::DetailsNotRemoved),
+            false,
+            &limits,
+        ));
+        assert_eq!((status, code), (422, ErrorCode::ValidationFailed));
+        assert_eq!(
+            f,
+            vec![("pictures[1]".into(), "details_not_removed".into())]
+        );
+        let (status, code, f) = answer(save_error(
+            &picture(true, 0, PictureProblem::NotFound),
+            false,
+            &limits,
+        ));
+        assert_eq!((status, code), (422, ErrorCode::ValidationFailed));
+        assert_eq!(
+            f,
+            vec![("keptPictures[0]".into(), "kept_file_missing".into())]
+        );
+        let (status, code, f) = answer(save_error(
+            &picture(false, 0, PictureProblem::TooLarge),
+            false,
+            &limits,
+        ));
+        assert_eq!((status, code), (413, ErrorCode::MessageTooLarge));
+        assert_eq!(f, vec![("pictures[0]".into(), "too_large".into())]);
     }
 
     fn answer(e: AppError) -> (u16, ErrorCode, Vec<(String, String)>) {
@@ -805,6 +1250,16 @@ mod tests {
         assert_eq!((s, c), (413, ErrorCode::MessageTooLarge));
         let (s, c, _) = save(&engine(MailCode::Refused, None), false);
         assert_eq!((s, c), (422, ErrorCode::MailActionRefused));
+        // Its scheduled send is going out right now (E4): 409, for a save and
+        // for every other mail action.
+        let sending = engine(
+            MailCode::Refused,
+            Some(wemailit_core::SCHEDULED_SENDING_FIELD),
+        );
+        let (s, c, _) = save(&sending, false);
+        assert_eq!((s, c), (409, ErrorCode::Conflict));
+        let (s, c, _) = answer(crate::api::mail::mail_error(&sending));
+        assert_eq!((s, c), (409, ErrorCode::Conflict));
     }
 
     #[test]
@@ -862,6 +1317,69 @@ mod tests {
             }
             other @ AppError::Internal(_) => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn round_two_errors_have_their_own_codes() {
+        let map = |e: &MailError| answer(round_two_error(e, "busy"));
+        let (s, c, _) = map(&engine(MailCode::Refused, None));
+        assert_eq!((s, c), (422, ErrorCode::MailActionRefused));
+        // The same answer as a save when the Drafts folder is missing.
+        let (s, c, _) = map(&engine(MailCode::Refused, Some(DRAFTS_FOLDER_FIELD)));
+        assert_eq!((s, c), (409, ErrorCode::DraftsFolderMissing));
+        let (s, c, _) = map(&engine(MailCode::ServerRejected, Some(MAILBOX_FULL_FIELD)));
+        assert_eq!((s, c), (507, ErrorCode::MailboxFull));
+        let (s, c, _) = map(&engine(MailCode::Busy, None));
+        assert_eq!((s, c), (429, ErrorCode::MailBusy));
+        let (s, c, _) = map(&engine(MailCode::NotFound, None));
+        assert_eq!((s, c), (404, ErrorCode::NotFound));
+        let (s, _, f) = map(&engine(MailCode::InvalidInput, Some("draft_id")));
+        assert_eq!((s, f[0].0.as_str()), (422, "draftId"));
+        let (s, _, f) = map(&engine(MailCode::InvalidInput, Some("other_copy")));
+        assert_eq!((s, f[0].0.as_str()), (422, "otherCopyId"));
+    }
+
+    #[test]
+    fn a_choice_and_save_to_sent_answer_ids_only() {
+        let view = DraftChosenView::from(wemailit_core::DraftChosen {
+            outcome: wemailit_core::ChoiceOutcome::Done,
+            kept: Some(MessageId(9)),
+            drafts_folder: FolderId(3),
+            trash_folder: Some(FolderId(4)),
+            trashed: vec![wemailit_core::TrashedCopy {
+                message: MessageId(8),
+                in_trash: Some(MessageId(20)),
+            }],
+            other_copy: None,
+        });
+        assert_eq!(
+            serde_json::to_value(view).unwrap(),
+            serde_json::json!({
+                "outcome": "done",
+                "keptId": "9",
+                "draftsFolderId": "3",
+                "trashFolderId": "4",
+                "trashed": [{"messageId": "8", "trashMessageId": "20"}],
+                "otherCopyId": null
+            })
+        );
+        let view = SavedToSentView::from(wemailit_core::SavedToSent {
+            sent_folder: FolderId(5),
+            sent_message: Some(MessageId(30)),
+            already_saved: false,
+            draft: wemailit_core::DraftRemoval::Removed,
+            replayed: true,
+        });
+        assert_eq!(
+            serde_json::to_value(view).unwrap(),
+            serde_json::json!({
+                "sentFolderId": "5",
+                "sentMessageId": "30",
+                "alreadySaved": false,
+                "draft": "removed",
+                "replayed": true
+            })
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ import { PartialResult, SentToast } from "../compose/SendResults.tsx";
 import { useBackStep, useMediaQuery } from "../layout/hooks.ts";
 import { FLAG_IN_MORE_QUERY, JUNK_IN_MORE_QUERY, useLayout } from "../layout/layout.ts";
 import { PhoneAppBar, PhoneSearchBar, StatusLine, type PhoneChrome } from "../shell/PhoneBars.tsx";
+import { DROP, useLayoutPendingFocus } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { NOT_AVAILABLE } from "../ui/inertProps.ts";
@@ -27,22 +28,30 @@ import { Sheet, SheetItem } from "../ui/Sheet.tsx";
 import { useAsync, useKeptValue } from "../ui/useAsync.ts";
 import {
   addOutcomes,
+  counted as countedOf,
   flagNotice,
   incomplete,
   joinNotices,
   moveNotice,
   refusedNotice,
+  tagRefusedNotice,
   tooManyNotice,
   type ActionNotice,
 } from "./actionNotice.ts";
+import { TagFilter } from "./TagFilter.tsx";
+import { TagPicker, TagSheet } from "./TagPicker.tsx";
+import { tagStates } from "./tagStates.ts";
 import { ContactPage } from "./ContactPage.tsx";
 import { ContactSidebar } from "./ContactSidebar.tsx";
 import { ConversationMenu, type MenuAction } from "./ConversationMenu.tsx";
+import { actionQueue, type ActionQueue } from "./actionQueue.ts";
 import { below, type Point } from "./floating.ts";
 import { ROLE_ICON } from "./folderIcons.ts";
 import { FolderPane } from "./FolderPane.tsx";
 import { useMailSource } from "./mailSourceContext.ts";
 import { CreateRuleDialog, type RuleSource } from "../settings/CreateRuleDialog.tsx";
+import { SnoozeDialog } from "../later/LaterParts.tsx";
+import { laterCounts, useLaterLists, useLaterView } from "../later/useLaterView.tsx";
 import { useFiltersClient } from "../settings/filtersClientContext.ts";
 import { MessageList, type ListChoice, type TouchChoice } from "./MessageList.tsx";
 import {
@@ -50,11 +59,13 @@ import {
   type ActionOutcome,
   type Conversation,
   type Folder,
+  type FolderTagRules,
   type ListFilter,
   type ListSort,
   type MailboxOverview,
   type MailboxView,
   type MoveRole,
+  type Tag,
 } from "./model.ts";
 import { MoveToPicker, type PickerFolder } from "./MoveToPicker.tsx";
 import { MoveToSheet } from "./MoveToSheet.tsx";
@@ -66,7 +77,59 @@ import {
   type SeveralChosen,
 } from "./ReadingPane.tsx";
 import { parseSearch } from "./searchText.ts";
-import { BY_ITSELF } from "./source.ts";
+import {
+  MoreFilters,
+  NoResults,
+  ResultNav,
+  SaveSearchDialog,
+  SearchChips,
+  SearchNotes,
+  ServerSearch,
+} from "./MailSearch.tsx";
+import {
+  endLine,
+  filterContextOf,
+  MAX_RESULTS,
+  scopeLabel,
+  useMailSearch,
+  type SearchPerson,
+} from "./mailSearchContext.ts";
+import {
+  type FilterContext,
+  filtersSet,
+  NO_FILTERS,
+  searchParams,
+  type ScopeChoice,
+  type SearchFilters,
+} from "./searchFilters.ts";
+import type { SearchedAccount } from "./model.ts";
+import { SavedSearches } from "./SavedSearches.tsx";
+import { BY_ITSELF, type MailSource } from "./source.ts";
+import { FOLDER_READ_ONLY } from "../api/http.ts";
+import { folderPath, fullPath } from "./folderTree.ts";
+import { keepRecentFoldersOf, recentFolders, rememberFolder } from "./recentFolders.ts";
+import {
+  flagTitle,
+  JUNK_TEXT,
+  movedTitle,
+  movingTitle,
+  noUndoText,
+  partlyUndoLabel,
+  planFlagUndo,
+  planMoveUndo,
+  planTagUndo,
+  taggingTitle,
+  tagTitle,
+  undoingTitle,
+  undoneTitle,
+  undoPartlyText,
+  undoRefused,
+  type ChangedGroup,
+  type RowState,
+  type UndoPlan,
+  type UndoRequest,
+} from "./undo.ts";
+import { NOTE_MS, UNDONE_MS, UndoNote, type MailNote } from "./UndoNote.tsx";
 
 /** Below this window width the contact sidebar starts collapsed, as in the mockup. */
 const SIDEBAR_MIN_WINDOW = 1280;
@@ -108,13 +171,15 @@ interface MailViewProps {
    * above the list.
    */
   vacationBar?: ((accountId: string | undefined) => ReactNode) | undefined;
+  /** Manage Tags… (folder pane, tag list): Settings → Tags; without it the link is not shown. */
+  onManageTags?: (() => void) | undefined;
 }
 
 /** What the list shows: a folder's conversations or search results. */
 interface Listing {
   conversations: Conversation[];
-  /** Search results only: every match, and how many of them the source returned. */
-  found?: { total: number; returned: number };
+  /** Search results only: every match, how many the source returned, each account's copy. */
+  found?: { total: number; returned: number; accounts?: SearchedAccount[] };
   /** The reload it came from (see `reloads`). */
   reload: number;
   /** Which load it came from: counted up each time the list is asked for (`loads`). */
@@ -145,7 +210,7 @@ const DEFAULT_ACTION_LIMIT = 1000;
 /** Why Move To cannot be used for conversations of two accounts. */
 export const MOVE_TWO_ACCOUNTS = "Choose conversations from one account to move them to a folder.";
 
-type Patch = Partial<Pick<Conversation, "unread" | "flagged">>;
+type Patch = Partial<Pick<Conversation, "unread" | "flagged" | "tagIds">>;
 
 /**
  * One action's change, shown before the source confirms it: conversations removed from
@@ -203,13 +268,16 @@ function searchTitle(
   found: Listing["found"],
   scope: string,
 ): { title: string; meta: string } {
-  if (found === undefined) return { title: `Results For “${text}”`, meta: `Searching · ${scope}` };
-  if (found.total === 0) return { title: "No Results", meta: `For “${text}” · ${scope}` };
+  // A search of filters alone has no words to name.
+  const heading = text.trim() === "" ? "Filtered Results" : `Results For “${text}”`;
+  const forText = text.trim() === "" ? "For These Filters" : `For “${text}”`;
+  if (found === undefined) return { title: heading, meta: `Searching · ${scope}` };
+  if (found.total === 0) return { title: "No Results", meta: `${forText} · ${scope}` };
   const count =
     found.returned < found.total
-      ? `Newest ${String(found.returned)} Of ${plural(found.total, "Conversation", "Conversations")}`
+      ? `Newest ${found.returned.toLocaleString()} Of ${found.total.toLocaleString()} ${found.total === 1 ? "Conversation" : "Conversations"}${found.returned >= 1000 ? ": Add Words Or Filters" : ""}`
       : plural(found.total, "Conversation", "Conversations");
-  return { title: `Results For “${text}”`, meta: `${count} · ${scope}` };
+  return { title: heading, meta: `${count} · ${scope}` };
 }
 
 function viewTitle(view: MailboxView, overview: MailboxOverview): { title: string; meta: string } {
@@ -233,15 +301,25 @@ function viewTitle(view: MailboxView, overview: MailboxOverview): { title: strin
         meta: `${account?.address ?? ""} · ${String(folder?.unreadCount ?? 0)} Unread`,
       };
     }
-    case "tag":
+    case "tag": {
+      const tag = overview.tags.find((t) => t.id === view.tagId);
+      const n = tag?.conversationCount;
       return {
-        title: overview.tags.find((t) => t.id === view.tagId)?.name ?? "Tag",
-        meta: "Tag · All Accounts",
+        title: tag?.name ?? "Tag",
+        meta:
+          n === undefined
+            ? "Tag · All Accounts"
+            : `Tag · All Accounts · ${String(n)} ${n === 1 ? "conversation" : "conversations"}`,
       };
+    }
     case "quarantine": {
       const account = overview.accounts.find((a) => a.id === view.accountId);
       return { title: "Quarantine", meta: account?.address ?? "" };
     }
+    case "scheduled":
+      return { title: "Scheduled", meta: "All Accounts" };
+    case "snoozed":
+      return { title: "Snoozed", meta: "All Accounts" };
   }
 }
 
@@ -262,6 +340,7 @@ function EmptyList({
   sample,
   searching,
   onSync,
+  tagName,
 }: {
   overview: MailboxOverview;
   filtered: boolean;
@@ -269,9 +348,22 @@ function EmptyList({
   searching: boolean;
   /** The phone's search: "Sync Now" under No Results (decision 34). */
   onSync?: { run: () => void; busy: boolean } | undefined;
+  /** A tag's own list (tags.html, view 3): the tag's name. */
+  tagName?: string | undefined;
 }) {
   let title = "No Conversations";
   let text = "This folder is empty.";
+  if (tagName !== undefined && !searching && !filtered) {
+    return (
+      <div className="pane-empty">
+        <Icon name="tag" size="lg" />
+        <h3 className="pane-empty__title">No Mail With This Tag</h3>
+        <p className="pane-empty__text">
+          Tag a conversation with {tagName} and it shows here. Junk and Trash are not included.
+        </p>
+      </div>
+    );
+  }
   if (searching) {
     title = "Nothing Found";
     text = filtered
@@ -367,6 +459,20 @@ interface PickerState {
   rowId?: string;
 }
 
+/** The tag list, open for these conversations. */
+interface TagPickerState {
+  ids: string[];
+  at: Point;
+  /**
+   * Where the focus goes back to: the toolbar's Tag, Add Tag under the subject, the row of
+   * the menu, or (on a phone, where it is a sheet) the More it was opened from.
+   */
+  from: "toolbar" | "add" | "menu" | "reader-sheet" | "choice-sheet";
+  rowId?: string;
+  /** Add Tag's button (the focus goes back to it). */
+  opener?: HTMLElement;
+}
+
 /** The phone's sheets of actions: the reading screen's More, the choice bar's More. */
 type ActionSheet = "reader-more" | "choice-more" | null;
 
@@ -381,6 +487,7 @@ export function MailView({
   onFolderChosen,
   phone,
   vacationBar,
+  onManageTags,
 }: MailViewProps) {
   const source = useMailSource();
   const compose = useCompose();
@@ -403,6 +510,29 @@ export function MailView({
   const filtersOfMail = useFiltersClient();
   const ruleFilters = source.kind === "engine" ? filtersOfMail : null;
   const [ruleFrom, setRuleFrom] = useState<RuleSource | null>(null);
+  // Send Later and Snooze (send-later-snooze.html): the list, and what is being snoozed.
+  const laterClient = compose.client?.laterStore;
+  const [laterOffered, setLaterOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    laterClient?.isOffered().then(
+      (on) => {
+        if (live) setLaterOffered(on);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [laterClient]);
+  const laterStore = laterOffered ? laterClient : undefined;
+  const [laterReloads, setLaterReloads] = useState(0);
+  const laterLists = useLaterLists(laterClient, laterReloads);
+  const [snoozing, setSnoozing] = useState<{
+    accountId: string;
+    folderId: string;
+    conversationIds: string[];
+  } | null>(null);
   const readerMoreRef = useRef<HTMLButtonElement>(null);
   const choiceMoreRef = useRef<HTMLButtonElement>(null);
   const junkInMore = useMediaQuery(JUNK_IN_MORE_QUERY) && twoPane;
@@ -420,6 +550,16 @@ export function MailView({
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [picker, setPicker] = useState<PickerState | null>(null);
+  // The tag list (tags.html, view 1), open for these conversations, and what is known of
+  // whether their folder keeps new tags (D8).
+  const [tagPicker, setTagPicker] = useState<TagPickerState | null>(null);
+  const [tagRules, setTagRules] = useState<{ folderId: string; rules: FolderTagRules } | null>(
+    null,
+  );
+  // Show Only One Tag (view 3): the list shows only conversations with this tag.
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [tagFilterOpen, setTagFilterOpen] = useState(false);
+  const tagRef = useRef<HTMLButtonElement>(null);
   const [limit, setLimit] = useState(DEFAULT_ACTION_LIMIT);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => initialSidebarOpen ?? window.innerWidth >= SIDEBAR_MIN_WINDOW,
@@ -439,21 +579,73 @@ export function MailView({
     };
   }, [source]);
 
-  const searching = search !== "" && source.search !== undefined;
-  const searchFolderId = searchFolderOf(view, overview.folders);
+  // The shared search (design/mockups/search.html): its filters and scope. Without it (the
+  // mail view alone) only the words search, as before.
+  const ms = useMailSearch();
+  const searching = source.search !== undefined && (search !== "" || ms?.active === true);
+  const searchFilters = ms?.filters ?? NO_FILTERS;
+  // Inside Junk or Trash, a search covers that folder only: they are searched only from
+  // inside them, or with Include Junk And Trash (D2).
+  const junkOrTrash = searchFolderOf(view, overview.folders);
+  const junkFolder =
+    junkOrTrash === undefined ? undefined : overview.folders.find((f) => f.id === junkOrTrash);
+  const searchScope: ScopeChoice =
+    ms && ms.scope.scope !== "all"
+      ? ms.scope
+      : junkFolder
+        ? { scope: "folder", folderId: junkFolder.id, accountId: junkFolder.accountId }
+        : { scope: "all" };
+  // Without the shared search: inside Junk or Trash, that folder (as built).
+  const searchFolderId = ms
+    ? searchScope.scope === "folder"
+      ? searchScope.folderId
+      : undefined
+    : searchFolderOf(view, overview.folders);
+  const searchAccountId = ms && searchScope.scope === "account" ? searchScope.accountId : undefined;
+  // Show 100 More (D17): pages of 100 asked for, up to 10 (1,000).
+  const [searchPages, setSearchPages] = useState(1);
+  const searchKey = ms && searching ? JSON.stringify([searchFilters, searchScope]) : "";
+  // The tags and folders the filters name, by value: a reload of the overview after a sync
+  // by itself must not count as another search (it would load again, unmarked).
+  const contextKey = searchKey === "" ? "" : JSON.stringify(filterContextOf(overview));
+  // The request's filter fields (D7), the same for the same filters, scope and names.
+  const searchParamsOf = useMemo(() => {
+    if (searchKey === "") return null;
+    const [f, s] = JSON.parse(searchKey) as [SearchFilters, ScopeChoice];
+    const context = JSON.parse(contextKey) as FilterContext;
+    return (text: string, now: Date) => searchParams(text, s, f, context, now);
+  }, [searchKey, contextKey]);
 
   // A new filter, sort or search ends the choice (and closes the menu and the picker):
   // a choice the new list hides must not come back when it shows those rows again, nor
   // be changed by the next action. Adjusted during render, once per change.
-  const listKey = [filter, sort, searching ? search : "", searchFolderId ?? ""].join("\u0000");
-  const [choiceKey, setChoiceKey] = useState(listKey);
-  if (choiceKey !== listKey) {
-    setChoiceKey(listKey);
+  const listKey = [
+    filter,
+    sort,
+    searching ? search : "",
+    searchFolderId ?? "",
+    searching ? searchKey : "",
+  ].join("\u0000");
+  // The tag filter ends the choice too, but filters the rows already loaded.
+  const choiceListKey = `${listKey}\u0000${tagFilter ?? ""}`;
+  const [choiceKey, setChoiceKey] = useState(choiceListKey);
+  if (choiceKey !== choiceListKey) {
+    setChoiceKey(choiceListKey);
+    // Another search starts again at the newest 100.
+    if (choiceKey.split("\u0000").slice(0, 5).join("\u0000") !== listKey) setSearchPages(1);
     setChosenIds([]);
     setChoosing(false);
     setAnchorId(null);
     setMenu(null);
     setPicker(null);
+    setTagPicker(null);
+  }
+  // Another folder or view drops the tag filter (a tag's own list has none).
+  const [tagFilterView, setTagFilterView] = useState(view);
+  if (tagFilterView !== view) {
+    setTagFilterView(view);
+    setTagFilter(null);
+    setTagFilterOpen(false);
   }
   // Bumped to load the list again after an action that only partly worked.
   const [reloads, setReloads] = useState(0);
@@ -486,12 +678,20 @@ export function MailView({
       const found = await source.search({
         text: search,
         ...(searchFolderId === undefined ? {} : { folderId: searchFolderId }),
+        ...(searchAccountId === undefined ? {} : { accountId: searchAccountId }),
         filter,
         sort,
+        ...(searchParamsOf
+          ? { params: searchParamsOf(search, source.now()), pages: searchPages }
+          : {}),
       });
       return {
         conversations: found.conversations,
-        found: { total: found.total, returned: found.returned },
+        found: {
+          total: found.total,
+          returned: found.returned,
+          ...(found.accounts ? { accounts: found.accounts } : {}),
+        },
         reload,
         loadedAt,
         listId,
@@ -510,7 +710,21 @@ export function MailView({
       background,
       byItself,
     };
-  }, [source, view, filter, sort, searching, search, searchFolderId, reloads, listReload, listId]);
+  }, [
+    source,
+    view,
+    filter,
+    sort,
+    searching,
+    search,
+    searchFolderId,
+    searchAccountId,
+    searchParamsOf,
+    searchPages,
+    reloads,
+    listReload,
+    listId,
+  ]);
   const listState = useAsync(load);
   // A failed load after a sync by itself keeps the rows (the next one tries again); a
   // failure is shown only for another list, another source (a pressed Sync) or the first.
@@ -543,6 +757,11 @@ export function MailView({
     }
   }
   if (gone !== null && (selectedId !== gone.id || listing?.listId !== listId)) setGone(null);
+  // A mail-server hit opened from Search On The Mail Server (D22): its conversation is not
+  // in the results, so it is kept here while it is open.
+  const [serverHit, setServerHit] = useState<Conversation | null>(null);
+  if (serverHit !== null && (selectedId !== serverHit.id || listing?.listId !== listId))
+    setServerHit(null);
 
   // Actions show at once and are taken back if the source refuses them.
   const [changes, setChanges] = useState<readonly PendingChange[]>([]);
@@ -557,8 +776,9 @@ export function MailView({
           if (patch) shown = { ...shown, ...patch };
         }
         return shown;
-      });
-  }, [listing, changes]);
+      })
+      .filter((c) => tagFilter === null || c.tagIds.includes(tagFilter));
+  }, [listing, changes, tagFilter]);
   // The current listing, for dropping changes no listing needs any more.
   const listingRef = useRef(listing);
   useLayoutEffect(() => {
@@ -572,6 +792,10 @@ export function MailView({
     null,
   );
   const shown = counted?.base === overview ? counted.value : overview;
+  // An account removed or unlinked takes its Recent Folders with it (L6).
+  useEffect(() => {
+    keepRecentFoldersOf(overview.accounts.map((a) => a.id));
+  }, [overview]);
 
   // Focus inside the list stays there when its rows are replaced (new results, the
   // folder back after a search, or a row archived): a removed row would leave focus on
@@ -607,6 +831,7 @@ export function MailView({
   const selected =
     conversations.find((c) => c.id === selectedId) ??
     (gone !== null && gone.id === selectedId ? gone : null) ??
+    (serverHit !== null && serverHit.id === selectedId ? serverHit : null) ??
     (isPhone ? null : (conversations[0] ?? null));
 
   /**
@@ -648,7 +873,9 @@ export function MailView({
     setActionSheet(null);
   // Several chosen; while choosing by touch, one chosen is a choice too (decision 20).
   const multi = choosingNow || chosenList.length >= 2;
-  const actionsAllowed = !(view.kind === "quarantine" && !searching);
+  // Scheduled and Snoozed list their own items (send-later-snooze.html D5, D21).
+  const laterView = (view.kind === "scheduled" || view.kind === "snoozed") && !searching;
+  const actionsAllowed = !(view.kind === "quarantine" && !searching) && !laterView;
   const actionsOn = actionsAllowed ? selected : null;
   /** What the toolbar and the keys change: every chosen conversation, or the open one. */
   const targets: Conversation[] = !actionsAllowed
@@ -661,7 +888,91 @@ export function MailView({
   const inJunk =
     view.kind === "folder" && overview.folders.find((f) => f.id === view.folderId)?.role === "junk";
 
+  // ---- The tag list's Read-Only Folder state (tags.html, view 1) ----
+  /**
+   * What the folders of the conversations an action would change allow, by folder id:
+   * asked when those folders change, when the list is loaded again (after a sync) and
+   * after each tag change. Forgotten with the source.
+   */
+  const [folderRules, setFolderRules] = useState<{
+    source: MailSource;
+    rules: ReadonlyMap<string, FolderTagRules>;
+  }>(() => ({ source, rules: new Map() }));
+  const knownRules = folderRules.source === source ? folderRules.rules : null;
+  const [rulesAsked, setRulesAsked] = useState(0);
+  const targetFolderKey = [...new Set(targets.map((c) => c.folderId))].sort().join("\n");
+  useEffect(() => {
+    const rulesOf = source.tagRules?.bind(source);
+    if (!rulesOf || !source.setTag || targetFolderKey === "") return;
+    let live = true;
+    for (const folderId of targetFolderKey.split("\n"))
+      rulesOf(folderId).then(
+        (rules) => {
+          if (!live) return;
+          setFolderRules((was) => ({
+            source,
+            rules: new Map(was.source === source ? was.rules : []).set(folderId, rules),
+          }));
+        },
+        () => undefined,
+      );
+    return () => {
+      live = false;
+    };
+  }, [source, targetFolderKey, listing, rulesAsked]);
+  /**
+   * Tags cannot change on any of `list` (every folder it is in is read-only on the mail
+   * server). A choice across writable and read-only folders is not blocked: each folder
+   * is one change, and the read-only folders' part is refused with the reason (view 4).
+   */
+  const tagsReadOnly = (list: Conversation[]) =>
+    list.length > 0 && list.every((c) => knownRules?.get(c.folderId)?.readOnly === true);
+  const tagBlocked = tagsReadOnly(targets) ? FOLDER_READ_ONLY : null;
+
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+
+  // ---- Undo (design/mockups/mail-actions-more.html, views 2 and 5) ----
+  /** The note at the bottom after a change made by hand. */
+  const [note, setNote] = useState<MailNote | null>(null);
+  /** The last change made by hand, while it can be undone (only the last one: D2). */
+  const [undoable, setUndoable] = useState<{
+    id: number;
+    plan: UndoPlan;
+    /** Several conversations were chosen: they are chosen again after Undo (D7). */
+    several: boolean;
+  } | null>(null);
+  /** Counted up for each change made by hand and each Undo: a later one replaces the note. */
+  const changeSeq = useRef(0);
+  /**
+   * After Undo: the conversations to choose again and focus once they are listed, in the
+   * list the Undo was made in (`listId`), by the first listing loaded after it settled
+   * (`loadedAfter`). Dropped on another folder or list, the next change, or when that
+   * listing does not have them.
+   */
+  const restoreChoice = useRef<{
+    ids: string[];
+    several: boolean;
+    listId: string;
+    loadedAfter: number;
+  } | null>(null);
+  const dismissNote = useCallback(() => {
+    setNote(null);
+  }, []);
+  /** A new change made by hand: the last one can no longer be undone. */
+  const newChange = useCallback(() => {
+    setUndoable(null);
+    restoreChoice.current = null;
+    return ++changeSeq.current;
+  }, []);
+  /** No later change (or Undo) has been made since `id`. */
+  const isLatest = useCallback((id: number) => id === changeSeq.current, []);
+  const chooseAfterUndo = useCallback(
+    (want: { ids: string[]; several: boolean; listId: string }) => {
+      restoreChoice.current = { ...want, loadedAfter: loads.current };
+    },
+    [],
+  );
+
   const recount = useCallback(() => {
     source.getOverview().then(
       (value) => {
@@ -673,6 +984,8 @@ export function MailView({
 
   // Actions whose requests are under way, and whether one of them wants the list loaded
   // again: it is, once, when the last of them has settled.
+  /** Flag changes and moves, sent at most two at a time (the server's limit per person). */
+  const [queue] = useState<ActionQueue>(() => actionQueue());
   const nextChange = useRef(0);
   const inFlight = useRef(0);
   const reloadWanted = useRef(false);
@@ -710,9 +1023,9 @@ export function MailView({
   }, []);
 
   // What the window shows now, for an action that settles later.
-  const latest = useRef({ view, filter, sort, search, selectedId, chosenIds });
+  const latest = useRef({ view, filter, sort, search, selectedId, chosenIds, listId });
   useLayoutEffect(() => {
-    latest.current = { view, filter, sort, search, selectedId, chosenIds };
+    latest.current = { view, filter, sort, search, selectedId, chosenIds, listId };
   });
 
   /**
@@ -737,6 +1050,14 @@ export function MailView({
         }
         setNotice(null);
       }
+      // A change made by hand can be undone; the automatic mark-read cannot (it gets no
+      // note: Mark Unread undoes it).
+      const id = quiet ? null : newChange();
+      if (!quiet) setNote(null);
+      const before = new Map<string, RowState>(
+        list.map((c) => [c.id, { unread: c.unread, flagged: c.flagged }]),
+      );
+      const several = list.length > 1;
       const patch: Patch = {
         ...(change.seen === undefined ? {} : { unread: !change.seen }),
         ...(change.flagged === undefined ? {} : { flagged: change.flagged }),
@@ -747,7 +1068,9 @@ export function MailView({
       });
       const groups = byFolder(list);
       void Promise.allSettled(
-        groups.map((g) => setFlagsOf({ folderId: g.folderId, conversationIds: g.ids }, change)),
+        groups.map((g) =>
+          queue.run(() => setFlagsOf({ folderId: g.folderId, conversationIds: g.ids }, change)),
+        ),
       ).then((results) => {
         recount();
         let outcome: ActionOutcome = NO_OUTCOME;
@@ -755,27 +1078,164 @@ export function MailView({
         let reason = "";
         // A refused folder's conversations show as the listing has them again.
         const restore: string[] = [];
+        const changed: ChangedGroup[] = [];
         results.forEach((r, i) => {
           const g = groups[i];
           if (!g) return;
           if (r.status === "fulfilled") {
             outcome = addOutcomes(outcome, r.value);
+            changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: r.value });
             return;
           }
           refused += g.ids.length;
           reason ||= reasonOf(r.reason);
           restore.push(...g.ids);
+          changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: null });
         });
         settle(restore, incomplete(outcome));
-        if (quiet) return;
+        if (id === null) return;
+        const latestChange = id === changeSeq.current;
+        const plan = latestChange ? planFlagUndo(changed, change, before) : null;
+        if (plan) setUndoable({ id, plan, several });
         const shownNotice = joinNotices(
           refused > 0 ? refusedNotice("change", refused, reason) : null,
           flagNotice(outcome, what),
         );
-        if (shownNotice) setNotice(shownNotice);
+        if (shownNotice) {
+          // Partly done: Undo sits in the strip, not in a second note (D15).
+          setNotice(plan ? { ...shownNotice, undo: partlyUndoLabel(plan) } : shownNotice);
+          if (latestChange) setNote(null);
+        } else if (plan)
+          setNote({
+            id,
+            kind: "done",
+            title: flagTitle(list.length, change),
+            undo: plan.label,
+            ms: NOTE_MS,
+          });
       });
     },
-    [source, startChange, recount, limit, setNotice],
+    [source, queue, startChange, recount, limit, setNotice, newChange],
+  );
+
+  /**
+   * One tag on or off for conversations (their messages in their folder), one change per
+   * folder (tags.html, view 4). The chips change at once; the note says what changed, with
+   * Undo; a folder that refused takes its rows back. `created`: the tag was just made.
+   */
+  // The last change of each tag still on its way (by tag id), so the next waits for it.
+  const tagChains = useRef(new Map<string, Promise<unknown>>());
+  // A tag's own list says which folder each row is in (view 3).
+  const folderNames = useMemo(
+    () => new Map(overview.folders.map((f) => [f.id, f.name])),
+    [overview.folders],
+  );
+  // Search results (D14): the folder and, with two accounts or more, the account.
+  const searchFolderNames = useMemo(() => {
+    const several = overview.accounts.length > 1;
+    return new Map(
+      overview.folders.map((f) => {
+        const address = overview.accounts.find((a) => a.id === f.accountId)?.address;
+        return [f.id, several && address ? `${f.name} · ${address}` : f.name];
+      }),
+    );
+  }, [overview.folders, overview.accounts]);
+  const setTag = useCallback(
+    (list: Conversation[], tag: Tag, add: boolean, created = false) => {
+      const setTagOf = source.setTag?.bind(source);
+      if (!setTagOf || list.length === 0) return;
+      const messages = messagesIn(list);
+      if (messages > limit) {
+        setNotice(tooManyNotice(limit, messages));
+        return;
+      }
+      setNotice(null);
+      const id = newChange();
+      const had = new Map(list.map((c) => [c.id, c.tagIds.includes(tag.id)]));
+      const several = list.length > 1;
+      const settle = startChange({
+        removed: new Set(),
+        patches: new Map(
+          list.map((c) => [
+            c.id,
+            {
+              tagIds: add
+                ? c.tagIds.includes(tag.id)
+                  ? c.tagIds
+                  : [...c.tagIds, tag.id]
+                : c.tagIds.filter((t) => t !== tag.id),
+            },
+          ]),
+        ),
+      });
+      setNote({ id, kind: "busy", title: taggingTitle(tag.name, list.length, add), ms: null });
+      const groups = byFolder(list);
+      // Changes of one tag reach the server in the order they were made: on, then off
+      // quickly must never arrive as off, then on.
+      const chains = tagChains.current;
+      const before = chains.get(tag.id) ?? Promise.resolve();
+      const runs = groups.map((g) =>
+        before.then(() =>
+          queue.run(() => setTagOf({ folderId: g.folderId, conversationIds: g.ids }, tag.id, add)),
+        ),
+      );
+      const last = Promise.allSettled(runs);
+      chains.set(tag.id, last);
+      const forget = () => {
+        if (chains.get(tag.id) === last) chains.delete(tag.id);
+      };
+      void last.then(forget);
+      void last.then((results) => {
+        recount();
+        // A refusal may have shown a folder read-only: what the folders allow is asked again.
+        setRulesAsked((n) => n + 1);
+        let outcome: ActionOutcome = NO_OUTCOME;
+        let refused = 0;
+        let reason = "";
+        const restore: string[] = [];
+        const changed: ChangedGroup[] = [];
+        results.forEach((r, i) => {
+          const g = groups[i];
+          if (!g) return;
+          if (r.status === "fulfilled") {
+            outcome = addOutcomes(outcome, r.value);
+            changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: r.value });
+            return;
+          }
+          refused += g.ids.length;
+          reason ||= reasonOf(r.reason);
+          restore.push(...g.ids);
+          changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: null });
+        });
+        settle(restore, incomplete(outcome) || refused > 0);
+        const latestChange = id === changeSeq.current;
+        const plan = latestChange ? planTagUndo(changed, tag.id, add, had) : null;
+        if (plan) setUndoable({ id, plan, several });
+        const shownNotice = joinNotices(
+          refused > 0 ? tagRefusedNotice(tag.name, add, refused, reason) : null,
+          flagNotice(outcome, add ? `given the tag ${tag.name}` : `cleared of the tag ${tag.name}`),
+        );
+        if (shownNotice) {
+          setNotice(plan ? { ...shownNotice, undo: partlyUndoLabel(plan) } : shownNotice);
+          if (latestChange) setNote(null);
+          return;
+        }
+        if (!latestChange) return;
+        setNote({
+          id,
+          kind: "done",
+          title: tagTitle(tag.name, list.length, add, created),
+          ...(created
+            ? {
+                text: `${tag.name} is now in your tags. Undo takes it off ${list.length === 1 ? "this conversation" : "these conversations"}; the tag stays in your list.`,
+              }
+            : {}),
+          ...(plan ? { undo: plan.label } : {}),
+          ms: NOTE_MS,
+        });
+      });
+    },
+    [source, queue, startChange, recount, limit, setNotice, newChange],
   );
 
   /**
@@ -851,6 +1311,15 @@ export function MailView({
       // What the move leaves on screen: the choice comes back only if it still is.
       const left = { view, filter, sort, search, selectedId: wasOpen ? opened : null };
       const settle = startChange({ removed: ids, patches: new Map() });
+      // The note says where, with the folder's path (D8, D10): under way until the
+      // server answers, then with Undo.
+      const id = newChange();
+      const toPath =
+        typeof destination === "string"
+          ? to
+          : fullPath(folderPath(destination, overview.folders), destination.name);
+      setNote({ id, kind: "busy", title: movingTitle(moving.length, toPath), ms: null });
+      const several = moving.length > 1;
       if (wasOpen) {
         setSelectedId(opened);
         setAutoOpenedId(opened);
@@ -865,7 +1334,9 @@ export function MailView({
       const groups = byFolder(moving);
       const where = role ?? { folderId: (destination as Folder).id };
       void Promise.allSettled(
-        groups.map((g) => moveOf({ folderId: g.folderId, conversationIds: g.ids }, where)),
+        groups.map((g) =>
+          queue.run(() => moveOf({ folderId: g.folderId, conversationIds: g.ids }, where)),
+        ),
       ).then((results) => {
         recount();
         let outcome: ActionOutcome = NO_OUTCOME;
@@ -876,11 +1347,13 @@ export function MailView({
         // The folders the copies stayed in, for each kind of outcome that names them.
         const copiedFrom = new Set<string>();
         const markedFrom = new Set<string>();
+        const changed: ChangedGroup[] = [];
         results.forEach((r, i) => {
           const g = groups[i];
           if (!g) return;
           if (r.status === "fulfilled") {
             outcome = addOutcomes(outcome, r.value);
+            changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: r.value });
             if (incomplete(r.value)) restore.push(...g.ids);
             const name = folderOf(g.folderId)?.name ?? "this folder";
             if (r.value.copiedNotRemoved > 0) copiedFrom.add(name);
@@ -890,8 +1363,26 @@ export function MailView({
           refused += g.ids.length;
           reason ||= reasonOf(r.reason);
           restore.push(...g.ids);
+          changed.push({ folderId: g.folderId, conversationIds: g.ids, outcome: null });
         });
         settle(restore, incomplete(outcome));
+        // The folder each group's mail went to: by its purpose in the group's account, or
+        // the folder chosen in Move To.
+        // The answer names it when the source says (M5); this is the fallback.
+        const targetOf = (folderId: string) => {
+          if (!role) return (destination as Folder).id;
+          const account = folderOf(folderId)?.accountId;
+          return overview.folders.find((f) => f.accountId === account && f.role === role)?.id;
+        };
+        const reported = new Set(
+          changed.flatMap((g) => (g.outcome?.targetFolderId ? [g.outcome.targetFolderId] : [])),
+        );
+        // A folder the window does not list yet is the one the mail went to: "Archive".
+        const nameOf = (folderId: string) =>
+          folderOf(folderId)?.name ?? (reported.has(folderId) ? to : "this folder");
+        const latestChange = id === changeSeq.current;
+        const plan = latestChange ? planMoveUndo(changed, targetOf, nameOf) : null;
+        if (plan) setUndoable({ id, plan, several });
         // Refused as a whole: the choice comes back as it was, if the window still shows
         // what the move left (otherwise only the rows come back).
         const current = latest.current;
@@ -919,11 +1410,44 @@ export function MailView({
           refused > 0 ? refusedNotice("move", refused, reason, to) : null,
           moveNotice(outcome, { to, from: { copied: [...copiedFrom], marked: [...markedFrom] } }),
         );
-        if (shownNotice) setNotice(shownNotice);
+        if (shownNotice) {
+          // Partly done: Undo of what moved sits in the strip (D15); refused as a whole,
+          // nothing moved and nothing can be undone.
+          setNotice(plan ? { ...shownNotice, undo: partlyUndoLabel(plan) } : shownNotice);
+          if (latestChange) setNote(null);
+          return;
+        }
+        if (!latestChange) return;
+        const first = changed[0];
+        const target = first
+          ? (first.outcome?.targetFolderId ?? targetOf(first.folderId))
+          : undefined;
+        setNote(
+          plan
+            ? {
+                id,
+                kind: "done",
+                title: movedTitle(moving.length, toPath),
+                ...(role === "junk" ? { text: JUNK_TEXT } : {}),
+                undo: plan.label,
+                ms: NOTE_MS,
+              }
+            : {
+                // The server did not say where they went (D3): no Undo; where they are.
+                id,
+                kind: "warn",
+                title: movedTitle(moving.length, toPath),
+                text: noUndoText(to),
+                ...(target !== undefined ? { open: { name: to, folderId: target } } : {}),
+                ms: NOTE_MS,
+              },
+        );
       });
     },
     [
       source,
+      queue,
+      newChange,
       overview,
       conversations,
       selected,
@@ -963,12 +1487,225 @@ export function MailView({
     move(list, inJunk ? "inbox" : "junk");
   };
 
+  /** Undo can be pressed (or Z) only while its note or the strip's Undo shows (D6). */
+  const undoShown =
+    undoable !== null &&
+    ((note !== null && note.id === undoable.id && note.undo !== undefined) ||
+      notice?.undo !== undefined);
+
+  /**
+   * Undo of the last change (D1 to D5, D7, D16): the messages go back to the folder each
+   * came from, or to the read and flag state each had. Nothing is ever deleted: Undo of
+   * Delete moves the mail out of Trash. After it the conversations are chosen again and
+   * the first gets the focus; the open conversation stays as it is. No Undo of an Undo.
+   */
+  const runUndo = useCallback(() => {
+    const last = undoable;
+    const moveOf = source.moveConversations?.bind(source);
+    const setFlagsOf = source.setFlags?.bind(source);
+    const setTagOf = source.setTag?.bind(source);
+    if (!last || !undoShown) return;
+    const { plan, several } = last;
+    const id = newChange();
+    const undoneIn = listId;
+    setNotice(null);
+    setNote({ id, kind: "busy", title: undoingTitle(plan), ms: null });
+    // An open conversation made unread again stays unread until it is chosen again, as
+    // with Mark Unread: the automatic mark-read does not read it again (M4).
+    const open = selectedId === null ? undefined : plan.rows?.get(selectedId);
+    if (!multi && open && plan.field === "seen" && open.unread) setAutoOpenedId(selectedId);
+    // Read and flag states go back at once (the key the change set, nothing else).
+    const patches = new Map<string, Patch>();
+    for (const [cid, row] of plan.rows ?? [])
+      patches.set(
+        cid,
+        plan.field === "flagged" ? { flagged: row.flagged } : { unread: row.unread },
+      );
+    // A tag goes back on (or off) the rows at once.
+    if (plan.tag) {
+      const tagId = plan.tag.id;
+      for (const [cid, had] of plan.tag.had) {
+        const row = conversations.find((c) => c.id === cid);
+        if (!row) continue;
+        const without = row.tagIds.filter((t) => t !== tagId);
+        patches.set(cid, { tagIds: had ? [...without, tagId] : without });
+      }
+    }
+    const settle = startChange({ removed: new Set(), patches });
+    const send = (r: UndoRequest) =>
+      r.kind === "tags"
+        ? setTagOf
+          ? queue.run(() =>
+              setTagOf(
+                {
+                  folderId: r.folderId,
+                  conversationIds: r.conversationIds,
+                  messageIds: r.messageIds,
+                },
+                r.tagId,
+                r.add,
+              ),
+            )
+          : Promise.reject(new Error("Tags cannot be changed here."))
+        : r.kind === "move"
+          ? moveOf
+            ? queue.run(() =>
+                moveOf(
+                  {
+                    folderId: r.from,
+                    conversationIds: r.conversationIds,
+                    messageIds: r.messageIds,
+                  },
+                  { folderId: r.to },
+                ),
+              )
+            : Promise.reject(new Error("Mail cannot be moved here."))
+          : setFlagsOf
+            ? queue.run(() =>
+                setFlagsOf(
+                  {
+                    folderId: r.folderId,
+                    conversationIds: r.conversationIds,
+                    messageIds: r.messageIds,
+                  },
+                  r.change,
+                ),
+              )
+            : Promise.reject(new Error("Mail cannot be changed here."));
+    void Promise.allSettled(plan.requests.map(send)).then((results) => {
+      recount();
+      let outcome: ActionOutcome = NO_OUTCOME;
+      let refusedMessages = 0;
+      let reason = "";
+      results.forEach((r, i) => {
+        if (r.status === "fulfilled") {
+          outcome = addOutcomes(outcome, r.value);
+          return;
+        }
+        // Counted in messages, as `plan.messages` (L3).
+        refusedMessages += plan.requests[i]?.messageIds.length ?? 0;
+        reason ||= reasonOf(r.reason);
+      });
+      const notBack = refusedMessages + countedOf(outcome) - outcome.done;
+      const allBack = !results.some((r) => r.status === "rejected") && notBack === 0;
+      // The list loads again either way, so it shows where everything is now.
+      settle(allBack ? [] : plan.conversationIds, true);
+      if (!isLatest(id)) return;
+      if (!allBack && outcome.done === 0) {
+        const said = undoRefused(plan, reason || "The mail server did not change them.");
+        setNote({
+          id,
+          kind: "err",
+          title: said.title,
+          text: said.text,
+          ...(plan.kind === "move" && plan.nowFolderId !== undefined
+            ? { open: { name: plan.now, folderId: plan.nowFolderId } }
+            : {}),
+          ms: NOTE_MS,
+        });
+        return;
+      }
+      if (allBack) setNote({ id, kind: "done", title: undoneTitle(plan), ms: UNDONE_MS });
+      else {
+        // Partly put back: the strip says how many stayed and where (D16).
+        setNote(null);
+        setNotice({ text: undoPartlyText(plan, Math.max(1, notBack), reason) });
+      }
+      // Only in the list the Undo was made in (M3).
+      if (latest.current.listId === undoneIn)
+        chooseAfterUndo({ ids: plan.conversationIds, several, listId: undoneIn });
+    });
+  }, [
+    undoable,
+    undoShown,
+    source,
+    listId,
+    selectedId,
+    conversations,
+    multi,
+    newChange,
+    startChange,
+    queue,
+    recount,
+    isLatest,
+    chooseAfterUndo,
+    setNotice,
+  ]);
+
+  /** The note after a change (UndoNote); `phone`: full width above the list's bottom. */
+  function noteView(phone: boolean): ReactNode {
+    if (!note) return null;
+    return (
+      <UndoNote
+        note={note}
+        canUndo={undoShown}
+        phone={phone}
+        onUndo={() => {
+          runUndo();
+        }}
+        onOpen={openFolderFromNote}
+        onDismiss={dismissNote}
+      />
+    );
+  }
+
+  /** A folder (or another view) chosen in the folder pane, or Open from the note. */
+  function showView(v: MailboxView) {
+    restoreChoice.current = null;
+    setView(v);
+    setSelectedId(null);
+    setAutoOpenedId(null);
+    setChosenIds([]);
+    setChoosing(false);
+    setAnchorId(null);
+    setMenu(null);
+    setPicker(null);
+    setNotice(null);
+    setContactFor(null);
+    onClearSearch?.();
+    onFolderChosen?.();
+  }
+  /** Open a folder from the note ("Open Archive"): as a click on it in the folder pane. */
+  const openFolderFromNote = (folderId: string) => {
+    showView({ kind: "folder", folderId });
+  };
+
   // ---- Choosing several conversations ----
 
   const focusRow = (id: string) => {
     const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-conversation-id]") ?? [];
     for (const row of rows) if (row.dataset.conversationId === id) row.focus();
   };
+  // After Undo: the conversations are chosen again once they are listed (D7), and the
+  // first of them gets the focus.
+  const chooseRestored = useEffectEvent(() => {
+    const want = restoreChoice.current;
+    if (!want) return;
+    // Another folder or list: the choice is not made there (M3).
+    if (want.listId !== listId) {
+      restoreChoice.current = null;
+      return;
+    }
+    const listed = conversations.filter((c) => want.ids.includes(c.id)).map((c) => c.id);
+    if (listed.length === 0) {
+      // The first listing loaded after the Undo does not have them (new ids, or moved
+      // again elsewhere): nothing is chosen later by surprise.
+      if (listing && listing.listId === listId && listing.loadedAt > want.loadedAfter)
+        restoreChoice.current = null;
+      return;
+    }
+    restoreChoice.current = null;
+    if (want.several && listed.length > 1 && !readingOpen) {
+      setChosenIds(listed);
+      setChoosing(touchMode);
+      setAnchorId(listed[0] ?? null);
+    }
+    const first = listed[0];
+    if (first !== undefined) focusRow(first);
+  });
+  useLayoutEffect(() => {
+    chooseRestored();
+  }, [conversations]);
   const listedIds = conversations.map((c) => c.id);
   /** The choice the next Ctrl+click changes: the chosen ones, or the open one if chosen. */
   const choiceBase = (): string[] =>
@@ -1104,6 +1841,127 @@ export function MailView({
     if (was.from === "toolbar") moveToRef.current?.focus();
     else if (was.rowId) focusRow(was.rowId);
   };
+  // ---- The tag list (tags.html, views 1, 2 and 7) ----
+
+  const openTagPicker = (
+    list: Conversation[],
+    at: Point,
+    from: TagPickerState["from"],
+    extra?: { rowId?: string; opener?: HTMLElement },
+  ) => {
+    // Read-only folders (the Read-Only Folder state): Tag is greyed, the list never opens.
+    if (list.length === 0 || !source.setTag || tagsReadOnly(list)) return;
+    setMenu(null);
+    setPicker(null);
+    setTagPicker({ ids: list.map((c) => c.id), at, from, ...extra });
+    // What the folder keeps (D8), when the conversations are in one folder.
+    const folders = [...new Set(list.map((c) => c.folderId))];
+    const only = folders.length === 1 ? folders[0] : undefined;
+    if (only === undefined || !source.tagRules) {
+      setTagRules(null);
+      return;
+    }
+    source.tagRules(only).then(
+      (rules) => {
+        setTagRules({ folderId: only, rules });
+      },
+      () => {
+        setTagRules(null);
+      },
+    );
+  };
+  const closeTagPicker = (restoreFocus: boolean) => {
+    const was = tagPicker;
+    setTagPicker(null);
+    if (!restoreFocus || !was) return;
+    if (was.from === "toolbar") tagRef.current?.focus();
+    else if (was.from === "add") was.opener?.focus();
+    else if (was.rowId) focusRow(was.rowId);
+  };
+  const toggleTagPicker = () => {
+    if (tagPicker?.from === "toolbar") closeTagPicker(true);
+    else openTagPicker(targets, below(tagRef.current), "toolbar");
+  };
+  const tagList = tagPicker ? conversations.filter((c) => tagPicker.ids.includes(c.id)) : [];
+  // The rows the list was opened for are gone (the Tag filter hides them, or a sync
+  // dropped them): the list closes, so the shortcuts it holds off work again. Adjusted
+  // during render; the effect below gives the focus back.
+  // The same when their folders turn out read-only while the list is open (the answer
+  // came after it opened, or a refusal showed it): Tag is greyed from then on.
+  if (tagPicker !== null && (tagList.length === 0 || tagsReadOnly(tagList))) setTagPicker(null);
+  // Once the list has closed, however it closed, the focus never stays nowhere: it goes
+  // back where the list was opened from, or else to the list's current row.
+  const tagPickerWasOpen = useRef<TagPickerState | null>(null);
+  useLayoutEffect(() => {
+    if (tagPicker !== null) {
+      tagPickerWasOpen.current = tagPicker;
+      return;
+    }
+    const was = tagPickerWasOpen.current;
+    if (!was) return;
+    tagPickerWasOpen.current = null;
+    const lost = () => document.activeElement === null || document.activeElement === document.body;
+    if (!lost()) return;
+    if (was.from === "toolbar") tagRef.current?.focus();
+    else if (was.from === "add") was.opener?.focus();
+    else if (was.rowId) focusRow(was.rowId);
+    if (!lost()) return;
+    const list = listRef.current;
+    (list?.querySelector<HTMLElement>('[role="option"][tabindex="0"]') ?? list)?.focus();
+  }, [tagPicker]);
+  const tagFolders = [...new Set(tagList.map((c) => c.folderId))];
+  const tagWhere =
+    tagFolders.length === 1
+      ? `Messages in ${shown.folders.find((f) => f.id === tagFolders[0])?.name ?? "this folder"}`
+      : `Messages in ${String(tagFolders.length)} Folders`;
+  const rulesNow =
+    tagRules && tagFolders.length === 1 && tagRules.folderId === tagFolders[0]
+      ? tagRules.rules
+      : null;
+  const notAccepted = new Set(rulesNow?.known && !rulesNow.anyNew ? rulesNow.notAccepted : []);
+  const tagNote =
+    notAccepted.size > 0
+      ? `${shown.folders.find((f) => f.id === tagFolders[0])?.name ?? "This folder"} does not accept new tags: the mail server keeps a limited number of different tags in each folder, and this one is full. Tags already used here still work.`
+      : null;
+  const chooseTag = (tag: Tag, add: boolean, keepOpen: boolean) => {
+    const list = tagList;
+    if (!keepOpen) closeTagPicker(true);
+    setTag(list, tag, add);
+  };
+  const createAndTag = (name: string) => {
+    const create = source.createTag?.bind(source);
+    const list = tagList;
+    closeTagPicker(true);
+    if (!create) return;
+    create(name).then(
+      (tag) => {
+        setTag(list, tag, true, true);
+      },
+      (e: unknown) => {
+        setNotice({ text: `Cannot create the tag ${name}: ${reasonOf(e)}` });
+      },
+    );
+  };
+  const tagPickerProps = {
+    tags: shown.tags,
+    states: tagStates(shown.tags, tagList),
+    count: tagList.length,
+    where: tagWhere,
+    notAccepted,
+    note: tagNote,
+    maxTags: 20,
+    maxNameLength: 40,
+    onToggle: chooseTag,
+    onCreate: source.createTag ? createAndTag : undefined,
+    onManage: onManageTags
+      ? () => {
+          setTagPicker(null);
+          onManageTags();
+        }
+      : undefined,
+    onClose: closeTagPicker,
+  };
+
   const pickerList = picker ? conversations.filter((c) => picker.ids.includes(c.id)) : [];
   const pickerAccount = pickerList[0]?.accountId;
   const pickerFrom = new Set(pickerList.map((c) => c.folderId));
@@ -1111,8 +1969,8 @@ export function MailView({
     .filter((f) => f.accountId === pickerAccount)
     .map((f) => ({
       folder: f,
-      icon: ROLE_ICON[f.role],
-      parentName: f.parentId ? shown.folders.find((p) => p.id === f.parentId)?.name : undefined,
+      icon: f.cannotHoldMail ? "folder" : ROLE_ICON[f.role],
+      path: folderPath(f, shown.folders),
       current: pickerFrom.size === 1 && pickerFrom.has(f.id),
       hint:
         f.role === "junk"
@@ -1123,13 +1981,29 @@ export function MailView({
               ? "Same As Not Junk"
               : undefined,
     }));
+  // Recent Folders (D9): the account's last three Move To folders that are still there,
+  // can hold mail and are not the current one (left out of Recent, D9).
+  const recentPicker: PickerFolder[] =
+    pickerAccount === undefined
+      ? []
+      : recentFolders(pickerAccount)
+          .map((id) => pickerFolders.find((p) => p.folder.id === id))
+          .filter(
+            (p): p is PickerFolder => p !== undefined && !p.current && !p.folder.cannotHoldMail,
+          );
   /** Junk, Trash and the Inbox from Junk do what Junk, Delete and Not Junk do. */
   const chooseFolder = (folder: Folder) => {
     setPicker(null);
+    if (folder.cannotHoldMail) return;
     if (folder.role === "junk") move(pickerList, "junk");
     else if (folder.role === "trash") move(pickerList, "trash");
     else if (inJunk && folder.role === "inbox") move(pickerList, "inbox");
-    else move(pickerList, folder);
+    else {
+      // Archive and the Inbox have buttons of their own: not kept as recent (D9).
+      if (folder.role !== "archive" && folder.role !== "inbox")
+        rememberFolder(folder.accountId, folder.id);
+      move(pickerList, folder);
+    }
   };
 
   const closeMenu = () => {
@@ -1251,7 +2125,34 @@ export function MailView({
           shortcut: "V",
           enabled: moves && !twoAccounts,
         },
+        ...(source.setTag
+          ? [
+              tagsReadOnly(list)
+                ? {
+                    key: "tag",
+                    label: "Tag…",
+                    icon: "tag" as const,
+                    shortcut: "T",
+                    enabled: false,
+                    reason: FOLDER_READ_ONLY,
+                  }
+                : { key: "tag", label: "Tag…", icon: "tag" as const, shortcut: "T", enabled: true },
+            ]
+          : []),
       ],
+      ...(laterStore
+        ? [
+            [
+              {
+                key: "snooze",
+                label: "Snooze…",
+                icon: "clock" as const,
+                // One folder of one account at a time (the mail moves to its Snoozed folder).
+                enabled: moves && new Set(list.map((c) => c.folderId)).size === 1,
+              },
+            ],
+          ]
+        : []),
       ...(ruleFilters ? [[createRuleItem(list.length)]] : []),
     ];
   };
@@ -1295,8 +2196,19 @@ export function MailView({
       case "move":
         openPicker(list, at, isPhone ? "choice-sheet" : "menu", rowId);
         return;
+      case "tag":
+        openTagPicker(list, at, isPhone ? "choice-sheet" : "menu", rowId ? { rowId } : undefined);
+        return;
       case "createRule":
         openCreateRule(list);
+        return;
+      case "snooze":
+        if (!one) return;
+        setSnoozing({
+          accountId: one.accountId,
+          folderId: one.folderId,
+          conversationIds: list.map((c) => c.id),
+        });
         return;
     }
   };
@@ -1334,6 +2246,13 @@ export function MailView({
     if (picker?.from === "toolbar") closePicker(true);
     else openPicker(targets, below(moveToRef.current), "toolbar");
   };
+  /** Undo from the red strip after a partly done change (D15). */
+  const undoNotice =
+    undoShown && notice?.undo
+      ? () => {
+          runUndo();
+        }
+      : undefined;
   const readerActions: ReaderActions = {
     onArchive:
       source.moveConversations && can
@@ -1372,10 +2291,32 @@ export function MailView({
     moveToOpen: picker?.from === "toolbar",
     moveToBlocked: twoAccounts ? MOVE_TWO_ACCOUNTS : null,
     moveToRef,
+    onTag: source.setTag && can ? toggleTagPicker : undefined,
+    tagOpen: tagPicker?.from === "toolbar",
+    tagRef,
+    tagBlocked: source.setTag ? tagBlocked : null,
+    // The chips under the subject change the open conversation only (not a choice); in
+    // a read-only folder they show without × and Add Tag.
+    onRemoveTag:
+      source.setTag && actionsOn && !multi && !tagsReadOnly([actionsOn])
+        ? (tagId) => {
+            const tag = shown.tags.find((t) => t.id === tagId);
+            if (tag) setTag([actionsOn], tag, false);
+          }
+        : undefined,
+    onAddTag:
+      source.setTag && actionsOn && !multi && !tagsReadOnly([actionsOn])
+        ? (from) => {
+            openTagPicker([actionsOn], below(from), "add", { opener: from });
+          }
+        : undefined,
     notice,
     onDismissNotice: () => {
       setNotice(null);
     },
+    onUndoNotice: undoNotice,
+    // On a phone's list the note sits above the list instead (D13).
+    note: isPhone && !readingOpen ? null : noteView(false),
   };
 
   const composing =
@@ -1408,11 +2349,19 @@ export function MailView({
   // layout, also where the key types another letter (Cyrillic, Greek).
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.metaKey) return;
-    if (isTyping(e.target) || menu !== null || picker !== null) return;
+    if (isTyping(e.target) || menu !== null || picker !== null || tagPicker !== null) return;
     const code = e.code;
     // AltGr arrives as Ctrl+Alt on Windows: AltGr+J types a character, it is not Junk.
     const altGraph = e.getModifierState("AltGraph");
     const junkKey = e.ctrlKey && e.altKey && !e.shiftKey && !altGraph && code === "KeyJ";
+    // Z and Ctrl+Z undo the last change while its note (or the strip's Undo) shows (D6),
+    // from anywhere in the window but a field (where Ctrl+Z keeps undoing typing).
+    if (code === "KeyZ" && !e.altKey && !e.shiftKey && !altGraph) {
+      if (!undoShown || composing || document.querySelector('[aria-modal="true"]') !== null) return;
+      e.preventDefault();
+      runUndo();
+      return;
+    }
     if ((e.ctrlKey || e.altKey) && !junkKey) return;
     if (composing || document.querySelector('[aria-modal="true"]') !== null) return;
     const moves = source.moveConversations !== undefined;
@@ -1436,6 +2385,17 @@ export function MailView({
       run = (list) => {
         openPicker(list, below(moveToRef.current), "toolbar");
       };
+    // T: the tag list for the same conversations (tags.html, view 2).
+    else if (!e.shiftKey && code === "KeyT" && source.setTag)
+      run = (list) => {
+        if (tagRef.current && !isPhone) openTagPicker(list, below(tagRef.current), "toolbar");
+        else {
+          const row = listRef.current?.querySelector<HTMLElement>(
+            `[data-conversation-id="${CSS.escape(list[0]?.id ?? "")}"]`,
+          );
+          openTagPicker(list, below(row ?? null), "menu", list[0] ? { rowId: list[0].id } : {});
+        }
+      };
     if (!run) return;
     const list = shortcutTargets(e.target);
     if (list.length === 0) return;
@@ -1456,6 +2416,126 @@ export function MailView({
   const ready =
     listState.status === "ready" || (listState.status === "error" && listError === null);
   const total = conversations.length;
+
+  // ---- Search (design/mockups/search.html) ----
+
+  // This Folder and This Account name the place shown before searching (D1).
+  const setSearchPlace = ms?.setPlace;
+  const placeFolder =
+    view.kind === "folder" ? overview.folders.find((f) => f.id === view.folderId) : undefined;
+  const placeAccount = overview.accounts.find((a) => a.id === placeFolder?.accountId);
+  useEffect(() => {
+    if (searching) return;
+    setSearchPlace?.({
+      folderId: placeFolder?.id,
+      folderName: placeFolder?.name,
+      accountId: placeAccount?.id,
+      accountAddress: placeAccount?.address,
+    });
+  }, [
+    searching,
+    setSearchPlace,
+    placeFolder?.id,
+    placeFolder?.name,
+    placeAccount?.id,
+    placeAccount?.address,
+  ]);
+  // People suggested while typing (D5): only from conversations the window has loaded.
+  const setSearchPeople = ms?.setPeople;
+  useEffect(() => {
+    if (searching || !setSearchPeople) return;
+    // People in a Sent folder conversation were written to: offered as Sent To too.
+    const sentFolders = new Set(overview.folders.filter((f) => f.role === "sent").map((f) => f.id));
+    const seen = new Map<string, SearchPerson>();
+    for (const c of conversations)
+      for (const p of c.participants) {
+        const key = p.address.toLowerCase();
+        const sentTo = sentFolders.has(c.folderId);
+        const was = seen.get(key);
+        if (!was) seen.set(key, { name: p.name, address: p.address, sentTo });
+        else if (sentTo) was.sentTo = true;
+      }
+    if (seen.size > 0) setSearchPeople([...seen.values()].slice(0, 200));
+  }, [searching, setSearchPeople, conversations, overview.folders]);
+  // More Filters (D10) or the phone's Filters sheet (D30): the shell's, so the phone's
+  // search bar opens it too.
+  const moreFiltersOpen = ms?.filtersOpen ?? false;
+  const setMoreFiltersOpen = (open: boolean) => {
+    ms?.setFiltersOpen(open);
+  };
+  const [saveSearchOpen, setSaveSearchOpen] = useState(false);
+  const openResult = (id: string) => {
+    setSelectedId(id);
+    setAutoOpenedId(null);
+    setChosenIds([]);
+    setChoosing(false);
+    setAnchorId(id);
+  };
+  const openServerHit = (c: Conversation) => {
+    setServerHit(conversations.some((x) => x.id === c.id) ? null : c);
+    openResult(c.id);
+  };
+  // Ctrl+Shift+F: More Filters; Ctrl+. and Ctrl+,: the next and previous result (D26).
+  const onSearchKey = useEffectEvent((e: KeyboardEvent) => {
+    if (!ms || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.shiftKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      setMoreFiltersOpen(true);
+      return;
+    }
+    if (!searching || e.shiftKey || (e.key !== "." && e.key !== ",")) return;
+    const i = conversations.findIndex((c) => c.id === selected?.id);
+    const next = conversations[e.key === "." ? i + 1 : i - 1];
+    if (i < 0 || !next) return;
+    e.preventDefault();
+    openResult(next.id);
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      onSearchKey(e);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+  const searchedAccounts = listing?.found?.accounts;
+  const offline = overview.status.state === "offline";
+  const desktop = source.kind === "engine";
+  const searchEnd =
+    searching && ms && ready ? (
+      <div className="list-foot">
+        <span>{endLine(searchedAccounts, desktop, offline)}</span>
+        <div className="acts-row">
+          {listing?.found &&
+            listing.found.returned < listing.found.total &&
+            listing.found.returned < MAX_RESULTS && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSearchPages((n) => Math.min(n + 1, MAX_RESULTS / 100));
+                }}
+              >
+                Show 100 More
+              </button>
+            )}
+          {listing?.found && listing.found.returned >= MAX_RESULTS && (
+            <span>Showing the newest 1,000: add words or filters to find older mail.</span>
+          )}
+        </div>
+        <ServerSearch
+          source={source}
+          overview={overview}
+          text={search}
+          scope={searchScope}
+          filters={searchFilters}
+          offline={offline}
+          listed={new Set(conversations.map((c) => c.id))}
+          onOpen={openServerHit}
+        />
+      </div>
+    ) : null;
   const selectedCount = multi ? chosenList.length : selected !== null ? 1 : 0;
   useEffect(() => {
     if (ready) onListInfo({ total, selected: selectedCount });
@@ -1540,9 +2620,11 @@ export function MailView({
     ? searchTitle(
         search,
         ready ? listing?.found : undefined,
-        searchFolderId === undefined
-          ? "Except Junk And Trash"
-          : `In ${overview.folders.find((f) => f.id === searchFolderId)?.name ?? "This Folder"}`,
+        ms
+          ? `${scopeLabel(searchScope, overview)}${searchScope.scope !== "folder" && !searchFilters.includeJunkAndTrash ? " · Except Junk And Trash" : ""}`
+          : searchFolderId === undefined
+            ? "Except Junk And Trash"
+            : `In ${overview.folders.find((f) => f.id === searchFolderId)?.name ?? "This Folder"}`,
       )
     : viewTitle(view, shown);
   const now = source.now();
@@ -1561,28 +2643,28 @@ export function MailView({
   // Where the focus goes after a phone or two-pane screen change: the reading screen
   // heading when a conversation opens (the list behind it is inert), its row when it
   // closes, and More when Contact Details closes.
-  const focusNext = useRef<
-    { kind: "heading" } | { kind: "row"; id: string } | { kind: "more" } | null
-  >(null);
-  useLayoutEffect(() => {
-    const want = focusNext.current;
-    if (!want) return;
-    if (want.kind === "row") {
-      focusNext.current = null;
-      focusRow(want.id);
-      return;
-    }
-    const target =
-      want.kind === "heading" ? document.getElementById("conv-title") : readerMoreRef.current;
-    focusNext.current = null;
-    target?.focus();
-  });
+  const askFocus = useLayoutPendingFocus(
+    (want: { kind: "heading" } | { kind: "row"; id: string } | { kind: "more" }) => {
+      if (want.kind === "row") {
+        // Tried once, as before.
+        focusRow(want.id);
+        return DROP;
+      }
+      // The heading takes the focus only on a phone; wider, the request is dropped.
+      if (want.kind === "heading" && !isPhone) return DROP;
+      // Kept until the heading or More is shown and focused (the conversation may still
+      // be loading when it opens).
+      return want.kind === "heading"
+        ? document.getElementById("conv-title")
+        : readerMoreRef.current;
+    },
+  );
   const closeContact = () => {
     setContactFor(null);
-    focusNext.current = { kind: "more" };
+    askFocus({ kind: "more" });
   };
   const closeReading = () => {
-    if (selectedId !== null) focusNext.current = { kind: "row", id: selectedId };
+    if (selectedId !== null) askFocus({ kind: "row", id: selectedId });
     setSelectedId(null);
     setAutoOpenedId(null);
     setContactFor(null);
@@ -1686,6 +2768,26 @@ export function MailView({
             junk(list);
           }}
         />
+        {source.setTag ? (
+          <SheetItem
+            icon="tag"
+            label="Tag"
+            disabled={list.length === 0}
+            blocked={tagsReadOnly(list) ? FOLDER_READ_ONLY : null}
+            onClick={() => {
+              setActionSheet(null);
+              openTagPicker(
+                list,
+                { x: 0, y: 0 },
+                which === "reader-more" ? "reader-sheet" : "choice-sheet",
+              );
+            }}
+          />
+        ) : (
+          which === "reader-more" && (
+            <SheetItem icon="tag" label="Tag" hint={NOT_AVAILABLE} data-inert="Tag" />
+          )
+        )}
         {which === "reader-more" ? (
           <>
             <div className="sheet-sep" role="separator" />
@@ -1698,7 +2800,6 @@ export function MailView({
                 if (actionsOn) setContactFor(actionsOn.id);
               }}
             />
-            <SheetItem icon="tag" label="Tag" hint={NOT_AVAILABLE} data-inert="Tag" />
             {ruleFilters && (
               <SheetItem
                 icon="filter"
@@ -1747,7 +2848,16 @@ export function MailView({
   const readerMoreAll: MenuAction[][] = [
     overflowed,
     [
-      { key: "tag", label: "Tag", icon: "tag", enabled: false, hint: NOT_AVAILABLE },
+      source.setTag
+        ? {
+            key: "tag",
+            label: "Tag…",
+            icon: "tag",
+            shortcut: "T",
+            enabled: can && tagBlocked === null,
+            ...(tagBlocked ? { reason: tagBlocked } : {}),
+          }
+        : { key: "tag", label: "Tag", icon: "tag", enabled: false, hint: NOT_AVAILABLE },
       {
         key: "window",
         label: "Open In New Window",
@@ -1772,7 +2882,12 @@ export function MailView({
     ? [[createRuleItem(multi ? targets.length : actionsOn ? 1 : 0)]]
     : readerMoreAll.filter((g) => g.length > 0);
   const onReaderMenuAction = (key: string) => {
+    const at = readerMenu ?? { x: 0, y: 0 };
     setReaderMenu(null);
+    if (key === "tag" && can && tagBlocked === null) {
+      openTagPicker(targets, at, "menu");
+      return;
+    }
     if (key === "createRule") {
       openCreateRule(multi ? targets : actionsOn ? [actionsOn] : []);
       return;
@@ -1782,26 +2897,78 @@ export function MailView({
     else if (key === "contact" && actionsOn) setContactFor(actionsOn.id);
   };
 
+  const laterPanes = useLaterView({
+    kind: view.kind === "snoozed" ? "snoozed" : "scheduled",
+    store: laterClient,
+    lists: laterLists,
+    onChanged: () => {
+      setReloads((n) => n + 1);
+      recount();
+    },
+    onOpenSent: (accountId) => {
+      const sent = overview.folders.find((f) => f.accountId === accountId && f.role === "sent");
+      if (sent) showView({ kind: "folder", folderId: sent.id });
+    },
+    onNotice: (text) => {
+      setNotice({ text });
+    },
+    onEdit: async (item) => {
+      const drafts =
+        overview.folders.find((f) => f.id === compose.draftsFolderIds.get(item.accountId)) ??
+        overview.folders.find((f) => f.accountId === item.accountId && f.role === "drafts");
+      if (!drafts) {
+        setNotice({ text: "This account's Drafts folder is not known yet. Try again shortly." });
+        return false;
+      }
+      const r = await compose.openDraft(item.messageId, drafts.id, { toast: isPhone });
+      if (r.kind === "busy" || r.kind === "error") {
+        if (!isPhone)
+          setNotice({
+            text:
+              r.kind === "busy"
+                ? "Another message is open. Send, close or discard it, then choose Edit again."
+                : `Could not open it: ${r.message}`,
+          });
+        return false;
+      }
+      return true;
+    },
+  });
   const folderPane = (
     <FolderPane
       overview={shown}
       view={view}
-      onSelect={(v) => {
-        setView(v);
-        setSelectedId(null);
-        setAutoOpenedId(null);
-        setChosenIds([]);
-        setChoosing(false);
-        setAnchorId(null);
-        setMenu(null);
-        setPicker(null);
-        setNotice(null);
-        setContactFor(null);
-        onClearSearch?.();
-        onFolderChosen?.();
-      }}
+      onSelect={showView}
+      // Settings → Tags exists only where tags can be changed (the web client).
+      onManageTags={source.setTag ? onManageTags : undefined}
+      later={laterClient ? laterCounts(laterLists) : undefined}
+      savedSearches={
+        ms && source.savedSearches ? (
+          <SavedSearches source={source} overview={overview} onChosen={onFolderChosen} />
+        ) : undefined
+      }
     />
   );
+  const laterDialogs = laterClient ? (
+    <>
+      {snoozing && laterStore && (
+        <SnoozeDialog
+          store={laterStore}
+          {...snoozing}
+          onClose={() => {
+            setSnoozing(null);
+          }}
+          onDone={(text) => {
+            setSnoozing(null);
+            setNotice({ text });
+            setReloads((n) => n + 1);
+            setLaterReloads((n) => n + 1);
+            recount();
+          }}
+        />
+      )}
+    </>
+  ) : null;
   const folderTitle = viewTitle(view, shown);
   const syncBusy = phone?.sync?.state.kind === "syncing";
   const phoneSync =
@@ -1875,58 +3042,145 @@ export function MailView({
         onNew={compose.available ? compose.openNew : undefined}
         host={overview.accounts.find((a) => a.id === shownFolderAccount)?.address}
       />
+    ) : conversations.length === 0 && searching && ms ? (
+      <div className="msg-scroll">
+        <SearchNotes accounts={searchedAccounts} overview={overview} onSync={phoneSync} />
+        <NoResults
+          text={search}
+          scopeText={scopeLabel(searchScope, overview)}
+          filtered={filtersSet(searchFilters)}
+          onClearFilters={() => {
+            ms.run(search, searchScope, NO_FILTERS);
+          }}
+          onJunkAndTrash={
+            searchScope.scope !== "folder" && !searchFilters.includeJunkAndTrash
+              ? () => {
+                  ms.setFilters({ ...searchFilters, includeJunkAndTrash: true });
+                }
+              : undefined
+          }
+          serverSearch={
+            <ServerSearch
+              source={source}
+              overview={overview}
+              text={search}
+              scope={searchScope}
+              filters={searchFilters}
+              offline={offline}
+              listed={new Set()}
+              onOpen={openServerHit}
+            />
+          }
+        />
+      </div>
     ) : conversations.length === 0 ? (
       <EmptyList
         overview={overview}
-        filtered={filter !== "all"}
+        filtered={filter !== "all" || tagFilter !== null}
         sample={source.kind === "sample"}
         searching={searching}
         onSync={isPhone && phoneSync ? { run: phoneSync, busy: syncBusy } : undefined}
+        tagName={
+          view.kind === "tag"
+            ? (shown.tags.find((t) => t.id === view.tagId)?.name ?? "this tag")
+            : undefined
+        }
       />
     ) : (
-      <MessageList
-        conversations={conversations}
-        selectedId={selected?.id ?? null}
-        onOpen={(id) => {
-          // A phone has no reading pane beside the list: a tap on a draft opens it in the
-          // composer at once (drafts.html, view 8).
-          const tapped = isPhone ? conversations.find((c) => c.id === id) : undefined;
-          if (tapped?.draft && compose.savesDrafts && !choosingNow) {
+      <>
+        {searching && ms && (
+          <SearchNotes accounts={searchedAccounts} overview={overview} onSync={phoneSync} />
+        )}
+        <MessageList
+          conversations={conversations}
+          selectedId={selected?.id ?? null}
+          onOpen={(id) => {
+            // A phone has no reading pane beside the list: a tap on a draft opens it in the
+            // composer at once (drafts.html, view 8).
+            const tapped = isPhone ? conversations.find((c) => c.id === id) : undefined;
+            if (tapped?.draft && compose.savesDrafts && !choosingNow) {
+              setAnchorId(id);
+              // A draft that cannot open says so in a note (no preview on a phone).
+              void compose.openDraft(tapped.draft.messageId, tapped.folderId, { toast: true });
+              return;
+            }
+            if (isPhone) askFocus({ kind: "heading" });
+            setSelectedId(id);
+            setAutoOpenedId(null);
+            setChosenIds([]);
+            setChoosing(false);
             setAnchorId(id);
-            // A draft that cannot open says so in a note (no preview on a phone).
-            void compose.openDraft(tapped.draft.messageId, tapped.folderId, { toast: true });
-            return;
+            setMenu(null);
+            setContactFor(null);
+            setActionSheet(null);
+            compose.hideNew();
+          }}
+          accounts={overview.accounts}
+          tags={shown.tags}
+          tagsShown={isPhone ? 1 : 2}
+          folderNames={
+            searching && ms ? searchFolderNames : view.kind === "tag" ? folderNames : undefined
           }
-          if (isPhone) focusNext.current = { kind: "heading" };
-          setSelectedId(id);
-          setAutoOpenedId(null);
-          setChosenIds([]);
-          setChoosing(false);
-          setAnchorId(id);
-          setMenu(null);
-          setContactFor(null);
-          setActionSheet(null);
-          compose.hideNew();
+          now={now}
+          choice={choice}
+          touch={touch}
+          listId={listing?.listId}
+          {...(terms ? { highlight: terms } : {})}
+          onEditDraft={
+            compose.savesDrafts && !isPhone
+              ? (id) => {
+                  const c = conversations.find((x) => x.id === id);
+                  if (c?.draft) void compose.openDraft(c.draft.messageId, c.folderId);
+                }
+              : undefined
+          }
+        />
+        {searchEnd}
+      </>
+    );
+
+  // While a search runs: its chips, Sort and More Filters (D7, D10, D15).
+  const searchChips =
+    searching && ms ? (
+      <SearchChips
+        overview={overview}
+        sort={sort}
+        onSort={() => {
+          setSort((s) => (s === "newest" ? "oldest" : "newest"));
         }}
-        accounts={overview.accounts}
-        tags={overview.tags}
-        now={now}
-        choice={choice}
-        touch={touch}
-        listId={listing?.listId}
-        {...(terms ? { highlight: terms } : {})}
-        onEditDraft={
-          compose.savesDrafts && !isPhone
-            ? (id) => {
-                const c = conversations.find((x) => x.id === id);
-                if (c?.draft) void compose.openDraft(c.draft.messageId, c.folderId);
+        onSave={
+          source.createSavedSearch
+            ? () => {
+                setSaveSearchOpen(true);
               }
             : undefined
         }
       />
-    );
+    ) : null;
+  const searchDialogs = (
+    <>
+      {moreFiltersOpen && ms && (
+        <MoreFilters
+          overview={overview}
+          phone={isPhone}
+          onClose={() => {
+            setMoreFiltersOpen(false);
+          }}
+        />
+      )}
+      {saveSearchOpen && ms && (
+        <SaveSearchDialog
+          overview={overview}
+          source={source}
+          onClose={() => {
+            setSaveSearchOpen(false);
+          }}
+        />
+      )}
+    </>
+  );
 
-  const filterBar = (
+  const listTools = (
     <div className="list-toolbar" role="toolbar" aria-label="Message List Tools">
       {FILTERS.map((f) => (
         <button
@@ -1942,6 +3196,23 @@ export function MailView({
           {f.label}
         </button>
       ))}
+      {view.kind !== "tag" && shown.tags.length > 0 && (
+        <TagFilter
+          tags={shown.tags}
+          chosen={tagFilter}
+          open={tagFilterOpen}
+          onOpen={() => {
+            setTagFilterOpen(true);
+          }}
+          onClose={() => {
+            setTagFilterOpen(false);
+          }}
+          onChoose={(id) => {
+            setTagFilter(id);
+            setTagFilterOpen(false);
+          }}
+        />
+      )}
       <span className="spacer" />
       <button
         type="button"
@@ -1955,10 +3226,32 @@ export function MailView({
         <Icon name="sort" size="sm" />
         <span className="sort-lbl">{sort === "newest" ? "Newest" : "Oldest"}</span>
       </button>
-      <InertButton label="More Filters" className="icon-btn">
-        <Icon name="filter" />
-      </InertButton>
+      {ms && source.search ? (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="More Filters"
+          title="More Filters (Ctrl+Shift+F)"
+          aria-haspopup="dialog"
+          aria-expanded={moreFiltersOpen}
+          onClick={() => {
+            setMoreFiltersOpen(true);
+          }}
+        >
+          <Icon name="filter" />
+        </button>
+      ) : (
+        <InertButton label="More Filters" className="icon-btn">
+          <Icon name="filter" />
+        </InertButton>
+      )}
     </div>
+  );
+  const filterBar = (
+    <>
+      {searchChips ?? listTools}
+      {searchDialogs}
+    </>
   );
 
   const anyUnreadChosen = chosenList.some((c) => c.unread);
@@ -2112,6 +3405,7 @@ export function MailView({
       isPhone ? (
         <MoveToSheet
           folders={pickerFolders}
+          recent={recentPicker}
           count={pickerList.length}
           account={pickerAccountAddress}
           onChoose={chooseFolder}
@@ -2129,12 +3423,35 @@ export function MailView({
       ) : (
         <MoveToPicker
           folders={pickerFolders}
+          recent={recentPicker}
           count={pickerList.length}
           account={pickerAccountAddress}
           at={picker.at}
           {...(picker.from === "toolbar" ? { keep: moveToRef } : {})}
           onChoose={chooseFolder}
           onClose={closePicker}
+        />
+      )
+    ) : null;
+
+  const tagPickerView =
+    tagPicker && tagList.length > 0 ? (
+      isPhone ? (
+        <TagSheet
+          {...tagPickerProps}
+          returnFocusTo={
+            tagPicker.from === "reader-sheet"
+              ? readerMoreRef
+              : tagPicker.from === "choice-sheet"
+                ? choiceMoreRef
+                : undefined
+          }
+        />
+      ) : (
+        <TagPicker
+          {...tagPickerProps}
+          at={tagPicker.at}
+          keep={tagPicker.from === "toolbar" ? tagRef : undefined}
         />
       )
     ) : null;
@@ -2191,6 +3508,7 @@ export function MailView({
               onDismiss={() => {
                 setNotice(null);
               }}
+              onUndo={undoNotice}
             />
           )}
           {searching ? (
@@ -2207,6 +3525,11 @@ export function MailView({
           )}
           {view.kind === "quarantine" && !searching ? (
             quarantinePane
+          ) : laterView ? (
+            <div className="later-pane">
+              {laterPanes.list}
+              {laterPanes.detail}
+            </div>
           ) : (
             <>
               {!choosingNow && filterBar}
@@ -2220,24 +3543,37 @@ export function MailView({
           {!readingOpen && phoneComposerKey === null && <DraftToastView />}
         </section>
 
-        {!choosingNow &&
-          !searchScreen &&
-          !readingOpen &&
-          (compose.available ? (
-            <button
-              type="button"
-              className="fab"
-              aria-label="New Message"
-              title="New Message"
-              onClick={compose.openNew}
-            >
-              <Icon name="pen" size="lg" />
-            </button>
+        {(() => {
+          const fab =
+            !choosingNow &&
+            !searchScreen &&
+            !readingOpen &&
+            (compose.available ? (
+              <button
+                type="button"
+                className="fab"
+                aria-label="New Message"
+                title="New Message"
+                onClick={compose.openNew}
+              >
+                <Icon name="pen" size="lg" />
+              </button>
+            ) : (
+              <InertButton label="New Message" className="fab">
+                <Icon name="pen" size="lg" />
+              </InertButton>
+            ));
+          // The note sits across the bottom and New Message moves up above it (D13).
+          const phoneNote = !readingOpen && phoneComposerKey === null ? noteView(true) : null;
+          return phoneNote ? (
+            <div className="phone-dock">
+              {fab}
+              {phoneNote}
+            </div>
           ) : (
-            <InertButton label="New Message" className="fab">
-              <Icon name="pen" size="lg" />
-            </InertButton>
-          ))}
+            fab
+          );
+        })()}
 
         {readingOpen && (
           <div
@@ -2247,7 +3583,7 @@ export function MailView({
             <ReadingPane
               conversation={selected}
               owner={overview.owner}
-              tags={overview.tags}
+              tags={shown.tags}
               movedAway={gone !== null && selected.id === gone.id}
               listedByItself={listing?.byItself === true}
               actions={readerActions}
@@ -2329,7 +3665,9 @@ export function MailView({
           </Sheet>
         )}
         {movePicker}
+        {tagPickerView}
         {createRuleDialog}
+        {laterDialogs}
       </main>
     );
   }
@@ -2370,6 +3708,8 @@ export function MailView({
         </div>
         {view.kind === "quarantine" && !searching ? (
           quarantinePane
+        ) : laterView ? (
+          <div className="later-pane">{laterPanes.list}</div>
         ) : (
           <>
             {multi ? (
@@ -2417,7 +3757,20 @@ export function MailView({
         )}
       </section>
 
-      {contactOpen ? (
+      {laterView ? (
+        <article className="reader later-reader" aria-label={folderTitle.title}>
+          {notice && (
+            <NoticeStrip
+              notice={notice}
+              onDismiss={() => {
+                setNotice(null);
+              }}
+              onUndo={undoNotice}
+            />
+          )}
+          <div className="reader-scroll">{laterPanes.detail}</div>
+        </article>
+      ) : contactOpen ? (
         <ContactPage
           conversation={actionsOn}
           accounts={overview.accounts}
@@ -2427,9 +3780,14 @@ export function MailView({
         />
       ) : (
         <ReadingPane
+          resultNav={
+            searching && ms ? (
+              <ResultNav list={conversations} openId={actionsOn?.id ?? null} onOpen={openResult} />
+            ) : undefined
+          }
           conversation={actionsOn}
           owner={overview.owner}
-          tags={overview.tags}
+          tags={shown.tags}
           movedAway={gone !== null && actionsOn?.id === gone.id}
           listedByItself={listing?.byItself === true}
           actions={readerActions}
@@ -2474,7 +3832,9 @@ export function MailView({
       )}
 
       {movePicker}
+      {tagPickerView}
       {createRuleDialog}
+      {laterDialogs}
 
       {layout.mode === "desktop" && (
         <ContactSidebar

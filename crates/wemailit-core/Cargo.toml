@@ -12,7 +12,10 @@ publish.workspace = true
 base64 = "0.23"
 imap-proto = "0.17"
 mail-parser = { version = "1", features = ["full_encoding"] }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache", "hooks"] }
+# The store's database API (crates/wemailit-sql), on SQLite. Its rusqlite
+# re-export (`wemailit_sql::rusqlite`) covers the SQLite-only parts (opening
+# flags, pragmas); core has no rusqlite dependency of its own.
+wemailit-sql.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
 # The SHA-256 of the mail frame's style sheet in its content policy
@@ -72,8 +75,18 @@ win32job = "2.1"
 # `[dev-dependencies]`; it refuses to compile in an optimised (release) build, so a
 # shipped binary cannot contain it. See docs/development.md.
 test-support = ["dep:rcgen"]
+# The store on PostgreSQL (`StoreLocation::Postgres`): the server enables it;
+# the desktop app does not, so it never links the PostgreSQL client.
+postgres = ["wemailit-sql/postgres"]
 
 [dev-dependencies]
+# This crate itself with `postgres`, and the adapter's `TestDb`: a plain
+# `cargo test --workspace` or `cargo clippy --workspace --all-targets` then
+# compiles, lints and runs the store's tests on PostgreSQL too (with
+# WEMAILIT_TEST_DATABASE_URL set). Dev-dependencies never reach the crates that
+# depend on this one, so the desktop build stays without PostgreSQL.
+wemailit-core = { path = ".", features = ["postgres"] }
+wemailit-sql = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["io-util", "sync", "time", "rt", "macros", "rt-multi-thread", "test-util"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 

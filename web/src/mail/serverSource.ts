@@ -1,16 +1,34 @@
 import type {
   ActionReportWire,
   ConversationSummaryWire,
+  FrameOptions,
   MailAddressWire,
   MailAttachmentWire,
   MailClient,
   MailFolderWire,
   MailLimits,
+  PictureListWire,
   ReadOptions,
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
+  SaveAgain,
+  SaveAllOutcome,
+  SaveAttachmentsProgressWire,
   SaveOutcome,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
+  SearchPageWire,
+  ServerSearchParamsWire,
+  ServerSearchWire,
   SessionUser,
   SyncResult,
+  TagListWire,
+  TagWire,
+  TrustedSenderWire,
 } from "../api/types.ts";
+import { pictureDataUrl } from "./pictures.ts";
+import { saveFile } from "./saveFile.ts";
 import type {
   Account,
   ActionOutcome,
@@ -22,9 +40,12 @@ import type {
   ConversationQuery,
   ConversationSelection,
   Folder,
+  FolderTagRules,
   MailboxOverview,
   ImagesFetchedBy,
+  Tag,
   Message,
+  MessageResult,
   ListFilter,
   ListSort,
   MessageBody,
@@ -37,8 +58,9 @@ import type {
 import { NO_OUTCOME } from "./model.ts";
 import { sharedLimits } from "../api/sharedLimits.ts";
 import type { PeopleBook } from "../compose/peopleBook.ts";
-import type { MailSource } from "./source.ts";
+import type { MailSource, SaveAllAttachmentsOutcome } from "./source.ts";
 import { searchProblem } from "./searchText.ts";
+import { nestFolders } from "./folderTree.ts";
 
 /** Conversations loaded per folder: the newest page. */
 export const PAGE_SIZE = 100;
@@ -142,8 +164,48 @@ function byKind(ids: string[]): { messageIds?: string[]; conversationIds?: strin
   };
 }
 
+/**
+ * An action's ids: messages by id (Undo) or the conversations' messages (a Drafts row
+ * changes only its own draft message).
+ */
+function idsOf(selection: ConversationSelection): {
+  messageIds?: string[];
+  conversationIds?: string[];
+} {
+  return selection.messageIds
+    ? { messageIds: selection.messageIds }
+    : byKind(selection.conversationIds);
+}
+
+/** What each message was and where it went, as the report says (for Undo). */
+function resultsOf(report: ActionReportWire): MessageResult[] {
+  return report.results.map((r) => ({
+    messageId: r.messageId,
+    done: r.outcome === "done",
+    ...(typeof r.movedToMessageId === "string" ? { movedTo: r.movedToMessageId } : {}),
+    ...(typeof r.wasSeen === "boolean" ? { wasSeen: r.wasSeen } : {}),
+    ...(typeof r.wasFlagged === "boolean" ? { wasFlagged: r.wasFlagged } : {}),
+    ...(typeof r.wasTagged === "boolean" ? { wasTagged: r.wasTagged } : {}),
+  }));
+}
+
+/** The server's tag as the window shows it. */
+export function tagOf(t: TagWire): Tag {
+  return {
+    id: t.id,
+    name: t.name,
+    color: t.color,
+    conversationCount: t.conversationCount,
+    keyword: t.keyword,
+  };
+}
+
 export function outcomeOf(report: ActionReportWire): ActionOutcome {
-  const outcome: ActionOutcome = { ...NO_OUTCOME };
+  const outcome: ActionOutcome = {
+    ...NO_OUTCOME,
+    ...(report.results.length > 0 ? { results: resultsOf(report) } : {}),
+    ...(typeof report.targetFolderId === "string" ? { targetFolderId: report.targetFolderId } : {}),
+  };
   if (report.results.length === 0 && report.done + report.failed + report.unknown > 0)
     return { ...outcome, done: report.done, failed: report.failed, unknown: report.unknown };
   for (const r of report.results) {
@@ -183,9 +245,23 @@ export function outcomeOf(report: ActionReportWire): ActionOutcome {
  */
 export function listed(a: MailAttachmentWire): boolean {
   if (!a.inline) return true;
+  // A picture the text shows (`contentId`) is in the text, not with the files, now that
+  // the server forwards it too (decision 17: `inText`).
+  if (inText(a)) return false;
   // Read defensively until every server sends it.
   const forwardable: unknown = (a as { forwardable?: unknown }).forwardable;
   return forwardable === true;
+}
+
+/**
+ * A picture in the original's text that a forward offers as a file (decision 17): an
+ * inline picture part (`image/…`) with a Content-ID, from a server that forwards it. An
+ * inline PDF or contact card with a Content-ID (Apple Mail sends those) is a file.
+ */
+export function inText(a: MailAttachmentWire): boolean {
+  const contentId: unknown = (a as { contentId?: unknown }).contentId;
+  const picture = a.contentType.split(";")[0]?.trim().toLowerCase().startsWith("image/") === true;
+  return a.inline && picture && typeof contentId === "string" && contentId !== "" && a.forwardable;
 }
 
 /** The id is the server's `index`, the download route's. */
@@ -206,7 +282,8 @@ function attachment(a: MailAttachmentWire): Attachment {
  * source reads what is stored, and changes mail (Flag, Archive, Delete, marking read)
  * through the server, which changes the mail server first and the stored copy only once
  * the mail server agreed. Each folder shows its newest `PAGE_SIZE`
- * conversations. There are no tags, contacts or agenda yet, so those are empty. Bodies are
+ * conversations. Tags come from the person's tag list (the keywords each conversation's
+ * messages carry, matched to it); contacts and agenda are empty here. Bodies are
  * loaded one message at a time, as plain text.
  *
  * `App` makes a new instance after every sync (`revision`), so every view reloads.
@@ -231,6 +308,23 @@ export class ServerMailSource implements MailSource {
   /** The desktop app's: saved with its own Save dialog. Absent on the web. */
   readonly saveAttachment?: (messageId: string, attachmentId: string) => Promise<SaveOutcome>;
 
+  /** Save All for attachments: the server's ZIP on the web, a folder on the desktop. */
+  get saveAllAttachmentsBy(): "zip" | "folder" {
+    return this.desktop ? "folder" : "zip";
+  }
+
+  /**
+   * Tags: only with a client that has them (the server, and the desktop app, whose list is
+   * kept on the computer, D5).
+   */
+  readonly setTag?: (
+    selection: ConversationSelection,
+    tagId: string,
+    add: boolean,
+  ) => Promise<ActionOutcome>;
+  readonly tagRules?: (folderId: string) => Promise<FolderTagRules>;
+  readonly createTag?: (name: string) => Promise<Tag>;
+
   constructor(
     private readonly client: MailClient,
     /** The signed-in person; null in the desktop app. */
@@ -249,6 +343,11 @@ export class ServerMailSource implements MailSource {
   ) {
     if (!desktop) this.downloadAttachment = (m, a) => this.download(m, a);
     else if (client.saveAttachment) this.saveAttachment = (m, a) => this.saveToFile(m, a);
+    if (client.tagMail && client.tags) {
+      this.setTag = (s, t, add) => this.putTag(s, t, add);
+      this.tagRules = (f) => this.rulesOf(f);
+      if (client.createTag) this.createTag = (name) => this.newTag(name);
+    }
   }
 
   now(): Date {
@@ -289,23 +388,61 @@ export class ServerMailSource implements MailSource {
     return this.folderCache;
   }
 
+  private tagCache: Promise<TagListWire | null> | null = null;
+  /** Tag ids by lower-case keyword, from the tag list loaded last. */
+  private tagByKeyword = new Map<string, string>();
+
+  /**
+   * The person's tag list, kept until the overview is loaded again or a tag changes. A
+   * client without tags, or a list that cannot be loaded, gives none: the mail is shown
+   * without tags, never refused for it.
+   */
+  private loadTags(): Promise<TagListWire | null> {
+    const tags = this.client.tags?.bind(this.client);
+    if (!tags) return Promise.resolve(null);
+    this.tagCache ??= tags().then(
+      (list) => {
+        this.keepTags(list);
+        return list;
+      },
+      () => {
+        this.tagCache = null;
+        return null;
+      },
+    );
+    return this.tagCache;
+  }
+
+  private keepTags(list: TagListWire): void {
+    this.tagByKeyword = new Map(list.tags.map((t) => [t.keyword.toLowerCase(), t.id]));
+    this.tagCache = Promise.resolve(list);
+  }
+
   async getOverview(options?: ReadOptions): Promise<MailboxOverview> {
-    const { accounts, folders: wire } = await this.loadAccounts(options);
+    // The tag counts change with the mail: asked again with each overview.
+    this.tagCache = null;
+    const [{ accounts, folders: wire }, tagList] = await Promise.all([
+      this.loadAccounts(options),
+      this.loadTags(),
+    ]);
     const order = (f: Folder) => {
       const i = ROLE_ORDER.indexOf(f.role);
       return i === -1 ? ROLE_ORDER.length : i;
     };
-    const folders: Folder[] = wire
-      .filter((f) => f.selectable)
-      .map((f) => ({
+    // Folders inside folders get their own name and their parent (folderTree.ts).
+    const folders: Folder[] = nestFolders(
+      wire,
+      (f, name, parentId) => ({
         id: f.id,
         accountId: f.accountId,
-        name: f.name,
-        role: role(f),
-        totalCount: f.totalCount,
-        unreadCount: f.unreadCount,
-      }))
-      .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
+        name,
+        role: f.selectable ? role(f) : "custom",
+        ...(parentId === undefined ? {} : { parentId }),
+        totalCount: f.selectable ? f.totalCount : 0,
+        unreadCount: f.selectable ? f.unreadCount : 0,
+      }),
+      (a, b) => order(a) - order(b) || a.name.localeCompare(b.name),
+    );
     const synced = wire.map((f) => f.lastSyncedAt ?? 0).filter((s) => s > 0);
     return {
       owner: this.user
@@ -313,7 +450,7 @@ export class ServerMailSource implements MailSource {
         : { name: accounts[0]?.name ?? "", address: accounts[0]?.address ?? "", avatarColor: 6 },
       accounts,
       folders,
-      tags: [],
+      tags: (tagList?.tags ?? []).map(tagOf),
       quarantine: [],
       flaggedCount: 0,
       status: {
@@ -333,10 +470,23 @@ export class ServerMailSource implements MailSource {
     query: ConversationQuery,
     options?: ReadOptions,
   ): Promise<Conversation[]> {
-    const { accounts, folders } = await this.loadAccounts(options);
+    const [{ accounts, folders }] = await Promise.all([
+      this.loadAccounts(options),
+      this.loadTags(),
+    ]);
     const own = new Set(accounts.map((a) => a.address.toLowerCase()));
     const selectable = folders.filter((f) => f.selectable);
     const view = query.view;
+    // A tag's own list: its conversations in every folder except Junk and Trash (D9).
+    const tagConversations = this.client.tagConversations?.bind(this.client);
+    if (view.kind === "tag") {
+      if (!tagConversations) return [];
+      const page = await tagConversations(view.tagId, { offset: 0, limit: PAGE_SIZE });
+      const found = page.items.map((item) =>
+        this.conversation(item, { id: item.folderId, accountId: item.accountId }, own),
+      );
+      return filterAndSort(found, query.filter, query.sort);
+    }
     const targets =
       view.kind === "folder"
         ? selectable.filter((f) => f.id === view.folderId)
@@ -362,27 +512,99 @@ export class ServerMailSource implements MailSource {
     );
   }
 
-  /** The server searches the mail it stores; the newest `SEARCH_PAGE_SIZE` are shown. */
+  /**
+   * The server searches the mail it stores, filters applied over every match (D7); the
+   * newest `SEARCH_PAGE_SIZE` per page asked for are shown, up to 1,000 (D17).
+   */
   async search(query: SearchQuery): Promise<SearchResults> {
     // Refused here with the server's limits, without a request.
     const problem = searchProblem(query.text);
     if (problem) throw new Error(problem);
-    const { accounts } = await this.loadAccounts();
+    const [{ accounts }] = await Promise.all([this.loadAccounts(), this.loadTags()]);
     const own = new Set(accounts.map((a) => a.address.toLowerCase()));
-    const page = await this.client.search({
-      q: query.text,
+    const pages = Math.min(10, Math.max(1, query.pages ?? 1));
+    const base = {
+      ...(query.params ?? {}),
+      ...(query.text.trim() === "" ? {} : { q: query.text }),
       ...(query.folderId === undefined ? {} : { folderId: query.folderId }),
-      offset: 0,
-      limit: SEARCH_PAGE_SIZE,
+      ...(query.accountId === undefined ? {} : { accountId: query.accountId }),
+      ...(query.params === undefined ? {} : { sort: query.sort }),
+    };
+    const items: SearchPageWire["items"] = [];
+    let total = 0;
+    let searched: SearchPageWire["accounts"];
+    // One page after another (the server's most per page), never past 1,000.
+    for (let n = 0; n < pages; n += 1) {
+      const page = await this.client.search({
+        ...base,
+        offset: n * SEARCH_PAGE_SIZE,
+        limit: SEARCH_PAGE_SIZE,
+      });
+      items.push(...page.items);
+      total = page.total;
+      searched ??= page.accounts;
+      if (page.items.length < SEARCH_PAGE_SIZE || items.length >= total) break;
+    }
+    const found = items.map((item) => {
+      const c = this.conversation(item, { id: item.folderId, accountId: item.accountId }, own);
+      if (typeof item.matchedMessages === "number") c.matchedMessages = item.matchedMessages;
+      if (typeof item.folderCount === "number") c.folderCount = item.folderCount;
+      return c;
     });
-    const found = page.items.map((item) =>
-      this.conversation(item, { id: item.folderId, accountId: item.accountId }, own),
-    );
-    return {
-      conversations: filterAndSort(found, query.filter, query.sort),
-      total: page.total,
+    const results: SearchResults = {
+      // With filters the server sorts; the list filter stays "all" while searching.
+      conversations:
+        query.params === undefined ? filterAndSort(found, query.filter, query.sort) : found,
+      total,
       returned: found.length,
     };
+    if (Array.isArray(searched))
+      results.accounts = searched.map((a) => ({
+        accountId: a.accountId,
+        folders: a.folders,
+        unsyncedFolders: a.unsyncedFolders,
+        syncedUpTo: a.syncedUpTo ? fromSeconds(a.syncedUpTo) : null,
+        lastSynced: a.lastSynced ? fromSeconds(a.lastSynced) : null,
+        syncState: a.syncState ?? null,
+        ...(a.storedMessages !== undefined ? { storedMessages: a.storedMessages } : {}),
+        ...(a.serverMessages !== undefined ? { serverMessages: a.serverMessages } : {}),
+      }));
+    return results;
+  }
+
+  async searchServer(params: ServerSearchParamsWire): Promise<ServerSearchWire> {
+    if (!this.client.searchServer) throw new Error("This is not available here yet.");
+    return this.client.searchServer(params);
+  }
+
+  async openServerHit(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire> {
+    if (!this.client.openServerHit) throw new Error("This is not available here yet.");
+    return this.client.openServerHit(params);
+  }
+
+  async savedSearches(): Promise<SavedSearchListWire> {
+    if (!this.client.savedSearches) throw new Error("This is not available here yet.");
+    return this.client.savedSearches();
+  }
+
+  async createSavedSearch(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire> {
+    if (!this.client.createSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.createSavedSearch(name, query);
+  }
+
+  async renameSavedSearch(savedSearchId: string, name: string): Promise<SavedSearchWire> {
+    if (!this.client.changeSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.changeSavedSearch(savedSearchId, { name });
+  }
+
+  async removeSavedSearch(savedSearchId: string): Promise<SavedSearchWire> {
+    if (!this.client.removeSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.removeSavedSearch(savedSearchId);
+  }
+
+  async restoreSavedSearch(savedSearchId: string): Promise<SavedSearchWire> {
+    if (!this.client.restoreSavedSearch) throw new Error("This is not available here yet.");
+    return this.client.restoreSavedSearch(savedSearchId);
   }
 
   private conversation(
@@ -414,13 +636,28 @@ export class ServerMailSource implements MailSource {
       // Read defensively: older servers do not send the marks.
       ...(c.answered ? { answered: true } : {}),
       ...(c.forwarded ? { forwarded: true } : {}),
-      tagIds: [],
+      // The tags whose keyword the conversation's messages carry (read defensively: older
+      // servers do not send keywords).
+      tagIds: [
+        ...new Set(
+          (Array.isArray(c.keywords) ? c.keywords : []).flatMap((k) => {
+            const id = typeof k === "string" ? this.tagByKeyword.get(k.toLowerCase()) : undefined;
+            return id === undefined ? [] : [id];
+          }),
+        ),
+      ],
       ...(draft
         ? {
             draft: {
               messageId: draft.messageId,
               to: (Array.isArray(draft.to) ? draft.to : []).map(person),
-              ...(sent === "kept_here" || sent === "removing" ? { sent } : {}),
+              ...(sent === "kept_here" || sent === "removing" || sent === "in_sent"
+                ? { sent }
+                : {}),
+              ...(sent === "kept_here" &&
+              (draft as { sentCopyMissing?: unknown }).sentCopyMissing === true
+                ? { sentCopyMissing: true }
+                : {}),
             },
           }
         : {}),
@@ -462,12 +699,90 @@ export class ServerMailSource implements MailSource {
       hasHtml: body.hasHtml,
       html: body.html ? { ...body.html, src: this.client.htmlUrl(messageId) } : null,
       attachments: body.attachments.filter(listed).map(attachment),
+      pictureFiles: body.attachments.filter(inText).map(attachment),
     };
   }
 
   async loadImages(messageId: string): Promise<RemoteImages> {
     const report = await this.client.loadImages(messageId);
     return { ...report, src: this.client.htmlUrl(messageId, true) };
+  }
+
+  frameSrc(messageId: string, options: FrameOptions): string | null {
+    return this.client.htmlUrl(messageId, options.withImages === true, options);
+  }
+
+  getPictures(messageId: string): Promise<PictureListWire> {
+    if (!this.client.pictures) return Promise.reject(new Error("Pictures are not available."));
+    return this.client.pictures(messageId);
+  }
+
+  async pictureData(messageId: string, index: number): Promise<string> {
+    if (!this.client.picture) throw new Error("This picture cannot be shown here.");
+    return pictureDataUrl(await this.client.picture(messageId, index));
+  }
+
+  async savePicture(
+    messageId: string,
+    index: number,
+    fileName: string,
+  ): Promise<SaveOutcome | "downloaded"> {
+    if (this.desktop) {
+      if (!this.client.savePicture) throw new Error("This picture cannot be saved.");
+      return this.client.savePicture(messageId, index);
+    }
+    if (!this.client.picture) throw new Error("This picture cannot be saved.");
+    saveFile(await this.client.picture(messageId, index), fileName);
+    return "downloaded";
+  }
+
+  async saveAllPictures(messageId: string): Promise<SaveAllOutcome | { outcome: "downloaded" }> {
+    if (this.desktop) {
+      if (!this.client.savePictures) throw new Error("These pictures cannot be saved.");
+      return this.client.savePictures(messageId);
+    }
+    if (!this.client.pictureArchive) throw new Error("These pictures cannot be saved.");
+    saveFile(await this.client.pictureArchive(messageId), "pictures.zip");
+    return { outcome: "downloaded" };
+  }
+
+  async saveAllAttachments(
+    messageId: string,
+    again?: SaveAgain,
+  ): Promise<SaveAllAttachmentsOutcome> {
+    if (this.desktop) {
+      if (!this.client.saveAttachments) throw new Error("These attachments cannot be saved.");
+      return { kind: "saved", result: await this.client.saveAttachments(messageId, again) };
+    }
+    if (!this.client.attachmentArchive) throw new Error("These attachments cannot be saved.");
+    const archive = await this.client.attachmentArchive(messageId);
+    saveFile(archive.file, "attachments.zip");
+    return { kind: "downloaded", leftOut: archive.leftOut.map(String) };
+  }
+
+  saveAllAttachmentsProgress(messageId: string): Promise<SaveAttachmentsProgressWire> {
+    if (!this.client.saveAttachmentsProgress) return Promise.resolve({ running: false, files: [] });
+    return this.client.saveAttachmentsProgress(messageId);
+  }
+
+  stopSavingAttachments(messageId: string): Promise<boolean> {
+    if (!this.client.stopSavingAttachments) return Promise.resolve(false);
+    return this.client.stopSavingAttachments(messageId);
+  }
+
+  trustSender(messageId: string): Promise<TrustedSenderWire> {
+    if (!this.client.trustSender) return Promise.reject(new Error("Not available."));
+    return this.client.trustSender(messageId);
+  }
+
+  trustedSenders(): Promise<TrustedSenderWire[]> {
+    if (!this.client.trustedSenders) return Promise.resolve([]);
+    return this.client.trustedSenders();
+  }
+
+  removeTrustedSender(senderId: string): Promise<void> {
+    if (!this.client.removeTrustedSender) return Promise.reject(new Error("Not available."));
+    return this.client.removeTrustedSender(senderId);
   }
 
   private download(messageId: string, attachmentId: string): Promise<Blob> {
@@ -490,7 +805,7 @@ export class ServerMailSource implements MailSource {
     change: { seen?: boolean; flagged?: boolean },
   ): Promise<ActionOutcome> {
     const report = await this.client.setFlags(selection.folderId, {
-      ...byKind(selection.conversationIds),
+      ...idsOf(selection),
       ...change,
     });
     this.folderCache = null;
@@ -506,13 +821,54 @@ export class ServerMailSource implements MailSource {
     destination: MoveDestination,
   ): Promise<ActionOutcome> {
     const report = await this.client.moveMessages(selection.folderId, {
-      ...byKind(selection.conversationIds),
+      ...idsOf(selection),
       ...(typeof destination === "string"
         ? { target: destination }
         : { targetFolderId: destination.folderId }),
     });
     this.folderCache = null;
     return outcomeOf(report);
+  }
+
+  /**
+   * `POST /mail/folders/{id}/tags`: one tag on or off, by its id (the server finds its
+   * keyword; the window never sends one). Counts are loaded again afterwards.
+   */
+  private async putTag(
+    selection: ConversationSelection,
+    tagId: string,
+    add: boolean,
+  ): Promise<ActionOutcome> {
+    if (!this.client.tagMail) throw new Error("Tags cannot be changed here.");
+    const report = await this.client.tagMail(selection.folderId, {
+      ...idsOf(selection),
+      tagId,
+      add,
+    });
+    this.folderCache = null;
+    this.tagCache = null;
+    return outcomeOf(report);
+  }
+
+  private async rulesOf(folderId: string): Promise<FolderTagRules> {
+    if (!this.client.folderTagRules)
+      return { known: false, readOnly: false, anyNew: true, notAccepted: [] };
+    const rules = await this.client.folderTagRules(folderId);
+    return {
+      known: rules.known,
+      readOnly: rules.readOnly,
+      anyNew: rules.anyNew,
+      notAccepted: rules.notAcceptedTagIds,
+    };
+  }
+
+  private async newTag(name: string): Promise<Tag> {
+    if (!this.client.createTag) throw new Error("Tags cannot be created here.");
+    const change = await this.client.createTag(name);
+    this.keepTags(change.list);
+    const made = change.list.tags.find((t) => t.id === change.tagId);
+    if (!made) throw new Error("The tag was created, but the list does not show it yet.");
+    return tagOf(made);
   }
 
   /** The server's `maxActionMessages`, from the limits shared with the composer. */

@@ -45,10 +45,12 @@ use tokio::sync::oneshot;
 use super::{folder_not_found, Access, AccountAccess, Scope};
 use crate::error::{Error, Result};
 use crate::imap::conn::{CopyUid, Tagged, TaggedStatus};
-use crate::imap::session::{uid_batches, Changed, Selected, Session, StoreFlag, MAX_UID_SET_LEN};
+use crate::imap::session::{
+    uid_batches, uid_set, Changed, Selected, Session, StoreFlag, MAX_UID_SET_LEN,
+};
 use crate::model::{
     Account, AccountId, ActionOutcome, ActionReport, ActionResult, ActionSelection, ConversationId,
-    FlagChange, Folder, FolderId, FolderRole, MessageFlags, MessageId, MoveTarget,
+    FlagChange, FlagState, Folder, FolderId, FolderRole, MessageFlags, MessageId, MoveTarget,
 };
 use crate::store::{ActionTarget, Moved};
 
@@ -57,9 +59,9 @@ use crate::store::{ActionTarget, Moved};
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The checked source of an action.
-struct Source {
-    folder: Folder,
-    path: String,
+pub(super) struct Source {
+    pub(super) folder: Folder,
+    pub(super) path: String,
     uidvalidity: Option<u32>,
 }
 
@@ -235,6 +237,21 @@ impl Batch {
     }
 }
 
+/// A move to Trash, checked ([`Scope::trash_plan`]).
+pub(super) struct TrashPlan(MovePlan);
+
+impl TrashPlan {
+    /// The messages to move, with the UID the store has for each.
+    pub(super) fn targets(&self) -> Vec<(MessageId, u32)> {
+        self.0.targets.iter().map(|t| (t.id, t.uid)).collect()
+    }
+
+    /// The Trash folder.
+    pub(super) fn trash(&self) -> FolderId {
+        self.0.target_folder.id
+    }
+}
+
 /// A move, checked: where from, what, where to.
 struct MovePlan {
     source: Source,
@@ -256,7 +273,7 @@ impl MovePlan {
 
 impl Scope {
     /// Checks the selection's size and folder, and finds its messages.
-    async fn action_source(
+    pub(super) async fn action_source(
         &self,
         selection: &ActionSelection,
     ) -> Result<(Source, Vec<ActionTarget>)> {
@@ -316,7 +333,11 @@ impl Scope {
 
     /// Logs in and selects the source folder read-write, refusing a folder the
     /// server opens read-only or that changed since the last sync.
-    async fn open_source(&self, account: &Account, source: &Source) -> Result<(Session, Selected)> {
+    pub(super) async fn open_source(
+        &self,
+        account: &Account,
+        source: &Source,
+    ) -> Result<(Session, Selected)> {
         let mut session = self.login(account).await?;
         session.enable_qresync().await?;
         let selected = session.select(&source.path).await?;
@@ -329,6 +350,11 @@ impl Scope {
             });
         }
         if selected.read_only {
+            // Remembered, so the tag menu shows the folder's Read-Only Folder
+            // state from now on.
+            self.inner()
+                .keyword_rules
+                .note_read_only(source.folder.id, session.keyword_rules());
             session.logout().await;
             return Err(Error::Refused(
                 "This folder is read-only on the mail server.".into(),
@@ -441,10 +467,31 @@ impl Scope {
         let timeout = self.inner().limits.flag_action_timeout;
         // Flags the server reported, kept whatever happens next.
         let mut reported: HashMap<u32, (MessageFlags, Option<u64>)> = HashMap::new();
+        // What the server had just before the change, for Undo: read in the same
+        // session right before each batch's STORE, never from the local copy, which
+        // may not have seen a change made in another program yet. A message the
+        // server sent no flags for has no earlier state, and Undo leaves it alone.
+        let mut before: HashMap<u32, FlagState> = HashMap::new();
         let server = tokio::time::timeout(timeout, async {
             let (mut session, _) = self.open_source(account, source).await?;
             let mut failure = None;
             'batches: for batch in uid_batches(&uids, MAX_UID_SET_LEN) {
+                for f in session
+                    .uid_fetch(&uid_set(batch), "UID FLAGS", None)
+                    .await?
+                {
+                    if let Some(list) = &f.flags {
+                        let flags = MessageFlags::from_imap(list.iter().map(String::as_str));
+                        before.insert(
+                            f.uid,
+                            FlagState {
+                                seen: flags.seen,
+                                flagged: flags.flagged,
+                                keyword: None,
+                            },
+                        );
+                    }
+                }
                 for (add, flags) in &stores {
                     let Changed { done, fetched, .. } =
                         session.uid_store(batch, *add, flags, false).await?;
@@ -519,6 +566,7 @@ impl Scope {
                 message: t.id,
                 outcome,
                 moved_to: None,
+                before: before.get(&t.uid).copied(),
             });
         }
         self.db()
@@ -643,6 +691,10 @@ impl Scope {
                 "Messages cannot be moved out of this folder; open the folder they are in.",
             ));
         }
+        // Not moved (Discard is a move to Trash) while its scheduled send is
+        // going out (E4).
+        self.refuse_while_scheduled_sending(None, targets.iter().map(|t| t.id.0).collect())
+            .await?;
         let (target_folder, target_path) = self.move_target(&source, target).await?;
         let account = source.folder.account_id;
         let plan = MovePlan {
@@ -660,9 +712,70 @@ impl Scope {
         .await
     }
 
+    /// Checks and prepares a move of the stored messages `messages` of
+    /// `folder` to the account's Trash, with the checks of
+    /// [`Self::move_to_trash`] (this owner's, in that folder, a Trash folder
+    /// to move to). For a caller that checks more in the same IMAP session
+    /// right before the move ([`Self::trash_in`]).
+    pub(super) async fn trash_plan(
+        &self,
+        folder: FolderId,
+        messages: Vec<MessageId>,
+    ) -> Result<TrashPlan> {
+        let selection = ActionSelection {
+            folder,
+            messages,
+            conversations: Vec::new(),
+        };
+        let (source, targets) = self.action_source(&selection).await?;
+        // No Trash to move to (or none that can hold these): nothing can be
+        // moved safely, which the caller answers as a refusal, not as a
+        // problem with its request.
+        let (target_folder, target_path) = self
+            .move_target(&source, MoveTarget::Trash)
+            .await
+            .map_err(|err| match err {
+                Error::InvalidAction {
+                    field: "target",
+                    reason,
+                } => Error::Refused(reason),
+                other => other,
+            })?;
+        Ok(TrashPlan(MovePlan {
+            source,
+            targets,
+            target_folder,
+            target_path,
+        }))
+    }
+
+    /// The move of `plan`, under the sync lock the caller holds, in `session`
+    /// (logged in, the source folder selected read-write with the stored
+    /// UIDVALIDITY checked by the caller; logged out at the end): exactly a
+    /// move to Trash, repaired once if it was cut off, then the store.
+    pub(super) async fn trash_in(
+        &self,
+        account: &Account,
+        plan: &TrashPlan,
+        session: Session,
+    ) -> Result<ActionReport> {
+        self.move_locked_with(account, &plan.0, Some(session)).await
+    }
+
     /// The move, under the sync lock: the server conversation (repaired once if
     /// it was cut off), then the store.
     async fn move_locked(&self, account: &Account, plan: &MovePlan) -> Result<ActionReport> {
+        self.move_locked_with(account, plan, None).await
+    }
+
+    /// [`Self::move_locked`], in `session` when given (logged in, the source
+    /// selected).
+    async fn move_locked_with(
+        &self,
+        account: &Account,
+        plan: &MovePlan,
+        session: Option<Session>,
+    ) -> Result<ActionReport> {
         let mut uids: Vec<u32> = plan.targets.iter().map(|t| t.uid).collect();
         uids.sort_unstable();
         let mut batches: Vec<Batch> = uid_batches(&uids, MAX_UID_SET_LEN)
@@ -675,8 +788,11 @@ impl Scope {
             })
             .collect();
         let timeout = self.inner().limits.action_timeout;
-        let result =
-            tokio::time::timeout(timeout, self.move_on_server(account, plan, &mut batches)).await;
+        let result = tokio::time::timeout(
+            timeout,
+            self.move_on_server(account, plan, &mut batches, session),
+        )
+        .await;
         let cut = match result {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e),
@@ -737,8 +853,12 @@ impl Scope {
         account: &Account,
         plan: &MovePlan,
         batches: &mut [Batch],
+        session: Option<Session>,
     ) -> Result<()> {
-        let (mut session, _) = self.open_source(account, &plan.source).await?;
+        let mut session = match session {
+            Some(session) => session,
+            None => self.open_source(account, &plan.source).await?.0,
+        };
         // Decided before anything is changed: without MOVE and UIDPLUS a move
         // would need a plain EXPUNGE, which could also remove messages another
         // client marked \Deleted. Refuse instead.
@@ -963,6 +1083,7 @@ impl Scope {
                 message,
                 outcome,
                 moved_to: stored_ids.get(&uid).copied().flatten(),
+                before: None,
             })
             .collect();
         Ok(ActionReport {

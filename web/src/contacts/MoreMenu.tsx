@@ -22,10 +22,13 @@ export function MoreMenu({
   label,
   items,
   phone,
+  icon = "more",
 }: {
   label: string;
   items: MoreItem[];
   phone: boolean;
+  /** The button's icon ("…" when not said; "+" for an Add menu). */
+  icon?: Parameters<typeof Icon>[0]["name"];
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -87,7 +90,7 @@ export function MoreMenu({
           setOpen((o) => !o);
         }}
       >
-        <Icon name="more" size={phone ? "lg" : "md"} />
+        <Icon name={icon} size={phone ? "lg" : "md"} />
       </button>
       {open && !phone && (
         <div

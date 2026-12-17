@@ -320,6 +320,18 @@ keep open for about a second is marked read (see
   another mail program flags a message while WeMailIt marks it read, both changes stay.
   If both change the same flag, the later change wins. The next sync picks up whatever
   the server ends up with.
+- **Undo** (see [The Mail Window](mail-window.md#undo)) is an ordinary change back. For a
+  move, the server reports each moved message's id in the folder it went to
+  (`movedToMessageId`, from the server's MOVE/COPYUID answer), and Undo moves those ids
+  back to the folder they came from through the same move route; a message without an
+  id cannot be undone that way. For a read or flag change, the server reports what each
+  message was just before it (`wasSeen`, `wasFlagged`), and Undo sets each one back. That
+  earlier state is what the mail server itself had: WeMailIt asks for the messages' flags
+  (`UID FETCH … (FLAGS)`) in the same session, right before it changes them, rather than
+  trusting its own copy, which may not have seen a change made in another mail program
+  yet. A message the server sent no flags for has no earlier state; Undo leaves it alone,
+  so it never takes away a read state or flag it did not set. Undo of Junk is a move out
+  of Junk, so the engine sets `$NotJunk` on the way, the same as Not Junk.
 - **Read-only folders and missing permissions** are reported as refused ("The mail
   server does not allow changes in this folder"), and nothing changes.
 - **Limits.** One change covers at most 1 000 messages (counting a conversation as its
@@ -383,9 +395,12 @@ When several people use one WeMailIt server:
   the mail server by such an address, or stated that the named mail server is on a
   private network (for example a Mailcow next to WeMailIt). See
   [Sign-In](sign-in.md#mail-servers-and-the-connection-policy).
-- **Mailboxes come from Mailbox Login.** In the web client a mailbox is added when its
-  owner signs in with their Mail Account (if the administrator allows it). There is no
-  other way to add, change or remove one yet.
+- **Mailboxes come from Mailbox Login or Link Mailbox.** In the web client a mailbox is
+  added when its owner signs in with their Mail Account (if the administrator allows
+  it), or when they link it in **Settings → Mail Accounts**, where they can also replace
+  its saved password or unlink it (see
+  [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)). Only one mailbox at
+  the administrator's Mail Server can be linked per person for now.
 - **Fair use.** By default each person can have up to 20 accounts. Sync is one at a
   time per person (a Sync of another account or folder pressed while another Sync of
   yours runs waits its turn; pressing Sync again for an account whose Sync you pressed
@@ -400,7 +415,8 @@ When several people use one WeMailIt server:
 
 ## Your Password
 
-Passwords are never written to the local mail store (`mail.db`), to logs or to error
+Passwords are never written to the mail store (`mail.db` in the desktop app, the
+schema `mail` on the web server), to logs or to error
 messages. On the web server the mailbox password from your Mail Account sign-in is
 stored encrypted with the server's master key, bound to you and that mailbox (see
 [Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
@@ -433,7 +449,6 @@ kept, until a new password is entered or a Sync you press works.
   local copy is searched.
 - Deleting mail permanently, or emptying Trash: WeMailIt never does either (see
   [Changing Mail](#changing-mail)).
-- Undoing a move, other than moving the message back by hand.
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
 - Very large mailboxes are synced from the oldest message on, with no way yet to start
   from recent mail only. This works but can take a while for tens of thousands of

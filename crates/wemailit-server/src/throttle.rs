@@ -117,6 +117,13 @@ pub struct Policies {
     /// per-session and per-address limits, so one setup session or address
     /// cannot use it up for everyone.
     pub setup_detect_global: WindowLimit,
+    /// `POST /setup/mail-server/look-up` (Look Up): lookups per setup
+    /// session. Each one fetches at most two addresses of the domain typed.
+    pub setup_lookup_session: WindowLimit,
+    /// `POST /setup/mail-server/look-up`: lookups per client address.
+    pub setup_lookup_ip: WindowLimit,
+    /// `POST /setup/mail-server/look-up`: lookups server-wide.
+    pub setup_lookup_global: WindowLimit,
     /// `POST /mail/.../sync`: sync requests per signed-in user.
     pub mail_sync: WindowLimit,
     /// `POST /mail/accounts/{accountId}/send`: messages sent per signed-in user.
@@ -126,6 +133,10 @@ pub struct Policies {
     pub mail_send_recipients: WindowLimit,
     /// `POST /mail/search`: searches per signed-in user.
     pub mail_search: WindowLimit,
+    /// `POST /mail/search/server`: searches on the mail server per
+    /// signed-in user (each asks the mail server for up to a minute; the
+    /// screens send one per account of the scope).
+    pub mail_server_search: WindowLimit,
     /// `GET /mail/messages/{messageId}/attachments/{index}`: downloads per
     /// signed-in user.
     pub mail_download: WindowLimit,
@@ -147,6 +158,13 @@ pub struct Policies {
     /// signed-in user. Each load may make up to 50 requests to other sites,
     /// so this is lower than the other mail limits.
     pub mail_images: WindowLimit,
+    /// Pictures sent inside messages: `GET /mail/messages/{messageId}/pictures`
+    /// and its pictures and Save All ZIP, and the always-load senders
+    /// (`/mail/trusted-senders`, `POST .../trusted-sender`), per signed-in
+    /// user. A message's tiles each fetch their picture, so this is higher
+    /// than the attachment downloads; the pictures and the ZIP also take a
+    /// download slot.
+    pub mail_pictures: WindowLimit,
     /// Reading and saving filter rules (`/mail/accounts/{accountId}/filters`)
     /// and saving the vacation reply (`PUT /mail/accounts/{accountId}/vacation`)
     /// per signed-in user. Each request signs in to the mail server's filter
@@ -181,6 +199,11 @@ pub struct Policies {
     /// at up to 5,000 list members, so it has a window of its own, smaller
     /// than the reads'.
     pub mail_contacts_recipients: WindowLimit,
+    /// Find Duplicates over a whole account
+    /// (`GET /mail/accounts/{accountId}/contact-duplicates` without
+    /// `contactId`) per signed-in user. Each compares up to 5,000 people, so
+    /// it has a small window of its own.
+    pub mail_contacts_duplicates: WindowLimit,
     /// Calendar reads and show/hide (`/mail/calendars`, events of a range,
     /// one event, the sync status) per signed-in user. Nothing here asks a
     /// server: it bounds the store and expansion work.
@@ -192,6 +215,12 @@ pub struct Policies {
     /// Settings → Calendar, reminders dismissed or snoozed) per signed-in
     /// user.
     pub mail_calendar_write: WindowLimit,
+    /// Busy-time questions of the Scheduling Assistant (`POST
+    /// /mail/calendars/{calendarId}/free-busy`) per signed-in user. Each one
+    /// asks the person's mail server, so it is lower than the calendar reads;
+    /// the assistant asks once when opened and again when the day or the
+    /// people change.
+    pub mail_calendar_free_busy: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -201,6 +230,46 @@ pub struct Policies {
     pub two_step_ip_requests: WindowLimit,
     /// Single sign-on starts and returns (`/auth/oidc/...`) per client address.
     pub sso_ip_requests: WindowLimit,
+    /// `POST /device-links` (a desktop app asks to be linked): requests per
+    /// client address. Each one shows a code to someone signed in, so it is low.
+    pub device_link_ip: WindowLimit,
+    /// `POST /device-links/{requestId}/poll`: polls per client address. The app
+    /// polls every few seconds while the person approves in the browser.
+    pub device_poll_ip: WindowLimit,
+    /// `GET /device-links/{requestId}` and its approve and cancel: per signed-in
+    /// person, so request ids cannot be guessed.
+    pub device_link_lookup: WindowLimit,
+    /// `/device/...` (check-in and sign in again): requests per linked device.
+    pub device_requests: WindowLimit,
+    /// `/device/...` with a device token that matches no device: failed lookups
+    /// per client address. Guessing a token is hopeless (256 bits); this only
+    /// stops one address from making the server look up tokens without end.
+    pub device_token_failures_ip: WindowLimit,
+    /// Wrong link codes typed per signed-in person, across all requests (each
+    /// request also cancels itself at its fifth wrong code).
+    pub device_wrong_codes: WindowLimit,
+    /// Link Mailbox and Replace Password (`POST /account/mailbox`, `PUT
+    /// /account/mailbox/{accountId}/password`): mail passwords the mail server
+    /// refused, per signed-in person and mailbox address (a success clears only
+    /// that address). Each attempt is counted before the mail server is asked,
+    /// given back only when the password was never checked. The same attempts
+    /// also take from the address's `login_account_budget` and count in
+    /// `unauthenticated_verifications`, the ceiling Mailbox Login shares.
+    pub mailbox_link: BackoffPolicy,
+    /// Link Mailbox, Replace Password and Unlink: requests per signed-in
+    /// person (each may ask the mail server).
+    pub mailbox_link_requests: WindowLimit,
+    /// Single sign-on self-link starts and unlinks (`POST
+    /// /account/sso/{providerId}/link` and `.../unlink`) per signed-in person.
+    pub sso_self_link: WindowLimit,
+    /// Passkey sign-in challenges (`POST /auth/passkey/begin`, the button and
+    /// the browser's autofill list) per client address
+    /// (design/mockups/passkeys.html, D17). Their own bucket: an autofill
+    /// challenge is taken on every sign-in page load.
+    pub passkey_challenges_ip: WindowLimit,
+    /// Passkey requests of a signed-in person (starting a registration or a
+    /// Confirm It Is You with a key, renaming, removing).
+    pub passkey_requests: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -278,6 +347,18 @@ impl Default for Policies {
                 max: 100,
                 window: 15 * 60,
             },
+            setup_lookup_session: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_lookup_ip: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_lookup_global: WindowLimit {
+                max: 100,
+                window: 15 * 60,
+            },
             mail_sync: WindowLimit {
                 max: 20,
                 window: 5 * 60,
@@ -293,6 +374,10 @@ impl Default for Policies {
             mail_search: WindowLimit {
                 max: 120,
                 window: 60,
+            },
+            mail_server_search: WindowLimit {
+                max: 20,
+                window: 10 * 60,
             },
             mail_download: WindowLimit {
                 max: 60,
@@ -311,6 +396,7 @@ impl Default for Policies {
                 window: 10 * 60,
             },
             mail_images: WindowLimit::per_minute(30),
+            mail_pictures: WindowLimit::per_minute(300),
             mail_filters: WindowLimit::per_minute(30),
             mail_vacation_read: WindowLimit::per_minute(60),
             mail_filter_apply: WindowLimit::per_minute(20),
@@ -322,12 +408,17 @@ impl Default for Policies {
             },
             mail_contacts_write: WindowLimit::per_minute(60),
             mail_contacts_recipients: WindowLimit::per_minute(60),
+            mail_contacts_duplicates: WindowLimit {
+                max: 20,
+                window: 5 * 60,
+            },
             mail_calendar: WindowLimit::per_minute(300),
             mail_calendar_sync: WindowLimit {
                 max: 20,
                 window: 5 * 60,
             },
             mail_calendar_write: WindowLimit::per_minute(60),
+            mail_calendar_free_busy: WindowLimit::per_minute(30),
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -341,6 +432,37 @@ impl Default for Policies {
             sso_ip_requests: WindowLimit {
                 max: 30,
                 window: 60,
+            },
+            device_link_ip: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            device_poll_ip: WindowLimit::per_minute(120),
+            device_link_lookup: WindowLimit::per_minute(30),
+            device_requests: WindowLimit::per_minute(30),
+            device_token_failures_ip: WindowLimit::per_minute(20),
+            device_wrong_codes: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            mailbox_link: BackoffPolicy {
+                free_failures: 5,
+                base: 30,
+                max: 15 * 60,
+                forget_after: 24 * 3600,
+            },
+            mailbox_link_requests: WindowLimit {
+                max: 20,
+                window: 15 * 60,
+            },
+            sso_self_link: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            passkey_challenges_ip: WindowLimit::per_minute(60),
+            passkey_requests: WindowLimit {
+                max: 30,
+                window: 15 * 60,
             },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
@@ -378,6 +500,12 @@ pub enum Scope {
     SetupDetectIp,
     /// Detect Settings runs server-wide (one key).
     SetupDetectGlobal,
+    /// Look Up (mail settings) runs per setup session.
+    SetupLookupSession,
+    /// Look Up runs per address.
+    SetupLookupIp,
+    /// Look Up runs server-wide (one key).
+    SetupLookupGlobal,
     /// Mail sync requests per signed-in user.
     MailSync,
     /// Messages sent per signed-in user.
@@ -386,6 +514,8 @@ pub enum Scope {
     MailSendRecipients,
     /// Mail searches per signed-in user.
     MailSearch,
+    /// Searches on the mail server per signed-in user.
+    MailServerSearch,
     /// Attachment downloads per signed-in user.
     MailDownload,
     /// Mail actions (flags, moves) per signed-in user.
@@ -396,6 +526,9 @@ pub enum Scope {
     MailDraftsRead,
     /// Load Images requests per signed-in user.
     MailImages,
+    /// Pictures sent inside messages (lists, pictures, Save All) and
+    /// Always Load From This Sender changes per signed-in user.
+    MailPictures,
     /// Filter reads and saves, and vacation reply saves, per signed-in user.
     MailFilters,
     /// Vacation reply reads per signed-in user.
@@ -412,18 +545,44 @@ pub enum Scope {
     MailContactsWrite,
     /// Contacts and lists turned into recipients per signed-in user.
     MailContactsRecipients,
+    /// Find Duplicates over a whole account per signed-in user.
+    MailContactsDuplicates,
     /// Calendar reads per signed-in user.
     MailCalendar,
     /// Calendar syncs started per signed-in user.
     MailCalendarSync,
     /// Calendar changes per signed-in user.
     MailCalendarWrite,
+    /// Busy-time questions (Scheduling Assistant) per signed-in user.
+    MailCalendarFreeBusy,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.
     TwoStepIpRequests,
     /// Single sign-on starts and returns per address.
     SsoIpRequests,
+    /// Desktop app link requests per address.
+    DeviceLinkIp,
+    /// Desktop app link polls per address.
+    DevicePollIp,
+    /// Link request lookups, approvals and cancels per signed-in person.
+    DeviceLinkLookup,
+    /// Wrong link codes per signed-in person, across requests.
+    DeviceWrongCodes,
+    /// Requests per linked desktop app.
+    DeviceRequests,
+    /// Unknown device tokens per address.
+    DeviceTokenIp,
+    /// Refused mail passwords at Link Mailbox per signed-in person.
+    MailboxLink,
+    /// Link Mailbox requests per signed-in person.
+    MailboxLinkRequests,
+    /// Single sign-on self-link starts and unlinks per signed-in person.
+    SsoSelfLink,
+    /// Passkey sign-in challenges per address.
+    PasskeyChallengeIp,
+    /// Passkey requests per signed-in person.
+    PasskeyRequests,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }

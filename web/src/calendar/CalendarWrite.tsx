@@ -23,6 +23,7 @@ import {
   type EventRestoreWire,
   type EventSaveWire,
   type MyAnswer,
+  type OpenTransferWire,
 } from "../api/types.ts";
 import { DiscardDialog } from "../contacts/ContactDialogs.tsx";
 import { trapTab } from "../ui/focusTrap.ts";
@@ -36,6 +37,7 @@ import {
   customText,
   dateWords,
   editProblems,
+  instantOf,
   isAttendeeAddress,
   knownZone,
   MAX_ATTENDEES,
@@ -47,10 +49,12 @@ import {
   repeatPresets,
   sameFields,
   updatesSent,
+  wallText,
   withAllDay,
   withoutControls,
   type RepeatPreset,
 } from "./eventEdit.ts";
+import { SchedulingAssistant } from "./SchedulingAssistant.tsx";
 import { writeErrorText, zoneNames } from "./writeHelpers.ts";
 
 /** A calendar the editor can save a new event in. */
@@ -89,7 +93,7 @@ export interface EventEditorProps {
   calendars: WritableCalendar[];
   /** The event as read for editing; null: a new event. */
   editor: EventEditorWire | null;
-  /** A new event: its first fields and calendar. */
+  /** A new event: its first fields and calendar (an event read: its fields as changed). */
   initial?: EventFieldsWire;
   initialCalendarId?: string;
   /** The viewer's zone (new events and "Change Time Zone"). */
@@ -100,6 +104,14 @@ export interface EventEditorProps {
   onDraft: (name: string | null) => void;
   onClose: () => void;
   onSaved: (result: EventSaveWire, fields: EventFieldsWire) => void;
+  /**
+   * This One And All After It: `editor` is the series, `initial` the series from this day
+   * (`occurrence`); Save splits the series there (the new series first, then the original
+   * ends before the day).
+   */
+  split?: { occurrence: number };
+  /** A split that is not finished: its Half Done (the editor closes). */
+  onSplitHalf?: (transfer: OpenTransferWire) => void;
 }
 
 type Problems = Record<string, string>;
@@ -126,12 +138,16 @@ export function EventEditor({
   onDraft,
   onClose,
   onSaved,
+  split,
+  onSplitHalf,
 }: EventEditorProps) {
   const id = useId();
   const f = (s: string) => `${id}-${s}`;
   // The version the change is made on (changes after "Changed Elsewhere").
   const [stored, setStored] = useState<EventEditorWire | null>(opened);
-  const start = opened?.fields ?? initial;
+  // `initial` with an event read: the fields shown start changed (a move's new time,
+  // "Edit The Event First"); the change is still made over the version read.
+  const start = initial ?? opened?.fields;
   const [fields, setFields] = useState<EventFieldsWire | null>(start ?? null);
   const [calendarId, setCalendarId] = useState(
     opened?.calendarId ?? initialCalendarId ?? calendars[0]?.id ?? "",
@@ -142,6 +158,16 @@ export function EventEditor({
   const [conflict, setConflict] = useState<{ current: EventEditorWire | null } | null>(null);
   const [gone, setGone] = useState(false);
   const [asking, setAsking] = useState(false);
+  // calendar-next.html, view 4: Details or the Scheduling Assistant (when the client has it).
+  const [view, setView] = useState<"details" | "assistant">("details");
+  // Problems found on Save show on Details, with the focus on the first one.
+  const formRef = useRef<HTMLFormElement>(null);
+  const showProblems = useRef(false);
+  useEffect(() => {
+    if (!showProblems.current) return;
+    showProblems.current = false;
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [problems]);
   const [zonesOpen, setZonesOpen] = useState(
     () => !!start && !start.allDay && (start.startZone ?? zone) !== (start.endZone ?? zone),
   );
@@ -159,7 +185,8 @@ export function EventEditor({
     };
   }, []);
 
-  const base = stored?.fields ?? start ?? null;
+  // This One And All After It: what was opened is the series from this day.
+  const base = split ? (start ?? null) : (stored?.fields ?? start ?? null);
   const dirty = fields !== null && base !== null && !sameFields(fields, base);
   const isNew = opened === null;
   const name = fields ? clean(fields.summary) : "";
@@ -230,12 +257,17 @@ export function EventEditor({
   const save = async (over: EventEditorWire | null = null) => {
     // Only what changed is checked, as the server does (an event made elsewhere with no
     // length can still get a new title or reminder).
-    const list = editProblems(fields, isNew ? null : ((over ?? stored)?.fields ?? null));
+    const list = editProblems(
+      fields,
+      isNew ? null : split ? base : ((over ?? stored)?.fields ?? null),
+    );
     if (!isNew && !calendarId)
       list.push({ field: "calendar", code: "required", message: "Choose a calendar." });
     if (isNew && !calendars.some((c) => c.id === calendarId))
       list.push({ field: "calendar", code: "required", message: "Choose a calendar." });
     if (list.length > 0) {
+      showProblems.current = true;
+      setView("details");
       setProblems(problemsOf(list));
       return;
     }
@@ -243,6 +275,27 @@ export function EventEditor({
     setBusy(true);
     setError(null);
     try {
+      if (split && on?.fields && writer.splitSeries) {
+        const done = await writer.splitSeries(on.eventId, {
+          occurrence: split.occurrence,
+          revision: on.revision ?? "",
+          base: on.fields,
+          fields,
+        });
+        if (done.outcome === "split") {
+          onDraft(null);
+          onSaved({ outcome: "saved", eventId: done.eventId ?? null, kept: true }, fields);
+        } else if (done.outcome === "half_done" && done.transfer) {
+          onDraft(null);
+          onSplitHalf?.(done.transfer);
+        } else if (done.outcome === "changed") setConflict({ current: done.current ?? null });
+        else if (done.outcome === "copy_not_kept")
+          setError(
+            "WeMailIt could not keep a copy of the series under Recently Deleted (it is full), so it was not split. Nothing was changed.",
+          );
+        else setGone(true);
+        return;
+      }
       const result =
         isNew || !on
           ? await writer.createEvent(calendarId, fields)
@@ -263,8 +316,11 @@ export function EventEditor({
       }
       setGone(true);
     } catch (e) {
-      if (e instanceof FieldsError) setProblems(problemsOf(e.fields));
-      else setError(writeErrorText(e));
+      if (e instanceof FieldsError) {
+        showProblems.current = true;
+        setView("details");
+        setProblems(problemsOf(e.fields));
+      } else setError(writeErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -335,31 +391,45 @@ export function EventEditor({
 
   const title = isNew
     ? "New Event"
-    : scope === "occurrence"
-      ? "Edit This Event Only"
-      : "Edit Event";
+    : split
+      ? "Edit This One And All After It"
+      : scope === "occurrence"
+        ? "Edit This Event Only"
+        : "Edit Event";
   const calendar = calendars.find((c) => c.id === calendarId);
+  // The Scheduling Assistant (calendar-next.html, view 4): a timed event whose times exist,
+  // in a calendar of the person's (its account asks its own mail server).
+  const meetingZone = fields.startZone ?? zone;
+  const meetingStart = fields.allDay
+    ? null
+    : instantOf(fields.startDate, fields.startTime, meetingZone);
+  const meetingEnd = fields.allDay
+    ? null
+    : instantOf(fields.endDate, fields.endTime, fields.endZone ?? meetingZone);
+  const assistant =
+    writer.freeBusy && calendarId !== "" && meetingStart !== null && meetingEnd !== null
+      ? { ask: writer.freeBusy, start: meetingStart, end: Math.max(meetingStart, meetingEnd) }
+      : null;
+  const showAssistant = view === "assistant" && assistant !== null;
+  // The event's own time as read (not free): busy for everyone who has it, so the assistant
+  // takes it out and the meeting does not clash with itself.
+  const read = stored?.fields ?? null;
+  const readStart =
+    read && !read.allDay && !read.free
+      ? instantOf(read.startDate, read.startTime, read.startZone ?? zone)
+      : null;
+  const readEnd =
+    read && !read.allDay && !read.free
+      ? instantOf(read.endDate, read.endTime, read.endZone ?? read.startZone ?? zone)
+      : null;
+  const storedTime =
+    !isNew && readStart !== null && readEnd !== null && readEnd > readStart
+      ? { start: readStart, end: readEnd }
+      : null;
 
-  const form = (
-    <form className="ev-form" onSubmit={onSubmit} noValidate aria-labelledby={f("t")}>
-      {scope === "occurrence" && (
-        <p className="callout" role="note">
-          <Icon name="repeatOne" />
-          <span>Only this day of the series changes. The other days stay as they are.</span>
-        </p>
-      )}
-      {scope === "series" && (stored?.changedDays.length ?? 0) > 0 && (
-        <p className="callout" role="note">
-          <Icon name="repeat" />
-          <span>
-            You are changing every event in the series.{" "}
-            {plural(stored?.changedDays.length ?? 0, "day was", "days were")} changed on its own (
-            {stored?.changedDays.map((d) => dateWords(d)).join(", ")}) and keep{" "}
-            {(stored?.changedDays.length ?? 0) === 1 ? "its" : "their"} own changes; if the series
-            moves, they move with it.
-          </span>
-        </p>
-      )}
+  // The Details page; the other page is the Scheduling Assistant.
+  const details = (
+    <>
       <div className="field">
         <label htmlFor={f("title")}>Title</label>
         <input
@@ -856,6 +926,89 @@ export function EventEditor({
       <p className="help">
         Reminders are saved with the event, so other calendar programs show them too.
       </p>
+    </>
+  );
+
+  const form = (
+    <form ref={formRef} className="ev-form" onSubmit={onSubmit} noValidate aria-labelledby={f("t")}>
+      {scope === "occurrence" && (
+        <p className="callout" role="note">
+          <Icon name="repeatOne" />
+          <span>Only this day of the series changes. The other days stay as they are.</span>
+        </p>
+      )}
+      {split && (
+        <p className="callout" role="note">
+          <Icon name="repeat" />
+          <span>
+            This day and the days after it change; earlier days stay as they are. The series is
+            split in two: a new series starts on this day.
+          </span>
+        </p>
+      )}
+      {!split && scope === "series" && (stored?.changedDays.length ?? 0) > 0 && (
+        <p className="callout" role="note">
+          <Icon name="repeat" />
+          <span>
+            You are changing every event in the series.{" "}
+            {plural(stored?.changedDays.length ?? 0, "day was", "days were")} changed on its own (
+            {stored?.changedDays.map((d) => dateWords(d)).join(", ")}) and keep{" "}
+            {(stored?.changedDays.length ?? 0) === 1 ? "its" : "their"} own changes; if the series
+            moves, they move with it.
+          </span>
+        </p>
+      )}
+      {assistant && (
+        <div className="segmented ev-views" role="group" aria-label="Editor Page">
+          <button
+            type="button"
+            aria-pressed={!showAssistant}
+            onClick={() => {
+              setView("details");
+            }}
+          >
+            Details
+          </button>
+          <button
+            type="button"
+            aria-pressed={showAssistant}
+            onClick={() => {
+              setView("assistant");
+            }}
+          >
+            Scheduling Assistant
+          </button>
+        </div>
+      )}
+      {showAssistant ? (
+        <SchedulingAssistant
+          ask={assistant.ask}
+          calendarId={calendarId}
+          people={attendees}
+          start={assistant.start}
+          end={assistant.end}
+          stored={storedTime}
+          zone={zone}
+          phone={phone}
+          online={online}
+          locked={timeLocked}
+          onMove={(at) => {
+            if (timeLocked) return;
+            const w = wallText(at, meetingZone);
+            setFields((x) => (x ? moveStart(x, w.date, w.time) : x));
+            setProblems({});
+            setError(null);
+          }}
+        />
+      ) : (
+        details
+      )}
+      {showAssistant && badAttendee !== undefined && (
+        <p className="error" role="alert">
+          Save is off until {badAttendee} is corrected or removed on the Details page: it is not an
+          email address.
+        </p>
+      )}
       {gone && (
         <div className="callout bad" role="alert">
           <Icon name="alert" />
@@ -912,7 +1065,8 @@ export function EventEditor({
           name={name}
           current={conflict.current}
           mine={fields}
-          mismatch={otherScope(stored, conflict.current)}
+          // A split: the series there now is not this day's fields; never side by side.
+          mismatch={!!split || otherScope(stored, conflict.current)}
           busy={busy}
           onKeep={() => {
             setConflict(null);
@@ -921,7 +1075,7 @@ export function EventEditor({
             const current = conflict.current;
             setConflict(null);
             // Never a different editor in this one: "This Event Only" stays one day.
-            if (!current?.fields || !current.editable || otherScope(stored, current)) {
+            if (split || !current?.fields || !current.editable || otherScope(stored, current)) {
               onDraft(null);
               onClose();
               return;
@@ -932,7 +1086,7 @@ export function EventEditor({
           onMine={() => {
             const current = conflict.current;
             setConflict(null);
-            if (!current?.fields || otherScope(stored, current)) return;
+            if (split || !current?.fields || otherScope(stored, current)) return;
             setStored(current);
             void save(current);
           }}
@@ -1045,11 +1199,17 @@ export function RepeatQuestion({
   calendarName = "",
   changedDay,
   attendees = 0,
+  after = false,
+  afterReason = null,
   busy,
   onCancel,
   onChoose,
 }: {
   action: "change" | "delete";
+  /** Change: This One And All After It is offered (a later day of a series without people). */
+  after?: boolean;
+  /** Change: why This One And All After It is not offered (a meeting), or null. */
+  afterReason?: string | null;
   name: string;
   /** The calendar the event is in (delete says which). */
   calendarName?: string;
@@ -1059,13 +1219,18 @@ export function RepeatQuestion({
   attendees?: number;
   busy: boolean;
   onCancel: () => void;
-  /** `tell`: the attendees are told (always for one day of your meeting). */
-  onChoose: (series: boolean, tell: boolean) => void;
+  /**
+   * `tell`: the attendees are told (always for one day of your meeting); `fromHere`: This
+   * One And All After It.
+   */
+  onChoose: (series: boolean, tell: boolean, fromHere: boolean) => void;
 }) {
   const id = useId();
   const [series, setSeries] = useState(false);
+  const [fromHere, setFromHere] = useState(false);
   const [tell, setTell] = useState(true);
   const del = action === "delete";
+  const offerAfter = !del && after;
   return (
     <Modal titleId={`${id}-t`} onClose={onCancel} role="alertdialog">
       <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
@@ -1085,15 +1250,22 @@ export function RepeatQuestion({
           ? "It is deleted on the mail server, so it is gone from your other devices too. What do you want to delete?"
           : "What do you want to change?"}
       </p>
+      {!del && !after && afterReason && (
+        <div className="callout" role="note">
+          <Icon name="info" size="sm" />
+          <p>{afterReason}</p>
+        </div>
+      )}
       <div className="radios ev-choices" role="radiogroup" aria-label={del ? "Delete" : "Change"}>
         <label className="check">
           <input
             type="radio"
             name={`${id}-s`}
-            checked={!series}
+            checked={!series && !fromHere}
             data-autofocus
             onChange={() => {
               setSeries(false);
+              setFromHere(false);
             }}
           />
           <span>
@@ -1109,6 +1281,25 @@ export function RepeatQuestion({
             </span>
           </span>
         </label>
+        {offerAfter && (
+          <label className="check">
+            <input
+              type="radio"
+              name={`${id}-s`}
+              checked={fromHere}
+              onChange={() => {
+                setSeries(false);
+                setFromHere(true);
+              }}
+            />
+            <span>
+              This One And All After It
+              <span className="help">
+                This day and the days after it. Earlier days stay as they are.
+              </span>
+            </span>
+          </label>
+        )}
         <label className="check">
           <input
             type="radio"
@@ -1116,6 +1307,7 @@ export function RepeatQuestion({
             checked={series}
             onChange={() => {
               setSeries(true);
+              setFromHere(false);
             }}
           />
           <span>
@@ -1153,7 +1345,7 @@ export function RepeatQuestion({
           className={del ? "btn btn-danger" : "btn btn-primary"}
           disabled={busy}
           onClick={() => {
-            onChoose(series, series ? tell : true);
+            onChoose(series, series ? tell : true, offerAfter && fromHere);
           }}
         >
           {busy ? (del ? "Deleting…" : "Opening…") : del ? "Delete" : "Continue"}
@@ -1320,6 +1512,7 @@ export function ConflictDialog({
   mine,
   mismatch = false,
   busy,
+  labels,
   onKeep,
   onTheirs,
   onMine,
@@ -1330,6 +1523,8 @@ export function ConflictDialog({
   /** The server's version is another editor (the series, not the one day being changed). */
   mismatch?: boolean;
   busy: boolean;
+  /** The buttons' words outside the editor (moving an event): keep, theirs, mine. */
+  labels?: { keep: string; theirs: string; mine: string };
   onKeep: () => void;
   onTheirs: () => void;
   onMine: () => void;
@@ -1394,12 +1589,14 @@ export function ConflictDialog({
         <p className="dlg-text">{current.reason}</p>
       )}
       <div className="acts ev-acts-wrap">
-        <button type="button" className="btn btn-ghost" onClick={onKeep} disabled={busy}>
-          Keep Editing
-        </button>
+        {(!labels || canOverwrite) && (
+          <button type="button" className="btn btn-ghost" onClick={onKeep} disabled={busy}>
+            {labels?.keep ?? "Keep Editing"}
+          </button>
+        )}
         {canOverwrite && (
           <button type="button" className="btn btn-secondary" onClick={onMine} disabled={busy}>
-            Save Mine Over It
+            {labels?.mine ?? "Save Mine Over It"}
           </button>
         )}
         <button
@@ -1409,7 +1606,7 @@ export function ConflictDialog({
           disabled={busy}
           data-autofocus
         >
-          {canOverwrite ? "Use The Server's Version" : "Close The Editor"}
+          {labels ? labels.theirs : canOverwrite ? "Use The Server's Version" : "Close The Editor"}
         </button>
       </div>
     </Modal>
@@ -1444,6 +1641,48 @@ export function NoticeDialog({
 
 // --------------------------------------------------------------------------- deleted
 
+const EARLIER_ANSWER: Record<MyAnswer, string> = {
+  accepted: "Accepted",
+  tentative: "Tentative",
+  declined: "Declined",
+  needs_action: "No Answer",
+};
+
+/**
+ * The question before putting back meetings (Meetings D6): a meeting you organize is saved
+ * with its people, so the mail server invites them again and their earlier answers are not
+ * kept; one you were invited to comes back with your earlier answer. "Nothing is sent" is
+ * said only when WeMailIt answers for that copy.
+ */
+function putBackText(
+  picked: readonly DeletedEventWire[],
+  withPeople: readonly DeletedEventWire[],
+  invitedTo: readonly DeletedEventWire[],
+): string {
+  const name = (d: DeletedEventWire) => clean(d.summary) || "No Title";
+  const people = withPeople.reduce((s, d) => s + (d.people ?? 0), 0);
+  const quiet = invitedTo.length > 0 && invitedTo.every((d) => d.answersByWemailit === true);
+  const one = picked[0];
+  if (picked.length === 1 && one) {
+    if (withPeople.length === 1)
+      return `It is saved in ${clean(one.calendarName) || "its calendar"} again, so your mail server sends the invitation again to the ${plural(people, "person", "people")} it had. Their earlier answers are not kept: everyone is asked again.`;
+    const answer = EARLIER_ANSWER[one.yourAnswer ?? "needs_action"];
+    return `You were invited to it. It comes back with your earlier answer (${answer})${quiet ? " and nothing is sent" : ""}; to change your answer, open it after putting it back.`;
+  }
+  const parts: string[] = [];
+  if (withPeople.length > 0)
+    parts.push(
+      `${withPeople.length === 1 ? "1 of them is a meeting you organize" : `${String(withPeople.length)} of them are meetings you organize`}: ${withPeople.map(name).join(", ")}. Putting ${withPeople.length === 1 ? "it" : "them"} back sends ${plural(people, "person", "people")} the invitation again; their earlier answers are not kept.`,
+    );
+  if (invitedTo.length > 0)
+    parts.push(
+      `${invitedTo.length === 1 ? "1 is a meeting you were invited to; it comes" : `${String(invitedTo.length)} are meetings you were invited to; they come`} back with your earlier answer${quiet ? `, and nothing is sent for ${invitedTo.length === 1 ? "it" : "them"}` : ""}.`,
+    );
+  const rest = picked.length - withPeople.length - invitedTo.length;
+  if (rest > 0) parts.push(`The other ${String(rest)} ${rest === 1 ? "has" : "have"} no people.`);
+  return parts.join(" ");
+}
+
 const RESTORE_TEXT: Record<EventRestoreWire["outcome"], string> = {
   restored: "Put back",
   exists: "Already in the calendar",
@@ -1460,6 +1699,7 @@ export function RecentlyDeletedDialog({
   zone,
   onClose,
   onRestored,
+  removedSubscriptions,
 }: {
   writer: CalendarWriter;
   online: boolean;
@@ -1468,6 +1708,8 @@ export function RecentlyDeletedDialog({
   zone: string;
   onClose: () => void;
   onRestored: (count: number) => void;
+  /** Removed Subscriptions, shown under the events (calendar-next.html, view 5). */
+  removedSubscriptions?: ReactNode;
 }) {
   const id = useId();
   const [items, setItems] = useState<DeletedEventWire[] | null>(null);
@@ -1476,6 +1718,14 @@ export function RecentlyDeletedDialog({
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Record<string, EventRestoreWire["outcome"]>>({});
   const [n, setN] = useState(0);
+  /** Meetings D6: Put Back of a meeting asks first (the confirmation shown in the dialog). */
+  const [asking, setAsking] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const askedOnce = useRef(false);
+  useEffect(() => {
+    if (asking || askedOnce.current) heading.current?.focus();
+    if (asking) askedOnce.current = true;
+  }, [asking]);
   useEffect(() => {
     let live = true;
     writer.deletedEvents().then(
@@ -1497,11 +1747,17 @@ export function RecentlyDeletedDialog({
     const timeZone = knownZone(zone) ? zone : undefined;
     return `${at.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone })}, ${at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12, timeZone })}`;
   };
+  const picked = (items ?? []).filter((d) => chosen.has(d.id));
+  const withPeople = picked.filter((d) => (d.people ?? 0) > 0);
+  const invitedTo = picked.filter((d) => (d.people ?? 0) === 0 && d.invited === true);
   const restore = async () => {
     setBusy(true);
     setError(null);
     try {
-      const done = await writer.restoreEvents([...chosen]);
+      // Invite Again only after it was asked: a meeting with people is saved with them, so
+      // the mail server invites them again (Meetings D6).
+      const done = await writer.restoreEvents([...chosen], withPeople.length > 0);
+      setAsking(false);
       const next: Record<string, EventRestoreWire["outcome"]> = {};
       for (const r of done) next[r.id] = r.outcome;
       setResults(next);
@@ -1516,9 +1772,65 @@ export function RecentlyDeletedDialog({
     }
   };
   const failed = Object.entries(results).filter(([, o]) => o !== "restored");
+  if (asking && picked.length > 0)
+    return (
+      <Modal
+        titleId={`${id}-t`}
+        onClose={() => {
+          if (!busy) setAsking(false);
+        }}
+        wide
+      >
+        <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1} ref={heading}>
+          {picked.length === 1 ? (
+            <>
+              Put Back “<bdi>{clean(picked[0]?.summary ?? "") || "No Title"}</bdi>”?
+            </>
+          ) : (
+            `Put Back ${String(picked.length)} Events?`
+          )}
+        </h2>
+        <p className="dlg-text">{putBackText(picked, withPeople, invitedTo)}</p>
+        {error && (
+          <div className="callout bad" role="alert">
+            <Icon name="alert" />
+            <div>{error}</div>
+          </div>
+        )}
+        <div className="acts">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy}
+            onClick={() => {
+              setAsking(false);
+            }}
+          >
+            {picked.length === 1 ? "Keep In Recently Deleted" : "Back"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || !online}
+            title={!online ? "Needs A Connection" : undefined}
+            onClick={() => {
+              void restore();
+            }}
+          >
+            {busy
+              ? "Putting Back…"
+              : withPeople.length > 0
+                ? "Put Back And Invite Again"
+                : picked.length > 1
+                  ? `Put Back ${String(picked.length)} Events`
+                  : "Put Back"}
+          </button>
+        </div>
+      </Modal>
+    );
   return (
     <Modal titleId={`${id}-t`} onClose={onClose} wide>
-      <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
+      <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1} ref={heading}>
         Recently Deleted Events
       </h2>
       <p className="dlg-text">
@@ -1574,6 +1886,7 @@ export function RecentlyDeletedDialog({
           </div>
         </div>
       )}
+      {removedSubscriptions}
       <div className="acts">
         <button type="button" className="btn btn-secondary" onClick={onClose}>
           Close
@@ -1584,7 +1897,10 @@ export function RecentlyDeletedDialog({
           disabled={busy || chosen.size === 0 || !online}
           title={!online ? "Needs A Connection" : undefined}
           onClick={() => {
-            void restore();
+            if (withPeople.length > 0 || invitedTo.length > 0) {
+              setError(null);
+              setAsking(true);
+            } else void restore();
           }}
         >
           {busy

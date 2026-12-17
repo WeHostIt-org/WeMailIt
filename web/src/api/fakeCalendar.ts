@@ -11,20 +11,40 @@ import type {
   CalendarSettingsWire,
   CalendarSyncWire,
   CalendarWire,
+  FeedProblem,
+  ImportEventWire,
+  SubscriptionRefresh,
   ContactsOutcome,
   EventEditorWire,
   EventFieldsWire,
+  EventHalfDone,
   EventLockedField,
   EventNotEditable,
   EventPersonWire,
   EventRepeatWire,
   EventRuleWire,
+  EventSearchField,
+  EventSearchHitWire,
   EventStatus,
+  EventTransferWire,
   EventWire,
   OccurrenceWire,
+  OpenTransferWire,
   ReminderWire,
+  SeriesSplitWire,
 } from "./types.ts";
 import { editProblems, instantOf, knownZone, sameFields, wallText } from "../calendar/eventEdit.ts";
+import {
+  FEED_REASONS,
+  FILE_LIMITS,
+  FILE_REASONS,
+  feedAddress,
+  readFile,
+  shownFileName,
+  type FileEvent,
+} from "./fakeCalendarFiles.ts";
+import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
+import { FakeFreeBusy } from "./fakeFreeBusy.ts";
 
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -45,6 +65,72 @@ const fields = (field: string, code: string, message: string): Answer =>
   err(422, "validation_failed", "Some values need attention.", {
     fields: [{ field, code, message }],
   });
+
+/** How far a search looks either way (`calendar::search`), in days. */
+const SEARCH_DAYS = 731;
+
+/** Compares two strings as the server compares numbers (by number when both are numbers). */
+function byNumber(a: string, b: string): number {
+  const x = Number(a);
+  const y = Number(b);
+  if (Number.isFinite(x) && Number.isFinite(y) && x !== y) return x - y;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * The server's order of search results: upcoming soonest first, then past newest first;
+ * then by event id (a number on the server) and key.
+ */
+function searchOrder(a: EventSearchHitWire, b: EventSearchHitWire): number {
+  if (a.upcoming !== b.upcoming) return a.upcoming ? -1 : 1;
+  const byTime = a.upcoming
+    ? a.occurrence.start - b.occurrence.start
+    : b.occurrence.start - a.occurrence.start;
+  if (byTime !== 0) return byTime;
+  const byEvent = byNumber(a.occurrence.eventId, b.occurrence.eventId);
+  if (byEvent !== 0) return byEvent;
+  return a.occurrence.key < b.occurrence.key ? -1 : a.occurrence.key > b.occurrence.key ? 1 : 0;
+}
+
+/** The server's choice per event: one that is not cancelled first, then `searchOrder`. */
+function betterHit(a: EventSearchHitWire, b: EventSearchHitWire): boolean {
+  const off = (h: EventSearchHitWire) => (h.occurrence.status === "cancelled" ? 1 : 0);
+  return off(a) - off(b) < 0 || (off(a) === off(b) && searchOrder(a, b) < 0);
+}
+
+/**
+ * The server's excerpt of the notes: up to 5 words before and 12 after the first word a
+ * search word finds, "…" where cut, at most 160 characters.
+ */
+function notesExcerpt(notes: string, hit: (word: string) => boolean): string | null {
+  const words = notes.split(/\s+/).filter((w) => w !== "");
+  const at = words.findIndex(hit);
+  if (at < 0) return null;
+  const start = Math.max(0, at - 5);
+  const end = Math.min(words.length, at + 13);
+  let out = `${start > 0 ? "…" : ""}${words.slice(start, end).join(" ")}${end < words.length ? "…" : ""}`;
+  // Counted in code points, as the server counts characters.
+  const chars = Array.from(out);
+  if (chars.length > 160) out = `${chars.slice(0, 159).join("")}…`;
+  return out;
+}
+
+const RULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+
+/** A fake series' rule as the server shows it. */
+function seriesRule(e: FakeEvent): EventRuleWire | null {
+  if (e.seriesOf !== undefined) return null;
+  if (e.rule) return e.rule;
+  if (!e.weekdays) return null;
+  return {
+    frequency: "weekly",
+    interval: 1,
+    byDay: e.weekdays.map((d) => RULE_DAYS[d] ?? "MO"),
+    byMonthDay: [],
+    byMonth: [],
+    bySetPos: [],
+  };
+}
 
 /** The server's limits (`calendar::MAX_*`). */
 export const CALENDAR_LIMITS = {
@@ -91,6 +177,8 @@ interface FakeEvent {
   repliesBy?: "server" | "wemailit";
   /** Round three: the invitation version (SEQUENCE) your copy has (default 1). */
   inviteVersion?: number;
+  /** Its identity (UID), for an event imported from a file or read from a subscription. */
+  uid?: string;
 }
 
 /** Round three: an invitation carried by a message of the fake mailbox. */
@@ -120,6 +208,14 @@ interface FakeInvitation {
   reply?: { name: string | null; address: string; answer: "accepted" | "tentative" | "declined" };
   /** The person's own mail server verified the sender (default true; tests set false). */
   verified?: boolean;
+  /** Added with Add To My Calendar Only: your own copy, without people (Meetings D3). */
+  ownCopy?: boolean;
+  /** One day of a series: that day was updated, or left out (Meetings D2). */
+  dayDone?: boolean;
+  /** One day "and every day after it" (RECURRENCE-ID with RANGE): nothing is offered. */
+  range?: boolean;
+  /** Not addressed to you: the list address it came through, when the mail names one. */
+  via?: string;
 }
 
 /** Round three: what the fake mailbox shows for one invitation message. */
@@ -149,6 +245,17 @@ interface CalendarOf {
   reminderStates: Map<string, { dismissed: boolean; until: number | null }>;
   /** Round three: the invitations of the person's messages, by message id. */
   invitations: Map<string, FakeInvitation>;
+  /** Subscriptions removed (kept with their events for 30 days), newest last. */
+  removedSubs: { calendar: CalendarWire; events: FakeEvent[]; removedAt: number }[];
+}
+
+/** A calendar file read for an import (kept 30 minutes, for its person only). */
+interface FakeImport {
+  owner: string;
+  token: string;
+  fileName: string;
+  events: FileEvent[];
+  readAt: number;
 }
 
 /** Round three: one answer, cancellation or decline that went out (tests). */
@@ -658,6 +765,30 @@ function atMinute(day: number, min: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, min).getTime() / 1000;
 }
 
+/**
+ * The frame seconds of the local instant `at`, as the server words an occurrence: the
+ * event's wall-clock time written as if it were UTC (an all-day day is its date at UTC
+ * midnight).
+ */
+export function frameOf(at: number): number {
+  const d = new Date(at * 1000);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()) / 1000;
+}
+
+/** The local instant of frame seconds `frame` (the reverse of `frameOf`). */
+function fromFrame(frame: number): number {
+  const d = new Date(frame * 1000);
+  return (
+    new Date(
+      d.getUTCFullYear(),
+      d.getUTCMonth(),
+      d.getUTCDate(),
+      d.getUTCHours(),
+      d.getUTCMinutes(),
+    ).getTime() / 1000
+  );
+}
+
 function dateKey(day: number): string {
   const d = new Date(day * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
@@ -686,6 +817,14 @@ const NOT_EDITABLE: Record<EventNotEditable, string> = {
   not_kept: "This event shows here after the next sync; change it then. Nothing was changed",
   not_an_occurrence: "This day is no longer part of the series. Nothing was changed",
 };
+
+/** The engine's `SPLIT_MEETING`, without the final full stop. */
+const SPLIT_MEETING =
+  "This series has people invited. Splitting it would make a new series, and the calendar server would send them new invitations and changes, so WeMailIt does not split meetings. Change only this one or all events in the series instead. Nothing was changed";
+
+/** The engine's `TRANSFER_OPEN`, without the final full stop. */
+const TRANSFER_OPEN =
+  "A move or split of this event is not finished yet. Finish it or keep it as it is under Half Done first. Nothing was changed";
 
 /** Control characters the server refuses (line breaks only in notes; never tabs). */
 function hasControls(text: string, multiline: boolean): boolean {
@@ -753,6 +892,15 @@ export class FakeCalendar {
   failEvents: number | null = null;
   /** Tests: range answers say that some occurrences were left out. */
   truncate = false;
+  /** Tests: searches fail with this status (500: an internal error). */
+  failSearch: number | null = null;
+  /**
+   * Tests: searches stop at the server's row, byte or time cap: only the first `n` events
+   * (in stored order) are looked at, and the answer says it was cut (`truncated`).
+   */
+  searchCap: number | null = null;
+  /** The Scheduling Assistant's busy times, with its test knobs. */
+  readonly freeBusy = new FakeFreeBusy();
   private readonly people = new Map<string, CalendarOf>();
   private readonly clock: () => number;
 
@@ -778,6 +926,7 @@ export class FakeCalendar {
         },
         reminderStates: new Map(),
         invitations: new Map(),
+        removedSubs: [],
       };
       this.people.set(owner, found);
     }
@@ -823,6 +972,12 @@ export class FakeCalendar {
   eventOf(owner: string, id: string): Readonly<FakeEvent> | undefined {
     const e = this.of(owner).events.find((x) => x.id === id);
     return e ? { ...e } : undefined;
+  }
+
+  /** Tests: the person's address is left out of the people of `id` (sent to a list). */
+  leaveYouOut(owner: string, id: string): void {
+    const e = this.of(owner).events.find((x) => x.id === id);
+    if (e) e.attendees = (e.attendees ?? []).filter((a) => !a.you);
   }
 
   /** Tests: Settings → Calendar of the person (a copy). */
@@ -936,13 +1091,13 @@ export class FakeCalendar {
     const allDay = e.allDayDays !== undefined;
     const series = e.seriesOf ? of.events.find((s) => s.id === e.seriesOf) : undefined;
     // As on the server: the number after `@` is the occurrence (its start as first
-    // planned; a changed occurrence keeps the start it had in its series).
+    // planned, in frame seconds; a changed occurrence keeps the start it had in its series).
     const planned =
       e.seriesOf !== undefined && e.originalDay !== undefined
         ? atMinute(addDays(of.monday, e.originalDay), e.originalStartMin ?? e.startMin)
         : start;
     return {
-      key: `${e.id}@${String(planned)}`,
+      key: `${e.id}@${String(frameOf(planned))}`,
       eventId: e.id,
       calendarId: e.calendarId,
       accountId: cal?.accountId ?? "",
@@ -980,7 +1135,9 @@ export class FakeCalendar {
     if (this.roleOf(of, e) !== "attendee") return null;
     const x = e.seriesOf ? (of.events.find((s) => s.id === e.seriesOf) ?? e) : e;
     const me = (e.attendees ?? x.attendees ?? []).find((a) => a.you);
-    const s = me?.status;
+    // As the engine: not named among the people, there is no answer of yours (Meetings D3).
+    if (!me) return null;
+    const s = me.status;
     return s === "accepted" || s === "tentative" || s === "declined" ? s : "needs_action";
   }
 
@@ -1068,6 +1225,16 @@ export class FakeCalendar {
   /** Tests: the Recently Deleted copy cannot be kept (`copy_not_kept`). */
   noDeletedCopy = false;
   /**
+   * Tests: the calendar server does not move items between calendars (an event without people
+   * is then copied, checked and removed; a meeting is not moved).
+   */
+  refuseMoves = false;
+  /** Tests: a move stops half way for this reason (the copy made, the original kept). */
+  halfDone: EventHalfDone | null = null;
+  /** Moves that ended half done, per owner (as the engine's `calendar_transfers`). */
+  readonly openMoves: { owner: string; t: OpenTransferWire }[] = [];
+  private nextMove = 1;
+  /**
    * Round three: the first calendar sync also finds the event of the "Updated" invitation,
    * and the fake mailbox gets the invitation messages (development and tests).
    */
@@ -1154,7 +1321,7 @@ export class FakeCalendar {
       accountId: cal?.accountId ?? "",
       calendarName: cal?.name ?? "",
       scope,
-      occurrence: occurrence ? atMinute(addDays(of.monday, n), e.startMin) : null,
+      occurrence: occurrence ? frameOf(atMinute(addDays(of.monday, n), e.startMin)) : null,
       revision: `"${String(e.rev ?? 1)}"`,
       editable: why === null,
       notEditable: why,
@@ -1169,14 +1336,18 @@ export class FakeCalendar {
     };
   }
 
-  /** The day (after the Monday) of occurrence `occ` (its planned start) of the series `e`. */
+  /**
+   * The day (after the Monday) of occurrence `occ` (its planned start, frame seconds) of the
+   * series `e`.
+   */
   private dayOfOccurrence(of: CalendarOf, e: FakeEvent, occ: number): number | null {
     if (!e.rule && !e.weekdays) return null;
-    const local = new Date(occ * 1000);
+    const at = fromFrame(occ);
+    const local = new Date(at * 1000);
     const day = new Date(local.getFullYear(), local.getMonth(), local.getDate()).getTime() / 1000;
     const n = Math.round((day - of.monday) / 86_400);
     if (!this.occursOn(of, e, n, day)) return null;
-    return this.timesOn(e, day).start === occ ? n : null;
+    return this.timesOn(e, day).start === at ? n : null;
   }
 
   /** Writes `f` onto `e` (times, rule and the rest). */
@@ -1368,6 +1539,469 @@ export class FakeCalendar {
     return err(422, "mail_action_refused", `${NOT_EDITABLE[why]}.`);
   }
 
+  /** Tests: the next subscription refreshes fail with this (null: they work). */
+  feedFails: FeedProblem | null = null;
+
+  /**
+   * Tests: an import batch adds this many events, then the mail server fails for the next
+   * one and the batch stops there (the rest are `not_tried`); null: it does not fail.
+   */
+  importFailsAfter: number | null = null;
+  /** Export As Calendar File: the next export is over 16 MB (`413`), once. */
+  exportTooLargeNext = false;
+  /** Calendar files read for an import, by token. */
+  private readonly imports = new Map<string, FakeImport>();
+  private nextSub = 1;
+  private nextImport = 1;
+
+  /** The fictional holidays every subscribed address "answers" with. */
+  private feedEvents(calendarId: string): FakeEvent[] {
+    const base = { location: "", description: "", status: "confirmed" as const, free: true };
+    return [
+      ["St Andrew's Day", 3],
+      ["Christmas Day", 24],
+      ["Boxing Day", 25],
+    ].map(([summary, day], i) => ({
+      ...base,
+      id: `e${String(this.nextEvent++)}`,
+      uid: `holiday-${String(i + 1)}`,
+      calendarId,
+      summary: summary as string,
+      day: day as number,
+      startMin: 0,
+      endMin: 0,
+      allDayDays: 1,
+      rev: 1,
+    }));
+  }
+
+  /** An event of a file, placed as the fake keeps times (local, around the Monday). */
+  private placed(of: CalendarOf, calendarId: string, f: FileEvent): FakeEvent {
+    const local = (t: number): Date => new Date(t * 1000);
+    const dayOf = (d: Date): number => {
+      const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
+      return Math.round((midnight - of.monday) / 86_400);
+    };
+    const base = { location: f.location, description: "", status: "confirmed" as const };
+    if (f.allDay && f.startDate) {
+      const [y, m, d] = f.startDate.split("-").map(Number);
+      const day = dayOf(new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1));
+      return {
+        ...base,
+        id: `e${String(this.nextEvent++)}`,
+        uid: f.uid,
+        calendarId,
+        summary: f.summary,
+        free: true,
+        day,
+        startMin: 0,
+        endMin: 0,
+        allDayDays: 1,
+        rev: 1,
+      };
+    }
+    const start = local(f.start);
+    const minutes = (d: Date) => d.getHours() * 60 + d.getMinutes();
+    const startMin = minutes(start);
+    const end = f.end !== null && f.end > f.start ? local(f.end) : null;
+    const endMin =
+      end && dayOf(end) === dayOf(start) ? Math.max(minutes(end), startMin + 15) : startMin + 60;
+    return {
+      ...base,
+      id: `e${String(this.nextEvent++)}`,
+      uid: f.uid,
+      calendarId,
+      summary: f.summary,
+      free: false,
+      day: dayOf(start),
+      startMin,
+      endMin: Math.min(endMin, 24 * 60),
+      rev: 1,
+    };
+  }
+
+  /**
+   * Export As Calendar File, as the server: every event of `cal`, or those with a day
+   * between `from` and `to` (a series whole); a subscription is refused; one `VCALENDAR`.
+   */
+  private exportFile(
+    of: CalendarOf,
+    cal: CalendarWire,
+    record: Record<string, unknown> | null,
+  ): Answer {
+    if (!record || Array.isArray(record))
+      return err(400, "invalid_body", "The request body could not be read.");
+    const known = ["from", "to", "timeZone"];
+    if (Object.keys(record).some((k) => !known.includes(k)))
+      return err(400, "invalid_body", "The request body could not be read.");
+    const { from, to, timeZone } = record;
+    const given = [from, to, timeZone].filter((v) => v !== undefined).length;
+    let window: { start: number; end: number } | null = null;
+    if (given !== 0) {
+      const day = /^\d{4}-\d{2}-\d{2}$/;
+      if (typeof from !== "string" || !day.test(from))
+        return fields("from", "invalid", "Give the first day as YYYY-MM-DD.");
+      const toProblem =
+        "Give the last day as YYYY-MM-DD, on or after the first and at most 10 years later.";
+      if (typeof to !== "string" || !day.test(to) || to < from)
+        return fields("to", "invalid", toProblem);
+      if (Number(to.slice(0, 4)) - Number(from.slice(0, 4)) > 10)
+        return fields("to", "invalid", toProblem);
+      if (typeof timeZone !== "string" || timeZone.trim() === "")
+        return fields("timeZone", "invalid", "Give an IANA time zone, such as Europe/Berlin.");
+      const local = (d: string) => {
+        const [y, m, dd] = d.split("-").map(Number);
+        return new Date(y ?? 1970, (m ?? 1) - 1, dd ?? 1).getTime() / 1000;
+      };
+      window = { start: local(from), end: local(to) + 86_400 };
+    }
+    if (cal.subscription)
+      return err(
+        422,
+        "mail_action_refused",
+        "A subscribed calendar is not exported: the site it comes from publishes its own calendar file.",
+      );
+    if (this.exportTooLargeNext) {
+      this.exportTooLargeNext = false;
+      return err(
+        413,
+        "payload_too_large",
+        "These events are more than WeMailIt exports at once (16 MB). Choose fewer dates and export again.",
+      );
+    }
+    const at = (e: FakeEvent, minutes: number) => of.monday + e.day * 86_400 + minutes * 60;
+    const stamp = (unix: number) =>
+      new Date(unix * 1000)
+        .toISOString()
+        .replace(/[-:]/g, "")
+        .replace(/\.\d{3}/, "");
+    const text = (s: string) =>
+      s
+        .replace(/\\/g, "\\\\")
+        .replace(/[;,]/g, (c) => `\\${c}`)
+        .replace(/\r?\n/g, "\\n");
+    const chosen = of.events.filter((e) => {
+      if (e.calendarId !== cal.id || e.seriesOf) return false;
+      if (!window) return true;
+      const start = at(e, e.startMin);
+      // A series: whole when it has begun by the last day (the fake keeps it simple).
+      if (e.weekdays || e.rule) return start < window.end;
+      const end = e.allDayDays ? start + e.allDayDays * 86_400 : at(e, e.endMin);
+      return start < window.end && end > window.start;
+    });
+    const name =
+      (cal.name.replace(/[\\/:*?"<>|]/g, "_").trim() || "calendar") +
+      (window && typeof from === "string" && typeof to === "string" ? ` ${from} to ${to}` : "");
+    if (chosen.length === 0) return ok({ fileName: `${name}.ics`, ics: "", count: 0, skipped: 0 });
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//WeMailIt//WeMailIt Calendar//EN"];
+    lines.push("CALSCALE:GREGORIAN", `X-WR-CALNAME:${text(cal.name)}`);
+    for (const e of chosen) {
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:${e.uid ?? `fake-${e.id}`}`,
+        `DTSTAMP:${stamp(of.monday)}`,
+        `DTSTART:${stamp(at(e, e.startMin))}`,
+        `DTEND:${stamp(at(e, e.endMin))}`,
+        `SUMMARY:${text(e.summary)}`,
+      );
+      if (e.location) lines.push(`LOCATION:${text(e.location)}`);
+      for (const p of e.attendees ?? []) lines.push(`ATTENDEE:mailto:${p.address ?? ""}`);
+      lines.push("END:VEVENT");
+    }
+    lines.push("END:VCALENDAR");
+    return ok({
+      fileName: `${name}.ics`,
+      ics: `${lines.join("\r\n")}\r\n`,
+      count: chosen.length,
+      skipped: 0,
+    });
+  }
+
+  private importView(of: CalendarOf, imp: FakeImport, calendarId: string) {
+    const there = new Set(
+      of.events.filter((e) => e.calendarId === calendarId && e.uid).map((e) => e.uid),
+    );
+    const events: ImportEventWire[] = imp.events.map((e) => ({
+      uid: e.uid,
+      summary: e.summary,
+      location: e.location,
+      start: e.start,
+      end: e.end ?? e.start,
+      allDay: e.allDay,
+      startDate: e.startDate,
+      repeats: e.repeats,
+      people: e.people,
+      state: there.has(e.uid) ? "already_there" : "new",
+    }));
+    return { token: imp.token, fileName: imp.fileName, calendarId, events, leftOut: 0 };
+  }
+
+  /**
+   * Subscribed calendars and calendar files, as the server: the ids first (404), then the
+   * body. Nothing is ever fetched: an address that passes the checks "answers" with
+   * fictional holidays; a host with "unreachable" in it does not answer.
+   */
+  private subscribeRoute(
+    of: CalendarOf,
+    method: string,
+    parts: string[],
+    body: unknown,
+    accountId: string | null,
+  ): Answer | null {
+    const notFound = err(404, "not_found", "Not found.");
+    const badBody = err(400, "invalid_body", "The request body could not be read.");
+    const record =
+      body !== null && typeof body === "object" ? (body as Record<string, unknown>) : null;
+    const now = this.clock();
+    const refreshes = ["six_hours", "daily", "weekly"];
+    const nameProblem = (name: unknown): Answer | null => {
+      if (name === undefined || name === null) return null;
+      if (typeof name !== "string") return badBody;
+      if (Array.from(name).length > 80)
+        return fields("name", "too_long", "Use at most 80 characters.");
+      if (/[\p{Cc}]/u.test(name))
+        return fields("name", "control_characters", "Use one line of text.");
+      return null;
+    };
+    const refreshProblem = (refresh: unknown): Answer | null =>
+      refresh === undefined || refresh === null || refreshes.includes(refresh as string)
+        ? null
+        : fields("refresh", "invalid", "Choose every 6 hours, every day or every week.");
+    const subscription = (id: string | undefined) =>
+      of.calendars.find((c) => c.id === id && c.subscription);
+    const path = `${method} ${parts.join("/")}`;
+
+    if (parts[0] === "accounts" && parts[3] === "subscriptions" && parts.length === 4) {
+      if (method !== "POST") return null;
+      if (accountId === null || parts[1] !== accountId) return notFound;
+      if (!record || typeof record.address !== "string") return badBody;
+      const address = record.address.trim();
+      if (address === "") return fields("address", "required", "Enter the calendar's address.");
+      if (address.length > 2048)
+        return fields("address", "too_long", "Use at most 2,048 characters.");
+      const bad = nameProblem(record.name) ?? refreshProblem(record.refresh);
+      if (bad) return bad;
+      const checked = feedAddress(address);
+      const refused = (problem: FeedProblem) =>
+        ok({ outcome: "refused", calendar: null, problem, message: FEED_REASONS[problem] });
+      if ("problem" in checked) return refused(checked.problem);
+      const host = checked.url.hostname;
+      if (host.includes("unreachable")) return refused("unreachable");
+      const mine = of.calendars.filter((c) => c.subscription).length;
+      // Removed ones count until they are forgotten (30 days).
+      const kept = of.removedSubs.filter((r) => r.removedAt > now - 30 * 86_400).length;
+      if (mine + kept >= 20)
+        return err(
+          422,
+          "mail_action_refused",
+          "This account has 20 subscribed calendars, the most it can have. Remove one first.",
+        );
+      const asked = typeof record.name === "string" ? record.name.trim() : "";
+      const cal: CalendarWire = {
+        id: `s${String(this.nextSub++)}`,
+        accountId,
+        name: asked === "" ? "UK Holidays" : asked,
+        colorIndex: 3,
+        serverColor: null,
+        readOnly: true,
+        shown: true,
+        events: 0,
+        lastSyncedAt: now,
+        subscription: {
+          host,
+          refresh: (record.refresh as SubscriptionRefresh | undefined) ?? "daily",
+          fetchedAt: now,
+          failingSince: null,
+          problem: null,
+          problemMessage: null,
+          leftOut: 0,
+        },
+      };
+      of.calendars.push(cal);
+      of.events.push(...this.feedEvents(cal.id));
+      this.recount(of);
+      return ok({ outcome: "subscribed", calendar: { ...cal }, problem: null, message: null });
+    }
+    if (path === "GET calendars/subscriptions/removed")
+      return ok({
+        subscriptions: of.removedSubs
+          .filter((r) => r.removedAt > now - 30 * 86_400)
+          .map((r) => ({
+            id: r.calendar.id,
+            accountId: r.calendar.accountId,
+            name: r.calendar.name,
+            host: r.calendar.subscription?.host ?? "",
+            events: r.events.length,
+            removedAt: r.removedAt,
+          }))
+          .reverse(),
+      });
+    if (parts[0] === "calendars" && parts[2] === "subscription") {
+      if (method === "POST" && parts[3] === "restore" && parts.length === 4) {
+        const at = of.removedSubs.findIndex((r) => r.calendar.id === parts[1]);
+        const r = of.removedSubs[at];
+        if (!r) return notFound;
+        of.removedSubs.splice(at, 1);
+        of.calendars.push(r.calendar);
+        of.events.push(...r.events);
+        this.recount(of);
+        return ok({ ...r.calendar });
+      }
+      const cal = subscription(parts[1]);
+      if (!cal?.subscription) return notFound;
+      if (method === "POST" && parts[3] === "refresh" && parts.length === 4) {
+        const fails =
+          this.feedFails ?? (cal.subscription.host.includes("unreachable") ? "unreachable" : null);
+        if (fails) {
+          cal.subscription = {
+            ...cal.subscription,
+            failingSince: cal.subscription.failingSince ?? now,
+            problem: fails,
+            problemMessage: FEED_REASONS[fails],
+          };
+          return ok({ calendar: { ...cal }, problem: fails, message: FEED_REASONS[fails] });
+        }
+        cal.subscription = {
+          ...cal.subscription,
+          fetchedAt: now,
+          failingSince: null,
+          problem: null,
+          problemMessage: null,
+        };
+        cal.lastSyncedAt = now;
+        return ok({ calendar: { ...cal }, problem: null, message: null });
+      }
+      if (parts.length !== 3) return null;
+      if (method === "PUT") {
+        if (!record) return badBody;
+        const bad = nameProblem(record.name) ?? refreshProblem(record.refresh);
+        if (bad) return bad;
+        if (typeof record.name === "string") {
+          if (record.name.trim() === "") return fields("name", "required", "Enter a name.");
+          cal.name = record.name.trim();
+        }
+        if (typeof record.refresh === "string")
+          cal.subscription = {
+            ...cal.subscription,
+            refresh: record.refresh as SubscriptionRefresh,
+          };
+        return ok({ ...cal });
+      }
+      if (method === "DELETE") {
+        of.calendars = of.calendars.filter((c) => c !== cal);
+        const kept = of.events.filter((e) => e.calendarId === cal.id);
+        of.events = of.events.filter((e) => e.calendarId !== cal.id);
+        of.removedSubs.push({ calendar: cal, events: kept, removedAt: now });
+        this.recount(of);
+        return { status: 204 };
+      }
+      return null;
+    }
+    if (
+      method === "POST" &&
+      parts[0] === "calendars" &&
+      parts[2] === "export" &&
+      parts.length === 3
+    ) {
+      const cal = of.calendars.find((c) => c.id === parts[1] && c.shown);
+      if (!cal) return notFound;
+      return this.exportFile(of, cal, record);
+    }
+    if (
+      method === "POST" &&
+      parts[0] === "calendars" &&
+      parts[2] === "import" &&
+      parts.length === 3
+    ) {
+      const cal = of.calendars.find((c) => c.id === parts[1]);
+      if (!cal) return notFound;
+      if (cal.readOnly)
+        return err(
+          422,
+          "mail_action_refused",
+          "The calendar you chose is read-only for this account, so nothing can be added to it. Choose another calendar.",
+        );
+      const text = record && typeof record.calendarFile === "string" ? record.calendarFile : null;
+      if (text === null)
+        return err(415, "unsupported_media_type", "Send the file as text/calendar.");
+      if (new TextEncoder().encode(text).length > FILE_LIMITS.bytes)
+        return err(413, "payload_too_large", "The file is larger than 5 MB.");
+      const read = readFile(text);
+      if ("problem" in read) return err(422, "mail_action_refused", FILE_REASONS[read.problem]);
+      // At most two files per person (the oldest is dropped).
+      const mine = [...this.imports.values()].filter((i) => i.owner === of.owner);
+      if (mine.length >= 2 && mine[0]) this.imports.delete(mine[0].token);
+      const imp: FakeImport = {
+        owner: of.owner,
+        token: `import${String(this.nextImport++).padStart(26, "0")}`,
+        fileName: shownFileName(typeof record?.fileName === "string" ? record.fileName : ""),
+        events: read.events,
+        readAt: now,
+      };
+      this.imports.set(imp.token, imp);
+      return ok(this.importView(of, imp, cal.id));
+    }
+    if (parts[0] === "calendars" && parts[1] === "imports" && parts.length >= 3) {
+      const token = decodeURIComponent(parts[2] ?? "");
+      const found = this.imports.get(token);
+      const imp = found && found.owner === of.owner && found.readAt > now - 30 * 60 ? found : null;
+      if (method === "DELETE" && parts.length === 3) {
+        if (!imp) return notFound;
+        this.imports.delete(token);
+        return { status: 204 };
+      }
+      if (method !== "POST" || parts.length !== 4) return null;
+      if (!record || typeof record.calendarId !== "string") return badBody;
+      const cal = of.calendars.find((c) => c.id === record.calendarId);
+      if (!cal) return notFound;
+      if (parts[3] === "events") {
+        const uids = record.uids;
+        if (!Array.isArray(uids) || !uids.every((u) => typeof u === "string")) return badBody;
+        if (uids.length === 0 || uids.length > 50)
+          return fields("uids", "too_many", "Choose 1 to 50 events.");
+        if (cal.readOnly)
+          return err(
+            422,
+            "mail_action_refused",
+            "The calendar you chose is read-only for this account, so nothing can be added to it. Choose another calendar.",
+          );
+        if (!imp) return notFound;
+        if (this.failWrites !== null) return this.writeFailure();
+        // As the engine: the batch stops at the first failure; the rest are not tried.
+        let problem: string | null = null;
+        let added = 0;
+        const results = uids.map((uid) => {
+          if (problem !== null) return { uid, result: "not_tried" };
+          const f = imp.events.find((e) => e.uid === uid);
+          if (!f) return { uid, result: "unreadable" };
+          if (of.events.some((e) => e.calendarId === cal.id && e.uid === uid))
+            return { uid, result: "already_there" };
+          if (this.importFailsAfter !== null && added >= this.importFailsAfter) {
+            problem = "The mail server did not answer. Try again in a moment.";
+            return { uid, result: "failed" };
+          }
+          of.events.push(this.placed(of, cal.id, f));
+          added += 1;
+          return { uid, result: "added" };
+        });
+        this.recount(of);
+        return ok({ results, problem });
+      }
+      if (parts[3] === "preview") {
+        if (cal.readOnly)
+          return err(
+            422,
+            "mail_action_refused",
+            "The calendar you chose is read-only for this account, so nothing can be added to it. Choose another calendar.",
+          );
+        if (!imp) return notFound;
+        return ok(this.importView(of, imp, cal.id));
+      }
+      return null;
+    }
+    return null;
+  }
+
   private writeRoute(
     of: CalendarOf,
     method: string,
@@ -1416,6 +2050,45 @@ export class FakeCalendar {
       of.settings = { ...s, workDays: [...s.workDays] };
       return ok({ ...of.settings });
     }
+    if (path === "GET calendars/transfers")
+      return ok({
+        transfers: this.openMoves.filter((m) => m.owner === of.owner).map((m) => ({ ...m.t })),
+      });
+    const resolving = /^POST calendars\/transfers\/([^/]+)$/.exec(path);
+    if (resolving) {
+      const at = this.openMoves.findIndex(
+        (m) => m.owner === of.owner && m.t.id === decodeURIComponent(resolving[1] ?? ""),
+      );
+      const open = this.openMoves[at];
+      if (!open) return notFound;
+      const choice = record?.choice;
+      if (choice !== "check" && choice !== "remove_original" && choice !== "keep_both")
+        return fields("choice", "invalid", "Choose check, remove_original or keep_both.");
+      // The copy of a split series goes once the original is there (whole or ended); when
+      // the original is gone it stays under Recently Deleted to put back.
+      const dropCopy = () => {
+        const copy = open.t.deletedId;
+        if (copy && open.t.originalEventId !== null)
+          of.deleted = of.deleted.filter((d) => d.id !== copy);
+      };
+      if (choice === "check") return ok({ outcome: "open", transfer: { ...open.t } });
+      if (choice === "keep_both") {
+        dropCopy();
+        this.openMoves.splice(at, 1);
+        return ok({ outcome: "closed", transfer: null });
+      }
+      if (!open.t.canRemove) return ok({ outcome: "open", transfer: { ...open.t } });
+      const original = open.t.originalEventId;
+      const series = of.events.find((x) => x.id === original);
+      if (typeof open.t.splitAt === "number") {
+        // Finish The Split: the original ends before the day it was split at.
+        if (series) this.endBefore(of, series, this.dayOfStart(of, open.t.splitAt));
+        dropCopy();
+      } else of.events = of.events.filter((x) => x.id !== original && x.seriesOf !== original);
+      this.recount(of);
+      this.openMoves.splice(at, 1);
+      return ok({ outcome: "moved", transfer: null });
+    }
     if (path === "GET calendars/deleted")
       return ok({
         items: of.deleted
@@ -1430,6 +2103,21 @@ export class FakeCalendar {
       if (ids.some((id) => !of.deleted.some((d) => d.id === id))) return notFound;
       if (ids.length === 0 || ids.length > 100)
         return fields("ids", "invalid", "Check the request and try again.");
+      if (record?.inviteAgain !== undefined && typeof record.inviteAgain !== "boolean")
+        return badBody;
+      // Meetings D6: your meeting with people is put back only with Put Back And Invite Again.
+      if (
+        record?.inviteAgain !== true &&
+        ids.some((id) => {
+          const d = of.deleted.find((x) => x.id === id);
+          return d !== undefined && this.meetingFacts(of, d.event).people > 0;
+        })
+      )
+        return fields(
+          "inviteAgain",
+          "invalid",
+          "Putting back a meeting with people invites them again; confirm with Put Back And Invite Again.",
+        );
       const results = ids.map((id) => {
         const at = of.deleted.findIndex((d) => d.id === id);
         const d = of.deleted[at];
@@ -1700,17 +2388,22 @@ export class FakeCalendar {
       this.recount(of);
       return ok({ outcome: "deleted", deletedId: id, current: null });
     }
+    if (method === "POST" && parts.length === 4 && parts[3] === "transfer")
+      return e ? this.transfer(of, e, record) : notFound;
+    if (method === "POST" && parts.length === 4 && parts[3] === "split")
+      return e ? this.split(of, e, record) : notFound;
     if (method === "POST" && parts.length === 4 && parts[3] === "answer") {
       // Round three: answering an invitation in the calendar. The event first.
       if (!e) return notFound;
       const req = record;
-      const known = ["answer", "revision", "sendReply"];
+      const known = ["answer", "revision", "sendReply", "answerAsSelf"];
       if (
         !req ||
         Object.keys(req).some((k) => !known.includes(k)) ||
         typeof req.answer !== "string" ||
         typeof req.revision !== "string" ||
-        (req.sendReply !== undefined && typeof req.sendReply !== "boolean")
+        (req.sendReply !== undefined && typeof req.sendReply !== "boolean") ||
+        (req.answerAsSelf !== undefined && typeof req.answerAsSelf !== "boolean")
       )
         return badBody;
       // Another answer than the three: 422 on `answer`, before anything else (as the server).
@@ -1732,6 +2425,13 @@ export class FakeCalendar {
       if (cal?.readOnly) return this.refusal("read_only_calendar");
       if (req.revision === "" || req.revision.length > 1024)
         return fields("revision", "revision", "Open the event again, then answer.");
+      // Meetings D3: not named among the people, answering as your address is a choice.
+      if (this.yourAnswer(of, e) === null && req.answerAsSelf !== true)
+        return fields(
+          "answerAsSelf",
+          "invalid",
+          "Your address is not among the people invited. Choose Answer As to answer as your own address.",
+        );
       if (this.changedElsewhere.delete(e.id)) e.rev = (e.rev ?? 1) + 1;
       if (req.revision !== `"${String(e.rev ?? 1)}"`)
         return ok({
@@ -1772,6 +2472,27 @@ export class FakeCalendar {
     if (inv) inv.verified = verified;
   }
 
+  /** Tests: makes the mail `messageId` about one day of its series (Meetings D2). */
+  setAboutOneDay(owner: string, messageId: string, replyBy: "server" | "wemailit"): void {
+    const inv = this.of(owner).invitations.get(messageId);
+    if (inv) {
+      inv.occurrence = true;
+      inv.replyBy = replyBy;
+    }
+  }
+
+  /** Tests: makes the one-day mail `messageId` about that day and every day after it. */
+  setRange(owner: string, messageId: string): void {
+    const inv = this.of(owner).invitations.get(messageId);
+    if (inv) inv.range = true;
+  }
+
+  /** Tests: the list address a mail not addressed to you came through. */
+  setVia(owner: string, messageId: string, via: string): void {
+    const inv = this.of(owner).invitations.get(messageId);
+    if (inv) inv.via = via;
+  }
+
   /** Round three: the person's messages carry the fictional invitations. */
   seedInvitations(owner: string): void {
     const of = this.of(owner);
@@ -1793,9 +2514,11 @@ export class FakeCalendar {
           ? "cancel"
           : !ev
             ? "new"
-            : inv.version > (ev.inviteVersion ?? 1)
-              ? "update"
-              : "current";
+            : inv.occurrence && inv.dayDone
+              ? "current"
+              : inv.version > (ev.inviteVersion ?? 1)
+                ? "update"
+                : "current";
     // Older than the copy: changed since; shown as `current`, nothing offered (as the engine).
     const outdated = inv.method === "request" && !!ev && inv.version < (ev.inviteVersion ?? 1);
     const senderVerified = inv.verified !== false;
@@ -1805,19 +2528,39 @@ export class FakeCalendar {
     const readOnly = cal?.readOnly ?? false;
     const cancelled = ev?.status === "cancelled";
     let reason: string | null = null;
-    const actions = { answer: false, update: false, remove: false };
+    const actions = { answer: false, update: false, remove: false, addOnly: false };
     if (inJunk)
       reason =
         "This message is in Junk. Answering would tell the sender that your address is read, so WeMailIt does not answer it here. Press Not Junk first if you trust it.";
     else if (!senderMatches)
       reason = `This invitation was sent by ${inv.sender}, not by the organizer (${inv.organizer.address}), so WeMailIt does not answer it or change your calendar.`;
-    else if (inv.occurrence && kind !== "new")
-      reason = "This invitation is about one day of a series. Answer it in the calendar.";
-    else if (outdated)
+    else if (inv.occurrence && inv.range)
+      reason =
+        "This is about this day and every day after it. WeMailIt changes one day only, so nothing is offered here; answer it in SOGo";
+    else if (inv.ownCopy)
+      reason =
+        "This event is in your calendar as your own copy, added without answering. Nothing is sent for it";
+    else if (inv.occurrence && kind !== "new") {
+      // Meetings D2: one day of a series in your calendar.
+      if (inv.dayDone && kind === "cancel")
+        reason = "This day is no longer in your calendar, so there is nothing to remove";
+      else if (readOnly) reason = "This calendar is read-only for this account.";
+      else if (kind === "current")
+        reason =
+          "This is about one day of a series. Answering one day is not offered here yet; answer it in SOGo";
+      else if (inv.replyBy !== "wemailit")
+        reason =
+          "Your calendar server updates this event itself; it shows the change after the next calendar sync";
+      else if (kind === "cancel") actions.remove = true;
+      else if (kind === "update") actions.update = true;
+    } else if (outdated)
       reason =
         "This invitation is older than the event in your calendar: it was changed since. There is nothing to do here.";
-    else if (kind === "new") actions.answer = true;
-    else if (kind === "current") {
+    else if (kind === "new") {
+      actions.answer = true;
+      // Meetings D3: not addressed to you: Add To My Calendar Only first.
+      actions.addOnly = inv.youAnswerAs !== null && inv.occurrence !== true;
+    } else if (kind === "current") {
       if (readOnly) reason = "This calendar is read-only for this account.";
       else if (cancelled) reason = "The organizer cancelled this event.";
       else actions.answer = true;
@@ -1891,8 +2634,10 @@ export class FakeCalendar {
       outdated,
       timesKnown: true,
       attendeeCount: inv.attendeeCount,
-      youAnswerAs: inv.youAnswerAs,
+      // As the engine: not once your copy names you (answered) or is your own copy.
+      youAnswerAs: inv.ownCopy || (ev?.attendees ?? []).some((a) => a.you) ? null : inv.youAnswerAs,
       addressedToYou: inv.youAnswerAs === null,
+      via: inv.youAnswerAs !== null && inv.method !== "reply" ? (inv.via ?? null) : null,
       yourAnswer,
       event: ev
         ? {
@@ -1959,7 +2704,10 @@ export class FakeCalendar {
     const inv = of.invitations.get(messageId);
     if (method === "GET" && action === null)
       return ok({ invitation: inv ? this.invitationView(of, inv, inJunk) : null });
-    if (method !== "POST" || (action !== "answer" && action !== "update" && action !== "remove"))
+    if (
+      method !== "POST" ||
+      (action !== "answer" && action !== "update" && action !== "remove" && action !== "add")
+    )
       return err(404, "not_found", "No such API endpoint");
     // 3. The body.
     const badBody = err(400, "invalid_body", "The request body could not be read.");
@@ -1969,8 +2717,10 @@ export class FakeCalendar {
         : null;
     const known =
       action === "answer"
-        ? ["answer", "sendReply", "comment", "calendarId", "revision"]
-        : ["revision", "confirmUnverified"];
+        ? ["answer", "sendReply", "comment", "calendarId", "revision", "answerAsSelf"]
+        : action === "add"
+          ? ["calendarId"]
+          : ["revision", "confirmUnverified"];
     if (!record || Object.keys(record).some((k) => !known.includes(k))) return badBody;
     const optString = (v: unknown) => v === undefined || v === null || typeof v === "string";
     if (action === "answer") {
@@ -1979,12 +2729,15 @@ export class FakeCalendar {
         (record.sendReply !== undefined && typeof record.sendReply !== "boolean") ||
         (record.comment !== undefined && typeof record.comment !== "string") ||
         !optString(record.calendarId) ||
-        !optString(record.revision)
+        !optString(record.revision) ||
+        (record.answerAsSelf !== undefined && typeof record.answerAsSelf !== "boolean")
       )
         return badBody;
       // Another answer than the three: 422 on `answer`, before the ids and refusals.
       if (!["accepted", "tentative", "declined"].includes(record.answer))
         return fields("answer", "invalid", "Answer accepted, tentative or declined.");
+    } else if (action === "add") {
+      if (typeof record.calendarId !== "string") return badBody;
     } else if (
       typeof record.revision !== "string" ||
       (record.confirmUnverified !== undefined && typeof record.confirmUnverified !== "boolean")
@@ -2040,6 +2793,13 @@ export class FakeCalendar {
           "comment",
           "control_characters",
           "Remove the control characters (such as tabs) from the comment.",
+        );
+      // Meetings D3: not your address: answering as it is the person's deliberate choice.
+      if (view.youAnswerAs !== null && record.answerAsSelf !== true)
+        return fields(
+          "answerAsSelf",
+          "invalid",
+          "Your address is not among the people invited. Choose Answer As to answer as your own address.",
         );
       const adds = view.kind === "new" && answer !== "declined";
       if (adds && calendarId === null)
@@ -2118,6 +2878,42 @@ export class FakeCalendar {
         invitation: fresh(),
       });
     }
+    if (action === "add") {
+      // Add To My Calendar Only (Meetings D3): your own copy, without people; nothing sent.
+      if (!view.actions.addOnly)
+        return refuse(view.reason ?? "This invitation is addressed to you; answer it instead.");
+      if (!view.calendars.some((c) => c.id === calendarId))
+        return refuse(
+          "Add it to one of your own calendars of the account the invitation came to. Nothing was changed.",
+        );
+      if (this.failWrites !== null) return this.writeFailure();
+      const e: FakeEvent = {
+        id: `e${String(this.nextEvent++)}`,
+        calendarId: calendarId ?? "",
+        summary: inv.summary,
+        location: inv.location,
+        description: "Added from an invitation without answering it.",
+        status: "confirmed",
+        free: false,
+        day: inv.day,
+        startMin: inv.startMin,
+        endMin: inv.endMin,
+        rev: 1,
+      };
+      // As the engine: the copy has its own UID (it names where it came from), so the mail
+      // still reads as new; the copy is found as yours and nothing more is offered.
+      of.events.push(e);
+      inv.ownCopy = true;
+      this.recount(of);
+      return ok({
+        outcome: "saved",
+        ...quiet,
+        added: true,
+        eventId: e.id,
+        deletedId: null,
+        invitation: fresh(),
+      });
+    }
     if (action === "update") {
       if (view.kind !== "update" || !view.actions.update || !ev)
         return refuse(view.reason ?? "There is no newer version of this event to update to.");
@@ -2126,6 +2922,18 @@ export class FakeCalendar {
       if (this.changedElsewhere.delete(ev.id)) ev.rev = (ev.rev ?? 1) + 1;
       if (record.revision !== `"${String(ev.rev ?? 1)}"`) return changed();
       if (this.failWrites !== null) return this.writeFailure();
+      if (inv.occurrence) {
+        // Update This Day In My Calendar: that day only (the fake keeps no single days).
+        inv.dayDone = true;
+        ev.rev = (ev.rev ?? 1) + 1;
+        return ok({
+          outcome: "saved",
+          ...quiet,
+          eventId: ev.id,
+          deletedId: null,
+          invitation: fresh(),
+        });
+      }
       const timeChanged = view.changes?.timeChanged ?? false;
       ev.summary = inv.summary;
       ev.location = inv.location;
@@ -2153,6 +2961,46 @@ export class FakeCalendar {
     if (this.changedElsewhere.delete(ev.id)) ev.rev = (ev.rev ?? 1) + 1;
     if (record.revision !== `"${String(ev.rev ?? 1)}"`) return changed();
     if (this.failWrites !== null) return this.writeFailure();
+    if (inv.occurrence) {
+      // Remove This Day From My Calendar (Meetings D2): that day is left out; nobody is told.
+      // As the engine: the day is kept first, as your own copy without people, for 30 days
+      // under Recently Deleted (no copy, no change); putting it back sends nothing.
+      if (this.noDeletedCopy)
+        return ok({
+          outcome: "copy_not_kept",
+          ...quiet,
+          eventId: null,
+          deletedId: null,
+          invitation: fresh(),
+        });
+      const id = `d${String(this.nextDeleted++)}`;
+      const day: FakeEvent = {
+        id: `e${String(this.nextEvent++)}`,
+        calendarId: ev.calendarId,
+        summary: inv.summary,
+        location: inv.location,
+        description: ev.description,
+        status: "confirmed",
+        free: ev.free,
+        day: inv.day,
+        startMin: inv.startMin,
+        endMin: inv.endMin,
+        reminder: ev.reminder ?? null,
+        rev: 1,
+      };
+      of.deleted.push({ id, event: day, deletedAt: this.clock() });
+      inv.dayDone = true;
+      if (ev.weekdays || ev.rule) ev.exceptions = [...(ev.exceptions ?? []), inv.day];
+      ev.rev = (ev.rev ?? 1) + 1;
+      this.recount(of);
+      return ok({
+        outcome: "saved",
+        ...quiet,
+        eventId: ev.id,
+        deletedId: id,
+        invitation: fresh(),
+      });
+    }
     if (this.noDeletedCopy)
       return ok({
         outcome: "copy_not_kept",
@@ -2187,6 +3035,309 @@ export class FakeCalendar {
     e.rev = (e.rev ?? 1) + 1;
   }
 
+  /**
+   * POST calendars/events/{id}/transfer, as the server: the event first (404), then the body,
+   * the other calendar (404 when not one of the person's shown calendars), the fields, then
+   * the engine's refusals and outcomes (`calendar::transfer`).
+   */
+  private transfer(of: CalendarOf, e: FakeEvent, record: Record<string, unknown> | null): Answer {
+    const known = ["calendarId", "mode", "revision"];
+    if (
+      !record ||
+      Object.keys(record).some((k) => !known.includes(k)) ||
+      typeof record.calendarId !== "string" ||
+      typeof record.mode !== "string" ||
+      !(
+        record.revision === undefined ||
+        record.revision === null ||
+        typeof record.revision === "string"
+      )
+    )
+      return err(400, "invalid_body", "The request body could not be read.");
+    const to = of.calendars.find((c) => c.id === record.calendarId && c.shown);
+    if (!to) return err(404, "not_found", "Not found.");
+    const problems: { field: string; code: string; message: string }[] = [];
+    if (to.id === e.calendarId)
+      problems.push({
+        field: "calendarId",
+        code: "invalid",
+        message: "The event is already in this calendar. Choose another one.",
+      });
+    if (record.mode !== "move" && record.mode !== "copy")
+      problems.push({ field: "mode", code: "invalid", message: "Choose move or copy." });
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const revision = typeof record.revision === "string" ? record.revision : "";
+    if (record.mode === "move" && (revision === "" || revision.length > 1024))
+      return fields("revision", "revision", "Open the event again, then save.");
+    const answer = (a: Partial<EventTransferWire> & { outcome: EventTransferWire["outcome"] }) =>
+      ok({
+        eventId: null,
+        way: null,
+        withoutPeople: false,
+        transfer: null,
+        current: null,
+        ...a,
+      });
+    if (to.readOnly)
+      return err(
+        422,
+        "mail_action_refused",
+        "The calendar you chose is read-only for this account, so nothing can be added to it. Nothing was changed.",
+      );
+    const from = of.calendars.find((c) => c.id === e.calendarId);
+    // The whole item: a series with its changed days.
+    const whole = e.seriesOf ? (of.events.find((s) => s.id === e.seriesOf) ?? e) : e;
+    const parts = [whole, ...of.events.filter((x) => x.seriesOf === whole.id)];
+    const people = this.roleOf(of, whole) !== "none";
+    /** Copies of `parts` in `to` with new ids (no people when `own`). */
+    const copies = (own: boolean, note: string | null): FakeEvent => {
+      const first: FakeEvent = { ...whole, id: `e${String(this.nextEvent++)}`, rev: 1 };
+      first.calendarId = to.id;
+      const kids = parts.slice(1).map((p) => ({
+        ...p,
+        id: `e${String(this.nextEvent++)}`,
+        seriesOf: first.id,
+        calendarId: to.id,
+        rev: 1,
+      }));
+      for (const c of [first, ...kids]) {
+        if (own) {
+          delete c.organizer;
+          delete c.attendees;
+          delete c.repliesBy;
+          delete c.inviteVersion;
+        }
+        if (note) c.description = c.description.trim() ? `${c.description}\n\n${note}` : note;
+      }
+      of.events.push(first, ...kids);
+      return first;
+    };
+    if (record.mode === "copy") {
+      if (this.failWrites !== null) return this.writeFailure();
+      const note =
+        people || from?.readOnly
+          ? `Copied by WeMailIt from the calendar "${from?.name ?? ""}" of the account ${of.owner} on ${dateKey(this.clock())}. This copy does not follow later changes and has no people invited.`
+          : null;
+      const copy = copies(true, note);
+      this.recount(of);
+      return answer({ outcome: "copied", eventId: copy.id, withoutPeople: people });
+    }
+    if (from?.readOnly) return this.refusal("read_only_calendar");
+    if (this.changedElsewhere.delete(e.id)) e.rev = (e.rev ?? 1) + 1;
+    if (revision !== `"${String(e.rev ?? 1)}"`)
+      return answer({ outcome: "changed", current: this.editorOf(of, e, null) });
+    const same = from?.accountId === to.accountId;
+    if (people && !same)
+      return err(
+        422,
+        "mail_action_refused",
+        "A meeting with people cannot move to another account: their answers would no longer reach you. Copy it there without people instead. Nothing was changed.",
+      );
+    if (people && this.refuseMoves)
+      return err(
+        422,
+        "mail_action_refused",
+        "Your calendar server did not move this meeting to the other calendar. WeMailIt does not copy and remove meetings with people, because the server would send them invitations and cancellations. Nothing was changed.",
+      );
+    if (this.failWrites !== null) return this.writeFailure();
+    if (this.noDeletedCopy) return answer({ outcome: "copy_not_kept" });
+    const way = same && !this.refuseMoves ? "server_move" : "copy_then_remove";
+    if (this.halfDone) {
+      // Copied; the original stays where it was (read again: both are there).
+      const copy = copies(false, null);
+      this.recount(of);
+      const t: OpenTransferWire = {
+        id: `t${String(this.nextMove++)}`,
+        account: from?.accountId ?? "",
+        fromCalendarId: whole.calendarId,
+        toCalendarId: to.id,
+        summary: whole.summary,
+        why: this.halfDone,
+        place: "both",
+        originalEventId: whole.id,
+        eventId: copy.id,
+        canRemove: this.halfDone === "not_removed" || this.halfDone === "removal_unanswered",
+        deletedId: null,
+        startedAt: this.clock(),
+      };
+      this.openMoves.push({ owner: of.owner, t });
+      return answer({ outcome: "half_done", transfer: { ...t } });
+    }
+    // The item leaves its calendar; nothing of it stays under Recently Deleted (the
+    // engine's safety copy is dropped once the move is confirmed).
+    of.events = of.events.filter((x) => x.id !== whole.id && x.seriesOf !== whole.id);
+    const moved = copies(false, null);
+    this.recount(of);
+    return answer({ outcome: "moved", eventId: moved.id, way });
+  }
+
+  /** The day (after the Monday) of occurrence `at` (frame seconds, as `splitAt`). */
+  private dayOfStart(of: CalendarOf, at: number): number {
+    const d = new Date(fromFrame(at) * 1000);
+    const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
+    return Math.round((day - of.monday) / 86_400);
+  }
+
+  /** Ends the series `e` before day `n` (COUNT: the days before it; else UNTIL the day before). */
+  private endBefore(of: CalendarOf, e: FakeEvent, n: number): void {
+    const rule = e.rule ?? {
+      frequency: "weekly" as const,
+      interval: 1,
+      byDay: (e.weekdays ?? []).map((x) => WEEKDAYS[x] ?? "MO"),
+      byMonthDay: [],
+      byMonth: [],
+      bySetPos: [],
+      count: null,
+      untilDate: null,
+    };
+    if (rule.count) {
+      let before = 0;
+      for (let k = e.day; k < n; k++)
+        if (this.planned(of, e, k, addDays(of.monday, k))) before += 1;
+      e.rule = { ...rule, count: before };
+    } else e.rule = { ...rule, count: null, untilDate: dateKey(addDays(of.monday, n - 1)) };
+    // The days left out or changed from the split on are the new series' now.
+    e.exceptions = (e.exceptions ?? []).filter((d) => d < n);
+    e.changedDays = (e.changedDays ?? []).filter((d) => d < n);
+    e.rev = (e.rev ?? 1) + 1;
+  }
+
+  /**
+   * POST calendars/events/{id}/split, as the server: "This One And All After It". The event
+   * first (404), then the body, the revision, the refusals (read-only, a meeting, not one of
+   * the series' days), a stale revision, the first day (the whole series), `base`, the fields;
+   * then the new series is written and the original ends before the day.
+   */
+  private split(of: CalendarOf, e: FakeEvent, record: Record<string, unknown> | null): Answer {
+    const known = ["occurrence", "revision", "base", "fields"];
+    if (
+      !record ||
+      Object.keys(record).some((k) => !known.includes(k)) ||
+      typeof record.occurrence !== "number" ||
+      typeof record.revision !== "string" ||
+      !isFields(record.base) ||
+      !isFields(record.fields)
+    )
+      return err(400, "invalid_body", "The request body could not be read.");
+    if (record.revision === "" || record.revision.length > 1024)
+      return fields("revision", "revision", "Open the event again, then save.");
+    const answer = (a: Partial<SeriesSplitWire> & { outcome: SeriesSplitWire["outcome"] }) =>
+      ok({ eventId: null, transfer: null, current: null, ...a });
+    // The engine's order: not editable, a stale revision, a meeting, then the day.
+    const why = this.notEditableOf(of, e);
+    if (why) return this.refusal(why);
+    if (this.changedElsewhere.delete(e.id)) {
+      e.rev = (e.rev ?? 1) + 1;
+      e.summary = `${e.summary} (Changed Elsewhere)`;
+    }
+    const stored = this.editorOf(of, e, null);
+    if (record.revision !== stored.revision) return answer({ outcome: "changed", current: stored });
+    if (this.roleOf(of, e) !== "none") return err(422, "mail_action_refused", `${SPLIT_MEETING}.`);
+    // One open move or split per event, as the server.
+    if (
+      this.openMoves.some(
+        (m) => m.owner === of.owner && (m.t.originalEventId === e.id || m.t.eventId === e.id),
+      )
+    )
+      return err(422, "mail_action_refused", `${TRANSFER_OPEN}.`);
+    const n = this.dayOfOccurrence(of, e, record.occurrence);
+    if (n === null || e.seriesOf) return this.refusal("not_an_occurrence");
+    const next = withAttendees(record.fields);
+    const base = withAttendees(record.base);
+    if (!stored.fields || !sameFields(base, stored.fields))
+      return answer({ outcome: "changed", current: stored });
+    // The series' first day: the whole series changes (as Save on the series).
+    let first = e.day;
+    while (first < n && !this.occursOn(of, e, first, addDays(of.monday, first))) first += 1;
+    if (n === first) {
+      const problem = this.problems(next, base, stored, of.owner);
+      if (problem) return problem;
+      if (this.failWrites !== null) return this.writeFailure();
+      this.apply(of, e, next, true);
+      e.rev = (e.rev ?? 1) + 1;
+      this.recount(of);
+      return answer({ outcome: "split", eventId: e.id });
+    }
+    const problem = this.problems(next, null, null, of.owner);
+    if (problem) return problem;
+    if (this.failWrites !== null) return this.writeFailure();
+    if (this.noDeletedCopy) return answer({ outcome: "copy_not_kept" });
+    // The new series first: the days from the split on, with the change.
+    const fresh: FakeEvent = {
+      ...e,
+      id: `e${String(this.nextEvent++)}`,
+      exceptions: (e.exceptions ?? []).filter((d) => d >= n),
+      changedDays: (e.changedDays ?? []).filter((d) => d >= n),
+      rev: 1,
+    };
+    if (e.rule?.count) {
+      let before = 0;
+      for (let k = e.day; k < n; k++)
+        if (this.planned(of, e, k, addDays(of.monday, k))) before += 1;
+      fresh.rule = { ...e.rule, count: Math.max(1, e.rule.count - before) };
+    }
+    this.apply(of, fresh, { ...next, repeat: this.splitRepeat(base, next, fresh) }, true);
+    // The days left out or changed move with the new series' start (whole days here).
+    const shift = fresh.day - n;
+    fresh.exceptions = (fresh.exceptions ?? []).map((d) => d + shift);
+    fresh.changedDays = (fresh.changedDays ?? []).map((d) => d + shift);
+    for (const o of of.events)
+      if (o.seriesOf === e.id && o.originalDay !== undefined && o.originalDay >= n) {
+        o.seriesOf = fresh.id;
+        o.originalDay += shift;
+      }
+    of.events.push(fresh);
+    if (this.halfDone) {
+      // The new series is there; a copy of the series as it was is under Recently Deleted
+      // (as the engine: kept until the split is settled).
+      const cal = of.calendars.find((c) => c.id === e.calendarId);
+      const deletedId = `d${String(this.nextDeleted++)}`;
+      of.deleted.push({ id: deletedId, event: { ...e }, deletedAt: this.clock() });
+      // As the engine reads it again: gone elsewhere (only the new series), or the original
+      // still with the days from the split on; Finish The Split only when the original is
+      // unchanged and the new series the one sent.
+      const gone = this.halfDone === "original_gone";
+      if (gone) of.events = of.events.filter((x) => x.id !== e.id && x.seriesOf !== e.id);
+      const t: OpenTransferWire = {
+        id: `t${String(this.nextMove++)}`,
+        account: cal?.accountId ?? "",
+        fromCalendarId: e.calendarId,
+        toCalendarId: e.calendarId,
+        summary: e.summary,
+        why: this.halfDone,
+        place: gone ? "target_only" : "both",
+        originalEventId: gone ? null : e.id,
+        eventId: fresh.id,
+        canRemove: this.halfDone === "removal_unanswered" || this.halfDone === "copy_unanswered",
+        deletedId,
+        startedAt: this.clock(),
+        splitAt: record.occurrence,
+      };
+      this.openMoves.push({ owner: of.owner, t });
+      this.recount(of);
+      return answer({ outcome: "half_done", transfer: { ...t } });
+    }
+    this.endBefore(of, e, n);
+    this.recount(of);
+    return answer({ outcome: "split", eventId: fresh.id });
+  }
+
+  /**
+   * The new series' repeat (as the engine's `split_fields`): unchanged, the series' own (its
+   * COUNT is what is left); a changed rule keeps the new series' end unless that changed too.
+   */
+  private splitRepeat(base: EventFieldsWire, next: EventFieldsWire, fresh: FakeEvent) {
+    const own = this.repeatOf(fresh);
+    if (JSON.stringify(base.repeat) === JSON.stringify(next.repeat)) return own;
+    const b = base.repeat;
+    const r = next.repeat;
+    if (r.kind !== "rule" || b.kind !== "rule" || own.kind !== "rule") return r;
+    if ((r.count ?? null) !== (b.count ?? null) || (r.until ?? null) !== (b.until ?? null))
+      return r;
+    return { ...r, count: own.count ?? null, until: own.until ?? null };
+  }
+
   private writeFailure(): Answer {
     const status = this.failWrites ?? 502;
     return status === 504
@@ -2208,6 +3359,25 @@ export class FakeCalendar {
       calendarName: cal?.name ?? "",
       account: cal?.accountId ?? "",
       deletedAt: d.deletedAt,
+      ...this.meetingFacts(of, d.event),
+    };
+  }
+
+  /** Who putting `e` back invites again, and what it is to you (Meetings D6). */
+  private meetingFacts(of: CalendarOf, e: FakeEvent) {
+    const me = of.owner.toLowerCase();
+    const isMe = (p: { address?: string | null; you?: boolean } | undefined) =>
+      p !== undefined && (p.you === true || p.address?.toLowerCase() === me);
+    const organizer = e.organizer;
+    const mine = organizer !== undefined && isMe(organizer);
+    const invited = organizer !== undefined && !mine;
+    const others = (e.attendees ?? []).filter((a) => !isMe(a)).length;
+    const answer = (e.attendees ?? []).find((a) => isMe(a))?.status ?? null;
+    return {
+      people: mine && e.status !== "cancelled" ? others : 0,
+      invited,
+      yourAnswer: invited ? answer : null,
+      answersByWemailit: invited && e.repliesBy === "wemailit",
     };
   }
 
@@ -2317,6 +3487,89 @@ export class FakeCalendar {
   }
 
   /**
+   * POST calendars/search, as the server: the stored events of the shown calendars, two
+   * years either way, matched by the mail search's rule (every word, the last one also as
+   * the start of a word); each event once (a series at its next day, else its latest).
+   */
+  private search(of: CalendarOf, body: unknown): Answer {
+    if (this.failSearch === 429)
+      return err(429, "rate_limited", "Searching is busy. Wait a moment and try again.", {
+        retryAfterSeconds: 1,
+      });
+    if (this.failSearch !== null)
+      return err(this.failSearch, "internal", "Something went wrong on the server.");
+    if (
+      typeof body !== "object" ||
+      body === null ||
+      Object.keys(body).some((k) => !["q", "timeZone", "showDeclined"].includes(k))
+    )
+      return err(400, "invalid_body", "The request body could not be read.");
+    const b = body as { q?: unknown; timeZone?: unknown; showDeclined?: unknown };
+    const q = typeof b.q === "string" ? b.q : "";
+    if (q.trim() === "") return fields("q", "required", "Enter something to search for.");
+    const problem = searchProblem(q);
+    if (problem !== null) return fields("q", "too_long", problem);
+    const zone = typeof b.timeZone === "string" ? b.timeZone : "";
+    if (zone === "" || zone.length > CALENDAR_LIMITS.zoneChars || !/^[A-Za-z0-9_+\-/]+$/.test(zone))
+      return fields("timeZone", "invalid", "Use a time zone name such as Europe/Berlin.");
+    const now = this.clock();
+    const from = now - SEARCH_DAYS * 86_400;
+    const to = now + SEARCH_DAYS * 86_400;
+    const terms = parseSearch(q);
+    const best = new Map<string, EventSearchHitWire>();
+    const cap = this.searchCap;
+    const looked = cap === null ? null : new Set(of.events.slice(0, cap).map((e) => e.id));
+    if (terms.phrases.length > 0) {
+      for (const o of this.range(of, from, to, b.showDeclined === true)) {
+        const e = of.events.find((x) => x.id === o.eventId);
+        if (!e || (looked !== null && !looked.has(e.id))) continue;
+        const people = [e.organizer, ...(e.attendees ?? [])]
+          .filter((p): p is EventPersonWire => p !== undefined)
+          .map((p) => [p.name, p.address].filter((x) => typeof x === "string").join(" "));
+        const texts = { title: e.summary, place: e.location, notes: e.description };
+        if (!matches([texts.title, texts.place, texts.notes, ...people], terms)) continue;
+        const hit = (t: string) => terms.phrases.some((p) => matches([t], { phrases: [p] }));
+        const matched: EventSearchField[] = [];
+        if (hit(texts.title)) matched.push("title");
+        if (hit(texts.place)) matched.push("place");
+        if (hit(texts.notes)) matched.push("notes");
+        const person = people.find(hit);
+        if (person !== undefined) matched.push("people");
+        const excerpt = matched.includes("title")
+          ? null
+          : matched.includes("notes")
+            ? notesExcerpt(texts.notes, hit)
+            : (person ?? null);
+        const rule = seriesRule(e);
+        const found: EventSearchHitWire = {
+          occurrence: o,
+          upcoming: o.end > now,
+          matched,
+          excerpt,
+          ...(rule ? { rule } : {}),
+        };
+        const key = e.seriesOf ?? e.id;
+        const kept = best.get(key);
+        if (!kept || betterHit(found, kept)) best.set(key, found);
+      }
+    }
+    const all = [...best.values()].sort(searchOrder);
+    const upcoming = all.filter((h) => h.upcoming);
+    const past = all.filter((h) => !h.upcoming);
+    return ok({
+      from,
+      to,
+      now,
+      timeZone: zone,
+      results: [...upcoming.slice(0, 100), ...past.slice(0, 100)],
+      truncated:
+        upcoming.length > 100 ||
+        past.length > 100 ||
+        (looked !== null && of.events.length > looked.size),
+    });
+  }
+
+  /**
    * The calendar routes below `/mail` for `owner` (`parts`: the path after `/mail/`,
    * `query`: after `?`), or null when the path is not a calendar route.
    */
@@ -2331,7 +3584,9 @@ export class FakeCalendar {
     const isCalendar =
       parts[0] === "calendars" ||
       parts[0] === "calendar-settings" ||
-      (parts[0] === "accounts" && parts[2] === "calendars" && parts[3] === "sync");
+      (parts[0] === "accounts" &&
+        parts[2] === "calendars" &&
+        (parts[3] === "sync" || parts[3] === "subscriptions"));
     if (!isCalendar) return null;
     if (this.forbidden)
       return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
@@ -2342,6 +3597,19 @@ export class FakeCalendar {
     const of = this.of(owner);
     const notFound = err(404, "not_found", "Not found.");
     const path = `${method} ${parts.join("/")}`;
+    if (path === "POST calendars/search") return this.search(of, body);
+    const subscribed = this.subscribeRoute(of, method, parts, body, accountId);
+    if (subscribed) return subscribed;
+    if (method === "POST" && parts.length === 3 && parts[2] === "free-busy") {
+      // The calendar must be the person's before the body is looked at.
+      if (!of.calendars.some((c) => c.id === parts[1])) return notFound;
+      return this.freeBusy.answer(parts[1] ?? "", body, owner, (from, to) =>
+        this.range(of, from, to)
+          // All-day events count as busy too, as SOGo reports them.
+          .filter((o) => !o.free)
+          .map((o) => ({ start: o.start, end: o.end, kind: "busy" as const })),
+      );
+    }
     const written = this.writeRoute(of, method, parts, query, body);
     if (written) return written;
     if (path === "GET calendars") {

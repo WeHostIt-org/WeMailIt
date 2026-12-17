@@ -37,8 +37,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Cli
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    for a in accounts.as_array().unwrap() {
+    for a in c.mail_accounts().await {
         let id = a["id"].as_str().unwrap();
         let path = format!("/api/v1/mail/accounts/{id}/sync");
         let r = c.send(Method::POST, &path, None, &[]).await;

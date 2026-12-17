@@ -27,6 +27,12 @@
 //!   interruptible operation of the account at its next await point (queued ones
 //!   included), then takes the lifecycle lock **exclusively**, deletes the
 //!   account's secrets, then its data, and drops the gate.
+//! - [`OwnerHandle::add_account`] takes the new account's lifecycle lock
+//!   **exclusively** before the account is committed and keeps it until the
+//!   password is stored, or the account removed again after a failure: an
+//!   operation started as soon as the account is listed waits for the password
+//!   instead of finding none. This part runs in a task of its own, so a caller
+//!   that goes away cannot cut it short.
 //! - Ids are never reused (the store uses `AUTOINCREMENT`), so nothing that still
 //!   holds an old id can reach a newer account, and a write that lands after a
 //!   removal fails on the store's foreign keys.
@@ -59,16 +65,44 @@ use crate::mime::{
 mod actions;
 use actions::{check, timed_out};
 mod calendar;
-mod calendar_meeting;
+pub(crate) use calendar::viewer_zone as calendar_viewer_zone;
+mod calendar_export;
+mod calendar_freebusy;
+mod calendar_import;
+pub(crate) mod calendar_meeting;
+mod calendar_search;
+pub(crate) mod calendar_subscribe;
+mod calendar_transfer;
 mod calendar_write;
 mod contacts;
+mod contacts_lists;
+mod contacts_merge;
 mod contacts_write;
 mod dav;
 mod drafts;
 mod inbox_watch;
+mod later;
+mod mail_settings;
+pub use mail_settings::{is_lookup_limit, PERSON_LOOKUPS, PERSON_LOOKUP_WINDOW};
+mod pictures;
+mod saved_searches;
+mod server_search;
+mod signatures;
+mod tag_list;
+mod tags;
 pub use drafts::{
-    DraftNote, DraftRemoval, DraftSaved, DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft,
-    OpenedLink, OpenedLinkKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+    ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
+    DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind,
+    SavedToSent, TrashedCopy, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+};
+pub use later::{ScheduledSaved, SnoozedFolder, LATE_FIRST_TRY_SECS};
+#[cfg(test)]
+pub(crate) use server_search::{
+    ServerSearchCaps, HIT_ADDRESSES, HIT_ADDRESS_CHARS, HIT_SNIPPET_CHARS, HIT_SUBJECT_CHARS,
+};
+pub use server_search::{
+    SERVER_SEARCH_DEFAULT_RESULTS, SERVER_SEARCH_FOLDERS, SERVER_SEARCH_FOLDER_TIME,
+    SERVER_SEARCH_MAX_RESULTS, SERVER_SEARCH_TIME,
 };
 
 use crate::model::{
@@ -77,7 +111,7 @@ use crate::model::{
     DraftSentState, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
     FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
     MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport,
-    SentCopy, SyncOutcome, FORWARDED_KEYWORD,
+    SentCopy, ServerSearch, ServerSearchResults, SyncOutcome, FORWARDED_KEYWORD,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -206,13 +240,41 @@ pub enum ServerUpdate {
 }
 
 /// Where the local mail store lives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Made once per engine; the PostgreSQL settings are kept inline so the
+// server builds it without a box.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
 pub enum StoreLocation {
     /// A SQLite database file (created if missing).
     File(PathBuf),
     /// A private in-memory database, lost when the engine is dropped.
     InMemory,
+    /// A schema of a PostgreSQL database (feature `postgres`; the server).
+    /// The configuration must name the schema
+    /// ([`wemailit_sql::PgConfig::with_schema`], usually
+    /// [`crate::DEFAULT_MAIL_SCHEMA`]); it is created and migrated when the
+    /// store opens. One engine at a time may use a schema.
+    #[cfg(feature = "postgres")]
+    Postgres(wemailit_sql::PgConfig),
 }
+
+impl PartialEq for StoreLocation {
+    /// A PostgreSQL location compares by its redacted form (server, database,
+    /// user, schema; never the password).
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => a == b,
+            (Self::InMemory, Self::InMemory) => true,
+            #[cfg(feature = "postgres")]
+            (Self::Postgres(a), Self::Postgres(b)) => {
+                a.redacted() == b.redacted() && a.schema() == b.schema()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for StoreLocation {}
 
 /// Resource and fairness limits of an engine. The defaults suit a server shared by
 /// many users; the desktop app may raise them. Start from
@@ -293,7 +355,8 @@ pub struct EngineLimits {
     /// forgotten first). Default: 1000.
     pub max_send_keys_per_account: u32,
     /// Longest search text [`OwnerHandle::search`] accepts, in characters; longer
-    /// text is refused. Default: 200.
+    /// text is refused. Default: 200; at most
+    /// [`EngineLimits::MAX_SEARCH_CHARS`].
     pub max_search_chars: usize,
     /// Most words in one search; more are refused. Default: 10.
     pub max_search_words: usize,
@@ -814,6 +877,12 @@ impl EngineLimits {
     /// Largest [`EngineLimits::html_worker_memory`].
     pub const MAX_HTML_WORKER_MEMORY: u64 = 64 * 1024 * 1024 * 1024;
 
+    /// Largest [`EngineLimits::max_search_chars`] (security review A-L9):
+    /// the search text becomes one query (a `tsquery` on PostgreSQL, an FTS5
+    /// match on SQLite) and is matched against every indexed message, so
+    /// its length stays small whatever the configuration.
+    pub const MAX_SEARCH_CHARS: usize = 1_000;
+
     fn validate_search(&self) -> Result<()> {
         for (field, value) in [
             ("limits.max_search_chars", self.max_search_chars),
@@ -822,6 +891,12 @@ impl EngineLimits {
             if value == 0 {
                 return Err(Error::invalid_config(field, "must not be 0"));
             }
+        }
+        if self.max_search_chars > Self::MAX_SEARCH_CHARS {
+            return Err(Error::invalid_config(
+                "limits.max_search_chars",
+                format!("must be at most {}", Self::MAX_SEARCH_CHARS),
+            ));
         }
         if self.max_search_results == 0 || self.max_search_results > Paging::MAX_LIMIT {
             return Err(Error::invalid_config(
@@ -901,6 +976,27 @@ pub struct TestHooks {
     /// refused.
     #[cfg(feature = "test-support")]
     picture_loopback_port: Option<u16>,
+    /// Calendars subscribed by address may be fetched from loopback
+    /// addresses on this one port (a test's local listener); every other
+    /// address and port stays refused.
+    #[cfg(feature = "test-support")]
+    feed_loopback_port: Option<u16>,
+    /// Other limits on the calendar fetches a person asks for (how many in
+    /// ten minutes, and the seconds between two Refresh Now of one
+    /// subscription): a test asks for more, faster, than a person would.
+    #[cfg(feature = "test-support")]
+    feed_budget: Option<(usize, i64)>,
+    /// Names the fetcher of subscribed calendars and of mail settings
+    /// resolves from this table instead of the system's resolver (a test's
+    /// names for its local listener and for suggested servers); names not
+    /// in it are not found.
+    #[cfg(feature = "test-support")]
+    feed_names: Option<Arc<std::collections::HashMap<String, Vec<std::net::IpAddr>>>>,
+    /// Names the mail connections (IMAP, SMTP, filters) and Detect Settings
+    /// resolve from this table instead of the system's resolver; names not in
+    /// it are not found.
+    #[cfg(feature = "test-support")]
+    mail_names: Option<Arc<std::collections::HashMap<String, Vec<std::net::IpAddr>>>>,
     /// The filter service (ManageSieve) is asked on this port of the
     /// account's mail host instead of 4190 (a test's local listener).
     #[cfg(feature = "test-support")]
@@ -918,6 +1014,14 @@ pub struct TestHooks {
     /// may use loopback addresses (a test's local listeners).
     #[cfg(feature = "test-support")]
     detect_ports: Option<(u16, u16)>,
+    /// A host that would open its store elsewhere opens this SQLite file
+    /// instead (a test that needs a store the SQLite engine wrote).
+    #[cfg(feature = "test-support")]
+    sqlite_store: Option<std::path::PathBuf>,
+    /// Every account added counts as made for a Mailcow server (a test's
+    /// fake cannot listen on Mailcow's own ports).
+    #[cfg(feature = "test-support")]
+    mailcow_accounts: bool,
 }
 
 impl fmt::Debug for TestHooks {
@@ -945,6 +1049,33 @@ impl TestHooks {
             None
         }
     }
+
+    /// The store a host opens: `location`, or the SQLite file of
+    /// [`TestHooks::with_sqlite_store`]. Always `location` without the
+    /// `test-support` feature, that is in every release build.
+    pub fn store_location(&self, location: StoreLocation) -> StoreLocation {
+        #[cfg(feature = "test-support")]
+        if let Some(path) = &self.sqlite_store {
+            return StoreLocation::File(path.clone());
+        }
+        location
+    }
+}
+
+/// A test's table of names: lower case, without a trailing dot.
+#[cfg(feature = "test-support")]
+fn names_table(
+    names: &[(&str, std::net::IpAddr)],
+) -> std::collections::HashMap<String, Vec<std::net::IpAddr>> {
+    let mut table: std::collections::HashMap<String, Vec<std::net::IpAddr>> =
+        std::collections::HashMap::new();
+    for (name, ip) in names {
+        table
+            .entry(name.trim_end_matches('.').to_ascii_lowercase())
+            .or_default()
+            .push(*ip);
+    }
+    table
 }
 
 #[cfg(feature = "test-support")]
@@ -963,11 +1094,35 @@ impl TestHooks {
         Ok(Self {
             tls: Some(crate::tls::config_with_roots(roots)?),
             picture_loopback_port: None,
+            feed_loopback_port: None,
+            feed_budget: None,
+            feed_names: None,
+            mail_names: None,
             sieve_port: None,
             dav_port: None,
             filters_time: None,
             detect_ports: None,
+            sqlite_store: None,
+            mailcow_accounts: false,
         })
+    }
+
+    /// The host opens its store in the SQLite file at `path` instead of
+    /// where it would (see [`TestHooks::store_location`]): a test of what
+    /// the SQLite engine writes.
+    #[must_use]
+    pub fn with_sqlite_store(mut self, path: std::path::PathBuf) -> Self {
+        self.sqlite_store = Some(path);
+        self
+    }
+
+    /// Every account added counts as made for a Mailcow server
+    /// ([`crate::AccountConfig::made_for_mailcow`]): a test's fake mail server
+    /// cannot listen on Mailcow's own ports. Every other check still applies.
+    #[must_use]
+    pub fn with_mailcow_accounts(mut self) -> Self {
+        self.mailcow_accounts = true;
+        self
     }
 
     /// Detect Settings looks for IMAP on `imap` and SMTP on `smtp` instead of
@@ -995,6 +1150,46 @@ impl TestHooks {
     #[must_use]
     pub fn allow_picture_loopback_port(mut self, port: u16) -> Self {
         self.picture_loopback_port = Some(port);
+        self
+    }
+
+    /// Lets subscribed calendars be fetched from loopback addresses on
+    /// exactly `port` (a test's local listener; in production only public
+    /// addresses on port 443 are fetched from). Every other check still
+    /// applies.
+    #[must_use]
+    pub fn allow_feed_loopback_port(mut self, port: u16) -> Self {
+        self.feed_loopback_port = Some(port);
+        self
+    }
+
+    /// Resolves the names of calendar fetches and mail settings lookups
+    /// (and the servers a lookup suggests) from `names` instead of the
+    /// system's resolver; any other name is not found. Every other check
+    /// still applies.
+    #[must_use]
+    pub fn with_feed_names(mut self, names: &[(&str, std::net::IpAddr)]) -> Self {
+        self.feed_names = Some(Arc::new(names_table(names)));
+        self
+    }
+
+    /// Resolves the names of mail connections (IMAP, SMTP, filters) and of
+    /// Detect Settings from `names` instead of the system's resolver; any
+    /// other name is not found. Apart from [`TestHooks::with_feed_names`],
+    /// so a test can give a name one answer for a lookup and another when it
+    /// is connected to. Every other check still applies.
+    #[must_use]
+    pub fn with_mail_names(mut self, names: &[(&str, std::net::IpAddr)]) -> Self {
+        self.mail_names = Some(Arc::new(names_table(names)));
+        self
+    }
+
+    /// Lets a person ask for `fetches` calendar fetches in ten minutes, and
+    /// refresh one subscription by hand again after `gap_secs` (instead of
+    /// 10 and 60 seconds).
+    #[must_use]
+    pub fn with_feed_budget(mut self, fetches: usize, gap_secs: i64) -> Self {
+        self.feed_budget = Some((fetches, gap_secs));
         self
     }
 
@@ -1241,17 +1436,65 @@ where
 
 // ------------------------------------------------------------------- the store
 
-/// Read-only connections of a file database used beside the writer.
+/// Read-only connections of a file or PostgreSQL database used beside the
+/// writer.
 #[derive(Debug)]
 struct Readers {
-    path: PathBuf,
+    location: Arc<StoreLocation>,
     /// Bounds the open reader connections.
     slots: Arc<Semaphore>,
     idle: Mutex<Vec<Store>>,
+    /// Shared with the writer ([`Db::retry_at`]).
+    retry_at: Arc<Mutex<Option<Backoff>>>,
+}
+
+/// Opening fails at once until `until`, with the error of the failed open.
+#[derive(Debug)]
+struct Backoff {
+    until: std::time::Instant,
+    error: String,
 }
 
 /// Most read-only connections per engine.
 const MAX_READERS: usize = 4;
+
+// Searches never hold every reader connection (code review H-2).
+const _: () = assert!(crate::calendar::search::SEARCHES_ENGINE_WIDE < MAX_READERS);
+// Nor do exports, with the searches together (calendar export review M2).
+const _: () = assert!(
+    crate::calendar::search::SEARCHES_ENGINE_WIDE + crate::calendar::export::EXPORTS_ENGINE_WIDE
+        < MAX_READERS
+);
+
+/// A PostgreSQL connection unused for this long is checked with `SELECT 1`
+/// before the next call uses it, so the first call after a database restart
+/// gets a new connection instead of an error.
+const IDLE_CHECK: Duration = Duration::from_secs(10);
+
+/// After a failed connect to PostgreSQL, calls fail at once for this long
+/// instead of each trying (and waiting up to the connect timeout) again; they
+/// fail with the error the connect gave, so a lasting one stays visible.
+const CONNECT_BACKOFF: Duration = Duration::from_secs(2);
+
+/// PostgreSQL: the longest a store call waits for its turn behind the other
+/// calls of this engine (on the writer connection, or a read for a reader
+/// connection) before it fails as busy. The calls wait as futures, not as
+/// threads of the blocking pool (security review A-M2), so the wait costs no
+/// thread and can be as patient as SQLite's, where a call waits for the
+/// writer's mutex for as long as it takes.
+///
+/// It is longer than any one call of the engine holds the writer by design:
+/// opening the store migrates it, then may index the stored contacts and
+/// events again (the store's `REINDEX_TIME`, two minutes each), and a
+/// sync batch can take tens of seconds on a busy database. A short bound
+/// here failed the calls queued behind such a call although the database
+/// was working, which SQLite never does. Waiting for the database itself
+/// keeps its own short bounds: the schema's write lock (the store's
+/// `MAIL_LOCK_TIMEOUT`, 5 s, as SQLite's busy timeout), the
+/// connect timeout and back-off ([`CONNECT_BACKOFF`]), and TCP keepalive for
+/// a database that stopped answering; this bound only ends a wait behind a
+/// call that hangs past all of them.
+const STORE_TURN_WAIT: Duration = Duration::from_mins(5);
 
 /// Lazily opened store, shared by all clones of an [`Engine`]. SQLite work runs on
 /// Tokio's blocking pool.
@@ -1259,6 +1502,13 @@ const MAX_READERS: usize = 4;
 /// A file database has one writer connection behind a mutex and up to
 /// [`MAX_READERS`] read-only connections (WAL mode: reads do not wait for the
 /// writer). An in-memory database has the writer only.
+///
+/// On PostgreSQL the writer and the readers are connections to the server: a
+/// connection that broke (the database restarted, a rollback could not be
+/// confirmed, a call left a transaction open) is dropped after the call, one
+/// idle for [`IDLE_CHECK`] is checked first, and the next call connects
+/// again (calls fail at once for [`CONNECT_BACKOFF`] after a failed
+/// connect).
 #[derive(Clone)]
 pub(crate) struct Db {
     location: Arc<StoreLocation>,
@@ -1266,6 +1516,13 @@ pub(crate) struct Db {
     readers: Option<Arc<Readers>>,
     /// The store's identifier ([`Engine::store_id`]), read when it is opened.
     id: Arc<std::sync::OnceLock<String>>,
+    /// Opening fails at once until then (PostgreSQL: a connect failed).
+    retry_at: Arc<Mutex<Option<Backoff>>>,
+    /// PostgreSQL: one call at a time takes its turn for the writer here,
+    /// waiting as a future at most [`STORE_TURN_WAIT`] (security review
+    /// A-M2). `None` on SQLite, whose calls wait for the writer's mutex as
+    /// before.
+    gate: Option<Arc<Semaphore>>,
 }
 
 impl fmt::Debug for Db {
@@ -1282,16 +1539,82 @@ impl fmt::Debug for Db {
 /// when its guard is dropped during the unwind (one left open is rolled
 /// back here); statements are atomic; the deadline and interrupt guards
 /// reset on drop; nothing else lives in [`Store`] between calls.
+///
+/// On PostgreSQL the session is dropped instead and the next call connects
+/// again (security review A-L3): what the panic interrupted may have left
+/// session state behind (a statement timeout, a half-read result) that a
+/// new session does not have.
 fn recover_writer(lock: &Mutex<Option<Store>>) -> std::sync::MutexGuard<'_, Option<Store>> {
     lock.lock().unwrap_or_else(|poisoned| {
-        tracing::warn!("the store was in use when an operation panicked; it is used again");
         lock.clear_poison();
         let mut guard = poisoned.into_inner();
-        if let Some(store) = guard.as_mut() {
-            store.roll_back_open_transaction();
+        if guard.as_ref().is_some_and(Store::on_postgres) {
+            tracing::warn!(
+                "the store was in use when an operation panicked; its database session is \
+                 replaced"
+            );
+            *guard = None;
+        } else {
+            tracing::warn!("the store was in use when an operation panicked; it is used again");
+            if let Some(store) = guard.as_mut() {
+                store.roll_back_open_transaction();
+            }
         }
         guard
     })
+}
+
+/// Opens with `open` unless a failed open of the same database is recent
+/// (PostgreSQL, [`CONNECT_BACKOFF`]); a failed PostgreSQL open starts the
+/// back-off. Shared by the writer and the readers (code review L2).
+fn open_with_backoff(
+    retry_at: &Mutex<Option<Backoff>>,
+    postgres: bool,
+    open: impl FnOnce() -> Result<Store>,
+) -> Result<Store> {
+    {
+        let retry_at = retry_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(b) = retry_at
+            .as_ref()
+            .filter(|b| std::time::Instant::now() < b.until)
+        {
+            return Err(Error::Store(format!(
+                "the mail store's database could not be opened a moment ago ({}); try again \
+                 in a moment",
+                b.error
+            )));
+        }
+    }
+    // The lock is not held while connecting: a reader's connect never waits
+    // for the writer's.
+    let opened = open();
+    let mut retry_at = retry_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &opened {
+        Ok(_) => *retry_at = None,
+        Err(e) if postgres => {
+            *retry_at = Some(Backoff {
+                until: std::time::Instant::now() + CONNECT_BACKOFF,
+                error: e.to_string(),
+            });
+        }
+        Err(_) => {}
+    }
+    opened
+}
+
+/// Waits at most [`STORE_TURN_WAIT`] for a permit of `slots`.
+async fn store_turn(slots: Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    match tokio::time::timeout(STORE_TURN_WAIT, slots.acquire_owned()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) => Err(Error::Internal("store gate closed".into())),
+        Err(_) => Err(Error::Busy(
+            "the mail store's database is busy; try again in a moment".into(),
+        )),
+    }
 }
 
 /// A random start for an engine's change markers (`Inner::changes_base`),
@@ -1305,36 +1628,69 @@ fn random_changes_base() -> u64 {
 
 impl Db {
     fn new(location: StoreLocation) -> Self {
-        let readers = match &location {
-            StoreLocation::File(path) => Some(Arc::new(Readers {
-                path: path.clone(),
+        let location = Arc::new(location);
+        let retry_at = Arc::new(Mutex::new(None));
+        let readers = match &*location {
+            StoreLocation::File(_) => true,
+            StoreLocation::InMemory => false,
+            #[cfg(feature = "postgres")]
+            StoreLocation::Postgres(_) => true,
+        }
+        .then(|| {
+            Arc::new(Readers {
+                location: location.clone(),
                 slots: Arc::new(Semaphore::new(MAX_READERS)),
                 idle: Mutex::new(Vec::new()),
-            })),
-            StoreLocation::InMemory => None,
-        };
+                retry_at: retry_at.clone(),
+            })
+        });
+        let gate = location
+            .opens_postgres()
+            .then(|| Arc::new(Semaphore::new(1)));
         Self {
-            location: Arc::new(location),
+            location,
             store: Arc::new(Mutex::new(None)),
             readers,
             id: Arc::new(std::sync::OnceLock::new()),
+            retry_at,
+            gate,
         }
     }
 
+    /// Opens the writer now (when the engine is created). PostgreSQL work
+    /// runs on a plain thread of its own: the caller may be an async worker.
     fn open_now(&self) -> Result<()> {
+        std::thread::scope(|s| match s.spawn(|| self.writer().map(drop)).join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        })
+    }
+
+    /// The writer, opened (and on PostgreSQL connected again) as needed.
+    fn writer(&self) -> Result<std::sync::MutexGuard<'_, Option<Store>>> {
         let mut guard = recover_writer(&self.store);
+        if guard.as_mut().is_some_and(|s| !s.usable(IDLE_CHECK)) {
+            *guard = None;
+        }
         if guard.is_none() {
             *guard = Some(self.open_store()?);
         }
-        Ok(())
+        Ok(guard)
     }
 
-    /// Opens (and migrates) the store, remembering its identifier.
+    /// Opens (and migrates) the store, remembering its identifier. After a
+    /// failed open, fails at once for [`CONNECT_BACKOFF`] (PostgreSQL).
     fn open_store(&self) -> Result<Store> {
-        let store = open_store(&self.location)?;
-        let id = store.store_id()?;
+        let mut id = None;
+        let store = open_with_backoff(&self.retry_at, self.location.opens_postgres(), || {
+            let store = open_store(&self.location)?;
+            id = Some(store.store_id()?);
+            Ok(store)
+        })?;
         // Only the first open of this `Db` sets it; one `Db` is one database.
-        let _ = self.id.set(id);
+        if let Some(id) = id {
+            let _ = self.id.set(id);
+        }
         Ok(store)
     }
 
@@ -1357,15 +1713,23 @@ impl Db {
         F: FnOnce(&mut Store) -> Result<T> + Send + 'static,
     {
         let db = self.clone();
+        let turn = match &self.gate {
+            Some(gate) => Some(store_turn(gate.clone()).await?),
+            None => None,
+        };
         blocking(move || {
-            let mut guard = recover_writer(&db.store);
-            if guard.is_none() {
-                *guard = Some(db.open_store()?);
-            }
-            match guard.as_mut() {
+            let _turn = turn;
+            let mut guard = db.writer()?;
+            let result = match guard.as_mut() {
                 Some(store) => f(store),
                 None => Err(Error::Internal("store not open".into())),
+            };
+            // PostgreSQL: a broken connection, or a transaction left open
+            // (a forgotten guard), is replaced at the next call.
+            if guard.as_ref().is_some_and(Store::needs_replacing) {
+                *guard = None;
             }
+            result
         })
         .await
     }
@@ -1377,17 +1741,53 @@ impl Db {
         T: Send + 'static,
         F: FnOnce(&Store) -> Result<T> + Send + 'static,
     {
+        self.read_waiting(None, f).await
+    }
+
+    /// [`Db::read`], waiting at most `wait` for a reader connection, then
+    /// failing as busy (`Error::Busy`): for a read that can be asked again
+    /// (a search), so it never queues behind the others for long.
+    pub(crate) async fn read_within<T, F>(&self, wait: Duration, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Store) -> Result<T> + Send + 'static,
+    {
+        self.read_waiting(Some(wait), f).await
+    }
+
+    async fn read_waiting<T, F>(&self, wait: Option<Duration>, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Store) -> Result<T> + Send + 'static,
+    {
         let Some(readers) = self.readers.clone() else {
             return self.call(move |s| s.read(f)).await;
         };
-        // Make sure the writer has created and migrated the file.
-        self.call(|_| Ok(())).await?;
-        let permit = readers
-            .slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::Internal("reader pool closed".into()))?;
+        // Make sure the writer has created and migrated the file (or the
+        // schema), once: afterwards a read never waits for the writer.
+        if self.id.get().is_none() {
+            self.call(|_| Ok(())).await?;
+        }
+        let permit = if let Some(wait) = wait {
+            match tokio::time::timeout(wait, readers.slots.clone().acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) => return Err(Error::Internal("reader pool closed".into())),
+                Err(_) => {
+                    return Err(Error::Busy(
+                        "the mail store is busy; try again in a moment".into(),
+                    ))
+                }
+            }
+        } else if self.gate.is_some() {
+            store_turn(readers.slots.clone()).await?
+        } else {
+            readers
+                .slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Internal("reader pool closed".into()))?
+        };
         blocking(move || {
             // The idle list only holds connections between reads: a panic
             // while it was locked leaves it whole.
@@ -1396,17 +1796,27 @@ impl Db {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .pop();
+            // PostgreSQL: one that broke or sat idle and no longer answers
+            // is dropped; a new one is connected.
+            let reused = reused.and_then(|mut s| s.usable(IDLE_CHECK).then_some(s));
             let store = match reused {
                 Some(store) => store,
-                None => Store::open_reader(&readers.path)?,
+                None => {
+                    open_with_backoff(&readers.retry_at, readers.location.is_postgres(), || {
+                        open_reader(&readers.location)
+                    })?
+                }
             };
             let result = store.read(f);
-            // At most MAX_READERS exist (the permits), so the idle list is bounded.
-            readers
-                .idle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(store);
+            // At most MAX_READERS exist (the permits), so the idle list is
+            // bounded. A broken one is dropped (PostgreSQL).
+            if !store.needs_replacing() {
+                readers
+                    .idle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(store);
+            }
             drop(permit);
             result
         })
@@ -1420,10 +1830,48 @@ impl Db {
     }
 }
 
+impl StoreLocation {
+    fn is_postgres(&self) -> bool {
+        match self {
+            Self::File(_) | Self::InMemory => false,
+            #[cfg(feature = "postgres")]
+            Self::Postgres(_) => true,
+        }
+    }
+
+    /// Whether the store opened here is on PostgreSQL: also an in-memory
+    /// one in tests run with `WEMAILIT_TEST_ENGINE_PG=1`.
+    fn opens_postgres(&self) -> bool {
+        #[cfg(all(test, feature = "postgres"))]
+        if matches!(self, Self::InMemory) && crate::store::test_engines_on_postgres() {
+            return true;
+        }
+        self.is_postgres()
+    }
+}
+
 fn open_store(location: &StoreLocation) -> Result<Store> {
     match location {
         StoreLocation::File(path) => Store::open(path),
+        #[cfg(all(test, feature = "postgres"))]
+        StoreLocation::InMemory if crate::store::test_engines_on_postgres() => {
+            Store::open_test_postgres("engine")
+        }
         StoreLocation::InMemory => Store::open_in_memory(),
+        #[cfg(feature = "postgres")]
+        StoreLocation::Postgres(config) => Store::open_postgres(config),
+    }
+}
+
+/// A read-only connection beside the writer (file and PostgreSQL stores).
+fn open_reader(location: &StoreLocation) -> Result<Store> {
+    match location {
+        StoreLocation::File(path) => Store::open_reader(path),
+        StoreLocation::InMemory => Err(Error::Internal(
+            "an in-memory store has no reader connections".into(),
+        )),
+        #[cfg(feature = "postgres")]
+        StoreLocation::Postgres(config) => Store::open_postgres_reader(config),
     }
 }
 
@@ -1663,11 +2111,42 @@ struct Inner {
     /// Calendar syncs, running or ended, per owner and account
     /// ([`crate::calendar`]). They take the owner's contacts turn.
     calendar_runs: Mutex<HashMap<(OwnerId, AccountId), calendar::CalendarRun>>,
+    /// Invitations being added as an own copy now (Add To My Calendar Only),
+    /// per owner, account and invitation `UID`: a second request at once is
+    /// refused, so one Add makes one copy (review L3).
+    invitations_adding: Mutex<HashSet<(OwnerId, AccountId, String)>>,
+    /// Fetches calendars subscribed by address ([`crate::calendar_feed`]);
+    /// replaced only by tests.
+    feeds: std::sync::RwLock<Arc<crate::calendar_feed::FeedFetcher>>,
+    /// Owners with a subscription being fetched: one fetch per person at
+    /// a time ([`calendar_subscribe`]).
+    feed_turns: Mutex<HashSet<OwnerId>>,
+    /// Limits on the fetches a person asks for and on reading calendar
+    /// files ([`calendar_subscribe::FeedLimits`]).
+    feed_limits: calendar_subscribe::FeedLimits,
+    /// Limits on looking up mail settings from an address
+    /// ([`mail_settings::LookupLimits`]).
+    lookup_limits: mail_settings::LookupLimits,
+    /// Owners with a search on the mail server running: one per person at a
+    /// time ([`server_search`]).
+    server_search_turns: Mutex<HashSet<OwnerId>>,
+    /// Calendar files read for an import, per owner, until imported or
+    /// [`crate::calendar::subscribe::IMPORT_KEEP_SECS`] old
+    /// ([`calendar_import`]).
+    imports: Mutex<HashMap<OwnerId, Vec<calendar_import::PendingImport>>>,
     /// Events queries running, per owner
     /// ([`crate::calendar::RANGES_PER_OWNER`] each) and in all
     /// ([`crate::calendar::RANGES_ENGINE_WIDE`]).
     range_turns: Mutex<HashMap<OwnerId, Arc<Semaphore>>>,
     range_slots: Arc<Semaphore>,
+    /// Event searches running in all
+    /// ([`crate::calendar::search::SEARCHES_ENGINE_WIDE`], fewer than the
+    /// reader connections, so searches never take every reader).
+    search_slots: Arc<Semaphore>,
+    /// Calendar exports being made in all
+    /// ([`crate::calendar::export::EXPORTS_ENGINE_WIDE`]: with the searches,
+    /// fewer than the reader connections).
+    export_slots: Arc<Semaphore>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -1685,6 +2164,10 @@ struct Inner {
     /// Detect Settings running now, at most
     /// [`crate::detect::MAX_RUNNING_DETECTIONS`], whoever asks.
     detect_slots: Arc<Semaphore>,
+    /// Every account added counts as made for a Mailcow server
+    /// ([`TestHooks::with_mailcow_accounts`]); always `false` without
+    /// `test-support`.
+    test_mailcow_accounts: bool,
     limits: EngineLimits,
     /// Whether client errors may say why a connection failed (desktop policy).
     detailed_connect_errors: bool,
@@ -1729,6 +2212,8 @@ struct Inner {
     /// [`crate::remote_images`]).
     pictures: Arc<crate::remote_images::Fetcher>,
     kept_loads: crate::remote_images::KeptLoads,
+    /// What each folder said about keeping keywords (tags, D8).
+    keyword_rules: tags::KeywordRulesMemory,
     load_claims: crate::remote_images::LoadClaims,
     load_slots: Arc<Semaphore>,
     picture_budget: crate::remote_images::OwnerBudget,
@@ -1931,10 +2416,11 @@ enum KeyClaim {
     Replay(SendOutcome),
 }
 
-/// Whether a scope restricted to the IMAP fingerprint `only` (if any) sees
-/// `account`.
-fn visible(only: Option<&str>, account: &Account) -> bool {
+/// Whether a scope restricted to the IMAP fingerprint `only` (if any), and
+/// without the accounts `hidden` (if any), sees `account`.
+fn visible(only: Option<&str>, hidden: Option<&[AccountId]>, account: &Account) -> bool {
     only.is_none_or(|only| account.config.imap.fingerprint() == only)
+        && hidden.is_none_or(|hidden| !hidden.contains(&account.id))
 }
 
 /// Whether two host names name the same server: the same name, ignoring case
@@ -1965,6 +2451,51 @@ fn message_not_found(id: MessageId) -> Error {
     Error::NotFound {
         what: "message",
         id: id.0,
+    }
+}
+
+/// How a message's HTML is prepared for display ([`crate::pictures`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameMode {
+    /// Embedded pictures within [`EngineLimits::max_html_image_size`] and
+    /// [`EngineLimits::max_html_images_total`].
+    Normal,
+    /// No embedded picture at all (Junk, until Show Pictures Sent Inside).
+    Held,
+    /// Show Large Pictures: embedded pictures up to
+    /// [`crate::pictures::LARGE_PICTURE_BYTES`] each and
+    /// [`crate::pictures::LARGE_PICTURES_TOTAL`] together, with the worker's
+    /// memory grown to match (never remembered).
+    Large,
+}
+
+impl FrameMode {
+    /// The sanitiser's limits and the worker's memory for this mode.
+    pub(crate) fn limits(self, engine: &EngineLimits) -> (HtmlLimits, u64) {
+        let mut limits = engine.html_limits();
+        let mut memory = engine.html_worker_memory;
+        match self {
+            Self::Normal => {}
+            Self::Held => {
+                limits.max_image_bytes = 0;
+                limits.max_images_total = 0;
+            }
+            Self::Large => {
+                let before = limits.max_images_total;
+                limits.max_image_bytes = limits
+                    .max_image_bytes
+                    .max(crate::pictures::LARGE_PICTURE_BYTES);
+                limits.max_images_total = limits
+                    .max_images_total
+                    .max(crate::pictures::LARGE_PICTURES_TOTAL);
+                let more =
+                    (limits.max_images_total.saturating_sub(before) as u64).saturating_mul(10);
+                memory = memory
+                    .saturating_add(more)
+                    .min(EngineLimits::MAX_HTML_WORKER_MEMORY);
+            }
+        }
+        (limits, memory)
     }
 }
 
@@ -2015,7 +2546,7 @@ fn check_folder_list(remote: &[RemoteFolder]) -> Result<()> {
 }
 
 /// The size a draft counts against [`EngineLimits::max_draft_size`]: subject,
-/// text, HTML and the attachments' content.
+/// text, HTML, the attachments' content and the pictures in the text.
 fn draft_size(draft: &Draft) -> usize {
     draft
         .attachments
@@ -2024,6 +2555,7 @@ fn draft_size(draft: &Draft) -> usize {
             n.saturating_add(a.data.len())
         })
         .saturating_add(draft.html.as_ref().map_or(0, String::len))
+        .saturating_add(crate::compose::pictures::pictures_size(&draft.pictures))
 }
 
 /// Checks a draft against the per-message limits before anything is contacted.
@@ -2050,6 +2582,13 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
             reason: "files can only be kept from a saved copy of the draft".into(),
         });
     }
+    if !draft.kept_pictures.is_empty() && draft.saved_copy.is_none() {
+        return Err(Error::InvalidDraft {
+            field: "kept_pictures",
+            reason: "pictures can only be kept from a saved copy of the draft".into(),
+        });
+    }
+    crate::compose::pictures::check_pictures(draft)?;
     if !crate::compose::duplicate_places(&draft.kept_attachments).is_empty() {
         return Err(Error::InvalidDraft {
             field: "kept_attachments",
@@ -2123,6 +2662,20 @@ impl Default for Engine {
     }
 }
 
+/// [`Engine::require_public`]: the hosts stay held to public addresses until
+/// this is dropped.
+#[derive(Debug)]
+pub struct PublicOnlyHold {
+    dialer: crate::net::Dialer,
+    hosts: Vec<String>,
+}
+
+impl Drop for PublicOnlyHold {
+    fn drop(&mut self) {
+        self.dialer.release_public(&self.hosts);
+    }
+}
+
 impl Engine {
     /// Creates an **ephemeral** engine: an in-memory mail store and an in-memory
     /// secret store, with the default [`EngineLimits`] and the `server`
@@ -2148,11 +2701,20 @@ impl Engine {
     ///
     /// [`Error::InvalidConfig`] for invalid limits, [`Error::Store`] if the
     /// database cannot be opened or migrated.
+    #[allow(clippy::too_many_lines)] // one field per part of the engine, each test hook beside it
     pub fn open(options: EngineOptions) -> Result<Self> {
         options.limits.validate()?;
         let db = Db::new(options.store);
         db.open_now()?;
         // One dialer shared by IMAP and SMTP, so `set_policy` changes both.
+        #[cfg(feature = "test-support")]
+        let dialer = match options.test_hooks.mail_names.clone() {
+            Some(names) => {
+                Dialer::with_resolver(options.policy, crate::net::Resolver::Table(names))
+            }
+            None => Dialer::new(options.policy),
+        };
+        #[cfg(not(feature = "test-support"))]
         let dialer = Dialer::new(options.policy);
         let connector = Connector::default().with_dialer(dialer.clone());
         let sieve = crate::managesieve::ManageSieveConnector::with_dialer(dialer.clone());
@@ -2169,9 +2731,25 @@ impl Engine {
             None => sieve,
         };
         #[cfg(feature = "test-support")]
+        let feeds = crate::calendar_feed::FeedFetcher::for_tests(
+            options.test_hooks.tls.clone(),
+            options
+                .test_hooks
+                .feed_names
+                .clone()
+                .map_or_else(crate::net::Resolver::default, crate::net::Resolver::Table),
+            options.test_hooks.feed_loopback_port,
+        );
+        #[cfg(feature = "test-support")]
+        let feed_budget = options.test_hooks.feed_budget;
+        #[cfg(feature = "test-support")]
         let dav_hooks = (options.test_hooks.tls.clone(), options.test_hooks.dav_port);
         #[cfg(feature = "test-support")]
         let filters_time = options.test_hooks.filters_time;
+        #[cfg(feature = "test-support")]
+        let mailcow_accounts = options.test_hooks.mailcow_accounts;
+        #[cfg(feature = "test-support")]
+        let detect_names = options.test_hooks.mail_names.clone();
         #[cfg(feature = "test-support")]
         let detect_setup = options.test_hooks.detect_ports.map(|(imap, smtp)| {
             crate::detect::DetectSetup::for_tests(
@@ -2189,6 +2767,7 @@ impl Engine {
                         .unwrap_or(crate::detect::Ports::MAILCOW.dav),
                 },
             )
+            .with_resolver(detect_names.map(crate::net::Resolver::Table))
         });
         #[cfg(feature = "test-support")]
         let (connector, smtp, sieve) = match options.test_hooks.tls {
@@ -2203,6 +2782,11 @@ impl Engine {
         let TestHooks {} = options.test_hooks;
         #[cfg(not(feature = "test-support"))]
         let pictures = crate::remote_images::Fetcher::default();
+        // Calendars subscribed by address are fetched under the same deny
+        // list as Load Images: one list of refusals for every fetch.
+        #[cfg(not(feature = "test-support"))]
+        let feeds = crate::calendar_feed::FeedFetcher::default();
+        let feeds = feeds.with_deny(options.picture_deny.clone());
         let pictures = pictures.with_deny(options.picture_deny);
         #[allow(unused_mut)] // changed only with `test-support`
         let mut engine = Self::build(
@@ -2215,6 +2799,7 @@ impl Engine {
             options.html_worker,
             pictures,
         );
+        engine.set_feeds(feeds);
         #[cfg(feature = "test-support")]
         if let Some(inner) = Arc::get_mut(&mut engine.inner) {
             let (tls, port) = dav_hooks;
@@ -2232,11 +2817,16 @@ impl Engine {
             if let Some(setup) = detect_setup {
                 inner.detect = setup;
             }
+            inner.test_mailcow_accounts = mailcow_accounts;
+        }
+        #[cfg(feature = "test-support")]
+        if let Some((fetches, gap)) = feed_budget {
+            engine.inner.feed_limits.set_budget(fetches, gap);
         }
         Ok(engine)
     }
 
-    #[allow(clippy::too_many_arguments)] // the parts of an engine, each named
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // the parts of an engine, each named; one field each
     fn build(
         db: Db,
         secrets: Arc<dyn SecretStore>,
@@ -2300,8 +2890,21 @@ impl Engine {
                 contacts_runs: Mutex::new(HashMap::new()),
                 contacts_turns: Mutex::new(HashMap::new()),
                 calendar_runs: Mutex::new(HashMap::new()),
+                invitations_adding: Mutex::new(HashSet::new()),
+                feeds: std::sync::RwLock::default(),
+                feed_turns: Mutex::new(HashSet::new()),
+                feed_limits: calendar_subscribe::FeedLimits::default(),
+                lookup_limits: mail_settings::LookupLimits::default(),
+                server_search_turns: Mutex::new(HashSet::new()),
+                imports: Mutex::new(HashMap::new()),
                 range_turns: Mutex::new(HashMap::new()),
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
+                search_slots: Arc::new(Semaphore::new(
+                    crate::calendar::search::SEARCHES_ENGINE_WIDE,
+                )),
+                export_slots: Arc::new(Semaphore::new(
+                    crate::calendar::export::EXPORTS_ENGINE_WIDE,
+                )),
                 connector,
                 smtp,
                 sieve,
@@ -2311,6 +2914,7 @@ impl Engine {
                 filters_time: FILTERS_TIME,
                 detect: crate::detect::DetectSetup::default(),
                 detect_slots: Arc::new(Semaphore::new(crate::detect::MAX_RUNNING_DETECTIONS)),
+                test_mailcow_accounts: false,
                 limits,
                 detailed_connect_errors,
                 gates: Mutex::new(HashMap::new()),
@@ -2333,6 +2937,7 @@ impl Engine {
                 changes: Mutex::new(HashMap::new()),
                 pictures: Arc::new(pictures),
                 kept_loads: crate::remote_images::KeptLoads::default(),
+                keyword_rules: tags::KeywordRulesMemory::default(),
                 load_claims: crate::remote_images::LoadClaims::default(),
                 load_slots: Arc::new(Semaphore::new(crate::remote_images::LOADS_AT_ONCE)),
                 picture_budget: crate::remote_images::OwnerBudget::default(),
@@ -2358,11 +2963,19 @@ impl Engine {
         self.inner.kept_loads.forget_owner(owner);
     }
 
+    /// Puts `feeds` in place as the fetcher of subscribed calendars.
+    pub(crate) fn set_feeds(&self, feeds: crate::calendar_feed::FeedFetcher) {
+        if let Ok(mut slot) = self.inner.feeds.write() {
+            *slot = Arc::new(feeds);
+        }
+    }
+
     pub(crate) fn scope(&self, owner: OwnerId) -> Scope {
         Scope {
             engine: self.clone(),
             owner,
             imap_only: None,
+            hidden: None,
         }
     }
 
@@ -2426,6 +3039,19 @@ impl Engine {
         }
         self.inner.connector.dialer().set_policy(policy);
         Ok(())
+    }
+
+    /// Requires `hosts` to resolve to public addresses only
+    /// ([`ConnectPolicy::require_public`]) for every connection (IMAP, SMTP,
+    /// ManageSieve, DAV) while the returned hold lives. Holds are counted per
+    /// host under the policy's lock, so two holders of one host never undo each
+    /// other, and [`Engine::set_policy`] keeps them. IP addresses and empty
+    /// names add nothing.
+    #[must_use = "the requirement ends when the hold is dropped"]
+    pub fn require_public(&self, hosts: Vec<String>) -> PublicOnlyHold {
+        let dialer = self.inner.connector.dialer().clone();
+        dialer.hold_public(&hosts);
+        PublicOnlyHold { dialer, hosts }
     }
 
     /// Checks a mailbox password by logging in to `imap` and logging out again.
@@ -2752,10 +3378,20 @@ impl Engine {
         smtp: SmtpConnector,
         limits: EngineLimits,
     ) -> Scope {
+        Self::with_secrets(connector, smtp, limits, Arc::new(MemorySecretStore::new()))
+    }
+
+    /// [`Self::with_limits`] with its passwords kept in `secrets`.
+    pub(crate) fn with_secrets(
+        connector: Connector,
+        smtp: SmtpConnector,
+        limits: EngineLimits,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Scope {
         assert!(limits.validate().is_ok(), "invalid test limits");
         Self::build(
             Db::new(StoreLocation::InMemory),
-            Arc::new(MemorySecretStore::new()),
+            secrets,
             connector,
             smtp,
             None,
@@ -2879,6 +3515,9 @@ pub(crate) struct Scope {
     /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
     /// exist for this scope (see [`OwnerHandle::restricted_to_imap`]).
     imap_only: Option<Arc<str>>,
+    /// When set, these accounts of the owner do not exist for this scope (see
+    /// [`OwnerHandle::without_accounts`]).
+    hidden: Option<Arc<[AccountId]>>,
 }
 
 /// Tests reach the engine's test accessors through a scope.
@@ -2896,6 +3535,14 @@ impl Scope {
         &self.engine.inner
     }
 
+    /// The fetcher of subscribed calendars.
+    fn feeds(&self) -> Arc<crate::calendar_feed::FeedFetcher> {
+        self.inner()
+            .feeds
+            .read()
+            .map_or_else(|p| Arc::clone(&p.into_inner()), |f| Arc::clone(&f))
+    }
+
     /// Load Images loads kept, of every owner (tests).
     #[cfg(test)]
     pub(crate) fn kept_loads_for_tests(&self) -> usize {
@@ -2910,9 +3557,14 @@ impl Scope {
         &self.owner
     }
 
-    /// Whether this scope may see `account` (see `imap_only`).
+    /// Whether this scope may see `account` (see `imap_only` and `hidden`).
     fn sees(&self, account: &Account) -> bool {
-        visible(self.imap_only.as_deref(), account)
+        visible(self.imap_only.as_deref(), self.hidden.as_deref(), account)
+    }
+
+    /// Whether this scope sees only some of the owner's accounts.
+    fn restricted(&self) -> bool {
+        self.imap_only.is_some() || self.hidden.is_some()
     }
 
     /// The client-safe form of `err` under this engine's policy.
@@ -3612,10 +4264,13 @@ impl Scope {
 
     pub(crate) async fn add_account(
         &self,
-        config: AccountConfig,
+        mut config: AccountConfig,
         password: Secret,
     ) -> Result<Account> {
         config.validate()?;
+        if self.inner().test_mailcow_accounts {
+            config.made_for_mailcow = true;
+        }
         if self
             .imap_only
             .as_deref()
@@ -3652,44 +4307,103 @@ impl Scope {
             .map_err(Error::connect("SMTP"))?;
         let folders = Box::pin(self.check_login(&config, &password)).await?;
 
+        // From the insert to the stored password (or the removal after a
+        // failure) runs in a task of its own: a caller that goes away (a
+        // dropped request) cannot cut it in two and leave an account listed
+        // without its password, or a password written after its account was
+        // removed.
+        let scope = self.clone();
         let stored = config.clone();
+        let id =
+            tokio::spawn(async move { scope.store_account(stored, folders, password, max).await })
+                .await
+                .map_err(|e| Error::Internal(format!("background task failed: {e}")))??
+                .ok_or_else(too_many)?;
+        tracing::info!(owner = %self.owner, account = %id, "account added");
+        Ok(Account { id, config })
+    }
+
+    /// The store part of [`Self::add_account`]: stores the account, its folders
+    /// and its password, or nothing (`None` when the owner has the most
+    /// accounts allowed). Run in a task of its own, so it is never cut short.
+    async fn store_account(
+        &self,
+        config: AccountConfig,
+        folders: Vec<RemoteFolder>,
+        password: Secret,
+        max: u32,
+    ) -> Result<Option<AccountId>> {
         let owner = self.owner.clone();
-        let id = self
+        let engine = self.engine.clone();
+        let inserted = self
             .db()
             .call(move |s| {
-                let Some(id) = s.insert_account(&owner, &stored, max)? else {
+                // The new account's gate is held exclusively from before the
+                // account is committed (visible to anyone) until its password
+                // is stored, or the account removed again: an operation started
+                // as soon as the account is listed (a Sync right after a
+                // sign-in added it) waits for the password instead of finding
+                // none and failing as if it had been refused or deleted, and a
+                // removal cannot leave the password behind. A fresh gate is
+                // always free; should one be held anyway, it is waited for below.
+                let Some((id, held)) = s.insert_account_then(&owner, &config, max, |id| {
+                    let gate = engine.gate(id).ok()?;
+                    let life = gate.gate.life.clone().try_write_owned().ok()?;
+                    Some((life, gate))
+                })?
+                else {
                     return Ok(None);
                 };
-                s.replace_folders(id, &folders)?;
-                Ok(Some(id))
+                // The account is committed: a failure from here on removes it
+                // again (below), under its gate.
+                let folders = s.replace_folders(id, &folders).map(drop);
+                Ok(Some((id, held, folders)))
             })
-            .await?
-            .ok_or_else(too_many)?;
-        // Under the gate, so a concurrent removal of the new id cannot leave the
-        // password behind.
-        let saved = match self.access(id, Access::Uninterruptible).await {
-            Ok(_access) => {
-                // Never inherit secrets stored under this id before (a secret store
-                // can outlive the database).
-                match self.secrets_delete_account(id).await {
-                    Ok(()) => {
-                        self.secret_set(id, SecretKind::ImapPassword, password)
-                            .await
-                    }
-                    Err(err) => Err(err),
-                }
-            }
-            Err(err) => Err(err),
+            .await?;
+        let Some((id, held, folders)) = inserted else {
+            return Ok(None);
         };
+        debug_assert!(held.is_some(), "the new account's gate was held already");
+        // Lock order: the gate's lock is released before the gate reference.
+        let held = if held.is_some() {
+            held
+        } else {
+            // Not reachable today (nothing takes the gate of an account that
+            // is not committed yet); if it ever is, the account is visible
+            // before its gate is held, which this must not hide.
+            tracing::warn!(account = %id, "the new account's gate was held already");
+            if let Ok(gate) = self.engine.gate(id) {
+                Some((gate.gate.life.clone().write_owned().await, gate))
+            } else {
+                None
+            }
+        };
+        let saved = async {
+            if held.is_none() {
+                return Err(Error::Internal(
+                    "the new account's gate could not be taken".into(),
+                ));
+            }
+            folders?;
+            // Never inherit secrets stored under this id before (a secret store
+            // can outlive the database).
+            self.secrets_delete_account(id).await?;
+            self.secret_set(id, SecretKind::ImapPassword, password)
+                .await
+        }
+        .await;
         if let Err(err) = saved {
-            // Do not leave an account without credentials behind.
+            // Do not leave an account without credentials behind; still under
+            // its gate, so an operation waiting for it finds the account gone,
+            // not one without a password.
             let _ = self.secrets_delete_account(id).await;
             let owner = self.owner.clone();
             let _ = self.db().call(move |s| s.delete_account(&owner, id)).await;
+            drop(held);
             return Err(err);
         }
-        tracing::info!(owner = %self.owner, account = %id, "account added");
-        Ok(Account { id, config })
+        drop(held);
+        Ok(Some(id))
     }
 
     pub(crate) async fn accounts(&self) -> Result<Vec<Account>> {
@@ -3961,6 +4675,11 @@ impl Scope {
                 if mail_removed {
                     stored.filters = None;
                 }
+                // Only the Mailcow server the account was set up for is known
+                // to add its own verdict to every message (Always Load).
+                if mail_removed || !stored.has_mailcow_layout() {
+                    stored.made_for_mailcow = false;
+                }
                 stored.validate()?;
                 let fresh = mail_removed.then_some(folders);
                 Ok(
@@ -4051,11 +4770,12 @@ impl Scope {
     pub(crate) async fn list_folders(&self, account: AccountId) -> Result<Vec<Folder>> {
         let owner = self.owner.clone();
         let only = self.imap_only.clone();
+        let hidden = self.hidden.clone();
         self.db()
             .read(move |s| {
                 if !s
                     .account(&owner, account)?
-                    .is_some_and(|a| visible(only.as_deref(), &a))
+                    .is_some_and(|a| visible(only.as_deref(), hidden.as_deref(), &a))
                 {
                     return Err(account_not_found(account));
                 }
@@ -4067,7 +4787,7 @@ impl Scope {
     /// Fails with `not_found` unless this scope sees the account `account` (a
     /// no-op without a restriction).
     async fn check_visible(&self, account: AccountId, not_found: Error) -> Result<()> {
-        if self.imap_only.is_none() {
+        if !self.restricted() {
             return Ok(());
         }
         self.account(account).await.map(drop).map_err(|_| not_found)
@@ -4231,7 +4951,13 @@ impl Scope {
             )
             .await
             {
-                Ok(r) => report.folders.push(r),
+                Ok(r) => {
+                    // What the read-write open said about tags (read-only, D8).
+                    self.inner()
+                        .keyword_rules
+                        .note_synced(folder.id, session.keyword_rules());
+                    report.folders.push(r);
+                }
                 // A broken connection fails all remaining folders; stop early.
                 Err(err) if err.breaks_connection() => return Err(err),
                 Err(err) => {
@@ -4293,6 +5019,9 @@ impl Scope {
                 limits.max_messages_per_account,
             )
             .await?;
+            self.inner()
+                .keyword_rules
+                .note_synced(folder, session.keyword_rules());
             session.logout().await;
             Ok(report)
         };
@@ -4328,7 +5057,7 @@ impl Scope {
             .read(move |s| s.folder(&owner, folder))
             .await?
             .ok_or_else(|| folder_not_found(folder))?;
-        if self.imap_only.is_some() {
+        if self.restricted() {
             self.check_visible(info.account_id, folder_not_found(folder))
                 .await?;
         }
@@ -4345,15 +5074,44 @@ impl Scope {
 
     pub(crate) async fn search(&self, query: SearchQuery) -> Result<SearchPage> {
         let limits = &self.inner().limits;
-        let fts = search::fts_query(
+        let terms = search::search_terms(
             &query.text,
             limits.max_search_chars,
             limits.max_search_words,
         )?;
+        let filters = search::check_search_filters(
+            query.filters.clone(),
+            limits.max_search_chars,
+            limits.max_search_words,
+        )?;
+        // No page reaches past the first 1,000 results (search.html D17).
+        if query.paging.offset >= crate::model::SEARCH_MAX_RESULTS {
+            return Err(Error::invalid_config(
+                "search.offset",
+                format!(
+                    "must be below {}: add words or filters",
+                    crate::model::SEARCH_MAX_RESULTS
+                ),
+            ));
+        }
         let paging = Paging {
             offset: query.paging.offset,
-            limit: query.paging.limit.clamp(1, limits.max_search_results),
+            limit: query
+                .paging
+                .limit
+                .clamp(1, limits.max_search_results)
+                .min(crate::model::SEARCH_MAX_RESULTS - query.paging.offset),
         };
+        // Blank words and no filter: nothing to search for. Words that hold
+        // no letter or digit find nothing (as before), filters or not.
+        let blank = query.text.trim().is_empty();
+        let nothing = if blank {
+            !filters.is_set()
+        } else {
+            terms.is_none()
+        };
+        let include_all_scopes = query.include_junk_and_trash;
+        let sort = query.sort;
         // The accounts searched: the one asked for, or all of the owner's that
         // this scope sees. One lookup decides "not found" for another owner's
         // account and a missing one alike.
@@ -4380,24 +5138,36 @@ impl Scope {
                             .folder(&owner, id)?
                             .filter(|f| accounts.contains(&f.account_id))
                             .ok_or_else(|| folder_not_found(id))?;
-                        (Some(id), ThreadScope::of(folder.role))
+                        (Some(id), Some(ThreadScope::of(folder.role)))
                     }
-                    None => (None, ThreadScope::Regular),
+                    None if include_all_scopes => (None, None),
+                    None => (None, Some(ThreadScope::Regular)),
                 };
-                let Some(fts) = fts else {
+                // Each folder of the folder filter is the owner's, in one of
+                // the searched accounts: another owner's id is "not found",
+                // exactly like one that does not exist.
+                for &id in &filters.folders {
+                    s.folder(&owner, id)?
+                        .filter(|f| accounts.contains(&f.account_id))
+                        .ok_or_else(|| folder_not_found(id))?;
+                }
+                if nothing {
                     return Ok(SearchPage {
                         items: Vec::new(),
                         total: 0,
                         paging,
+                        accounts: Vec::new(),
                     });
-                };
+                }
                 s.search(
                     &owner,
                     &StoreSearch {
-                        fts: &fts,
+                        terms: terms.as_ref(),
                         accounts: &accounts,
                         folder,
                         scope,
+                        filters: &filters,
+                        sort,
                         paging,
                         timeout,
                         cancel: Some(cancel),
@@ -4436,18 +5206,37 @@ impl Scope {
     }
 
     pub(crate) async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
+        /// The file names of a parsed body's attachments (search.html D29).
+        fn attachment_file_names(body: &MessageBody) -> Vec<String> {
+            body.attachments
+                .iter()
+                .filter_map(|a| a.filename.clone())
+                .collect()
+        }
         match self.load_message(id).await? {
             Loaded::Cached(raw) => {
                 let body = blocking(move || parse_message(id, &raw)).await?.body;
                 // A body cached before the search index existed has no search
                 // text yet: record it now (a no-op otherwise).
                 let text = search::body_text(&body);
+                let names = attachment_file_names(&body);
                 self.db()
-                    .call(move |s| s.fill_search_text(id, &text))
+                    .call(move |s| {
+                        s.fill_search_text(id, &text)?;
+                        s.fill_attachment_names(id, &names)
+                    })
                     .await?;
                 Ok(body)
             }
-            Loaded::Downloaded(_, parsed) => Ok(parsed.body),
+            Loaded::Downloaded(_, parsed) => {
+                // Opened for the first time: its attachment file names go
+                // into the search index if sync did not record them.
+                let names = attachment_file_names(&parsed.body);
+                self.db()
+                    .call(move |s| s.fill_attachment_names(id, &names))
+                    .await?;
+                Ok(parsed.body)
+            }
         }
     }
 
@@ -4468,8 +5257,41 @@ impl Scope {
             })
     }
 
+    pub(crate) async fn attachments_archive(
+        &self,
+        id: MessageId,
+    ) -> Result<crate::save_all::AttachmentsArchive> {
+        use crate::save_all::{archive_files, ARCHIVE_FILENAME};
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        // The ZIP's files together are never more than one attachment may be,
+        // so a ZIP holds no more of the server's memory than one download.
+        let limit = crate::pictures::MAX_ARCHIVE_BYTES
+            .min(self.inner().limits.max_attachment_download_size);
+        // The message is dropped with this closure, before the ZIP is built.
+        let files = blocking(move || archive_files(&raw, limit)).await?;
+        let entries = u32::try_from(files.files.len()).unwrap_or(u32::MAX);
+        let left_out = files.left_out;
+        let entries_files = files.files;
+        let data = blocking(move || crate::pictures::store_zip(&entries_files)).await?;
+        Ok(crate::save_all::AttachmentsArchive {
+            filename: ARCHIVE_FILENAME.to_owned(),
+            data,
+            entries,
+            left_out,
+        })
+    }
+
     pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
-        let outcome = match self.html_outcome(id, true).await? {
+        self.render_frame_html(id, crate::pictures::FrameOptions::default())
+            .await
+    }
+
+    /// The remembered (or new) outcome of message `id` as HTML, with its
+    /// embedded pictures held back when `held` (Junk).
+    async fn remembered_html(&self, id: MessageId, held: bool) -> Result<MessageHtml> {
+        let outcome = match self.html_outcome(id, true, held).await? {
             Remembered::Outcome(outcome) => outcome,
             // Only asked for when the HTML is not needed.
             Remembered::ShownNotKept { .. } => {
@@ -4497,7 +5319,7 @@ impl Scope {
         // The single owner-scoped lookup (also within a restricted scope).
         let summary = self.message(id).await?;
         if self.is_junk(summary.folder_id).await? {
-            return Err(Error::Refused("Images are never loaded in Junk.".into()));
+            return Err(Error::Refused(crate::pictures::REFUSED_IN_JUNK.into()));
         }
         let inner = self.inner();
         let _claim = inner.load_claims.claim(&self.owner).ok_or_else(|| {
@@ -4508,7 +5330,8 @@ impl Scope {
         // No HTML, or HTML that is not shown: nothing to load. The message is
         // downloaded and sanitised before one of the engine's load slots is
         // taken, so a slow mail server never holds one.
-        let Remembered::Outcome(HtmlOutcome::Shown(blocked)) = self.html_outcome(id, true).await?
+        let Remembered::Outcome(HtmlOutcome::Shown(blocked)) =
+            self.html_outcome(id, true, false).await?
         else {
             return Ok(crate::remote_images::RemoteImagesReport::default());
         };
@@ -4639,7 +5462,10 @@ impl Scope {
             Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
         };
         Ok(
-            match self.sanitise_now(raw, remote, Box::new(|_| {})).await? {
+            match self
+                .sanitise_now(raw, remote, Box::new(|_| {}), FrameMode::Normal)
+                .await?
+            {
                 HtmlOutcome::Shown(safe) => Some(Arc::new(safe)),
                 HtmlOutcome::NoHtml | HtmlOutcome::NotShown(_) => None,
             },
@@ -4647,22 +5473,34 @@ impl Scope {
     }
 
     pub(crate) async fn render_html_with_images(&self, id: MessageId) -> Result<MessageHtml> {
-        // The single owner-scoped lookup (also within a restricted scope).
-        let summary = self.message(id).await?;
-        // Never in Junk, also for pictures loaded before it was moved there.
-        if !self.is_junk(summary.folder_id).await? {
-            if let Some(safe) = self.inner().kept_loads.document(&self.owner, id) {
-                return Ok(MessageHtml {
-                    message_id: id,
-                    outcome: HtmlOutcome::Shown(safe.as_ref().clone()),
-                });
-            }
-        }
-        self.render_html(id).await
+        self.render_frame_html(
+            id,
+            crate::pictures::FrameOptions {
+                with_images: true,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// The document of the owner's kept Load Images of message `id` (never
+    /// for a message in Junk, also for pictures loaded before it was moved
+    /// there: the caller checks).
+    fn kept_document(&self, id: MessageId) -> Option<MessageHtml> {
+        self.inner()
+            .kept_loads
+            .document(&self.owner, id)
+            .map(|safe| MessageHtml {
+                message_id: id,
+                outcome: HtmlOutcome::Shown(safe.as_ref().clone()),
+            })
     }
 
     pub(crate) async fn html_status(&self, id: MessageId) -> Result<HtmlStatus> {
-        Ok(match self.html_outcome(id, false).await? {
+        // The single owner-scoped lookup (also within a restricted scope).
+        let summary = self.message(id).await?;
+        let held = self.is_junk(summary.folder_id).await?;
+        Ok(match self.html_outcome(id, false, held).await? {
             Remembered::Outcome(HtmlOutcome::NoHtml) => HtmlStatus::NoHtml,
             Remembered::Outcome(HtmlOutcome::NotShown(problem)) => HtmlStatus::NotShown(problem),
             Remembered::Outcome(HtmlOutcome::Shown(safe)) => HtmlStatus::Shown {
@@ -4681,8 +5519,10 @@ impl Scope {
 
     /// The outcome of sanitising message `id`: remembered ([`HtmlCache`]), or
     /// sanitised now within the owner's and the engine's display limits. With
-    /// `need_html`, never [`Remembered::ShownNotKept`].
-    async fn html_outcome(&self, id: MessageId, need_html: bool) -> Result<Remembered> {
+    /// `need_html`, never [`Remembered::ShownNotKept`]. With `held` (Junk),
+    /// the embedded pictures are held back ([`FrameMode::Held`]), and the
+    /// outcome is remembered apart from the ordinary one.
+    async fn html_outcome(&self, id: MessageId, need_html: bool, held: bool) -> Result<Remembered> {
         // Taken before the message is loaded: if entries are flushed after
         // this (an account removed), the outcome is not remembered.
         let epoch = self.inner().html_cache.epoch();
@@ -4693,7 +5533,7 @@ impl Scope {
         let cache = inner.html_cache.clone();
         let (raw, version) = blocking(move || {
             let version = cache.version(&raw);
-            Ok((raw, version))
+            Ok((raw, if held { version.held() } else { version }))
         })
         .await?;
         if let Some(found) = inner.html_cache.get(&self.owner, id, version) {
@@ -4709,8 +5549,13 @@ impl Scope {
             version,
             epoch,
         );
+        let mode = if held {
+            FrameMode::Held
+        } else {
+            FrameMode::Normal
+        };
         let outcome = self
-            .sanitise_now(raw, Vec::new(), Box::new(remember))
+            .sanitise_now(raw, Vec::new(), Box::new(remember), mode)
             .await?;
         Ok(Remembered::Outcome(outcome))
     }
@@ -4725,6 +5570,7 @@ impl Scope {
         raw: Vec<u8>,
         remote: Vec<(String, Vec<u8>)>,
         done: Box<dyn FnOnce(&HtmlOutcome) + Send + 'static>,
+        mode: FrameMode,
     ) -> Result<HtmlOutcome> {
         let inner = self.inner();
         let busy = |what: &str| Error::Busy(what.into());
@@ -4752,7 +5598,7 @@ impl Scope {
         .await
         .map_err(|_| busy("too many messages are being prepared for display"))?
         .map_err(|_| Error::Internal("display limiter closed".into()))?;
-        let limits = inner.limits.html_limits();
+        let (limits, memory) = mode.limits(&inner.limits);
         let budget = inner.limits.html_time_budget;
         let remember = done;
         // The work keeps its slots until it has really ended (with a worker
@@ -4771,7 +5617,6 @@ impl Scope {
                 budget + HTML_WAIT_GRACE,
             ),
             HtmlWorker::Process(command) => {
-                let memory = inner.limits.html_worker_memory;
                 (
                     tokio::spawn(async move {
                         let _permit = permit;
@@ -4816,7 +5661,7 @@ impl Scope {
     /// The complete message: from the body cache, or downloaded (and cached)
     /// like [`OwnerHandle::fetch_body`] does.
     async fn load_message(&self, id: MessageId) -> Result<Loaded> {
-        if self.imap_only.is_some() {
+        if self.restricted() {
             // Before the cache: a cached body of an account this scope does not
             // see is not found, like any other part of that account.
             self.message(id).await?;
@@ -4905,6 +5750,21 @@ impl Scope {
     // ----------------------------------------------------------------- sending
 
     pub(crate) async fn send_message(
+        &self,
+        account: AccountId,
+        draft: Draft,
+        key: Option<IdempotencyKey>,
+    ) -> Result<SendOutcome> {
+        // A draft whose scheduled send is going out right now is not sent
+        // again by hand (re-review E4).
+        self.refuse_while_scheduled_sending(draft.saved_draft_id.clone(), Vec::new())
+            .await?;
+        self.send_message_unguarded(account, draft, key).await
+    }
+
+    /// [`Self::send_message`] without the scheduled-send guard: the
+    /// scheduled send itself (`engine/later.rs`), which holds the claim.
+    pub(crate) async fn send_message_unguarded(
         &self,
         account: AccountId,
         draft: Draft,
@@ -5211,6 +6071,14 @@ impl Scope {
         }
     }
 
+    /// What `draft` leaves of the message size limit.
+    fn room_left(&self, draft: &Draft) -> usize {
+        self.inner()
+            .limits
+            .max_draft_size
+            .saturating_sub(draft_size(draft))
+    }
+
     /// Composes and submits the message. Consumes the account access, which keeps
     /// the account from being removed until the SMTP session ends.
     async fn submit(
@@ -5223,23 +6091,40 @@ impl Scope {
         let account_id = account.id;
         let threading = self.threading_for(account_id, draft.link).await?;
         let mut draft = draft;
+        let mut kept_pictures = Vec::new();
+        let from_copy = draft.saved_copy.is_some();
         if let Some(copy) = draft.saved_copy {
             // The saved draft must be this owner's, in a Drafts folder: any
             // other id reads like a missing one, and nothing is sent.
             let kept = std::mem::take(&mut draft.kept_attachments);
-            let room = self
-                .inner()
-                .limits
-                .max_draft_size
-                .saturating_sub(draft_size(&draft));
+            let wanted = std::mem::take(&mut draft.kept_pictures);
+            let room = self.room_left(&draft);
             let draft_id = draft.saved_draft_id.take();
-            let files = self
-                .sent_draft_files(copy, draft_id.as_deref(), kept, room)
+            let (files, pictures) = self
+                .sent_draft_files(copy, draft_id.as_deref(), kept, wanted, room)
                 .await?;
+            kept_pictures = pictures;
             let mut all = files;
             all.append(&mut draft.attachments);
             draft.attachments = all;
+        }
+        if from_copy || !draft.pictures.is_empty() {
+            // Every picture is checked and its details removed off the async
+            // threads; then the real sizes are checked again.
+            let new = std::mem::take(&mut draft.pictures);
+            let html = draft.html.clone();
+            draft.pictures = blocking(move || {
+                crate::compose::pictures::prepare_pictures(kept_pictures, new, html.as_deref())
+            })
+            .await?;
             check_draft(&draft, &self.inner().limits)?;
+        } else {
+            // No pictures: the text must not show one of WeMailIt's own either.
+            crate::compose::pictures::prepare_pictures(
+                Vec::new(),
+                Vec::new(),
+                draft.html.as_deref(),
+            )?;
         }
         if !draft.forward_attachments.is_empty() {
             // `threading_for` found the original in this account; `check_draft`
@@ -5252,11 +6137,7 @@ impl Scope {
             let indices = std::mem::take(&mut draft.forward_attachments);
             // What the draft leaves of the size limit, so the extraction stops
             // as soon as the files do not fit.
-            let room = self
-                .inner()
-                .limits
-                .max_draft_size
-                .saturating_sub(draft_size(&draft));
+            let room = self.room_left(&draft);
             let forwarded = self.forwarded_attachments(original, indices, room).await?;
             draft.attachments.extend(forwarded);
             // The real sizes, now that the content is here.
@@ -5400,7 +6281,7 @@ impl Scope {
             Ok(access) => access,
             Err(err) => {
                 done(failed(&err));
-                return self.keep_sent_draft(saved_copy, draft_done).await;
+                return self.keep_sent_draft(saved_copy, composed, draft_done).await;
             }
         };
         let account = &access.account;
@@ -5416,7 +6297,7 @@ impl Scope {
             Err(err) => {
                 drop(access);
                 done(failed(&err));
-                return self.keep_sent_draft(saved_copy, draft_done).await;
+                return self.keep_sent_draft(saved_copy, composed, draft_done).await;
             }
         };
         // The draft the message came from goes only now that the Sent copy
@@ -5429,7 +6310,7 @@ impl Scope {
             session.logout().await;
             drop(access);
             done(copy);
-            return self.keep_sent_draft(saved_copy, draft_done).await;
+            return self.keep_sent_draft(saved_copy, composed, draft_done).await;
         }
         done(copy);
         if let Some(draft) = retire {
@@ -5460,7 +6341,7 @@ impl Scope {
             };
             draft_done(removal);
         } else {
-            self.keep_sent_draft(saved_copy, draft_done).await;
+            self.keep_sent_draft(saved_copy, composed, draft_done).await;
         }
         let Some(link) = link else {
             session.logout().await;
@@ -5490,13 +6371,16 @@ impl Scope {
     }
 
     /// Without a Sent copy the draft a message was written in stays, as the
-    /// person's copy of what was sent ("Sent · Kept Here").
+    /// person's copy of what was sent ("Sent · Kept Here"), and the message as
+    /// it was sent is kept for Save To Sent ([`drafts`]).
     async fn keep_sent_draft(
         &self,
         saved_copy: Option<MessageId>,
+        composed: &Composed,
         draft_done: impl FnOnce(DraftRemoval) + Send,
     ) {
         if let Some(copy) = saved_copy {
+            self.keep_sent_message(copy, composed).await;
             self.mark_sent_draft(copy, DraftSentState::KeptHere).await;
             draft_done(DraftRemoval::KeptHere);
         }
@@ -5761,6 +6645,16 @@ impl OwnerHandle {
         self.scope.owner()
     }
 
+    /// [`OwnerHandle::search_calendar_events`] within other caps (tests).
+    #[cfg(test)]
+    pub(crate) async fn search_calendar_events_within(
+        &self,
+        search: crate::calendar::search::EventSearch,
+        caps: crate::calendar::search::SearchCaps,
+    ) -> Result<crate::calendar::search::SearchResults> {
+        self.scope.search_events_within(search, caps).await
+    }
+
     /// This handle restricted to the owner's accounts whose IMAP endpoint has the
     /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
     /// `imap`: every other account, and its folders, conversations, messages and
@@ -5772,6 +6666,21 @@ impl OwnerHandle {
     #[must_use]
     pub fn restricted_to_imap(mut self, imap: &str) -> Self {
         self.scope.imap_only = Some(Arc::from(imap));
+        self
+    }
+
+    /// This handle without the owner's accounts `hidden`: each of them, and its
+    /// folders, conversations, messages and cached bodies, behaves exactly like
+    /// one that does not exist ([`ErrorCode::NotFound`]), as with
+    /// [`OwnerHandle::restricted_to_imap`]. Nothing is removed: a handle made
+    /// without this sees them as before. For a host that lets a person unlink
+    /// a mailbox while keeping its downloaded mail, hidden, for a later link.
+    /// An empty list changes nothing.
+    #[must_use]
+    pub fn without_accounts(mut self, hidden: &[AccountId]) -> Self {
+        if !hidden.is_empty() {
+            self.scope.hidden = Some(Arc::from(hidden));
+        }
         self
     }
 
@@ -5868,6 +6777,7 @@ macro_rules! owner_operations {
         impl OwnerHandle {
             $(
                 $(#[$doc])*
+                #[allow(clippy::too_many_arguments)]
                 pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, MailError> {
                     let result = self.scope.$name($($arg),*).await;
                     self.finish(Operation::$variant, result)
@@ -5901,6 +6811,25 @@ owner_operations! {
     /// [`ErrorCode::AuthenticationFailed`], [`ErrorCode::ServerRejected`] (also
     /// for a folder list without INBOX), [`ErrorCode::Timeout`].
     AddAccount => fn add_account(config: AccountConfig, password: Secret) -> Account;
+
+    /// Looks up the IMAP and SMTP settings the domain of `email` publishes
+    /// ([`crate::autoconfig`]): `https://autoconfig.<domain>/…` (Mailcow's,
+    /// with the address in its query), then the domain's
+    /// `/.well-known/autoconfig/…`; no SRV records, no autodiscover, no
+    /// guessed host names, no third party. Only TLS and STARTTLS on the
+    /// usual ports with a password sign-in are accepted. **No password is
+    /// sent and nothing is stored**: the answer is a suggestion with its
+    /// source, for the person to confirm before the servers are checked as
+    /// for settings typed in. Fetched like a subscribed calendar (`https`,
+    /// port 443, no private or local address, also after redirects).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] when `email` is not an address with a
+    /// domain name; [`ErrorCode::Busy`] while this person has a lookup
+    /// running, after 10 lookups in 10 minutes, or when the engine's fetches
+    /// are all taken (nothing is fetched then).
+    LookupMailSettings => fn lookup_mail_settings(email: String) -> crate::autoconfig::MailSettingsLookup;
 
     /// Removes an account, its passwords and its locally stored mail. Nothing is
     /// deleted on the server. Operations of the account that are in progress or
@@ -6111,6 +7040,46 @@ owner_operations! {
     /// [`ErrorCode::Internal`] if the store fails.
     Search => fn search(query: SearchQuery) -> SearchPage;
 
+    /// Searches one account's folder, or its folders except Junk and Trash
+    /// (unless asked), **on the mail server** with IMAP `UID SEARCH`, for mail
+    /// that is not downloaded too (`engine/server_search.rs` describes every
+    /// step and bound). The hits, newest received first, at most
+    /// [`ServerSearch::limit`] (default 50, at most 100), name downloaded
+    /// messages by their local ids; the others are listed from what the
+    /// server sends and **not stored**. Read-only on the server (`EXAMINE`,
+    /// `BODY.PEEK`). One per person at a time; per folder 20 s, in all 60 s,
+    /// at most 25 folders: what was not searched is said per folder
+    /// ([`ServerSearchResults::folders`], [`ServerSearchResults::complete`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] (field `search.text`, `search.since`,
+    /// `search.before` or `folder`) before anything is contacted;
+    /// [`ErrorCode::NotFound`] for an unknown account or a folder of another
+    /// account; [`ErrorCode::Busy`] while this person has a server search
+    /// running, or at the connection limits; when no folder could be
+    /// searched: [`ErrorCode::Timeout`], [`ErrorCode::Refused`] (the server
+    /// refused, or cannot search this text), and the connection and sign-in
+    /// errors of a sync.
+    SearchServer => fn search_server(query: ServerSearch) -> ServerSearchResults;
+
+    /// Opens a hit of [`OwnerHandle::search_server`] that is not downloaded
+    /// (search.html D22, "opens after a short fetch"): message `uid` of the
+    /// owner's `folder`, while the folder's `UIDVALIDITY` on the server is
+    /// still `uidvalidity` (and the stored one), is fetched as a sync fetches
+    /// a new message and stored, so it opens like any other. One that is
+    /// stored already is only looked up. Read-only on the server
+    /// (`EXAMINE`, `BODY.PEEK`); within the account's message limit.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a folder that is not the owner's;
+    /// [`ErrorCode::Refused`] when the folder changed (its `UIDVALIDITY`),
+    /// was not synced yet, the message is gone, or the account is full;
+    /// [`ErrorCode::Busy`] at the connection limits; the connection and
+    /// sign-in errors of a sync.
+    OpenServerHit => fn open_server_hit(folder: FolderId, uidvalidity: u32, uid: u32) -> crate::model::ServerHitOpened;
+
     /// A conversation with all its messages (across folders), oldest first.
     ///
     /// # Errors
@@ -6160,6 +7129,21 @@ owner_operations! {
     ///
     /// [`Attachment::index`]: crate::Attachment::index
     FetchAttachment => fn fetch_attachment(id: MessageId, index: u32) -> AttachmentContent;
+
+    /// Save All on the web: a ZIP that stores the listed attachments of
+    /// message `id` ([`crate::save_all`]: no compression, safe unique names),
+    /// at most [`crate::save_all::MAX_ARCHIVE_FILES`] files and
+    /// [`EngineLimits::max_attachment_download_size`] (and
+    /// [`crate::pictures::MAX_ARCHIVE_BYTES`]) together. An attachment whose
+    /// bytes do not fit is left out and named. Takes the message like
+    /// [`OwnerHandle::fetch_attachment`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_attachment`] and for a
+    /// message without listed attachments; [`ErrorCode::TooLarge`] past the
+    /// limits (checked on the listed sizes before anything is decoded).
+    AttachmentsArchive => fn attachments_archive(id: MessageId) -> crate::save_all::AttachmentsArchive;
 
     /// The message's HTML part, sanitised for display (see `html.rs` and
     /// `docs/development.md`, "HTML Mail"): only inert formatting, links to
@@ -6230,6 +7214,87 @@ owner_operations! {
     ///
     /// As [`OwnerHandle::render_html`].
     RenderHtmlWithImages => fn render_html_with_images(id: MessageId) -> MessageHtml;
+
+    /// The message's frame as asked for ([`crate::pictures::FrameOptions`]):
+    /// [`OwnerHandle::render_html`] (or, `with_images`,
+    /// [`OwnerHandle::render_html_with_images`]), with the pictures sent
+    /// inside a message in Junk held back unless `inside` (Show Pictures
+    /// Sent Inside), and with `large` (Show Large Pictures) prepared again
+    /// with pictures up to [`crate::pictures::LARGE_PICTURE_BYTES`] each and
+    /// [`crate::pictures::LARGE_PICTURES_TOTAL`] together. Fetches nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::render_html`].
+    RenderFrameHtml => fn render_frame_html(id: MessageId, options: crate::pictures::FrameOptions) -> MessageHtml;
+
+    /// The pictures sent inside message `id` ([`crate::pictures`]): each
+    /// with its type from its bytes, size, dimensions, description and
+    /// whether it is shown; whether the message is in Junk; and whether
+    /// Always Load From This Sender is offered (a sender the person's own
+    /// receiving server verified, never in Junk) or already chosen.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::fetch_body`] (nothing is sanitised).
+    MessagePictures => fn message_pictures(id: MessageId) -> crate::pictures::PictureList;
+
+    /// The bytes of picture `index` (an [`crate::Attachment::index`] that
+    /// [`OwnerHandle::message_pictures`] lists) as it came, with its type
+    /// from its bytes (PNG, JPEG, GIF or WebP; `None` otherwise).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_body`] and for an
+    /// index that is not a listed picture; [`ErrorCode::TooLarge`] above
+    /// [`EngineLimits::max_attachment_download_size`].
+    FetchPicture => fn fetch_picture(id: MessageId, index: u32) -> crate::pictures::PictureContent;
+
+    /// Save All on the web: a ZIP that stores every listed picture of
+    /// message `id` (no compression), with safe, unique names.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_body`] and for a
+    /// message without pictures; [`ErrorCode::TooLarge`] past
+    /// [`crate::pictures::MAX_ARCHIVE_BYTES`].
+    PicturesArchive => fn pictures_archive(id: MessageId) -> crate::pictures::PicturesArchive;
+
+    /// Save All in the desktop app: every listed picture of message `id`, in
+    /// message order, with unique safe file names (the ZIP's entry names),
+    /// at most [`crate::pictures::MAX_ARCHIVE_BYTES`] together.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::pictures_archive`].
+    PictureFiles => fn picture_files(id: MessageId) -> Vec<crate::pictures::PictureContent>;
+
+    /// Always Load From This Sender: adds the verified sender of message
+    /// `id` (the address is taken from the message, never from the caller)
+    /// to the senders whose remote images load by themselves, for the
+    /// message's account and its current mail host.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::message`];
+    /// [`ErrorCode::Refused`] in Junk or when the sender is not verified.
+    AllowSenderImages => fn allow_sender_images(id: MessageId) -> crate::pictures::TrustedSender;
+
+    /// The senders whose remote images always load, of the accounts this
+    /// scope sees, newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TrustedSenders => fn trusted_senders() -> Vec<crate::pictures::TrustedSender>;
+
+    /// Stops loading images by themselves from sender `sender`
+    /// ([`crate::pictures::TrustedSender::id`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a sender that is not one of this scope's.
+    RemoveTrustedSender => fn remove_trusted_sender(sender: i64) -> ();
 
     /// The filter rules of account `account`, read from its mail server's
     /// filter service (ManageSieve on the IMAP host, port 4190, STARTTLS) with
@@ -6569,6 +7634,129 @@ owner_operations! {
     /// [`ErrorCode::TooLarge`] over [`crate::contacts::MAX_EXPORT_BYTES`].
     ExportContacts => fn export_contacts(target: crate::contacts::ExportTarget) -> crate::contacts::ContactsExport;
 
+    /// Saves a new list named `name` in address book `book` on its mail
+    /// server (`If-None-Match: *`) with `members` (contacts of that book or
+    /// plain addresses, at most [`crate::contacts::lists::MAX_ADD_MEMBERS`]),
+    /// in the format [`crate::contacts::lists::new_list_format`] decides,
+    /// then fetches and stores it. Problems are an outcome
+    /// ([`crate::contacts::ContactWrite::Invalid`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown book or member contact,
+    /// [`ErrorCode::Refused`] for a read-only book, [`ErrorCode::Busy`] while
+    /// a sync runs, the DAV service's errors.
+    CreateList => fn create_list(book: DavCollectionId, name: String, members: Vec<crate::contacts::lists::NewMember>) -> crate::contacts::ListSave;
+
+    /// Changes list `list` line by line: a new `name` (needs `revision`),
+    /// members to `add` and members to `remove` by key, written only over
+    /// the stored version (`If-Match`), which must be `revision` when given
+    /// (else `Changed`, nothing written). A saved change can be undone for a
+    /// short while ([`crate::contacts::ListSave::undo`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown list or member contact,
+    /// [`ErrorCode::Refused`] for a list in a read-only book or one
+    /// WeMailIt does not change, [`ErrorCode::Busy`] while a sync runs.
+    UpdateList => fn update_list(list: DavItemId, revision: Option<String>, name: Option<String>, add: Vec<crate::contacts::lists::NewMember>, remove: Vec<String>) -> crate::contacts::ListSave;
+
+    /// Undoes list change `undo` (from [`crate::contacts::ListSave::undo`]):
+    /// the list as it was, written only over the version the change made.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or expired change,
+    /// [`ErrorCode::Busy`] while a sync runs.
+    UndoListChange => fn undo_list_change(undo: i64) -> crate::contacts::ListSave;
+
+    /// Copies list `list` (any book, read-only ones too) into writable
+    /// address book `book` as a new list, its members as plain addresses.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown list or book,
+    /// [`ErrorCode::Refused`] for a read-only book.
+    CopyList => fn copy_list(list: DavItemId, book: DavCollectionId) -> crate::contacts::ListSave;
+
+    /// The lists of contact `contact`'s address book, each with the
+    /// contact's member key when it is in it. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact.
+    ContactLists => fn contact_lists(contact: DavItemId) -> Vec<crate::contacts::ListMembership>;
+
+    /// The possible duplicates among the people of `account` (decision 8),
+    /// from the stored index only (decision 9; names, addresses and numbers,
+    /// never whole cards): the same email address or phone number
+    /// ("Likely"), or numbers only alike or the same full name ("Possible").
+    /// Groups marked Not The Same Person are counted, and answered (marked
+    /// hidden) with `hidden`. With `of`, only the groups of that one contact,
+    /// found by a few indexed lookups (the card's Possible Duplicate line).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    ContactDuplicates => fn contact_duplicates(account: AccountId, hidden: bool, of: Option<DavItemId>) -> crate::contacts::merge::Duplicates;
+
+    /// Marks (`hide`) the contacts given (2 to
+    /// [`crate::contacts::merge::MAX_HIDE_CONTACTS`], of one account) Not
+    /// The Same Person, or shows them again: remembered here, never written
+    /// to a card. Returns how many pairs changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for too few or too many contacts, or
+    /// contacts of several accounts, [`ErrorCode::NotFound`] for an unknown
+    /// contact.
+    HideDuplicates => fn hide_duplicates(contacts: Vec<DavItemId>, hide: bool) -> u32;
+
+    /// What merging `contacts` (2 to [`crate::contacts::merge::MAX_MERGE`])
+    /// starts from: each contact as stored, its lists, the one kept unless
+    /// another is picked, and why they cannot be merged, if so. Nothing is
+    /// asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for too few or too many,
+    /// [`ErrorCode::NotFound`] for an unknown contact,
+    /// [`ErrorCode::Refused`] for a list.
+    MergePreview => fn merge_preview(contacts: Vec<DavItemId>) -> crate::contacts::merge::MergePreview;
+
+    /// Merges contacts into the kept one (decisions 12 to 16): copies
+    /// first, then the kept contact, the lists and the deletes, each only
+    /// over the version read. A newer version of any contact stops it before
+    /// anything is written ([`crate::contacts::merge::MergeResult::Changed`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact,
+    /// [`ErrorCode::Refused`] for contacts of several accounts, a read-only
+    /// or list contact, a card WeMailIt does not change, or no room under
+    /// Recently Deleted; [`ErrorCode::Busy`] while a sync runs.
+    MergeContacts => fn merge_contacts(request: crate::contacts::merge::MergeRequest) -> crate::contacts::merge::MergeResult;
+
+    /// Tries the steps of merge `merge` that did not finish again.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or expired merge,
+    /// [`ErrorCode::Busy`] while a sync runs.
+    FinishMerge => fn finish_merge(merge: i64) -> crate::contacts::merge::MergeResult;
+
+    /// Undoes merge `merge` (decision 17): the merged-away contacts put back,
+    /// the lists and the kept contact as they were, each only over the
+    /// version the merge made; what changed since stays, its copy under
+    /// Recently Deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or expired merge,
+    /// [`ErrorCode::Busy`] while a sync runs.
+    UndoMerge => fn undo_merge(merge: i64) -> crate::contacts::merge::MergeUndo;
+
     /// The contacts sync of `account` for background sync
     /// ([`crate::background`]): the hosts run it after a background mail
     /// sync of the account, in the same sync slot, so it never runs beside
@@ -6648,6 +7836,39 @@ owner_operations! {
     /// [`ErrorCode::Internal`] if the store fails.
     CalendarEvent => fn calendar_event(event: CalendarEventId) -> crate::calendar::EventDetails;
 
+    /// Searches the stored events of the shown calendars, from two years
+    /// back to two years ahead ([`crate::calendar::search`]): nothing is
+    /// asked of the mail server. Each event shows once (a series at its
+    /// next occurrence, else its latest one); upcoming ones first. The
+    /// words are never logged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for text over
+    /// [`crate::calendar::search::MAX_SEARCH_CHARS`] characters or
+    /// [`crate::calendar::search::MAX_SEARCH_WORDS`] words, or an unknown
+    /// zone; [`ErrorCode::Busy`] when the owner's or the engine's events
+    /// queries are all taken; [`ErrorCode::Internal`] if the store fails.
+    SearchCalendarEvents => fn search_calendar_events(search: crate::calendar::search::EventSearch) -> crate::calendar::search::SearchResults;
+
+    /// The busy times of the people of a meeting (the Scheduling Assistant,
+    /// [`crate::calendar::freebusy`]): asked of the mail server of the
+    /// account of `query.calendar` (the person's own), through that account,
+    /// about the account itself and the people on that mail server only;
+    /// people outside it are never named. Busy, tentative and away times
+    /// only, never a title or anything else of anyone's events. Nothing is
+    /// stored. How the calendar service answered is the outcome, not an
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar,
+    /// [`ErrorCode::InvalidInput`] for a range that is empty or longer than
+    /// [`crate::calendar::freebusy::MAX_FREE_BUSY_SECONDS`], more than
+    /// [`crate::calendar::freebusy::MAX_FREE_BUSY_PEOPLE`] people or one that
+    /// is not an email address.
+    CalendarFreeBusy => fn calendar_free_busy(query: crate::calendar::freebusy::FreeBusyQuery) -> crate::calendar::freebusy::FreeBusy;
+
     /// Checks that `calendar` is one of the owner's shown event calendars
     /// in the accounts this handle sees (before a request's body is read),
     /// and its account.
@@ -6699,6 +7920,167 @@ owner_operations! {
     /// WeMailIt does not change are [`ErrorCode::Refused`].
     UpdateCalendarEvent => fn update_calendar_event(event: CalendarEventId, occurrence: Option<i64>, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventWrite;
 
+    /// Moves `event` (the whole item: a series with its changed days) to
+    /// `calendar`, or copies it there as a new event without people
+    /// ([`crate::calendar::transfer`]). A move needs `revision` (the version
+    /// read) and keeps a copy under Recently Deleted before the original
+    /// leaves its calendar.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign event or calendar;
+    /// [`ErrorCode::Refused`] for a read-only calendar chosen, a move out of
+    /// a read-only one, a meeting to another account or one the calendar
+    /// server did not move; [`ErrorCode::InvalidInput`] for the same
+    /// calendar or a move without `revision`; DAV errors.
+    TransferCalendarEvent => fn transfer_calendar_event(event: CalendarEventId, calendar: DavCollectionId, mode: crate::calendar::transfer::TransferMode, revision: Option<String>) -> crate::calendar::transfer::EventTransfer;
+
+    /// The moves of events between calendars that ended half done, whose
+    /// outcome is not known, or that stopped between their steps, each with
+    /// where the event is now (both calendars read again).
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    OpenCalendarTransfers => fn open_calendar_transfers() -> Vec<crate::calendar::transfer::OpenTransfer>;
+
+    /// Subscribes account `account` to the calendar at `address`
+    /// ([`crate::calendar::subscribe`]): the address is checked
+    /// (`https` only, port 443, no private or local address, also after
+    /// every redirect and once its name is looked up), read once by this
+    /// engine (at most 5 MB, 20 seconds, 3 redirects), and kept as a
+    /// read-only calendar of WeMailIt's own, never on the mail server. A
+    /// refusal keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign account;
+    /// [`ErrorCode::Refused`] when the account has 20 subscriptions.
+    SubscribeCalendar => fn subscribe_calendar(account: AccountId, address: String, name: Option<String>, refresh: crate::calendar::subscribe::Refresh) -> crate::calendar::subscribe::SubscribeOutcome;
+
+    /// Reads subscribed calendar `calendar` again now (Try Now). A failure
+    /// changes nothing stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown, foreign or removed one.
+    RefreshCalendarSubscription => fn refresh_calendar_subscription(calendar: DavCollectionId) -> crate::calendar::subscribe::RefreshOutcome;
+
+    /// Renames subscribed calendar `calendar` and changes how often it is
+    /// read (each when given).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`]; [`ErrorCode::InvalidInput`] for an empty name.
+    UpdateCalendarSubscription => fn update_calendar_subscription(calendar: DavCollectionId, name: Option<String>, refresh: Option<crate::calendar::subscribe::Refresh>) -> crate::calendar::Calendar;
+
+    /// Removes subscribed calendar `calendar`: kept with its events under
+    /// Recently Deleted for 30 days.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`].
+    RemoveCalendarSubscription => fn remove_calendar_subscription(calendar: DavCollectionId) -> ();
+
+    /// Puts removed subscription `calendar` back as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`].
+    RestoreCalendarSubscription => fn restore_calendar_subscription(calendar: DavCollectionId) -> crate::calendar::Calendar;
+
+    /// The subscriptions removed in the last 30 days.
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    RemovedCalendarSubscriptions => fn removed_calendar_subscriptions() -> Vec<crate::calendar::subscribe::RemovedSubscription>;
+
+    /// Reads again the subscriptions due (a few each time; background sync).
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    RefreshDueSubscriptions => fn refresh_due_subscriptions() -> crate::calendar::subscribe::SubscriptionsRefreshed;
+
+    /// Reads calendar file `raw` (named `file_name`) for an import into
+    /// `calendar` ([`crate::calendar::subscribe`], decision 15): at most
+    /// 5 MB and 2,000 events; kept for this person for 30 minutes.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar;
+    /// [`ErrorCode::Refused`] for a read-only one or a file that cannot be
+    /// read.
+    ReadCalendarFile => fn read_calendar_file(file_name: String, raw: Vec<u8>, calendar: DavCollectionId) -> crate::calendar::subscribe::ImportPreview;
+
+    /// The preview of file `token` for another calendar.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::read_calendar_file`]; [`ErrorCode::NotFound`] for
+    /// a file no longer kept.
+    PreviewCalendarImport => fn preview_calendar_import(token: String, calendar: DavCollectionId) -> crate::calendar::subscribe::ImportPreview;
+
+    /// Adds the events `uids` (at most 50) of file `token` to `calendar` as
+    /// the person's own events without people, skipping those already
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::preview_calendar_import`];
+    /// [`ErrorCode::InvalidInput`] for more than 50.
+    ImportCalendarEvents => fn import_calendar_events(token: String, calendar: DavCollectionId, uids: Vec<String>) -> crate::calendar::subscribe::ImportAdded;
+
+    /// Forgets file `token` (the window closed).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] when no such file is kept for the person
+    /// (never read, forgotten already, expired, or another person's).
+    ForgetCalendarImport => fn forget_calendar_import(token: String) -> ();
+
+    /// Exports `calendar` (one of the owner's own or shared with the owner,
+    /// read only too) as one calendar file made from the stored copy
+    /// ([`crate::calendar::export`]): every event, or with `dates` only those
+    /// with a day between them (a repeating event whole). Nothing is asked of
+    /// the mail server; nothing changes. No events: `count` 0 and no file.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar;
+    /// [`ErrorCode::Refused`] for a subscribed one; [`ErrorCode::TooLarge`]
+    /// past [`crate::calendar::export::MAX_EXPORT_BYTES`];
+    /// [`ErrorCode::InvalidInput`] for dates that are not days, in the wrong
+    /// order or too far apart, or a zone that is not IANA.
+    ExportCalendar => fn export_calendar(calendar: DavCollectionId, dates: Option<crate::calendar::export::ExportDates>) -> crate::calendar::export::CalendarExport;
+
+    /// The person's choice for an open move (`id`, from
+    /// [`OwnerHandle::open_calendar_transfers`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign move; DAV errors.
+    ResolveCalendarTransfer => fn resolve_calendar_transfer(id: i64, choice: crate::calendar::transfer::TransferChoice) -> crate::calendar::transfer::TransferResolved;
+
+    /// "This One And All After It": splits the series `event` at its
+    /// `occurrence` (frame seconds) into the series before it and a new
+    /// series from it on, written with `fields` (from `base`, what the series
+    /// reads as now, against `revision`). The new series is written and
+    /// checked before the original is ended; the split is recorded first
+    /// and a copy of the series kept under Recently Deleted, so one that
+    /// ends half done is shown with its choices
+    /// ([`OwnerHandle::open_calendar_transfers`]). The first occurrence is
+    /// the whole series (as [`OwnerHandle::update_calendar_event`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign event;
+    /// [`ErrorCode::Refused`] for a meeting, a read-only calendar, a series
+    /// WeMailIt does not split or a day that is not one of the series';
+    /// DAV errors.
+    SplitCalendarSeries => fn split_calendar_series(event: CalendarEventId, occurrence: i64, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::transfer::SeriesSplit;
+
     /// Deletes `event` (`series`: the whole event, kept under Recently
     /// Deleted first) or one occurrence of its series (an `EXDATE`).
     ///
@@ -6710,14 +8092,17 @@ owner_operations! {
     /// Answers `event`, someone else's meeting in the account's calendar
     /// (accepted, tentative or declined): written into the event, and told
     /// to the organizer when `send_reply` (by the calendar server, or by
-    /// WeMailIt for an event it answers for).
+    /// WeMailIt for an event it answers for). An event that does not name
+    /// the account's address among its people is answered as that address
+    /// only with `answer_as_self` (the person chose Answer As, Meetings D3).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::NotFound`] for an event not the owner's;
     /// [`ErrorCode::Refused`] for an event that is not an invitation, a
-    /// cancelled one or a read-only calendar.
-    AnswerCalendarEvent => fn answer_calendar_event(event: CalendarEventId, answer: crate::calendar::PartStat, revision: String, send_reply: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::EventAnswer;
+    /// cancelled one or a read-only calendar; a problem on `answerAsSelf`
+    /// for an event that does not name the account without it.
+    AnswerCalendarEvent => fn answer_calendar_event(event: CalendarEventId, answer: crate::calendar::PartStat, revision: String, send_reply: bool, answer_as_self: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::EventAnswer;
 
     /// The invitation in `message` (its first calendar part WeMailIt
     /// reads), with what the account has of it; `None` without one;
@@ -6739,6 +8124,16 @@ owner_operations! {
     /// [`ErrorCode::Refused`] when it cannot be answered (Junk, not sent by
     /// its organizer, …).
     AnswerInvitation => fn answer_invitation(message: MessageId, answer: crate::calendar::meeting::InvitationAnswer, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::InvitationAction;
+
+    /// Add To My Calendar Only: adds the new invitation in `message`, which
+    /// does not name the account's address, to `calendar` as the person's
+    /// own event, without organizer or people; nothing is sent, now or
+    /// later.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::answer_invitation`].
+    AddInvitationToCalendar => fn add_invitation_to_calendar(message: MessageId, calendar: DavCollectionId) -> crate::calendar::meeting::InvitationAction;
 
     /// Updates the account's event from the newer invitation in `message`
     /// (nothing is sent). An unverified sender needs `confirm_unverified`.
@@ -6765,12 +8160,15 @@ owner_operations! {
     DeletedCalendarEvents => fn deleted_calendar_events() -> Vec<crate::calendar::write::DeletedEvent>;
 
     /// Puts deleted events back on their calendars (`If-None-Match: *`).
+    /// A meeting of the account's with people is put back only with
+    /// `invite_again`: the calendar server then invites them again.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
-    /// when any copy is unknown (nothing is restored).
-    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
+    /// [`ErrorCode::InvalidInput`] for no or too many, or a meeting with
+    /// people without `invite_again`; [`ErrorCode::NotFound`] when any copy
+    /// is unknown (nothing is restored).
+    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, invite_again: bool, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
 
     /// Settings → Calendar of the person (defaults until saved).
     ///
@@ -6911,6 +8309,44 @@ owner_operations! {
     /// larger than WeMailIt downloads; connection errors.
     OpenDraft => fn open_draft(message: MessageId) -> OpenedDraft;
 
+    /// After a save found the draft changed elsewhere
+    /// ([`DraftNote::NewerCopyElsewhere`]): keeps this composer's copy or the
+    /// other one, and moves the copy not kept to Trash (with the other
+    /// draft's older copies this engine wrote), never removing it for good.
+    /// Right before the move, the copies are checked on the server; a copy
+    /// changed again meanwhile moves nothing and answers
+    /// [`ChoiceOutcome::ChangedAgain`] with the copy to compare now. See
+    /// [`drafts`](self::drafts).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a copy that is not a draft of this owner
+    /// (also another owner's), for this composer's copy when it is not this
+    /// engine's copy of `draft_id`, and for an other copy in another folder;
+    /// [`ErrorCode::InvalidInput`] for a malformed draft id or the same copy
+    /// twice; [`ErrorCode::Refused`] for an account without a Trash folder,
+    /// when the server cannot move messages safely, or when the move did
+    /// not happen (both copies are kept); [`ErrorCode::Busy`]
+    /// while the draft is saved or the account syncs; connection errors.
+    ChooseDraftCopy => fn choose_draft_copy(choice: DraftChoice) -> DraftChosen;
+
+    /// Save To Sent for a draft kept as the person's copy of a sent message
+    /// whose copy in Sent failed ([`crate::DraftEntry::sent_copy_missing`]): puts the
+    /// message as it was sent in Sent (unless Sent has it already), then the
+    /// draft leaves Drafts as after a send. A repeat with the same `key`
+    /// answers the first outcome ([`SavedToSent::replayed`]) and never saves
+    /// twice.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a message that is not a draft of this
+    /// owner; [`ErrorCode::Refused`] when nothing waits to be saved to Sent,
+    /// the account has no Sent folder or it is read-only;
+    /// [`ErrorCode::ServerRejected`] with field [`crate::MAILBOX_FULL_FIELD`]
+    /// when the mailbox is full; [`ErrorCode::Busy`] while it runs or the
+    /// account syncs; connection errors. The draft stays after every error.
+    SaveDraftToSent => fn save_draft_to_sent(message: MessageId, key: IdempotencyKey) -> SavedToSent;
+
     /// Whether [`OwnerHandle::send_message`] with `key` from `account` would
     /// answer from an earlier send with that key (its report, `Busy` while it
     /// is still sending, or an unknown outcome) instead of sending: such a
@@ -6954,6 +8390,477 @@ owner_operations! {
     /// As [`OwnerHandle::set_flags`].
     MarkReadOnOpen => fn mark_read_on_open(folder: FolderId, conversation: ConversationId) -> ActionReport;
 
+    /// Puts a tag's keyword on the selected messages **in their folder**, or
+    /// takes it off ([`crate::tags`], design/mockups/tags.html). The keyword
+    /// is a checked [`crate::tags::Keyword`] the host took from the person's
+    /// own tag list, never client text. Putting it on is refused before
+    /// anything is sent when the folder's `PERMANENTFLAGS` keeps no new
+    /// keywords and does not list this one (D8). Each result's `before`
+    /// says whether the message had the keyword just before (`keyword`), for
+    /// Undo (D15).
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::set_flags`]; [`ErrorCode::Refused`] also for a folder
+    /// that keeps no new keywords, and for one opened read-only (then
+    /// [`OwnerHandle::keyword_rules`] says `read_only` afterwards).
+    SetKeyword => fn set_keyword(selection: ActionSelection, change: crate::tags::KeywordChange) -> ActionReport;
+
+    /// What `folder`'s mail server said about keeping keywords the last time
+    /// WeMailIt opened it to change tags (D8), or to change other mail and
+    /// found it read-only, or synced it and found it limiting tags (read-only,
+    /// or keeping no new keywords); `None` when not known, or when the last
+    /// sync found no limit. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a folder that is not the owner's (or not
+    /// visible to this handle).
+    KeywordRulesOf => fn keyword_rules(folder: FolderId) -> Option<crate::tags::KeywordRules>;
+
+    /// Every keyword on the owner's stored messages (the accounts this handle
+    /// sees, folders other than Junk and Trash), with how many conversations
+    /// and messages carry it; system flags and marks left out. For the tag
+    /// counts and Found In Your Mail. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordCounts => fn keyword_counts() -> Vec<crate::tags::KeywordCount>;
+
+    /// How many conversations and messages carry each of `keywords` (the
+    /// listed tags' keywords), counted by name in a query of their own, so a
+    /// tag is counted however many other keywords the mail has. Keywords on
+    /// no message are left out. Same scope as [`OwnerHandle::keyword_counts`].
+    /// Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordCountsOf => fn keyword_counts_of(keywords: Vec<crate::tags::Keyword>) -> Vec<crate::tags::KeywordCount>;
+
+    /// A tag's own list (D9): the conversations with a stored message
+    /// carrying `keyword`, in every account this handle sees and every folder
+    /// except Junk and Trash, newest first, each with the folder of its
+    /// newest such message. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordConversations => fn keyword_conversations(keyword: crate::tags::Keyword, paging: Paging) -> SearchPage;
+
+    /// Where `keyword` is on the owner's stored messages, folder by folder,
+    /// in every folder except Trash (for taking a tag off all mail when it
+    /// is removed from the list, D16). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    KeywordPlacesOf => fn keyword_places(keyword: crate::tags::Keyword) -> crate::tags::KeywordPlaces;
+
+    /// The desktop app's tag list (D5; the server keeps its own): the
+    /// owner's listed tags by name (D21), then those removed in the last 30
+    /// days, the latest removal first. Only reads, so it never waits for a
+    /// sync's writes: entries removed 30 days ago or more are left out, and
+    /// the next create, adopt or Add The Five Common Tags deletes them (only
+    /// the list entry; the mail keeps its keyword). One list for all the
+    /// owner's accounts (D19). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TagList => fn tag_list() -> Vec<crate::tags::TagEntry>;
+
+    /// The owner's tag `id`, listed or removed in the last 30 days; `None`
+    /// for an id that is not one of the owner's tags (or removed longer ago).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TagOf => fn tag(id: i64) -> Option<crate::tags::TagEntry>;
+
+    /// Creates a tag called `name` (checked with
+    /// [`crate::tags::check_tag_name`]) in `color`, or the colour fewest
+    /// listed tags have. Its keyword is made from the name once (D2). A tag
+    /// removed in the last 30 days with the same name comes back instead.
+    /// A refusal (full list, taken name, too many rows) is the `Err` of the
+    /// result.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a name that cannot be a tag name;
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateTag => fn create_tag(name: String, color: Option<crate::tags::TagColor>) -> crate::tags::TagChange;
+
+    /// Adds `keyword`, found on the owner's stored mail outside Junk and
+    /// Trash, to the tag list (D4), with the name Found In Your Mail shows.
+    /// A keyword on none of the owner's mail is
+    /// [`crate::tags::TagRefusal::NotOnMail`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    AdoptTag => fn adopt_tag(keyword: crate::tags::Keyword, color: Option<crate::tags::TagColor>) -> crate::tags::TagChange;
+
+    /// Adds the five common tags (D3) not listed yet; how many were added.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    AddCommonTags => fn add_common_tags() -> usize;
+
+    /// Renames the owner's listed tag `id` and/or changes its colour (D17;
+    /// the keyword stays, no mail changes). Both or neither change.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a name that cannot be a tag name;
+    /// [`ErrorCode::Internal`] if the store fails.
+    ChangeTag => fn change_tag(id: i64, name: Option<String>, color: Option<crate::tags::TagColor>) -> crate::tags::TagChange;
+
+    /// Removes the owner's listed tag `id` from the list (D16): kept under
+    /// Recently Removed for 30 days. The mail keeps the keyword.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveTag => fn remove_tag(id: i64) -> crate::tags::TagChange;
+
+    /// Puts the owner's tag `id`, removed in the last 30 days, back on the
+    /// list (D16).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreTag => fn restore_tag(id: i64) -> crate::tags::TagChange;
+
+    /// The owner's saved searches (design/mockups/search.html D24): the
+    /// listed ones by name, then the removed ones (kept, never deleted), the
+    /// latest removal first. Words, filters and scope only; nothing runs.
+    /// Only reads. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SavedSearches => fn saved_searches() -> Vec<crate::model::SavedSearch>;
+
+    /// Saves a search as `name` (1 to 60 characters), at most 20 listed. Its
+    /// account and folders must be the owner's (else not found). A refusal
+    /// (full list, too many rows) is the `Err` of the result.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a bad name or query;
+    /// [`ErrorCode::NotFound`] for an account or folder that is not the
+    /// owner's; [`ErrorCode::Internal`] if the store fails.
+    CreateSavedSearch => fn create_saved_search(name: String, query: crate::model::SavedSearchQuery) -> crate::model::SavedSearchChange;
+
+    /// Renames the owner's listed saved search `id` and/or replaces what it
+    /// searches for.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::create_saved_search`].
+    ChangeSavedSearch => fn change_saved_search(id: i64, name: Option<String>, query: Option<crate::model::SavedSearchQuery>) -> crate::model::SavedSearchChange;
+
+    /// Removes the owner's listed saved search `id` (kept for Undo, never
+    /// deleted; no mail is touched).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveSavedSearch => fn remove_saved_search(id: i64) -> crate::model::SavedSearchChange;
+
+    /// Puts the owner's removed saved search `id` back on the list
+    /// (Undo).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreSavedSearch => fn restore_saved_search(id: i64) -> crate::model::SavedSearchChange;
+
+    /// The owner's signatures (design/mockups/signatures-templates.html),
+    /// listed by name then those removed in the last 30 days; the two
+    /// defaults of each account this handle sees (a removed signature reads
+    /// as No Signature); the "-- " setting. One list for all the owner's
+    /// accounts. Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SignatureList => fn signature_list() -> crate::signatures::SignatureList;
+
+    /// The owner's signature `id` with its pictures; `None` for any other id.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SignatureOf => fn signature(id: i64) -> Option<crate::signatures::Signature>;
+
+    /// Creates a signature: checked and cleaned first (D4, D5, D12, D13).
+    /// Field problems and refusals (full list, taken name) are the `Err` of
+    /// the result.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateSignature => fn create_signature(input: crate::signatures::SignatureInput) -> crate::signatures::ItemSave<crate::signatures::Signature>;
+
+    /// Saves the owner's listed signature `id` (its pictures replaced by the
+    /// ones sent). As [`OwnerHandle::create_signature`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SaveSignature => fn save_signature(id: i64, input: crate::signatures::SignatureInput) -> crate::signatures::ItemSave<crate::signatures::Signature>;
+
+    /// Moves the owner's listed signature `id` to Recently Removed (D26).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveSignature => fn remove_signature(id: i64) -> crate::signatures::ItemChange<crate::signatures::Signature>;
+
+    /// Puts the owner's signature `id`, removed in the last 30 days, back.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreSignature => fn restore_signature(id: i64) -> crate::signatures::ItemChange<crate::signatures::Signature>;
+
+    /// Sets the two defaults of `account` (D2): each a listed signature of
+    /// the owner, or `None` for No Signature. An account this handle does
+    /// not see is [`crate::signatures::ItemRefusal::AccountNotFound`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetSignatureDefaults => fn set_signature_defaults(account: AccountId, new_messages: Option<i64>, replies: Option<i64>) -> crate::signatures::ItemChange<()>;
+
+    /// Turns the "-- " line above the plain text signature on or off (D7).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetSignatureDashLine => fn set_signature_dash_line(on: bool) -> ();
+
+    /// The owner's templates (listed by name, then those removed in the last
+    /// 30 days) and the bytes their files take. One list for all accounts
+    /// (D19). Never connects.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateList => fn template_list() -> crate::signatures::TemplateList;
+
+    /// The owner's template `id`; `None` for any other id.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateOf => fn template(id: i64) -> Option<crate::signatures::Template>;
+
+    /// One file of the owner's template `id`, with its bytes; `None` for any
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TemplateFileOf => fn template_file(id: i64, file: i64) -> Option<crate::signatures::TemplateFileData>;
+
+    /// Creates a template: checked and cleaned first (D12, D23), its files
+    /// within the owner's 100 MB. A For account this handle does not see is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CreateTemplate => fn create_template(input: crate::signatures::TemplateInput) -> crate::signatures::ItemSave<crate::signatures::Template>;
+
+    /// Saves the owner's listed template `id`: its files become the kept
+    /// ones, then the new ones. As [`OwnerHandle::create_template`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SaveTemplate => fn save_template(id: i64, input: crate::signatures::TemplateInput) -> crate::signatures::ItemSave<crate::signatures::Template>;
+
+    /// Moves the owner's listed template `id` to Recently Removed (D26).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RemoveTemplate => fn remove_template(id: i64) -> crate::signatures::ItemChange<crate::signatures::Template>;
+
+    /// Puts the owner's template `id`, removed in the last 30 days, back.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RestoreTemplate => fn restore_template(id: i64) -> crate::signatures::ItemChange<crate::signatures::Template>;
+
+    /// Send Later (design/mockups/send-later-snooze.html D4): saves `draft`
+    /// in Drafts with its time (`X-WeMailIt-Send-At`) and schedules it for
+    /// `send_at` (Unix seconds; at least 2 minutes and at most a year ahead,
+    /// D14). `time_zone` is only shown; `host_scope` is the host's own note
+    /// (opaque, see [`crate::later`]). Scheduling a draft again changes its
+    /// item; one that May Have Been Sent only with `may_send_twice` (the
+    /// person confirmed it may go out twice). At most
+    /// [`crate::later::MAX_WAITING`] listed per person.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::save_draft`]; [`ErrorCode::InvalidInput`] for a
+    /// time out of range (field `time`), no recipient, or a May Have Been
+    /// Sent item without the confirmation (field `may_send_twice`);
+    /// [`ErrorCode::TooLarge`] past the limit; [`ErrorCode::NotFound`].
+    ScheduleSend => fn schedule_send(account: AccountId, draft_id: Option<String>, draft: Draft, send_at: i64, time_zone: String, host_scope: String, may_send_twice: bool) -> later::ScheduledSaved;
+
+    /// The owner's scheduled messages (Scheduled view, D5): waiting, paused,
+    /// being sent and Not Sent, of the accounts this handle sees.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    ScheduledSends => fn scheduled_sends() -> Vec<crate::later::ScheduledSend>;
+
+    /// Pauses scheduled message `id` while it is edited (D6).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] (also for another owner's id),
+    /// [`ErrorCode::Busy`] while it is being sent.
+    PauseScheduled => fn pause_scheduled(id: i64) -> crate::later::ScheduledSend;
+
+    /// Change Time for scheduled message `id` (D29), or Undo of Keep As
+    /// Draft: paused first (never sent at the old time meanwhile), then its
+    /// copy is saved again with the new time. Resumes one Held For Your
+    /// Check. One that May Have Been Sent only with `may_send_twice`.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::schedule_send`]; [`ErrorCode::Busy`] while sending.
+    RescheduleSend => fn reschedule_send(id: i64, send_at: i64, time_zone: String, host_scope: String, may_send_twice: bool) -> crate::later::ScheduledSend;
+
+    /// Keep As Draft (D7): never sent; the copy stays in Drafts.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Busy`] while sending.
+    KeepScheduledAsDraft => fn keep_scheduled_as_draft(id: i64) -> crate::later::ScheduledSend;
+
+    /// Send Now (D18): sends scheduled message `id` at once (claimed first:
+    /// at most once), also one Held For Your Check or Not Sent; one that May
+    /// Have Been Sent only with `may_send_twice`. `budget`: the person's
+    /// sending limits, checked with the copy's recipients (over them: Not
+    /// Sent, `limits`).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Busy`] while another send has
+    /// it, [`ErrorCode::InvalidInput`] (field `may_send_twice`). A send that
+    /// fails is reported in the item, not as an error.
+    SendScheduledNow => fn send_scheduled_now(id: i64, may_send_twice: bool, budget: Option<crate::later::SendBudget>) -> crate::later::ScheduledRun;
+
+    /// For the host's worker: sends scheduled message `id` if it is due,
+    /// unless `check` holds it (D8, D31, D32, and Held For Your Check).
+    /// Claimed first: at most once. `budget`: the person's sending limits,
+    /// checked with the copy's recipients (over them: tried again later).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    RunScheduledSend => fn run_scheduled_send(id: i64, check: crate::later::HostCheck, checks: Option<crate::later::SendChecks>) -> crate::later::ScheduledRun;
+
+    /// Holds For Your Check every waiting (or paused) scheduled message of
+    /// the owner (the host calls it when the person's sign-in or saved
+    /// mailbox password changes): never sent by itself until the person
+    /// looks at it. How many were held.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    HoldScheduledForCheck => fn hold_scheduled_for_check() -> usize;
+
+    /// Resume All: puts the owner's messages Held For Your Check (of the
+    /// accounts this handle sees) back on the schedule at their times, kept
+    /// with `host_scope`. A time already past is then sent or reported as
+    /// late, as for any waiting message.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    ResumeHeldScheduled => fn resume_held_scheduled(host_scope: String) -> Vec<crate::later::ScheduledSend>;
+
+    /// For the host's worker: ends the claim of scheduled message `id` left
+    /// by a sender that stopped ([`Engine::stale_scheduled`]): waiting again
+    /// only when nothing was handed to the mail server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Internal`].
+    ReleaseStaleSend => fn release_stale_send(id: i64) -> bool;
+
+    /// The account's Snoozed folder (D19), and one named Snoozed to offer.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`].
+    SnoozedFolderOf => fn snoozed_folder(account: AccountId) -> later::SnoozedFolder;
+
+    /// Creates the Snoozed folder on the mail server or chooses one (D19).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::InvalidInput`] for a folder
+    /// that cannot hold snoozed mail, server errors when creating.
+    SetSnoozedFolder => fn set_snoozed_folder(account: AccountId, choice: crate::later::SnoozedFolderChoice) -> later::SnoozedFolder;
+
+    /// Snoozes the selected mail of one folder until `wake_at` (D19 to D27):
+    /// moved to the Snoozed folder; nothing is deleted.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::move_messages`]; [`ErrorCode::InvalidInput`] for a
+    /// folder Snooze is not offered in (field `folder`), no Snoozed folder
+    /// yet (field `snoozed_folder`) or a time out of range (field `time`).
+    SnoozeMessages => fn snooze_messages(selection: ActionSelection, wake_at: i64, time_zone: String, host_scope: String) -> crate::later::SnoozeReport;
+
+    /// The owner's snoozed conversations, and those back this week.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SnoozedItems => fn snoozed_items() -> Vec<crate::later::SnoozedItem>;
+
+    /// Change Time for snooze `id` (D29).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::InvalidInput`] (field `time`).
+    ChangeSnoozeTime => fn change_snooze_time(id: i64, wake_at: i64, time_zone: String) -> crate::later::SnoozedItem;
+
+    /// Wake Now (D29).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`], [`ErrorCode::Busy`], server errors.
+    WakeSnoozed => fn wake_snoozed(id: i64) -> crate::later::WakeReport;
+
+    /// For the host's worker: wakes snooze `id` if its time came (D24).
+    ///
+    /// # Errors
+    ///
+    /// Server errors (the snooze is tried again later).
+    RunSnoozeWake => fn run_snooze_wake(id: i64) -> Option<crate::later::WakeReport>;
+
+    /// For the host's worker: wakes early the snoozes that got a new reply
+    /// from someone else (D25).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    WakeForReplies => fn wake_for_replies() -> Vec<crate::later::WakeReport>;
     /// Moves the selected messages to `target` on the server: with `MOVE` when
     /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT
     /// (\Deleted)` and `UID EXPUNGE` (UIDPLUS) on exactly these messages. A
@@ -7034,6 +8941,104 @@ mod tests {
         assert!(!half_done, "its work is undone");
         assert!(!db.store.is_poisoned());
         db.call(|s| s.store_id()).await.unwrap();
+    }
+
+    /// The engine's store on a PostgreSQL test schema (`None`: skipped).
+    #[cfg(feature = "postgres")]
+    fn postgres_db(label: &str) -> Option<(wemailit_sql::testing::TestDb, Db)> {
+        let t = wemailit_sql::testing::TestDb::or_skip(label)?;
+        let db = Db::new(StoreLocation::Postgres(t.config()));
+        Some((t, db))
+    }
+
+    /// Security review A-L3: on PostgreSQL a panic while holding the writer
+    /// drops its database session; the next call connects again.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn on_postgres_a_panic_holding_the_store_replaces_its_session() {
+        let Some((_t, db)) = postgres_db("pgpanicsession") else {
+            return;
+        };
+        let before = db.call(|s| s.session_id_for_tests()).await.unwrap();
+        let failed = db
+            .call(|s| -> Result<()> {
+                s.begin_and_leave_open_for_tests()?;
+                panic!("a fault while writing");
+            })
+            .await;
+        assert!(failed.is_err());
+        let after = db.call(|s| s.session_id_for_tests()).await.unwrap();
+        assert_ne!(before, after, "a new session");
+        let (idle, half_done) = db.call(|s| s.idle_and_half_done_for_tests()).await.unwrap();
+        assert!(idle);
+        assert!(!half_done, "the open transaction ended with its session");
+    }
+
+    /// Security review A-M2: on PostgreSQL a call waits for its turn on the
+    /// writer as a future, at most `STORE_TURN_WAIT`, then fails as busy
+    /// (instead of a blocking thread waiting on the store for as long as it
+    /// is held); SQLite has no such gate.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn on_postgres_a_call_waits_a_bounded_time_for_the_store() {
+        let Some((_t, db)) = postgres_db("pgcallgate") else {
+            return;
+        };
+        db.call(|_| Ok(())).await.unwrap();
+        let held = db.gate.clone().unwrap().acquire_owned().await.unwrap();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let err = db.call(|_| Ok(())).await.unwrap_err();
+        assert!(matches!(err, Error::Busy(_)), "{err:?}");
+        assert!(started.elapsed() >= STORE_TURN_WAIT);
+        tokio::time::resume();
+        drop(held);
+        db.call(|_| Ok(())).await.unwrap();
+        assert!(Db::new(StoreLocation::File("x".into())).gate.is_none());
+    }
+
+    /// Code review L2: during the back-off after a failed open, calls fail
+    /// at once with the error the open gave (a lasting one stays visible),
+    /// readers included; afterwards the next call tries again.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn on_postgres_the_open_back_off_keeps_the_error() {
+        let Some((t, db)) = postgres_db("pgbackoff") else {
+            return;
+        };
+        wemailit_sql::testing::off_runtime(|| {
+            t.connect()
+                .unwrap()
+                .batch("CREATE TABLE server_settings (id INT)")
+                .unwrap();
+        });
+        let first = db.call(|_| Ok(())).await.unwrap_err().to_string();
+        assert!(first.contains("server's own data"), "{first}");
+        let started = std::time::Instant::now();
+        let again = db.call(|_| Ok(())).await.unwrap_err().to_string();
+        assert!(started.elapsed() < CONNECT_BACKOFF, "at once");
+        assert!(again.contains("a moment ago"), "{again}");
+        assert!(again.contains("server's own data"), "{again}");
+        let readers = db.readers.clone().unwrap();
+        let reader = tokio::task::spawn_blocking(move || {
+            open_with_backoff(&readers.retry_at, true, || {
+                panic!("a reader must not connect during the back-off")
+            })
+            .err()
+            .unwrap()
+            .to_string()
+        })
+        .await
+        .unwrap();
+        assert!(reader.contains("server's own data"), "{reader}");
+        wemailit_sql::testing::off_runtime(|| {
+            t.connect()
+                .unwrap()
+                .batch("DROP TABLE server_settings")
+                .unwrap();
+        });
+        tokio::time::sleep(CONNECT_BACKOFF).await;
+        db.call(|_| Ok(())).await.unwrap();
     }
 
     /// Apply To Mail Already Here: one run per owner, and at most
@@ -7258,6 +9263,118 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page.paging.limit, 1);
+        // No page reaches past the first 1,000 results (search.html D17).
+        let page = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: 950,
+                    limit: 100,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap();
+        assert_eq!((page.paging.offset, page.paging.limit), (950, 50));
+        let err = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: crate::model::SEARCH_MAX_RESULTS,
+                    limit: 10,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.field, Some("search.offset"));
+    }
+
+    /// Filters are checked before the store is asked: bounded texts without
+    /// control characters, a range in order, bounded lists (D7, D25). Blank
+    /// words with a filter search; blank words without one find nothing.
+    #[tokio::test]
+    async fn search_filters_are_bounded() {
+        use crate::model::{KeywordFilter, SearchFilters};
+        let handle = Engine::new().for_owner(OwnerId::local());
+        let limits = EngineLimits::default();
+        let with = |filters: SearchFilters| SearchQuery {
+            filters,
+            ..SearchQuery::new("")
+        };
+        let cases: Vec<(SearchFilters, &str)> = vec![
+            (
+                SearchFilters {
+                    from: Some("x".repeat(limits.max_search_chars + 1)),
+                    ..SearchFilters::default()
+                },
+                "search.from",
+            ),
+            (
+                SearchFilters {
+                    sent_to: Some("a\r\nb".into()),
+                    ..SearchFilters::default()
+                },
+                "search.sent_to",
+            ),
+            (
+                SearchFilters {
+                    subject: Some("w ".repeat(limits.max_search_words + 1)),
+                    ..SearchFilters::default()
+                },
+                "search.subject",
+            ),
+            (
+                SearchFilters {
+                    after: Some(20),
+                    before: Some(10),
+                    ..SearchFilters::default()
+                },
+                "search.after",
+            ),
+            (
+                SearchFilters {
+                    keywords: Some(KeywordFilter::AnyOf(vec!["k".into(); 101])),
+                    ..SearchFilters::default()
+                },
+                "search.keywords",
+            ),
+            (
+                SearchFilters {
+                    keywords: Some(KeywordFilter::AnyOf(vec![String::new()])),
+                    ..SearchFilters::default()
+                },
+                "search.keywords",
+            ),
+            (
+                SearchFilters {
+                    folders: (1..=51).map(FolderId).collect(),
+                    ..SearchFilters::default()
+                },
+                "search.folders",
+            ),
+        ];
+        for (filters, field) in cases {
+            let err = handle.search(with(filters)).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidInput, "{field}");
+            assert_eq!(err.field, Some(field));
+        }
+        // A blank filter text is no filter: still nothing to search for.
+        let page = handle
+            .search(with(SearchFilters {
+                from: Some("   ".into()),
+                ..SearchFilters::default()
+            }))
+            .await
+            .unwrap();
+        assert_eq!(page.total, 0);
+        // A folder that is not the owner's is "not found".
+        let err = handle
+            .search(with(SearchFilters {
+                folders: vec![FolderId(424_242)],
+                ..SearchFilters::default()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
     }
 
     #[test]
@@ -7277,7 +9394,7 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 55] = [
+        let bad: [fn(&mut EngineLimits); 56] = [
             |l| l.apply_scan_time = Duration::ZERO,
             |l| l.apply_scan_time = Duration::from_hours(2),
             |l| l.html_worker_memory = l.min_html_worker_memory() - 1,
@@ -7329,6 +9446,7 @@ mod tests {
             |l| l.account_check_interval = Duration::ZERO,
             |l| l.send_key_retention = Duration::ZERO,
             |l| l.max_search_chars = 0,
+            |l| l.max_search_chars = EngineLimits::MAX_SEARCH_CHARS + 1,
             |l| l.max_search_words = 0,
             |l| l.max_search_results = 0,
             |l| l.max_search_results = Paging::MAX_LIMIT + 1,

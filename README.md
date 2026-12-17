@@ -3,11 +3,12 @@
 WeMailIt is an email client for Windows and Linux desktops and the web, with first-class
 support for [Mailcow](https://mailcow.email/) servers.
 
-> **Status: early development.** The main mail window exists and shows built-in sample
-> data. The engine can sync mail from IMAP servers into a local store and group it into
-> conversations, and send mail over SMTP with a copy in the Sent folder, but the window
-> does not use it yet: there is no HTTP API for it. See [docs/](docs/index.md) for what
-> you can run today.
+> **Status: early development.** The web client (through `wemailit-server`) and the
+> desktop app read, search, sync, write and send real mail, with drafts, filters,
+> vacation replies, contacts and calendars on the mail server; the web server also has
+> administration pages for people, linked desktop apps and Mailcow. Nothing has been
+> tried against a real Mailcow server yet. See
+> [What Works Today](docs/index.md#what-works-today).
 
 ## How It Fits Together
 
@@ -33,7 +34,7 @@ runs the engine. The desktop app embeds the engine directly.
 
 | Path | What it is |
 |---|---|
-| `crates/wemailit-core` | Engine library: accounts, SQLite mail store, IMAP sync, threading, SMTP sending. |
+| `crates/wemailit-core` | Engine library: accounts, mail store (SQLite on the desktop, PostgreSQL on the server), IMAP sync, threading, SMTP sending. |
 | `crates/wemailit-server` | HTTP server: JSON API under `/api/v1`, first-time setup, sign-in and sessions, serves the web UI. |
 | `apps/desktop/src-tauri` | Tauri 2 desktop shell around the same UI and engine. |
 | `web/` | Vite + React + TypeScript UI. Design tokens in `web/src/styles/tokens.css`. |
@@ -42,9 +43,10 @@ runs the engine. The desktop app embeds the engine directly.
 
 ## Planned
 
-The HTTP API and UI for mail (including a compose window), IMAP IDLE (push),
-ManageSieve (filters, vacation replies), calendars and contacts through Mailcow's SOGo
-(CalDAV/CardDAV), and Mailcow autoconfig. Later: Mailcow-specific extras.
+Account setup from an email address (Mailcow autoconfig), offline mail and new-mail
+notifications for the installed web app, passkeys, self-registration, searching on the
+mail server, the contacts directory, exporting calendars, and a tested Linux desktop
+app. The full list is in [What Works Today](docs/index.md#what-works-today).
 
 ## Documentation
 

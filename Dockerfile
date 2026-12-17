@@ -53,12 +53,20 @@ ENV WEMAILIT_BIND=0.0.0.0:8080 \
     WEMAILIT_LOG=info \
     WEMAILIT_LOG_FORMAT=json
 
-# Server database (server.db) and, unless WEMAILIT_SECRET_KEY[_FILE] is set, the
-# generated master key (secret.key). Back both up together. The rest of the
-# filesystem can stay read-only.
+# The server keeps its own data and the mail store in PostgreSQL
+# (WEMAILIT_DATABASE_URL, schemas server and mail; the password file named by
+# WEMAILIT_DATABASE_PASSWORD_FILE must be readable by UID 10001). This volume
+# holds, unless WEMAILIT_SECRET_KEY[_FILE] is set, the generated master key
+# (secret.key), which must be backed up with the database; and old SQLite
+# files (server.db, mail.db) from an earlier version, which are never opened
+# until their import and then renamed to *.imported-<time>, never deleted by
+# the server. The rest of the filesystem can stay read-only.
 VOLUME ["/var/lib/wemailit"]
 USER 10001:10001
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+# The first start after an upgrade imports the old SQLite files before the
+# server listens, which can take minutes for a large mail.db: health check
+# failures during the start period do not count.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
   CMD ["wemailit-server", "--healthcheck"]
 ENTRYPOINT ["wemailit-server"]

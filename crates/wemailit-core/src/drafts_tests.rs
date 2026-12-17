@@ -2095,6 +2095,646 @@ async fn two_drafts_of_one_conversation_are_two_rows() {
     }
 }
 
+// ------------------------------------------------- round two: choosing a copy
+
+/// A draft changed on another device, then saved here: the copies are this
+/// composer's first copy (`older`, of the other draft), the other device's
+/// copy (`other`) and this composer's new draft (`mine`).
+struct Conflict {
+    first: DraftSaved,
+    mine: DraftSaved,
+    other: MessageId,
+    older_uid: u32,
+    other_uid: u32,
+}
+
+impl Fixture {
+    async fn conflict(&self) -> Conflict {
+        let first = self.save(None, draft("one")).await.unwrap();
+        let older_uid = self.messages(DRAFTS)[0].uid;
+        let other_uid = self.imap.add_raw(
+            DRAFTS,
+            format!(
+                "Message-ID: <other-device@example.org>\r\nX-WeMailIt-Draft-Id: {}\r\n\
+                 X-WeMailIt-Draft-Rev: 2\r\nSubject: Plans\r\n\r\nchanged there\r\n",
+                first.draft_id
+            )
+            .as_bytes(),
+        );
+        self.engine.sync_account(self.account.id).await.unwrap();
+        let mine = self.save_after(&first, draft("two")).await.unwrap();
+        assert_eq!(mine.note, Some(DraftNote::NewerCopyElsewhere));
+        let other = mine.other_copy.expect("the other copy is named");
+        assert_eq!(self.messages(DRAFTS).len(), 3);
+        Conflict {
+            first,
+            mine,
+            other,
+            older_uid,
+            other_uid,
+        }
+    }
+
+    async fn choose(
+        &self,
+        c: &Conflict,
+        other: MessageId,
+        keep: crate::DraftKeep,
+    ) -> crate::Result<crate::DraftChosen> {
+        self.engine
+            .choose_draft_copy(crate::DraftChoice {
+                mine: c.mine.message_id,
+                draft_id: c.mine.draft_id.clone(),
+                other,
+                keep,
+            })
+            .await
+    }
+
+    fn expunges(&self) -> Vec<String> {
+        self.commands()
+            .into_iter()
+            .filter(|c| c.contains("EXPUNGE"))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn keep_my_copy_moves_the_other_copy_and_the_older_one_to_trash() {
+    let f = setup().await;
+    let c = f.conflict().await;
+    let mine_uid = f.messages(DRAFTS).iter().map(|m| m.uid).max().unwrap();
+    let chosen = f.choose(&c, c.other, crate::DraftKeep::Mine).await.unwrap();
+    assert_eq!(chosen.outcome, crate::ChoiceOutcome::Done);
+    assert_eq!(chosen.kept, Some(c.mine.message_id));
+    assert_eq!(chosen.trash_folder, Some(f.folder(FolderRole::Trash).await));
+    assert_eq!(chosen.trashed.len(), 2, "{chosen:?}");
+    assert_eq!(
+        chosen.trashed[0].message, c.other,
+        "the copy not kept first"
+    );
+    assert!(chosen.trashed.iter().all(|t| t.in_trash.is_some()));
+    // One draft is left, this one; both others are in Trash, not removed.
+    assert_eq!(f.imap.uids(DRAFTS), vec![mine_uid]);
+    assert_eq!(f.messages("Trash").len(), 2);
+    let moved: Vec<String> = f
+        .commands()
+        .into_iter()
+        .filter(|c| c.starts_with("UID MOVE"))
+        .collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0].contains(&c.other_uid.to_string()));
+    assert!(moved[0].contains(&c.older_uid.to_string()));
+    assert!(f.expunges().is_empty(), "{:?}", f.expunges());
+    assert_eq!(f.drafts_rows().await.len(), 1);
+    // Saving on goes on from this copy, without a conflict.
+    let next = f.save_after(&c.mine, draft("three")).await.unwrap();
+    assert_eq!(next.note, None);
+    assert_eq!(next.draft_id, c.mine.draft_id);
+}
+
+#[tokio::test]
+async fn use_the_other_copy_moves_mine_to_trash_and_keeps_theirs() {
+    let f = setup().await;
+    let c = f.conflict().await;
+    let chosen = f
+        .choose(&c, c.other, crate::DraftKeep::Other)
+        .await
+        .unwrap();
+    assert_eq!(chosen.outcome, crate::ChoiceOutcome::Done);
+    assert_eq!(chosen.kept, Some(c.other));
+    assert_eq!(chosen.trashed[0].message, c.mine.message_id);
+    assert_eq!(chosen.trashed.len(), 2);
+    assert_eq!(f.imap.uids(DRAFTS), vec![c.other_uid]);
+    let trash = f.messages("Trash");
+    assert_eq!(trash.len(), 2);
+    // This composer's text is in Trash, not lost.
+    assert!(trash
+        .iter()
+        .any(|m| String::from_utf8_lossy(&m.raw).contains("two")));
+    assert_eq!(f.expunges(), Vec::<String>::new());
+    // The other copy opens, and saving on from it is no conflict (it has no
+    // row here: another device wrote it). Its old copy goes to Trash.
+    let opened = f.engine.open_draft(c.other).await.unwrap();
+    assert_eq!(opened.draft_id.as_deref(), Some(c.first.draft_id.as_str()));
+    let next = f
+        .save(
+            Some(&c.first.draft_id),
+            Draft {
+                saved_copy: Some(c.other),
+                ..draft("changed there, and here")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.note, None, "{next:?}");
+    assert_eq!(next.draft_id, c.first.draft_id);
+    assert_eq!(f.messages(DRAFTS).len(), 1);
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn undo_moves_a_trashed_copy_back_to_drafts() {
+    let f = setup().await;
+    let c = f.conflict().await;
+    let chosen = f.choose(&c, c.other, crate::DraftKeep::Mine).await.unwrap();
+    let trash = chosen.trash_folder.unwrap();
+    let back: Vec<MessageId> = chosen.trashed.iter().filter_map(|t| t.in_trash).collect();
+    let report = f
+        .engine
+        .move_messages(
+            crate::model::ActionSelection {
+                folder: trash,
+                messages: back,
+                conversations: Vec::new(),
+            },
+            crate::model::MoveTarget::Folder(chosen.drafts_folder),
+        )
+        .await
+        .unwrap();
+    assert!(report
+        .results
+        .iter()
+        .all(|r| r.outcome == crate::model::ActionOutcome::Done));
+    assert_eq!(f.messages(DRAFTS).len(), 3, "all three copies are back");
+    assert!(f.messages("Trash").is_empty());
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn a_copy_changed_again_while_choosing_is_refused_and_named() {
+    let f = setup().await;
+    let c = f.conflict().await;
+    // The other device saved once more (not yet read here).
+    f.imap.add_raw(
+        DRAFTS,
+        format!(
+            "Message-ID: <other-device-2@example.org>\r\nX-WeMailIt-Draft-Id: {}\r\n\
+             X-WeMailIt-Draft-Rev: 3\r\nSubject: Plans\r\n\r\nchanged there again\r\n",
+            c.first.draft_id
+        )
+        .as_bytes(),
+    );
+    let before = f.imap.uids(DRAFTS);
+    for keep in [crate::DraftKeep::Mine, crate::DraftKeep::Other] {
+        let chosen = f.choose(&c, c.other, keep).await.unwrap();
+        assert_eq!(chosen.outcome, crate::ChoiceOutcome::ChangedAgain);
+        assert_eq!(chosen.trashed.len(), 0, "{:?}", chosen.trashed);
+        let newest = chosen.other_copy.expect("the newest copy is named");
+        assert_eq!(
+            f.engine.message(newest).await.unwrap().message_id_header,
+            Some("other-device-2@example.org".to_owned())
+        );
+    }
+    assert_eq!(f.imap.uids(DRAFTS), before, "nothing was moved");
+    assert!(f.messages("Trash").is_empty());
+    assert!(!f.commands().iter().any(|c| c.starts_with("UID MOVE")));
+}
+
+#[tokio::test]
+async fn a_copy_gone_or_replaced_while_choosing_is_refused() {
+    let f = setup().await;
+    let c = f.conflict().await;
+    // The other copy was removed on the other device.
+    f.imap.expunge(DRAFTS, c.other_uid);
+    let chosen = f.choose(&c, c.other, crate::DraftKeep::Mine).await.unwrap();
+    assert_eq!(chosen.outcome, crate::ChoiceOutcome::ChangedAgain);
+    assert!(f.messages("Trash").is_empty());
+    // This composer's copy was saved over in another tab (a newer copy of
+    // its draft): refused too.
+    let f = setup().await;
+    let c = f.conflict().await;
+    f.imap.add_raw(
+        DRAFTS,
+        format!(
+            "Message-ID: <other-tab@example.org>\r\nX-WeMailIt-Draft-Id: {}\r\n\
+             X-WeMailIt-Draft-Rev: 2\r\nSubject: Plans\r\n\r\nanother tab\r\n",
+            c.mine.draft_id
+        )
+        .as_bytes(),
+    );
+    let chosen = f
+        .choose(&c, c.other, crate::DraftKeep::Other)
+        .await
+        .unwrap();
+    assert_eq!(chosen.outcome, crate::ChoiceOutcome::ChangedAgain);
+    assert!(f.messages("Trash").is_empty());
+    assert_eq!(f.messages(DRAFTS).len(), 4);
+    assert!(!f.commands().iter().any(|c| c.starts_with("UID MOVE")));
+}
+
+#[tokio::test]
+async fn a_choice_must_name_this_drafts_copy() {
+    let f = setup().await;
+    let c = f.conflict().await;
+    let wrong = f
+        .engine
+        .choose_draft_copy(crate::DraftChoice {
+            mine: c.mine.message_id,
+            draft_id: c.first.draft_id.clone(),
+            other: c.other,
+            keep: crate::DraftKeep::Mine,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(wrong, Error::NotFound { .. }), "{wrong:?}");
+    let same = f
+        .choose(&c, c.mine.message_id, crate::DraftKeep::Mine)
+        .await
+        .unwrap_err();
+    assert!(matches!(same, Error::InvalidAction { .. }), "{same:?}");
+    // An other copy that is not (or no longer) in this Drafts folder: no
+    // choice to make, nothing moved.
+    let gone = f
+        .choose(&c, MessageId(999_999), crate::DraftKeep::Mine)
+        .await
+        .unwrap();
+    assert_eq!(gone.outcome, crate::ChoiceOutcome::ChangedAgain);
+    assert_eq!(gone.other_copy, None);
+    assert_eq!(f.messages(DRAFTS).len(), 3);
+}
+
+#[tokio::test]
+async fn without_move_a_choice_copies_and_expunges_only_those_uids() {
+    let f = setup_with(FakeConfig {
+        move_ext: false,
+        ..FakeConfig::default()
+    })
+    .await;
+    let c = f.conflict().await;
+    let chosen = f.choose(&c, c.other, crate::DraftKeep::Mine).await.unwrap();
+    assert_eq!(chosen.outcome, crate::ChoiceOutcome::Done);
+    assert_eq!(f.messages(DRAFTS).len(), 1);
+    assert_eq!(f.messages("Trash").len(), 2);
+    let expunges = f.expunges();
+    assert_eq!(expunges.len(), 1, "{expunges:?}");
+    assert!(expunges[0].starts_with("UID EXPUNGE"));
+    assert!(expunges[0].contains(&c.other_uid.to_string()));
+    assert!(expunges[0].contains(&c.older_uid.to_string()));
+    assert!(f.commands().iter().any(|c| c.starts_with("UID COPY")));
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn without_move_or_uidplus_a_choice_is_refused_and_both_stay() {
+    let f = setup_with(FakeConfig {
+        move_ext: false,
+        uidplus: false,
+        ..FakeConfig::default()
+    })
+    .await;
+    let c = f.conflict().await;
+    let err = f
+        .choose(&c, c.other, crate::DraftKeep::Mine)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    assert_eq!(f.messages(DRAFTS).len(), 3);
+    assert!(f.messages("Trash").is_empty());
+    assert_eq!(f.expunges(), Vec::<String>::new());
+}
+
+/// A WeMailIt draft written on another device (no record of it here) saves
+/// on from its copy without a conflict: its old copy goes to Trash.
+#[tokio::test]
+async fn a_draft_from_another_device_saves_on_without_a_conflict() {
+    let f = setup().await;
+    let id = "0123456789abcdef0123456789abcdef";
+    let theirs = f.imap.add_raw(
+        DRAFTS,
+        format!(
+            "Message-ID: <device@example.org>\r\nX-WeMailIt-Draft-Id: {id}\r\n\
+             X-WeMailIt-Draft-Rev: 4\r\nTo: bob@example.org\r\nSubject: Plans\r\n\r\nthere\r\n"
+        )
+        .as_bytes(),
+    );
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let entry = f.drafts_rows().await[0].clone();
+    let saved = f
+        .save(
+            Some(id),
+            Draft {
+                saved_copy: Some(entry.message),
+                ..draft("there, and here")
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.note, None, "{saved:?}");
+    assert_eq!(saved.draft_id, id);
+    assert_eq!(saved.old_copy, OldCopy::MovedToTrash);
+    assert!(!f.imap.uids(DRAFTS).contains(&theirs));
+    assert_eq!(f.messages(DRAFTS).len(), 1);
+    assert_eq!(f.messages("Trash").len(), 1);
+    assert_eq!(f.expunges(), Vec::<String>::new());
+}
+
+// ---------------------------------------------------- round two: Save To Sent
+
+impl Fixture {
+    /// Sends a saved draft while Sent cannot take its copy: the draft is
+    /// kept here ("Sent · Kept Here") with the message as it was sent.
+    async fn sent_but_kept(&self) -> DraftSaved {
+        let saved = self.save(None, draft("ready")).await.unwrap();
+        self.imap.with(|s| s.fail_append = true);
+        let outcome = self
+            .engine
+            .send_message(
+                self.account.id,
+                Draft {
+                    saved_copy: Some(saved.message_id),
+                    saved_draft_id: Some(saved.draft_id.clone()),
+                    ..draft("ready")
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let (_, removal) = outcome.sent_copy.into_parts();
+        assert_eq!(removal.unwrap().outcome().await, DraftRemoval::KeptHere);
+        saved
+    }
+
+    fn sent_appends(&self) -> usize {
+        self.commands()
+            .iter()
+            .filter(|c| *c == "APPEND Sent")
+            .count()
+    }
+
+    async fn save_to_sent(&self, copy: MessageId, key: &str) -> crate::Result<crate::SavedToSent> {
+        self.engine
+            .save_draft_to_sent(copy, crate::IdempotencyKey::new(key).unwrap())
+            .await
+    }
+}
+
+#[tokio::test]
+async fn save_to_sent_puts_the_sent_message_in_sent_then_removes_the_draft() {
+    let f = setup().await;
+    let saved = f.sent_but_kept().await;
+    let rows = f.drafts_rows().await;
+    assert!(rows[0].sent_copy_missing, "Save To Sent is offered");
+    f.imap.with(|s| s.fail_append = false);
+    let appends = f.sent_appends();
+    let done = f.save_to_sent(saved.message_id, "sts-1").await.unwrap();
+    assert!(!done.already_saved);
+    assert!(!done.replayed);
+    assert_eq!(done.draft, DraftRemoval::Removed);
+    assert_eq!(done.sent_folder, f.folder(FolderRole::Sent).await);
+    assert!(done.sent_message.is_some());
+    assert_eq!(f.sent_appends(), appends + 1);
+    let sent = f.messages("Sent");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].flags.iter().any(|f| f == "\\Seen"));
+    // Exactly the message that was sent: no draft headers.
+    assert_eq!(header(&sent[0].raw, "X-WeMailIt-Draft-Id").len(), 0);
+    assert_eq!(
+        header(&sent[0].raw, "Message-ID"),
+        header(&f.smtp.messages()[0].data, "Message-ID")
+    );
+    assert!(f.messages(DRAFTS).is_empty());
+    let commands = f.commands();
+    let append = commands.iter().rposition(|c| *c == "APPEND Sent").unwrap();
+    let expunge = commands
+        .iter()
+        .rposition(|c| c.starts_with("UID EXPUNGE"))
+        .expect("the draft is removed by its UID");
+    assert!(append < expunge, "the copy in Sent is saved first");
+    f.assert_no_plain_expunge();
+    // Nothing waits any more.
+    let again = f.save_to_sent(saved.message_id, "sts-2").await.unwrap_err();
+    assert!(
+        matches!(again, Error::NotFound { .. } | Error::Refused(_)),
+        "{again:?}"
+    );
+}
+
+/// Save To Sent put the message in Sent, but the draft could not be removed
+/// (`not_removed`): it is listed as in Sent, never as kept here waiting for
+/// Save To Sent, and a sync does not change that.
+#[tokio::test]
+async fn a_draft_left_after_save_to_sent_is_listed_as_in_sent() {
+    let f = setup_with(FakeConfig {
+        uidplus: false,
+        move_ext: false,
+        ..FakeConfig::default()
+    })
+    .await;
+    let saved = f.sent_but_kept().await;
+    f.imap.with(|s| s.fail_append = false);
+    let done = f.save_to_sent(saved.message_id, "sts-1").await.unwrap();
+    assert_eq!(done.draft, DraftRemoval::NotRemoved);
+    assert_eq!(f.messages("Sent").len(), 1);
+    assert_eq!(f.messages(DRAFTS).len(), 1, "the draft stays");
+    let rows = f.drafts_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].sent, Some(DraftSentState::InSent));
+    assert!(!rows[0].sent_copy_missing, "Save To Sent is not offered");
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let rows = f.drafts_rows().await;
+    assert_eq!(rows[0].sent, Some(DraftSentState::InSent));
+    assert!(!rows[0].sent_copy_missing);
+    assert_eq!(f.expunges(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_failed_save_to_sent_keeps_the_draft_and_can_be_retried() {
+    let f = setup().await;
+    let saved = f.sent_but_kept().await;
+    // Sent still cannot take it.
+    let err = f.save_to_sent(saved.message_id, "sts-1").await.unwrap_err();
+    assert!(!matches!(err, Error::Busy(_)), "{err:?}");
+    assert!(f.messages("Sent").is_empty());
+    assert_eq!(f.messages(DRAFTS).len(), 1, "the draft stays");
+    assert_eq!(f.expunges(), Vec::<String>::new());
+    assert!(f.drafts_rows().await[0].sent_copy_missing, "still offered");
+    // The same key tries again (nothing was done the first time).
+    f.imap.with(|s| s.fail_append = false);
+    let done = f.save_to_sent(saved.message_id, "sts-1").await.unwrap();
+    assert!(!done.replayed);
+    assert_eq!(done.draft, DraftRemoval::Removed);
+    assert_eq!(f.messages("Sent").len(), 1);
+    // A repeat answers the first outcome and appends nothing.
+    let appends = f.sent_appends();
+    let repeat = f.save_to_sent(saved.message_id, "sts-1").await.unwrap();
+    assert!(repeat.replayed);
+    assert_eq!(repeat.draft, DraftRemoval::Removed);
+    assert_eq!(repeat.sent_folder, done.sent_folder);
+    assert_eq!(f.sent_appends(), appends);
+    assert_eq!(f.messages("Sent").len(), 1, "never two copies");
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn save_to_sent_does_not_append_what_sent_already_holds() {
+    let f = setup().await;
+    let saved = f.sent_but_kept().await;
+    f.imap.with(|s| s.fail_append = false);
+    // An earlier try got there, but its answer was lost.
+    let submitted = f.smtp.messages()[0].data.clone();
+    f.imap.add_raw("Sent", &submitted);
+    let appends = f.sent_appends();
+    let done = f.save_to_sent(saved.message_id, "sts-1").await.unwrap();
+    assert!(done.already_saved);
+    assert_eq!(done.draft, DraftRemoval::Removed);
+    assert_eq!(f.sent_appends(), appends, "nothing was appended");
+    assert_eq!(f.messages("Sent").len(), 1);
+    assert!(f.messages(DRAFTS).is_empty());
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn save_to_sent_is_refused_for_a_draft_with_nothing_waiting() {
+    let f = setup().await;
+    let saved = f.save(None, draft("not sent")).await.unwrap();
+    let err = f.save_to_sent(saved.message_id, "sts-1").await.unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    assert_eq!(f.messages(DRAFTS).len(), 1);
+    assert!(f.messages("Sent").is_empty());
+    assert!(!f.drafts_rows().await[0].sent_copy_missing);
+}
+
+#[tokio::test]
+async fn a_sent_message_marked_deleted_in_sent_does_not_count_as_saved() {
+    let f = setup().await;
+    let saved = f.sent_but_kept().await;
+    f.imap.with(|s| s.fail_append = false);
+    // Another client deleted the copy in Sent and has not expunged it yet.
+    let submitted = f.smtp.messages()[0].data.clone();
+    let uid = f.imap.add_raw("Sent", &submitted);
+    f.imap.with(|s| {
+        let sent = s.mailboxes.iter_mut().find(|m| m.name == "Sent").unwrap();
+        let m = sent.messages.iter_mut().find(|m| m.uid == uid).unwrap();
+        m.flags.push("\\Deleted".into());
+    });
+    let appends = f.sent_appends();
+    let done = f.save_to_sent(saved.message_id, "sts-1").await.unwrap();
+    assert!(
+        !done.already_saved,
+        "a \\Deleted match is not the copy in Sent"
+    );
+    assert_eq!(f.sent_appends(), appends + 1, "appended again");
+    assert_eq!(f.messages("Sent").len(), 2);
+    assert_eq!(done.draft, DraftRemoval::Removed);
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn a_kept_sent_message_goes_when_its_draft_moves_to_trash() {
+    let f = setup().await;
+    let saved = f.sent_but_kept().await;
+    assert_eq!(f.engine.sent_messages_kept_for_tests(f.account.id).await, 1);
+    let drafts = f.folder(FolderRole::Drafts).await;
+    let report = f
+        .engine
+        .move_messages(
+            crate::model::ActionSelection {
+                folder: drafts,
+                messages: vec![saved.message_id],
+                conversations: Vec::new(),
+            },
+            crate::model::MoveTarget::Trash,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.results[0].outcome, crate::model::ActionOutcome::Done);
+    assert_eq!(f.engine.sent_messages_kept_for_tests(f.account.id).await, 0);
+    // Moved back, it is the person's copy, without Save To Sent.
+    let in_trash = report.results[0].moved_to.unwrap();
+    f.engine
+        .move_messages(
+            crate::model::ActionSelection {
+                folder: f.folder(FolderRole::Trash).await,
+                messages: vec![in_trash],
+                conversations: Vec::new(),
+            },
+            crate::model::MoveTarget::Folder(drafts),
+        )
+        .await
+        .unwrap();
+    let rows = f.drafts_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].sent_copy_missing);
+    assert!(f.messages("Sent").is_empty());
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn a_kept_sent_message_goes_when_its_draft_is_removed_elsewhere() {
+    let f = setup().await;
+    let saved = f.sent_but_kept().await;
+    let uid = f.messages(DRAFTS)[0].uid;
+    assert_eq!(f.engine.sent_messages_kept_for_tests(f.account.id).await, 1);
+    // Another client removed the draft; the next sync sees it gone.
+    f.imap.expunge(DRAFTS, uid);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.engine.sent_messages_kept_for_tests(f.account.id).await, 0);
+    let err = f.save_to_sent(saved.message_id, "sts-1").await.unwrap_err();
+    assert!(matches!(err, Error::NotFound { .. }), "{err:?}");
+    assert!(f.messages("Sent").is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_sent_twice_without_a_sent_copy_saves_both_to_sent() {
+    let f = setup().await;
+    let saved = f.sent_but_kept().await;
+    // Sent again from the same kept draft, and again without a Sent copy:
+    // the first message is not lost, both wait.
+    let outcome = f
+        .engine
+        .send_message(
+            f.account.id,
+            Draft {
+                saved_copy: Some(saved.message_id),
+                saved_draft_id: Some(saved.draft_id.clone()),
+                ..draft("ready")
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let (_, removal) = outcome.sent_copy.into_parts();
+    assert_eq!(removal.unwrap().outcome().await, DraftRemoval::KeptHere);
+    assert_eq!(f.engine.sent_messages_kept_for_tests(f.account.id).await, 2);
+    f.imap.with(|s| s.fail_append = false);
+    let done = f.save_to_sent(saved.message_id, "sts-1").await.unwrap();
+    assert_eq!(done.draft, DraftRemoval::Removed);
+    let mut in_sent: Vec<Vec<String>> = f
+        .messages("Sent")
+        .iter()
+        .map(|m| header(&m.raw, "Message-ID"))
+        .collect();
+    let mut submitted: Vec<Vec<String>> = f
+        .smtp
+        .messages()
+        .iter()
+        .map(|m| header(&m.data, "Message-ID"))
+        .collect();
+    in_sent.sort();
+    submitted.sort();
+    assert_eq!(in_sent, submitted, "each sent message is in Sent once");
+    assert_eq!(f.engine.sent_messages_kept_for_tests(f.account.id).await, 0);
+    assert!(f.messages(DRAFTS).is_empty());
+    f.assert_no_plain_expunge();
+}
+
+#[tokio::test]
+async fn a_choice_without_a_trash_folder_is_refused_and_both_stay() {
+    let f = setup().await;
+    let c = f.conflict().await;
+    f.imap.with(|s| s.mailboxes.retain(|m| m.name != "Trash"));
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let err = f
+        .choose(&c, c.other, crate::DraftKeep::Mine)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Refused(_)), "{err:?}");
+    assert_eq!(f.messages(DRAFTS).len(), 3);
+    assert!(!f.commands().iter().any(|c| c.starts_with("UID MOVE")));
+    assert_eq!(f.expunges(), Vec::<String>::new());
+}
+
 #[test]
 fn only_an_exact_single_draft_header_counts() {
     let id = "0123456789abcdef0123456789abcdef";

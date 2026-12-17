@@ -11,7 +11,10 @@ import type { SyncChoice, SyncSettingsWire } from "../api/types.ts";
 import { useContactsClient } from "../contacts/contactsClient.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ForgetRecentCard } from "./ForgetRecentCard.tsx";
+import { PictureSettingsCard } from "./PictureSettingsCard.tsx";
+import { RecentSearchesCard } from "./RecentSearchesCard.tsx";
 import { choiceLabel, type SyncSettingsClient } from "./syncSettings.ts";
+import { TrustedSendersCard } from "./TrustedSendersCard.tsx";
 
 export interface MailSettingsPageProps {
   client: SyncSettingsClient;
@@ -19,11 +22,13 @@ export interface MailSettingsPageProps {
   app: "web" | "desktop";
   /** After a choice was saved (the status bar and chip ask again when the next sync is). */
   onSaved?: (() => void) | undefined;
+  /** Whose recent searches the Search card turns on or off (absent: no card). */
+  searchPerson?: string | undefined;
 }
 
 const MANUAL_HINT = "Nothing is synced by itself, also not when WeMailIt opens.";
 
-export function MailSettingsPage({ client, app, onSaved }: MailSettingsPageProps) {
+export function MailSettingsPage({ client, app, onSaved, searchPerson }: MailSettingsPageProps) {
   const [settings, setSettings] = useState<SyncSettingsWire | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -221,7 +226,10 @@ export function MailSettingsPage({ client, app, onSaved }: MailSettingsPageProps
             )}
           </div>
         </section>
+        <PictureSettingsCard />
+        {client.senders && <TrustedSendersCard client={client.senders} app={app} />}
         {contacts && <ForgetRecentCard client={contacts} app={app} />}
+        {searchPerson !== undefined && <RecentSearchesCard person={searchPerson} />}
       </div>
     </>
   );

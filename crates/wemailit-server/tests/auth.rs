@@ -54,9 +54,9 @@ async fn login_sets_a_hardened_cookie_and_session_works() {
         .db()
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT COUNT(*) FROM sessions WHERE CAST(token_hash AS TEXT) = ?1",
+                "SELECT COUNT(*) FROM sessions WHERE token_hash = convert_to(?1::text, 'UTF8')",
                 [token],
-                |r| r.get::<_, i64>(0),
+                |r| r.get::<i64>(0),
             )?)
         })
         .await
@@ -907,7 +907,7 @@ async fn anonymous_audit_events_are_bounded() {
                     c.query_row(
                         "SELECT COUNT(*) FROM audit_log WHERE actor = 'anonymous'",
                         [],
-                        |r| r.get::<_, i64>(0),
+                        |r| r.get::<i64>(0),
                     )?,
                 ))
             })

@@ -49,7 +49,8 @@ use crate::dav::{path_key, DavKind};
 use crate::error::{Error, Result};
 use crate::model::{CalendarEventId, DavCollectionId};
 use crate::store::{
-    DeletedEventFacts, ItemIndex, KeptCopy, NewItem, ReminderState, WritableCalendar, WritableEvent,
+    DeletedEventFacts, DeletedMeeting, ItemIndex, KeptCopy, NewItem, ReminderState,
+    WritableCalendar, WritableEvent,
 };
 
 /// The content type of an item written.
@@ -117,6 +118,42 @@ pub(super) async fn fetch_one(
     })
 }
 
+/// What reading one item again showed.
+#[derive(Debug)]
+pub(super) enum Reread {
+    /// It is there (as now).
+    Found(Fetched),
+    /// The server says it is not there.
+    Missing,
+    /// Not known: no answer, or an answer that does not say.
+    Unknown,
+}
+
+/// Reads the item at `href` of calendar `calendar_href` again, telling a
+/// missing item from a read that failed (review L12, M1).
+pub(super) async fn reread(session: &mut DavSession, calendar_href: &str, href: &str) -> Reread {
+    let key = path_key(href);
+    match sync::fetch(
+        session,
+        DavKind::Calendar,
+        calendar_href,
+        &[href.to_owned()],
+    )
+    .await
+    {
+        Ok(batch) => {
+            if let Some(item) = batch.items.into_iter().find(|i| path_key(&i.href) == key) {
+                Reread::Found(item)
+            } else if batch.gone.iter().any(|g| path_key(g) == key || *g == key) {
+                Reread::Missing
+            } else {
+                Reread::Unknown
+            }
+        }
+        Err(_) => Reread::Unknown,
+    }
+}
+
 /// The path of a new item named `uid` in the calendar at `calendar`.
 pub(super) fn member_href(calendar: &str, uid: &str) -> String {
     if calendar.ends_with('/') {
@@ -156,7 +193,7 @@ fn is_changed_occurrence(data: &str) -> bool {
 
 /// Whether `occurrence` is an occurrence of the series `data` that is not
 /// changed on its own (rule expansion: run it with [`blocking`]).
-fn open_occurrence(data: &str, occurrence: i64) -> bool {
+pub(super) fn open_occurrence(data: &str, occurrence: i64) -> bool {
     is_series(data) && occurrence_start(data, occurrence).is_some()
 }
 
@@ -381,7 +418,11 @@ impl Scope {
     /// day's own editor (scope `occurrence`, its own event), never the
     /// series'; when it is no longer a day of the series at all, the editor
     /// says `not_an_occurrence`.
-    async fn editor_for(&self, e: WritableEvent, occurrence: Option<i64>) -> Result<EventEditor> {
+    pub(super) async fn editor_for(
+        &self,
+        e: WritableEvent,
+        occurrence: Option<i64>,
+    ) -> Result<EventEditor> {
         if let Some(occ) = occurrence {
             if !self.occurrence_open(&e, occ).await? {
                 if let Some(day) = self.changed_day(&e, occ).await? {
@@ -554,7 +595,7 @@ impl Scope {
     /// Stores the newer version `fetched` (if read) and answers its editor
     /// (of the day `occurrence`, when one was edited: that day's own event
     /// if it was changed on its own meanwhile).
-    async fn newer(
+    pub(super) async fn newer(
         &self,
         cal: &WritableCalendar,
         fetched: Option<Fetched>,
@@ -1101,7 +1142,7 @@ impl Scope {
                                 s.keep_deleted_event_copy(
                                     &owner,
                                     &c,
-                                    (&copy_href, Some((&series_href, &day_key))),
+                                    (&copy_href, Some((&series_href, &day_key, None))),
                                     &item,
                                     &facts,
                                     at,
@@ -1203,26 +1244,88 @@ impl Scope {
             .db()
             .call(move |s| s.deleted_events(&owner, &visible, now))
             .await?;
-        Ok(rows
+        // Each account's addresses, for a copy kept before its meeting
+        // facts were (read from the copy then).
+        let mut owns: Vec<(crate::model::AccountId, Vec<String>)> = Vec::new();
+        for r in &rows {
+            if r.meeting.is_none() && !owns.iter().any(|(a, _)| *a == r.account) {
+                owns.push((r.account, self.known_addresses(r.account).await?));
+            }
+        }
+        blocking(move || {
+            rows.into_iter()
+                .map(|r| {
+                    let facts = r.meeting.clone().unwrap_or_else(|| {
+                        let own = owns
+                            .iter()
+                            .find(|(a, _)| *a == r.account)
+                            .map_or(&[][..], |(_, o)| o.as_slice());
+                        r.raw
+                            .as_deref()
+                            .and_then(|raw| DeletedMeeting::of(raw, own))
+                            .unwrap_or_default()
+                    });
+                    DeletedEvent {
+                        id: r.id,
+                        account: r.account,
+                        calendar: r.calendar,
+                        calendar_name: r.calendar_name,
+                        summary: r.summary,
+                        start: r.start,
+                        all_day: r.all_day,
+                        start_date: r.start_date,
+                        deleted_at: r.deleted_at,
+                        people: facts.people,
+                        invited: facts.invited,
+                        your_answer: facts
+                            .answer
+                            .as_deref()
+                            .filter(|_| facts.invited)
+                            .map(crate::calendar::meeting::partstat_of),
+                        answers_by_wemailit: facts.invited && facts.client,
+                    }
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// The addresses that are account `account` itself
+    /// ([`crate::store::account_addresses`]).
+    pub(super) async fn known_addresses(
+        &self,
+        account: crate::model::AccountId,
+    ) -> Result<Vec<String>> {
+        Ok(self
+            .accounts()
+            .await?
             .into_iter()
-            .map(|r| DeletedEvent {
-                id: r.id,
-                account: r.account,
-                calendar: r.calendar,
-                calendar_name: r.calendar_name,
-                summary: r.summary,
-                start: r.start,
-                all_day: r.all_day,
-                start_date: r.start_date,
-                deleted_at: r.deleted_at,
-            })
-            .collect())
+            .find(|a| a.id == account)
+            .map_or_else(Vec::new, |a| crate::store::account_addresses(&a.config)))
+    }
+
+    /// How many people putting `copy` back invites again: the account's own
+    /// meeting, not cancelled, its people counted over every event of the
+    /// item (Meetings D6, review L2); else 0.
+    async fn people_of(&self, copy: &crate::store::DeletedCopy) -> Result<u32> {
+        let (account, id) = (copy.account, copy.id);
+        let stored = self
+            .db()
+            .read(move |s| s.deleted_event_meeting(account, id))
+            .await?;
+        if let Some(m) = stored {
+            return Ok(m.people);
+        }
+        let own = self.known_addresses(copy.account).await?;
+        let raw = copy.raw.clone();
+        blocking(move || DeletedMeeting::of(&raw, &own).map_or(0, |m| m.people)).await
     }
 
     /// [`OwnerHandle::restore_calendar_events`](crate::OwnerHandle::restore_calendar_events).
     pub(crate) async fn restore_calendar_events(
         &self,
         ids: Vec<i64>,
+        invite_again: bool,
         gate: SendGate,
     ) -> Result<Vec<EventRestoreResult>> {
         if ids.is_empty() || ids.len() > MAX_RESTORE_EVENTS {
@@ -1250,6 +1353,19 @@ impl Scope {
                     id,
                 })?;
             copies.push(copy);
+        }
+        // Meetings D6: a meeting of the account's with people is put back
+        // (and its people invited again) only when the person said so.
+        if !invite_again {
+            for copy in &copies {
+                if self.people_of(copy).await? > 0 {
+                    return Err(Error::invalid_config(
+                        "inviteAgain",
+                        "putting back a meeting with people invites them again; confirm with \
+                         Put Back And Invite Again",
+                    ));
+                }
+            }
         }
         let mut out = Vec::with_capacity(copies.len());
         let mut failed = false;
@@ -1286,6 +1402,55 @@ impl Scope {
         Ok(out)
     }
 
+    /// Whether the event of `copy` is already on the server, so putting it
+    /// back would make it twice: `Exists` (the copy is dropped),
+    /// `Unavailable` (not known) or `None` (it may be put back).
+    async fn already_there(
+        &self,
+        cal: &WritableCalendar,
+        copy: &crate::store::DeletedCopy,
+    ) -> Result<Option<EventRestoreOutcome>> {
+        let (account, id) = (copy.account, copy.id);
+        // The copy a move kept: when the event reached the other calendar,
+        // putting it back would make the same event twice (review H1).
+        match self.moved_copy_arrived(account, id).await? {
+            Some(false) => {}
+            Some(true) => {
+                self.db()
+                    .call(move |s| s.remove_deleted_event(account, id))
+                    .await?;
+                return Ok(Some(EventRestoreOutcome::Exists));
+            }
+            None => return Ok(Some(EventRestoreOutcome::Unavailable)),
+        }
+        // One changed day of a series: while that day is still in the
+        // series (its delete got no answer and did not happen), putting the
+        // copy back would show it twice. The copy is then dropped.
+        let origin = self
+            .db()
+            .read(move |s| s.deleted_event_origin(account, id))
+            .await?;
+        if let Some((series_href, day_key, frame)) = origin {
+            if !crate::dav::is_inside(&path_key(&series_href), &path_key(&cal.href)) {
+                return Ok(Some(EventRestoreOutcome::CalendarGone));
+            }
+            match self
+                .day_still_there(cal, &series_href, day_key, frame)
+                .await?
+            {
+                Some(false) => {}
+                Some(true) => {
+                    self.db()
+                        .call(move |s| s.remove_deleted_event(account, id))
+                        .await?;
+                    return Ok(Some(EventRestoreOutcome::Exists));
+                }
+                None => return Ok(Some(EventRestoreOutcome::Unavailable)),
+            }
+        }
+        Ok(None)
+    }
+
     async fn restore_event(
         &self,
         copy: &crate::store::DeletedCopy,
@@ -1304,40 +1469,13 @@ impl Scope {
             }
             _ => return Ok(EventRestoreOutcome::CalendarGone),
         };
-        // One changed day of a series: while that day is still in the
-        // series (its delete got no answer and did not happen), putting the
-        // copy back would show it twice. The copy is then dropped.
         let (account, id) = (copy.account, copy.id);
-        let origin = self
-            .db()
-            .read(move |s| s.deleted_event_origin(account, id))
-            .await?;
-        if let Some((series_href, day_key)) = origin {
-            if !crate::dav::is_inside(&path_key(&series_href), &path_key(&cal.href)) {
-                return Ok(EventRestoreOutcome::CalendarGone);
-            }
-            match self.day_still_there(&cal, &series_href, day_key).await? {
-                Some(false) => {}
-                Some(true) => {
-                    self.db()
-                        .call(move |s| s.remove_deleted_event(account, id))
-                        .await?;
-                    return Ok(EventRestoreOutcome::Exists);
-                }
-                None => return Ok(EventRestoreOutcome::Unavailable),
-            }
+        if let Some(outcome) = self.already_there(&cal, copy).await? {
+            return Ok(outcome);
         }
         // The account's meeting put back: the calendar server invites
         // everyone again.
-        let own = self.own_address(cal.account).await?;
-        let raw = copy.raw.clone();
-        let told = blocking(move || {
-            edit::main_key(&raw)
-                .and_then(|key| edit::meeting_of(&raw, &key, &own))
-                .filter(|m| m.organizer && !m.cancelled)
-                .map_or(0, |m| u32::try_from(m.attendees).unwrap_or(u32::MAX))
-        })
-        .await?;
+        let told = self.people_of(copy).await?;
         if !gate.check(told) {
             return Err(over_sending_limits());
         }
@@ -1414,13 +1552,16 @@ impl Scope {
     }
 
     /// Whether the series item at `series_href` of `cal` on the server
-    /// still holds the changed day `day_key`; `None` when that cannot be
-    /// told (no answer, or an item that cannot be read).
+    /// still holds the day `day_key`: as a changed day, or (`frame`, a day
+    /// the series' rule made when it was removed) as a day its rule still
+    /// makes and does not leave out. `None` when that cannot be told (no
+    /// answer, or an item that cannot be read).
     async fn day_still_there(
         &self,
         cal: &WritableCalendar,
         series_href: &str,
         day_key: String,
+        frame: Option<i64>,
     ) -> Result<Option<bool>> {
         let key = path_key(series_href);
         let fetched = self
@@ -1452,7 +1593,23 @@ impl Scope {
             }
             // The series is gone: the day is too.
             Ok(None) => Ok(Some(false)),
-            Ok(Some(item)) => blocking(move || edit::holds_event(&item.body, &day_key)).await,
+            Ok(Some(item)) => {
+                blocking(move || {
+                    let changed = edit::holds_event(&item.body, &day_key);
+                    match (changed, frame) {
+                        (Some(false), Some(frame)) => edit::main_key(&item.body).and_then(|key| {
+                            if edit::override_at(&item.body, &key, frame).is_some() {
+                                return Some(true);
+                            }
+                            let rows = crate::calendar::event::index_rows(&item.body).ok()?;
+                            let data = rows.into_iter().find(|r| r.key == key)?.data;
+                            Some(open_occurrence(&data, frame))
+                        }),
+                        (changed, _) => changed,
+                    }
+                })
+                .await
+            }
         }
     }
 

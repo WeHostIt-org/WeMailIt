@@ -53,6 +53,7 @@ use super::accounts::{AccountStatus, ServerConfirm};
 use super::attachments::SaveDialog;
 use super::error::{action_error, mail_error, CommandError, ErrorCode};
 use super::limits::{InFlight, InFlightGuard, Policy, Window};
+use super::pictures::FolderDialog;
 use super::send::{link_not_found, prepare, send_error, Prepared};
 use super::sent_copies::{Recorded, Registry};
 use super::wire::{
@@ -105,31 +106,111 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_contacts_deleted",
     "mail_contacts_restore",
     "mail_contacts_export",
+    "mail_list_create",
+    "mail_list_update",
+    "mail_list_copy",
+    "mail_list_undo",
+    "mail_contact_lists",
+    "mail_contact_duplicates",
+    "mail_hide_duplicates",
+    "mail_merge_preview",
+    "mail_merge_contacts",
+    "mail_merge_finish",
+    "mail_merge_undo",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
     "mail_calendar_set_shown",
     "mail_calendar_events",
     "mail_calendar_event",
+    "mail_calendar_search",
     "mail_calendar_event_editor",
     "mail_calendar_event_create",
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
+    "mail_calendar_event_transfer",
+    "mail_calendar_event_split",
+    "mail_calendar_transfers",
+    "mail_calendar_transfer_resolve",
     "mail_calendar_deleted",
     "mail_calendar_restore",
     "mail_calendar_settings",
     "mail_calendar_set_settings",
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
+    "mail_calendar_subscribe",
+    "mail_calendar_subscription_refresh",
+    "mail_calendar_subscription_update",
+    "mail_calendar_subscription_remove",
+    "mail_calendar_subscription_restore",
+    "mail_calendar_subscriptions_removed",
+    "mail_calendar_import_read",
+    "mail_calendar_import_preview",
+    "mail_calendar_import_events",
+    "mail_calendar_import_forget",
+    "mail_calendar_export",
     "mail_calendar_event_answer",
+    "mail_calendar_free_busy",
     "mail_message_invitation",
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
     "mail_message_invitation_remove",
+    "mail_message_invitation_add",
     "mail_drafts_folder",
     "mail_set_drafts_folder",
     "mail_save_draft",
     "mail_open_draft",
+    "mail_choose_draft_copy",
+    "mail_save_draft_to_sent",
+    "mail_pictures",
+    "mail_trust_sender",
+    "mail_trusted_senders",
+    "mail_remove_trusted_sender",
+    "mail_tags",
+    "mail_tag_create",
+    "mail_tag_change",
+    "mail_tag_remove",
+    "mail_tag_restore",
+    "mail_tag_adopt",
+    "mail_tags_common",
+    "mail_tag_mail",
+    "mail_folder_tag_rules",
+    "mail_tag_conversations",
+    "mail_tag_places",
+    "mail_search_server",
+    "mail_search_server_open",
+    "mail_saved_searches",
+    "mail_saved_search_create",
+    "mail_saved_search_change",
+    "mail_saved_search_remove",
+    "mail_saved_search_restore",
+    "mail_signatures",
+    "mail_signature",
+    "mail_signature_create",
+    "mail_signature_save",
+    "mail_signature_remove",
+    "mail_signature_restore",
+    "mail_signature_defaults",
+    "mail_signature_settings",
+    "mail_templates",
+    "mail_template",
+    "mail_template_file",
+    "mail_template_create",
+    "mail_template_save",
+    "mail_template_remove",
+    "mail_template_restore",
+    "mail_scheduled",
+    "mail_schedule_send",
+    "mail_scheduled_pause",
+    "mail_scheduled_time",
+    "mail_scheduled_send_now",
+    "mail_scheduled_keep",
+    "mail_snoozed",
+    "mail_snooze",
+    "mail_snooze_time",
+    "mail_snooze_wake",
+    "mail_snoozed_folder",
+    "mail_set_snoozed_folder",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -161,6 +242,11 @@ struct Inner {
     in_flight: InFlight,
     /// The Save dialog of `mail_save_attachment` ([`MailHost::set_save_dialog`]).
     save_dialog: OnceLock<Arc<dyn SaveDialog>>,
+    /// The folder choice of `mail_save_pictures` and `mail_save_attachments`
+    /// ([`MailHost::set_folder_dialog`]).
+    folder_dialog: OnceLock<Arc<dyn FolderDialog>>,
+    /// Save All of attachments: the runs and what waits for Try Again.
+    save_all: Mutex<super::save_all::SaveAllState>,
     /// The confirmation of a new mail server in Server Settings
     /// ([`MailHost::set_server_confirm`]).
     server_confirm: OnceLock<Arc<dyn ServerConfirm>>,
@@ -168,7 +254,7 @@ struct Inner {
     background: Mutex<Option<BackgroundSync<AccountId>>>,
     /// The one sync slot, for `mail_sync_account` and background syncs.
     sync_slots: SyncSlots<(), Shared>,
-    /// How often mail syncs by itself (Settings → Mail), as saved.
+    /// How often mail syncs by itself (Settings â†’ Mail), as saved.
     sync_choice: Mutex<SyncChoice>,
     /// Where the choice is saved ([`MailHost::set_settings_file`]); without
     /// one (tests) it is kept in memory only.
@@ -177,6 +263,13 @@ struct Inner {
     /// in use), so two saves never interleave and the file and the choice in
     /// use always end as the same, the last one.
     saving_choice: tokio::sync::Mutex<()>,
+    /// Set while a linked app is locked (`crate::server_link`): every mail,
+    /// account and attachment command, the mail frame and background sync
+    /// refuse ([`MailHost::check_unlocked`]).
+    locked: std::sync::atomic::AtomicBool,
+    /// How background sync was started, to start it again after a lock
+    /// ([`MailHost::set_locked`]); cleared when it is stopped for good.
+    background_resume: Mutex<Option<(BackgroundSyncConfig, tokio::runtime::Handle)>>,
 }
 
 #[derive(Debug, Default)]
@@ -185,10 +278,12 @@ struct State {
     sends: Window,
     send_recipients: Window,
     searches: Window,
+    server_searches: Window,
     actions: Window,
     checks: Window,
     downloads: Window,
     image_loads: Window,
+    pictures: Window,
     filters: Window,
     vacation_reads: Window,
     filter_apply: Window,
@@ -197,9 +292,11 @@ struct State {
     contacts_sync: Window,
     contacts_write: Window,
     contacts_recipients: Window,
+    contacts_duplicates: Window,
     calendar: Window,
     calendar_sync: Window,
     calendar_write: Window,
+    calendar_free_busy: Window,
     drafts: Window,
     drafts_read: Window,
     sending: bool,
@@ -210,6 +307,9 @@ struct State {
     downloading: usize,
     /// Stops the account check that is running (`account_add_cancel`).
     cancel_check: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Which account check holds `checking`: a stopped check gives its place
+    /// back at once, and its slot then frees nothing when it ends.
+    check_turn: u64,
     /// Per account, bumped whenever its passwords or servers change (and when it
     /// is removed): a sync that started before answers about the old ones, so
     /// its outcome is not recorded and its refusal removes nothing.
@@ -247,6 +347,8 @@ enum SlotKind {
 pub(super) struct Slot {
     inner: Arc<Inner>,
     kind: SlotKind,
+    /// For an account check: its turn ([`State::check_turn`]).
+    turn: u64,
 }
 
 impl Drop for Slot {
@@ -257,10 +359,13 @@ impl Drop for Slot {
             SlotKind::Search => state.searching = state.searching.saturating_sub(1),
             SlotKind::Action => state.acting = state.acting.saturating_sub(1),
             SlotKind::Download => state.downloading = state.downloading.saturating_sub(1),
-            SlotKind::Check => {
+            // Only while it still holds the place: a stopped check gave it
+            // back already, maybe to the next one.
+            SlotKind::Check if state.check_turn == self.turn => {
                 state.checking = false;
                 state.cancel_check = None;
             }
+            SlotKind::Check => {}
         }
     }
 }
@@ -303,14 +408,97 @@ impl MailHost {
                 sent_copies: Mutex::new(Registry::default()),
                 in_flight: InFlight::default(),
                 save_dialog: OnceLock::new(),
+                folder_dialog: OnceLock::new(),
+                save_all: Mutex::new(super::save_all::SaveAllState::default()),
                 server_confirm: OnceLock::new(),
                 background: Mutex::new(None),
                 sync_slots: SyncSlots::new(),
                 sync_choice: Mutex::new(SyncChoice::default()),
                 settings_file: OnceLock::new(),
                 saving_choice: tokio::sync::Mutex::new(()),
+                locked: std::sync::atomic::AtomicBool::new(false),
+                background_resume: Mutex::new(None),
             }),
         }
+    }
+
+    /// Locks or unlocks the mail (a linked app the server locked, or one
+    /// offline too long; see `crate::server_link`). While locked, every mail,
+    /// account and attachment command and the mail frame refuse with
+    /// [`CommandError::locked`]. Locking also stops background sync (and the
+    /// Inbox watch it runs, so nothing goes on with a handle taken before);
+    /// unlocking starts it again as it was started. Returns whether the lock
+    /// changed.
+    pub fn set_locked(&self, locked: bool) -> bool {
+        let was = self
+            .inner
+            .locked
+            .swap(locked, std::sync::atomic::Ordering::SeqCst);
+        if was == locked {
+            return false;
+        }
+        if locked {
+            // Save All forgets what waits for Try Again (folder paths and
+            // attachment names) and every run stops before its next file.
+            self.save_all_state().lock();
+        }
+        let resume = self
+            .inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((config, runtime)) = resume {
+            if locked {
+                let running = self
+                    .inner
+                    .background
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(background) = running {
+                    runtime.spawn(async move {
+                        background.stop().await;
+                        tracing::info!("background mail sync stopped while locked");
+                    });
+                }
+            } else {
+                self.start_background_sync(config, &runtime);
+            }
+        }
+        true
+    }
+
+    /// Whether the mail is locked ([`Self::set_locked`]).
+    pub fn is_locked(&self) -> bool {
+        self.inner.locked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `Err(locked)` while the mail is locked. Called first by every command
+    /// dispatcher, and again by [`Self::engine`], through which every mail
+    /// operation goes.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::locked`] while locked.
+    pub fn check_unlocked(&self) -> Result<(), CommandError> {
+        if self.is_locked() {
+            Err(CommandError::locked())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// How many mail accounts there are, for a linked app's check-in (a count
+    /// only, never which). Read also while locked: it opens no mail.
+    pub async fn account_count(&self) -> Option<usize> {
+        let engine = self.inner.engine.as_ref()?;
+        engine
+            .for_owner(OwnerId::local())
+            .accounts()
+            .await
+            .ok()
+            .map(|a| a.len())
     }
 
     /// Sends, Sent copies and actions that are running: the app does not exit
@@ -320,6 +508,7 @@ impl MailHost {
     }
 
     pub(super) fn engine(&self) -> Result<&Engine, CommandError> {
+        self.check_unlocked()?;
         self.inner
             .engine
             .as_ref()
@@ -388,11 +577,13 @@ impl MailHost {
                     ));
                 }
                 state.checking = true;
+                state.check_turn += 1;
             }
         }
         Ok(Slot {
             inner: self.inner.clone(),
             kind,
+            turn: state.check_turn,
         })
     }
 }
@@ -414,6 +605,11 @@ impl MailHost {
             .ok_or_else(CommandError::internal)
     }
 
+    /// Counts one Search On The Mail Server, before anything is looked at.
+    pub(super) fn hit_server_search(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.server_searches, |p| p.server_searches)
+    }
+
     /// Counts one attachment save, before anything is looked at.
     pub(super) fn hit_download(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.downloads, |p| p.downloads)
@@ -422,6 +618,37 @@ impl MailHost {
     /// Counts one Load Images request, before anything is looked at.
     pub(super) fn hit_load_images(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.image_loads, |p| p.image_loads)
+    }
+
+    /// Counts one pictures request, before anything is looked at.
+    pub(super) fn hit_pictures(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.pictures, |p| p.pictures)
+    }
+
+    /// Sets the folder choice `mail_save_pictures` asks (the native one in
+    /// the app, a stand-in in tests). Only the first call counts; without
+    /// one, Save All fails with `internal`.
+    pub fn set_folder_dialog(&self, dialog: Arc<dyn FolderDialog>) {
+        let _ = self.inner.folder_dialog.set(dialog);
+    }
+
+    pub(super) fn folder_dialog(&self) -> Result<Arc<dyn FolderDialog>, CommandError> {
+        self.inner
+            .folder_dialog
+            .get()
+            .cloned()
+            .ok_or_else(CommandError::internal)
+    }
+
+    /// The state of Save All for attachments (`mail_save_attachments`).
+    pub(super) fn save_all_state(
+        &self,
+    ) -> std::sync::MutexGuard<'_, super::save_all::SaveAllState> {
+        // Lists only: a panic while holding the lock leaves nothing unsafe.
+        self.inner
+            .save_all
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Counts one filter request (`mail_filters`, `mail_save_filters`) or
@@ -469,6 +696,12 @@ impl MailHost {
         self.hit(|s| &mut s.contacts_recipients, |p| p.contacts_recipients)
     }
 
+    /// Counts one Find Duplicates over a whole account, before anything is
+    /// looked at.
+    pub(super) fn hit_contacts_duplicates(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_duplicates, |p| p.contacts_duplicates)
+    }
+
     /// Counts one calendar read or show/hide (every calendar command but
     /// starting a sync), before anything is looked at.
     pub(super) fn hit_calendar(&self) -> Result<(), CommandError> {
@@ -481,10 +714,16 @@ impl MailHost {
     }
 
     /// Counts one calendar change (an event added, changed, deleted or
-    /// restored, Settings → Calendar saved, a reminder dismissed or
+    /// restored, Settings â†’ Calendar saved, a reminder dismissed or
     /// snoozed), before anything is looked at.
     pub(super) fn hit_calendar_write(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.calendar_write, |p| p.calendar_write)
+    }
+
+    /// Counts one busy-time question of the Scheduling Assistant, before
+    /// anything is looked at.
+    pub(super) fn hit_calendar_free_busy(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.calendar_free_busy, |p| p.calendar_free_busy)
     }
 
     /// Counts one draft save or Drafts folder change, before anything is
@@ -507,6 +746,12 @@ impl MailHost {
     /// One of the saves that may run at once.
     pub(super) fn download_slot(&self) -> Result<Slot, CommandError> {
         self.slot(SlotKind::Download)
+    }
+
+    /// One of the send slots (as `mail_send`): Send Now of a scheduled
+    /// message.
+    pub(super) fn send_slot(&self) -> Result<Slot, CommandError> {
+        self.slot(SlotKind::Send)
     }
 }
 
@@ -550,14 +795,23 @@ impl MailHost {
     }
 
     /// From here the running check can no longer be stopped.
-    pub(super) fn keep_check(&self) {
-        self.inner.lock_state().cancel_check = None;
+    pub(super) fn keep_check(&self, slot: &Slot) {
+        let mut state = self.inner.lock_state();
+        // A check that was stopped meanwhile leaves the next one's Stop alone.
+        if state.check_turn == slot.turn {
+            state.cancel_check = None;
+        }
     }
 
-    /// Stops the running account check, if it can still be stopped.
+    /// Stops the running account check, if it can still be stopped, and gives
+    /// its place back at once: the next Detect Settings or Add Account does
+    /// not have to wait for the stopped one to wind down.
     pub(super) fn cancel_check(&self) {
-        if let Some(tx) = self.inner.lock_state().cancel_check.take() {
+        let mut state = self.inner.lock_state();
+        if let Some(tx) = state.cancel_check.take() {
             let _ = tx.send(());
+            state.checking = false;
+            state.check_turn += 1;
         }
     }
 
@@ -608,6 +862,8 @@ impl MailHost {
     pub(super) fn forget_account(&self, account: AccountId) {
         self.bump_password_epoch(account);
         self.inner.lock_copies().forget_account(account.0);
+        // Save All results are kept by message, not account: forget them all.
+        self.save_all_state().forget_results();
     }
 
     /// What a finished sync of `account` (started at password epoch `epoch`)
@@ -689,7 +945,11 @@ fn to_record(
 ///
 /// The command's error; `not_found` for a name that is not a mail command.
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    let result = run(host, name, args).await;
+    // A locked app answers nothing, before the arguments are read.
+    let result = match host.check_unlocked() {
+        Ok(()) => run(host, name, args).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = &result {
         // The command and the code only: never arguments or content.
         if err.status >= 500 {
@@ -703,16 +963,24 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
 
 async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
     let limit = match name {
-        "mail_send" | "mail_save_draft" => max_request_bytes(host.engine()?.limits()),
+        "mail_send" | "mail_save_draft" | "mail_schedule_send" => {
+            max_request_bytes(host.engine()?.limits())
+        }
         "mail_save_filters" => super::filters::MAX_FILTERS_ARGS_BYTES,
         "mail_apply_filter" => super::filters::MAX_APPLY_ARGS_BYTES,
         "mail_save_vacation" => super::vacation::MAX_VACATION_ARGS_BYTES,
         "mail_contact_create" | "mail_contact_update" => {
             super::contacts_write::MAX_CONTACT_ARGS_BYTES
         }
+        "mail_list_create" | "mail_list_update" => super::contacts_lists::MAX_LIST_ARGS_BYTES,
         "mail_calendar_event_create" | "mail_calendar_event_update" => {
             super::calendar_write::MAX_EVENT_ARGS_BYTES
         }
+        "mail_calendar_import_read" => super::calendar_subscribe::MAX_IMPORT_ARGS_BYTES,
+        "mail_signature_create" | "mail_signature_save" => {
+            super::signatures::MAX_SIGNATURE_ARGS_BYTES
+        }
+        "mail_template_create" | "mail_template_save" => super::signatures::MAX_TEMPLATE_ARGS_BYTES,
         _ => MAX_ARGS_BYTES,
     };
     if json_size(&args, limit) > limit {
@@ -746,17 +1014,42 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         name if super::contacts_write::CONTACTS_WRITE_COMMANDS.contains(&name) => {
             super::contacts_write::dispatch(host, name, args).await
         }
+        name if super::contacts_lists::LIST_COMMANDS.contains(&name) => {
+            super::contacts_lists::dispatch(host, name, args).await
+        }
+        name if super::contacts_merge::MERGE_COMMANDS.contains(&name) => {
+            super::contacts_merge::dispatch(host, name, args).await
+        }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await
         }
         name if super::calendar_write::CALENDAR_WRITE_COMMANDS.contains(&name) => {
             super::calendar_write::dispatch(host, name, args).await
         }
+        name if super::calendar_subscribe::CALENDAR_SUBSCRIBE_COMMANDS.contains(&name) => {
+            super::calendar_subscribe::dispatch(host, name, args).await
+        }
         name if super::calendar_meeting::CALENDAR_MEETING_COMMANDS.contains(&name) => {
             super::calendar_meeting::dispatch(host, name, args).await
         }
+        "mail_calendar_free_busy" => super::calendar_freebusy::free_busy(host, args).await,
         name if super::drafts::DRAFTS_COMMANDS.contains(&name) => {
             super::drafts::dispatch(host, name, args).await
+        }
+        name if super::pictures::PICTURES_COMMANDS.contains(&name) => {
+            super::pictures::dispatch(host, name, args).await
+        }
+        name if super::tags::TAG_COMMANDS.contains(&name) => {
+            super::tags::dispatch(host, name, args).await
+        }
+        name if super::search::SEARCH_COMMANDS.contains(&name) => {
+            super::search::dispatch(host, name, args).await
+        }
+        name if super::signatures::SIGNATURE_COMMANDS.contains(&name) => {
+            super::signatures::dispatch(host, name, args).await
+        }
+        name if super::later::LATER_COMMANDS.contains(&name) => {
+            super::later::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }
@@ -813,7 +1106,7 @@ pub(super) fn id(value: i64) -> Result<i64, CommandError> {
 }
 
 /// An offset or page size: a whole number in `range`, else `422` on `field`.
-fn bounded(
+pub(super) fn bounded(
     value: Option<i64>,
     default: u32,
     range: std::ops::RangeInclusive<u32>,
@@ -892,6 +1185,8 @@ fn search_problem(code: &str, message: &str) -> CommandError {
     CommandError::problem("q", code, message)
 }
 
+// Each request field checked in the server's order, then the page mapped.
+#[allow(clippy::too_many_lines)]
 async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, CommandError> {
     host.hit(|s| &mut s.searches, |p| p.searches)?;
     let mail = host.mail()?;
@@ -922,8 +1217,66 @@ async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, Com
         "limit",
         &format!("Use a whole number (limit: 1 to {max_page})."),
     )?;
+    if query.paging.offset >= wemailit_core::SEARCH_MAX_RESULTS {
+        return Err(CommandError::problem(
+            "offset",
+            "too_far",
+            &format!(
+                "Only the first {} results can be shown. Add words or filters.",
+                wemailit_core::SEARCH_MAX_RESULTS
+            ),
+        ));
+    }
+    query.include_junk_and_trash = request.include_junk_and_trash.unwrap_or(false);
+    query.sort = match request.sort.unwrap_or_default() {
+        super::wire::SearchSortWire::Newest => wemailit_core::SearchSort::Newest,
+        super::wire::SearchSortWire::Oldest => wemailit_core::SearchSort::Oldest,
+    };
+    let filters = &mut query.filters;
+    filters.from = request.from;
+    filters.sent_to = request.sent_to;
+    filters.subject = request.subject;
+    filters.after = request.after;
+    filters.before = request.before;
+    filters.has_attachment = request.has_attachment.unwrap_or(false);
+    filters.unread = request.unread.unwrap_or(false);
+    filters.flagged = request.flagged.unwrap_or(false);
+    if let Some(keywords) = request.keywords.filter(|k| !k.is_empty()) {
+        if keywords.len() > wemailit_core::SEARCH_MAX_KEYWORDS {
+            return Err(CommandError::problem(
+                "keywords",
+                "too_many",
+                "This filter names too many things.",
+            ));
+        }
+        filters.keywords = Some(wemailit_core::KeywordFilter::AnyOf(keywords));
+    }
+    if let Some(folders) = request.folder_ids {
+        if folders.len() > wemailit_core::SEARCH_MAX_FILTER_FOLDERS {
+            return Err(CommandError::problem(
+                "folderIds",
+                "too_many",
+                "This filter names too many things.",
+            ));
+        }
+        for folder in folders {
+            filters.folders.push(FolderId(id(folder)?));
+        }
+    }
+    let blank = |t: &Option<String>| t.as_deref().is_none_or(|t| t.trim().is_empty());
+    let any_filter = !blank(&filters.from)
+        || !blank(&filters.sent_to)
+        || !blank(&filters.subject)
+        || filters.after.is_some()
+        || filters.before.is_some()
+        || filters.has_attachment
+        || filters.unread
+        || filters.flagged
+        || filters.keywords.is_some()
+        || !filters.folders.is_empty();
     match request.q {
         Some(text) if !text.trim().is_empty() => query.text = text,
+        _ if any_filter => {}
         _ => return Err(search_problem("required", "Enter something to search for.")),
     }
     // The slot moves into the engine's store work and counts until that work
@@ -933,13 +1286,45 @@ async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, Com
     let _cancel = CancelOnDrop(query.control.clone());
     match mail.search(query).await {
         Ok(page) => Ok(page.into()),
-        Err(e) if e.code == MailCode::InvalidInput => Err(search_problem(
-            "too_long",
-            &format!(
-                "Use at most {} characters and {} words.",
-                limits.max_search_chars, limits.max_search_words
-            ),
-        )),
+        Err(e) if e.code == MailCode::InvalidInput => {
+            // The server's answers, field by field.
+            let (field, code, message) = match e.field {
+                Some("search.from") => ("from", "too_long", None),
+                Some("search.sent_to") => ("sentTo", "too_long", None),
+                Some("search.subject") => ("subject", "too_long", None),
+                Some("search.after") => (
+                    "after",
+                    "invalid",
+                    Some("The first day must come before the last day.".to_owned()),
+                ),
+                Some("search.keywords") => (
+                    "keywords",
+                    "too_many",
+                    Some("This filter names too many things.".to_owned()),
+                ),
+                Some("search.folders") => (
+                    "folderIds",
+                    "too_many",
+                    Some("This filter names too many things.".to_owned()),
+                ),
+                Some("search.offset") => (
+                    "offset",
+                    "too_far",
+                    Some(format!(
+                        "Only the first {} results can be shown. Add words or filters.",
+                        wemailit_core::SEARCH_MAX_RESULTS
+                    )),
+                ),
+                _ => ("q", "too_long", None),
+            };
+            let message = message.unwrap_or_else(|| {
+                format!(
+                    "Use at most {} characters and {} words.",
+                    limits.max_search_chars, limits.max_search_words
+                )
+            });
+            Err(CommandError::problem(field, code, &message))
+        }
         Err(e) if e.code == MailCode::Timeout => Err(search_problem(
             "too_broad",
             "This search takes too long. Add more words, or longer ones.",
@@ -1006,6 +1391,7 @@ async fn body(host: &MailHost, args: MessageArgs) -> Result<MessageBodyView, Com
             .map(|a| MailAttachmentView {
                 forwardable: wemailit_core::forwardable(&a),
                 index: a.index,
+                content_id: a.content_id.filter(|_| a.inline),
                 filename: a.filename,
                 content_type: a.content_type,
                 size: a.size,
@@ -1120,7 +1506,7 @@ async fn run_account_sync(host: &MailHost, mail: &OwnerHandle, account: AccountI
 // ---------------------------------------------------------------------------
 
 /// How often each account syncs by itself on the desktop at most: the
-/// person's choice in Settings → Mail ([`SyncChoice`]) can only make it less
+/// person's choice in Settings â†’ Mail ([`SyncChoice`]) can only make it less
 /// frequent, or turn it off ("Only When I Press Sync").
 pub const BACKGROUND_SYNC_INTERVAL: Duration = wemailit_core::background::DEFAULT_INTERVAL;
 
@@ -1276,10 +1662,21 @@ impl BackgroundHost for DesktopSync {
                 let work = async {
                     let contacts = mail.sync_contacts_in_background(account).await;
                     let calendars = mail.sync_calendars_in_background(account).await;
-                    (contacts, calendars)
+                    // Then the subscribed calendars that are due, read by
+                    // this computer from their sites (never the mail
+                    // server; a few a pass, the rest at the next one).
+                    let subscriptions = mail.refresh_due_subscriptions().await;
+                    (contacts, calendars, subscriptions)
                 };
                 match after.until_give_way(work).await {
-                    Some((contacts, calendars)) => {
+                    Some((contacts, calendars, subscriptions)) => {
+                        if let Err(e) = subscriptions {
+                            tracing::warn!(
+                                account = account.0,
+                                code = e.code.as_str(),
+                                "background calendar subscriptions failed"
+                            );
+                        }
                         if let Err(e) = contacts {
                             tracing::warn!(
                                 account = account.0,
@@ -1333,13 +1730,22 @@ impl BackgroundHost for DesktopSync {
 
 impl MailHost {
     /// Starts background sync with `config` on `runtime`, unless it runs
-    /// already or the engine did not start.
+    /// already or the engine did not start. While the mail is locked it is
+    /// only remembered, and starts when the lock is lifted.
     pub fn start_background_sync(
         &self,
         config: BackgroundSyncConfig,
         runtime: &tokio::runtime::Handle,
     ) {
         if self.inner.engine.is_none() {
+            return;
+        }
+        *self
+            .inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((config.clone(), runtime.clone()));
+        if self.is_locked() {
             return;
         }
         let mut running = self
@@ -1397,6 +1803,12 @@ impl MailHost {
     /// ended (a sync stopped half-way keeps what it synced). Does nothing when
     /// it does not run.
     pub async fn stop_background_sync(&self) {
+        // For good: an unlock does not start it again.
+        self.inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let running = self
             .inner
             .background
@@ -1684,7 +2096,7 @@ async fn sync_status(host: &MailHost, _: NoArgs) -> Result<SyncStatusView, Comma
 
 /// The local owner's folder with this id; anything else is "not found".
 /// Checked before the request is looked at, as on the server.
-async fn own_folder(mail: &OwnerHandle, folder: i64) -> Result<FolderId, CommandError> {
+pub(super) async fn own_folder(mail: &OwnerHandle, folder: i64) -> Result<FolderId, CommandError> {
     let folder = FolderId(id(folder)?);
     for account in mail.accounts().await.map_err(|e| mail_error(&e))? {
         let folders = mail
@@ -1699,7 +2111,7 @@ async fn own_folder(mail: &OwnerHandle, folder: i64) -> Result<FolderId, Command
 }
 
 /// The selection of an action in `folder` (the server's `selection`).
-fn selection(
+pub(super) fn selection(
     folder: FolderId,
     message_ids: &[i64],
     conversation_ids: &[i64],
@@ -1762,6 +2174,29 @@ where
         Ok(Err(e)) => Err(action_error(&e)),
         Err(_) => Err(CommandError::internal()),
     }
+}
+
+impl MailHost {
+    /// Counts one change towards the mail action window (the server's
+    /// `count_action`), for commands of other modules.
+    pub(super) fn hit_action(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.actions, |p| p.actions)
+    }
+}
+
+/// Puts a tag's keyword on the selected messages or takes it off, in an
+/// action slot, like [`set_flags`] (the tag commands' `mail_tag_mail`).
+pub(super) async fn run_keyword_action(
+    host: &MailHost,
+    selection: ActionSelection,
+    change: wemailit_core::tags::KeywordChange,
+) -> Result<ActionReportView, CommandError> {
+    let mail = host.mail()?;
+    let slot = host.slot(SlotKind::Action)?;
+    run_action(host, slot, async move {
+        mail.set_keyword(selection, change).await
+    })
+    .await
 }
 
 async fn set_flags(host: &MailHost, args: FlagsArgs) -> Result<ActionReportView, CommandError> {
@@ -2047,6 +2482,7 @@ mod tests {
         use wemailit_core::{AuthDetail, ErrorCode, MailError};
         let error = |code: ErrorCode, auth: Option<AuthDetail>| MailError {
             retry_after: None,
+            picture: None,
             code,
             message: "x".to_owned(),
             field: None,

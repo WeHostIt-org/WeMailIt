@@ -129,13 +129,7 @@ async fn audit_actions(a: &mut Client<'_>) -> Vec<Value> {
 }
 
 fn db_bytes(s: &TestServer) -> Vec<u8> {
-    let mut all = Vec::new();
-    for name in ["server.db", "server.db-wal"] {
-        if let Ok(b) = std::fs::read(s.dir.path().join(name)) {
-            all.extend(b);
-        }
-    }
-    all
+    s.dir.db_bytes()
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -1198,6 +1192,8 @@ async fn single_sign_on_sessions_confirm_with_a_code_or_not_at_all() {
                     client_ip: None,
                     method: "sso:example-sso",
                     second_step: wemailit_server::store::SecondStep::None,
+                    first_step: "single_sign_on",
+                    passkey_id: None,
                     label: "Test",
                     verified_endpoint: None,
                 },
@@ -1421,6 +1417,122 @@ async fn administrators_reset_others_but_not_themselves() {
     assert_eq!(entry["actor"], ADMIN_EMAIL);
     assert_eq!(entry["details"]["target"], USER_EMAIL);
     assert_eq!(entry["details"]["reason"], "Lost phone");
+    assert_eq!(entry["details"]["fromRecoverySignIn"], false);
+}
+
+/// adminrecover-sec L2 (a, b): an administrator with two-step verification on
+/// opens a recovery session with a code and confirms with a code (the password
+/// is not a proof there), then resets ANOTHER administrator. The reset gives the
+/// other administrator no session: they still need their own first step.
+#[tokio::test]
+async fn a_recovery_session_with_a_second_step_resets_another_administrator() {
+    let s = TestServer::new();
+    let (_a, key, _) = admin_with_two_step(&s).await;
+    // A second administrator, with two-step verification on and a session.
+    s.add_user(USER_EMAIL, USER_PASSWORD).await;
+    s.dir.sql(|c| {
+        c.execute(
+            "UPDATE users SET role = 'administrator' WHERE email = 'user@example.com'",
+            [],
+        )
+        .unwrap();
+    });
+    let mut b = s.client();
+    let r = b.login(USER_EMAIL, USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["user"]["role"], "administrator", "{}", r.body);
+    let _ = enrol(&mut b, USER_PASSWORD).await;
+    let sessions_of_b = |s: &TestServer| -> i64 {
+        s.dir.sql(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM sessions s JOIN users u ON u.id = s.user_id \
+                 WHERE u.email = 'user@example.com'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+    };
+    assert!(sessions_of_b(&s) >= 1);
+
+    // The recovery sign-in, with the code as the second step.
+    let mut r_client = s.client();
+    let r = r_client
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut r_client, &r);
+    next_step(&s);
+    let r = code(&mut r_client, &key, 0).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["session"]["kind"], "recovery");
+    assert_eq!(r.json()["session"]["secondStep"], "code");
+    keep_csrf(&mut r_client, &r);
+
+    let people = r_client.get("/api/v1/admin/two-step").await.json()["people"].clone();
+    let b_id = people
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["email"] == USER_EMAIL)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reset = format!("/api/v1/admin/two-step/people/{b_id}/reset");
+
+    // No proof yet; and the password is not a proof for this administrator.
+    let r = r_client.post(&reset, &json!({})).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    let r = r_client
+        .post(
+            "/api/v1/account/confirm",
+            &json!({ "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_ne!(r.status, StatusCode::OK, "{}", r.body);
+    let r = r_client.post(&reset, &json!({})).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+
+    // A code (a later time step than the sign-in's) is the proof.
+    confirm_code(&mut r_client, &key).await;
+    let r = r_client
+        .post(
+            &reset,
+            &json!({ "reason": "Lost phone, confirmed by call" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+
+    // B is signed out, and the reset made no session for B.
+    assert_eq!(
+        b.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(sessions_of_b(&s), 0);
+    // B still needs their own first step: a wrong password is refused, the
+    // right one signs in (policy Optional: no second step any more).
+    let mut b2 = s.client();
+    let r = b2.login(USER_EMAIL, "not the password").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert_eq!(sessions_of_b(&s), 0);
+    let r = b2.login(USER_EMAIL, USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["user"]["twoStepEnabled"], false);
+    assert_eq!(r.json()["session"]["kind"], "standard");
+
+    // Audited from the recovery sign-in, by the acting administrator.
+    let log = audit_actions(&mut r_client).await;
+    let entry = log
+        .iter()
+        .find(|e| e["action"] == "two_step.reset")
+        .unwrap();
+    assert_eq!(entry["actor"], ADMIN_EMAIL);
+    assert_eq!(entry["details"]["target"], USER_EMAIL);
+    assert_eq!(entry["details"]["fromRecoverySignIn"], true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1440,9 +1552,7 @@ async fn mailbox_login_stores_nothing_before_the_second_step() {
         let db = s.state.db().clone();
         async move {
             db.call(|c| {
-                Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| {
-                    r.get::<_, i64>(0)
-                })?)
+                Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| r.get::<i64>(0))?)
             })
             .await
             .unwrap()
@@ -1573,7 +1683,7 @@ async fn the_reset_command_turns_it_off_while_the_server_runs() {
     keep_csrf(&mut a, &r);
 
     let err = wemailit_server::two_step::reset_from_command(
-        s.dir.path(),
+        &s.dir.database(),
         "nobody@example.com",
         None,
         s.clock.now(),
@@ -1581,7 +1691,7 @@ async fn the_reset_command_turns_it_off_while_the_server_runs() {
     .unwrap_err();
     assert!(err.to_string().contains("no person"), "{err}");
     let report = wemailit_server::two_step::reset_from_command(
-        s.dir.path(),
+        &s.dir.database(),
         ADMIN_EMAIL,
         Some("lost phone and codes"),
         s.clock.now(),
@@ -1605,11 +1715,21 @@ async fn the_reset_command_turns_it_off_while_the_server_runs() {
     assert_eq!(e["actor"], "server command");
     assert_eq!(e["details"]["reason"], "lost phone and codes");
 
-    // An empty data directory is refused without creating anything.
+    // An empty database schema is refused without creating anything.
     let empty = common::TempDir::new();
     assert!(
-        wemailit_server::two_step::reset_from_command(empty.path(), ADMIN_EMAIL, None, 1).is_err()
+        wemailit_server::two_step::reset_from_command(&empty.database(), ADMIN_EMAIL, None, 1)
+            .is_err()
     );
+    let tables: i64 = empty.sql(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(tables, 0);
     assert!(std::fs::read_dir(empty.path()).unwrap().next().is_none());
 }
 
@@ -1882,6 +2002,8 @@ async fn a_mailbox_session_needs_the_wemailit_password_for_the_whole_person() {
                     client_ip: None,
                     method: wemailit_server::store::SESSION_METHOD_MAILBOX,
                     second_step: wemailit_server::store::SecondStep::None,
+                    first_step: "mailbox_password",
+                    passkey_id: None,
                     label: "Test",
                     verified_endpoint: None,
                 },

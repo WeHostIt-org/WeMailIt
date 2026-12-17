@@ -127,6 +127,22 @@ pub struct ActionResultView {
     /// it; otherwise it appears there with the next sync.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved_to_message_id: Option<String>,
+    /// After a flag change: whether the message was read just before it, as the
+    /// mail server reported it in the same session (for Undo). Left out for moves
+    /// and when the server did not say; then the earlier state is unknown and
+    /// Undo leaves the message alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_seen: Option<bool>,
+    /// After a flag change: whether the message was flagged just before it, as
+    /// the mail server reported it in the same session (for Undo). Left out for
+    /// moves and when the server did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_flagged: Option<bool>,
+    /// After a tag change: whether the message had the tag just before it, as
+    /// the mail server reported it in the same session (for Undo). Left out
+    /// for other actions and when the server did not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_tagged: Option<bool>,
 }
 
 /// The outcome of a mail action.
@@ -150,7 +166,7 @@ pub struct ActionReportView {
 }
 
 impl ActionReportView {
-    fn of(report: ActionReport) -> Self {
+    pub(super) fn of(report: ActionReport) -> Self {
         let mut done = 0u32;
         let mut failed = 0u32;
         let mut unknown = 0u32;
@@ -185,6 +201,9 @@ impl ActionReportView {
                     message_id: r.message.0.to_string(),
                     outcome,
                     moved_to_message_id: r.moved_to.map(|m| m.0.to_string()),
+                    was_seen: r.before.map(|b| b.seen),
+                    was_flagged: r.before.map(|b| b.flagged),
+                    was_tagged: r.before.and_then(|b| b.keyword),
                 }
             })
             .collect();
@@ -207,7 +226,7 @@ fn problem(field: &str, code: &str, message: &str) -> AppError {
 
 /// The selection of a request in the folder (already found to be the person's):
 /// ids parsed (a malformed one is "not found", like a foreign one), counts checked.
-fn selection(
+pub(super) fn selection(
     folder: FolderId,
     message_ids: &[String],
     conversation_ids: &[String],
@@ -252,7 +271,10 @@ fn selection(
 /// The person's folder with this id and its account; a malformed, unknown or
 /// someone else's id is "not found". Checked before the body is looked at, like
 /// the send route, so every caller without the folder gets the same answer.
-async fn own_folder(mail: &MailAccess, folder: &str) -> ApiResult<(FolderId, AccountId)> {
+pub(super) async fn own_folder(
+    mail: &MailAccess,
+    folder: &str,
+) -> ApiResult<(FolderId, AccountId)> {
     let folder = FolderId(parse_id(folder)?);
     let accounts = mail.mail().accounts().await.map_err(|e| mail_error(&e))?;
     for account in accounts {
@@ -269,7 +291,14 @@ async fn own_folder(mail: &MailAccess, folder: &str) -> ApiResult<(FolderId, Acc
 }
 
 /// Maps an engine error of a mail action to the answer.
-async fn action_error(mail: &MailAccess, account: AccountId, err: &MailError) -> AppError {
+pub(super) async fn action_error(
+    mail: &MailAccess,
+    account: AccountId,
+    err: &MailError,
+) -> AppError {
+    if let Some(answer) = super::mail::scheduled_sending(err) {
+        return answer;
+    }
     match err.code {
         MailCode::AuthenticationFailed => mail.password_rejected(account, err).await,
         // Engine texts only (no server or message data): safe to show.

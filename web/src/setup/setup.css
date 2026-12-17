@@ -10,7 +10,7 @@ body:has(.setup-window) {
 }
 
 body:has(.start-message),
-body:has(.signin-page) {
+body:has(.signin-frame) {
   min-width: var(--space-0);
 }
 
@@ -680,6 +680,54 @@ table.endpoints {
   white-space: nowrap;
 }
 
+/* Settings found from an email address (account-setup-from-address.html) */
+.detected-src {
+  padding: var(--space-4) var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.lookup-confirm {
+  padding: var(--space-5) var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.detected-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-4) var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+}
+
+.detected > .help {
+  padding: 0 var(--space-6) var(--space-4);
+}
+
+.host-name {
+  overflow-wrap: anywhere;
+}
+
+.tried-head {
+  margin-top: var(--space-4);
+}
+
+ul.tried {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-6);
+  display: grid;
+  gap: var(--space-2);
+}
+
+ul.tried .mono {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .ok-dot {
   display: inline-block;
   width: var(--dot-size);
@@ -791,21 +839,7 @@ table.endpoints {
   color: var(--color-text-muted);
 }
 
-.preview-frame {
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-app);
-  padding: var(--space-8) var(--space-7);
-}
-
 /* ---------- Completion ---------- */
-.done-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--preview-lg-w);
-  gap: var(--space-10);
-  align-items: start;
-}
-
 .done-mark {
   width: var(--avatar-md);
   height: var(--avatar-md);
@@ -840,6 +874,52 @@ table.endpoints {
   display: flex;
   gap: var(--space-4);
   margin-top: var(--space-8);
+}
+
+/* ---------- Welcome and Setup Is Complete, in the sign-in frame (SetupSplit) ---------- */
+/* Three classes: it must beat signin.css's `.signin-frame .host`. */
+.signin-frame .setup-welcome > .host {
+  margin-top: var(--space-2);
+}
+
+.setup-welcome__part {
+  display: grid;
+  gap: var(--space-6);
+  margin-top: var(--signin-form-mt);
+}
+
+.setup-welcome > .signin-go,
+.setup-complete > .signin-go {
+  margin-top: var(--signin-form-mt);
+}
+
+.setup-welcome__resume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-6);
+}
+
+.setup-welcome__title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.setup-welcome .help-box {
+  margin: var(--space-0);
+}
+
+.setup-welcome .plan {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.setup-complete .next-list {
+  margin-top: var(--signin-form-mt);
+}
+
+.setup-complete .next-list li {
+  font-size: var(--signin-text);
 }
 
 /* ---------- Start screens (checking, cannot reach the server) ---------- */
@@ -899,8 +979,7 @@ table.endpoints {
 }
 
 @media (max-width: 1240px) {
-  .review-layout,
-  .done-layout {
+  .review-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -929,5 +1008,36 @@ table.endpoints {
 
   .setup-topbar__title {
     display: none;
+  }
+}
+
+/*
+ * The web Mail Server step on a phone (account-setup-from-address.html, view 7): Look Up
+ * and Detect Settings go under their field at full width, the found table drops its
+ * Security column and writes the security under each address, the server fields stack.
+ */
+@media (max-width: 719.98px) {
+  .mail-step .input-row {
+    flex-wrap: wrap;
+  }
+
+  .mail-step .input-row .btn {
+    width: 100%;
+  }
+
+  .mail-step .fields.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mail-step .endpoints th:nth-child(3),
+  .mail-step .endpoints td.sec {
+    display: none;
+  }
+
+  .mail-step .endpoints td.addr::after {
+    content: attr(data-sec);
+    display: block;
+    font-family: var(--font-sans);
+    color: var(--color-text-muted);
   }
 }

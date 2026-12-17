@@ -209,8 +209,9 @@ fn truncate_at_char_boundary(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Normalises one message id: trims whitespace and angle brackets. Returns `None` for
-/// empty ids.
+/// Normalises one message id: trims whitespace and angle brackets, and replaces
+/// U+0000 (which the store cannot keep) with U+FFFD. Returns `None` for empty
+/// ids.
 pub fn clean_message_id(raw: &str) -> Option<String> {
     let id: String = raw
         .trim()
@@ -218,6 +219,7 @@ pub fn clean_message_id(raw: &str) -> Option<String> {
         .trim_end_matches('>')
         .chars()
         .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '\0' { '\u{FFFD}' } else { c })
         .collect();
     (!id.is_empty()).then_some(id)
 }

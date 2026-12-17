@@ -277,6 +277,19 @@ pub enum Error {
         copy_missing: bool,
     },
 
+    /// A picture in the text ([`crate::Draft::pictures`], or with `kept`
+    /// [`crate::Draft::kept_pictures`]) refused, by its place in that list.
+    /// Nothing was saved or sent.
+    #[error("a picture in the text was refused")]
+    PictureRefused {
+        /// A kept picture of the saved copy rather than a new one.
+        kept: bool,
+        /// Its place in the list (the count for too many).
+        place: usize,
+        /// Why.
+        problem: crate::compose::pictures::PictureProblem,
+    },
+
     /// A large draft saved again before the large-draft pace allows it: an
     /// automatic save within two minutes of the last, or a save the person
     /// asked for (`manual`) within ten seconds of the last such save. Try
@@ -294,6 +307,12 @@ pub enum Error {
     /// without being asked.
     #[error("the account has no Drafts folder")]
     DraftsFolderMissing,
+
+    /// The draft (or message) is a scheduled message being sent from
+    /// Scheduled right now: an ordinary send, save or move of it is refused,
+    /// so it is never sent twice by hand (re-review E4). Nothing was done.
+    #[error("the scheduled message is being sent right now")]
+    ScheduledSending,
 
     /// The mail server refused to store the draft because the mailbox is full
     /// (`[OVERQUOTA]`, RFC 5530). Nothing was saved there.
@@ -421,9 +440,10 @@ pub enum TlsProblem {
     TrustStore,
 }
 
-impl From<rusqlite::Error> for Error {
-    fn from(err: rusqlite::Error) -> Self {
-        // rusqlite errors describe the failing operation, not bound parameter values.
+impl From<wemailit_sql::Error> for Error {
+    fn from(err: wemailit_sql::Error) -> Self {
+        // The adapter's errors never carry bound values, SQL text or the
+        // database's own message (beyond constraint names).
         Self::Store(err.to_string())
     }
 }
@@ -437,6 +457,10 @@ pub(crate) fn server_text(text: &str) -> String {
 /// [`MailError::field`] of the error for an account without a Drafts folder
 /// ([`ErrorCode::Refused`]): hosts answer it with their own code.
 pub const DRAFTS_FOLDER_FIELD: &str = "drafts_folder";
+
+/// [`MailError::field`] of the error for a draft or message whose scheduled
+/// send is being sent right now ([`ErrorCode::Refused`]): hosts answer 409.
+pub const SCHEDULED_SENDING_FIELD: &str = "scheduled_sending";
 
 /// [`MailError::field`] of [`ErrorCode::InvalidInput`] / [`ErrorCode::TooLarge`]
 /// errors about kept files of a saved draft that is there; the places are in
@@ -569,7 +593,18 @@ pub struct MailError {
     /// it in their own retry hint.
     #[serde(skip)]
     pub retry_after: Option<u64>,
+    /// For a refused picture in the text (field [`PICTURES_FIELD`]): whether
+    /// it was a kept one, its place, and why. Answer it with
+    /// [`crate::picture_refusal`]. Never serialised. The place is a `u16`
+    /// (at most 50 pictures, saturating) so the error stays small: it packs
+    /// beside `code` and `auth`.
+    #[serde(skip)]
+    pub picture: Option<(bool, u16, crate::compose::pictures::PictureProblem)>,
 }
+
+/// [`MailError::field`] of an error about a picture in the text; the details
+/// are in [`MailError::picture`].
+pub const PICTURES_FIELD: &str = "pictures";
 
 /// The detail of an [`ErrorCode::AuthenticationFailed`] error ([`MailError::auth`]).
 /// `None` there means a refusal that does not say why: an IMAP `NO` without a
@@ -689,6 +724,7 @@ impl MailError {
             auth: None,
             forward: Vec::new(),
             retry_after: None,
+            picture: None,
         }
     }
 
@@ -975,6 +1011,26 @@ impl MailError {
                     ..Self::new(code, format!("The draft cannot be saved: {reason}."))
                 }
             }
+            Error::PictureRefused {
+                kept,
+                place,
+                problem,
+            } => {
+                let (too_large, field) =
+                    crate::compose::pictures::picture_refusal(*kept, *place, *problem, "pictures");
+                Self {
+                    field: Some(PICTURES_FIELD),
+                    picture: Some((*kept, u16::try_from(*place).unwrap_or(u16::MAX), *problem)),
+                    ..Self::new(
+                        if too_large {
+                            C::TooLarge
+                        } else {
+                            C::InvalidInput
+                        },
+                        field.message,
+                    )
+                }
+            }
             Error::KeptFilesRefused {
                 problems,
                 copy_missing: true,
@@ -1028,6 +1084,13 @@ impl MailError {
                     C::Busy,
                     "A draft this large can be saved by hand at most every 10 seconds. Try \
                      again in a moment.",
+                )
+            },
+            Error::ScheduledSending => Self {
+                field: Some(SCHEDULED_SENDING_FIELD),
+                ..Self::new(
+                    C::Refused,
+                    "This message is being sent from Scheduled right now. Nothing else was done.",
                 )
             },
             Error::DraftsFolderMissing => Self {

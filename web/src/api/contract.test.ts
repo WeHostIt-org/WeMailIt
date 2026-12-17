@@ -37,6 +37,9 @@ import {
   type Exchange,
 } from "./fake.ts";
 import { mondayOf } from "./fakeCalendar.ts";
+import { FAKE_LINK_PASSWORD } from "./fakeLinks.ts";
+import { createPasskey, getPasskey } from "../passkeys/webauthn.ts";
+import { FakeAuthenticator, seedKey } from "../test/fakeAuthenticator.ts";
 import { FieldsError, type FilterRuleWire, type MailServerInput } from "./types.ts";
 
 type Schema = Record<string, unknown>;
@@ -144,9 +147,17 @@ function problemsWith(exchange: Exchange): string[] {
   const where = `${exchange.method} ${exchange.path}`;
   const problems: string[] = [];
   const requestSchema = op.requestBody?.content["application/json"]?.schema;
+  // A calendar file travels as itself (`text/calendar`); the fake records it as
+  // `{ calendarFile }`.
+  const calendarFile = op.requestBody?.content["text/calendar"] !== undefined;
   if (requestSchema)
     problems.push(...check(exchange.request, requestSchema, `${where} request`, true));
-  else if (exchange.request !== undefined) problems.push(`${where}: sends a body it does not take`);
+  else if (calendarFile) {
+    const sent = exchange.request as { calendarFile?: unknown } | undefined;
+    if (typeof sent?.calendarFile !== "string")
+      problems.push(`${where}: does not send the file as text/calendar`);
+  } else if (exchange.request !== undefined)
+    problems.push(`${where}: sends a body it does not take`);
   const response = op.responses[String(exchange.status)];
   if (!response) return [...problems, `${where}: status ${String(exchange.status)} not listed`];
   const responseSchema = response.content?.["application/json"]?.schema;
@@ -237,6 +248,27 @@ describe("contract with api/openapi.json", () => {
       "/mail/messages/{messageId}/draft",
       "/mail/folders/{folderId}/flags",
       "/mail/folders/{folderId}/move",
+      "/mail/folders/{folderId}/tags",
+      "/mail/folders/{folderId}/tag-rules",
+      "/mail/tags",
+      "/mail/tags/adopt",
+      "/mail/tags/common",
+      "/mail/tags/{tagId}",
+      "/mail/tags/{tagId}/remove",
+      "/mail/tags/{tagId}/restore",
+      "/mail/tags/{tagId}/conversations",
+      "/mail/tags/{tagId}/places",
+      "/mail/signatures",
+      "/mail/signatures/{signatureId}",
+      "/mail/signatures/{signatureId}/remove",
+      "/mail/signatures/{signatureId}/restore",
+      "/mail/signature-defaults",
+      "/mail/signature-settings",
+      "/mail/templates",
+      "/mail/templates/{templateId}",
+      "/mail/templates/{templateId}/files/{fileId}",
+      "/mail/templates/{templateId}/remove",
+      "/mail/templates/{templateId}/restore",
       "/mail/sync-settings",
       "/mail/sync-status",
       "/mail/accounts/{accountId}/filters",
@@ -258,16 +290,27 @@ describe("contract with api/openapi.json", () => {
       "/mail/calendars/events/{eventId}/editor",
       "/mail/calendars/events/{eventId}/delete",
       "/mail/calendars/events/{eventId}/answer",
+      "/mail/calendars/search",
       "/mail/messages/{messageId}/invitation",
       "/mail/messages/{messageId}/invitation/answer",
       "/mail/messages/{messageId}/invitation/update",
       "/mail/messages/{messageId}/invitation/remove",
+      "/mail/messages/{messageId}/invitation/add",
       "/mail/calendars/{calendarId}/events",
       "/mail/calendars/deleted",
       "/mail/calendars/deleted/restore",
       "/mail/calendars/reminders",
       "/mail/calendars/reminders/state",
       "/mail/calendar-settings",
+      "/mail/accounts/{accountId}/calendars/subscriptions",
+      "/mail/calendars/{calendarId}/subscription",
+      "/mail/calendars/{calendarId}/subscription/refresh",
+      "/mail/calendars/{calendarId}/subscription/restore",
+      "/mail/calendars/subscriptions/removed",
+      "/mail/calendars/{calendarId}/import",
+      "/mail/calendars/imports/{token}",
+      "/mail/calendars/imports/{token}/preview",
+      "/mail/calendars/imports/{token}/events",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -299,8 +342,66 @@ describe("contract with api/openapi.json", () => {
       "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
       "/admin/single-sign-on/providers/{providerId}/invitations",
       "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
+      "/admin/people",
+      "/admin/people/{userId}",
+      "/admin/people/{userId}/block",
+      "/admin/people/{userId}/unblock",
+      "/admin/people/{userId}/password-link",
+      "/admin/people/{userId}/password-link/withdraw",
+      "/set-password/check",
+      "/set-password/set",
+      "/account/password-link-notice",
+      "/account/password-link-notice/dismiss",
+      "/admin/people/{userId}/mailcow/block",
+      "/admin/people/{userId}/mailcow/allow",
+      "/admin/devices",
+      "/admin/devices/{deviceId}/lock",
+      "/admin/devices/{deviceId}/unlock",
+      "/admin/devices/{deviceId}/unlink",
+      "/account/devices",
+      "/account/mailbox",
+      "/account/mailbox/{accountId}/password",
+      "/account/mailbox/{accountId}/unlink",
+      "/account/sign-in-methods",
+      "/account/sso/{providerId}/link",
+      "/account/sso/{providerId}/unlink",
+      "/device-links",
+      "/device-links/{requestId}",
+      "/device-links/{requestId}/poll",
+      "/device-links/{requestId}/approve",
+      "/device-links/{requestId}/deny",
+      "/device/check-in",
+      "/device/sign-in-requests",
+      "/auth/passkey/begin",
+      "/auth/passkey/finish",
+      "/auth/two-step/security-key/begin",
+      "/auth/two-step/security-key/finish",
+      "/auth/two-step/setup/security-key/begin",
+      "/auth/two-step/setup/security-key/finish",
+      "/account/passkeys",
+      "/account/passkeys/register/begin",
+      "/account/passkeys/register/finish",
+      "/account/passkeys/{keyId}",
+      "/account/passkeys/{keyId}/remove",
+      "/account/passkeys/password-change-review",
+      "/account/confirm/passkey/begin",
+      "/account/confirm/passkey/finish",
+      "/admin/passkeys",
+      "/admin/people/{userId}/passkeys",
+      "/admin/people/{userId}/passkeys/{keyId}/remove",
     ])
       expect(spec.paths[path], path).toBeDefined();
+  });
+
+  it("a desktop link request says how long it lasts, not only until when (clocks differ)", () => {
+    const schemas = (spec as unknown as { components: { schemas: Record<string, unknown> } })
+      .components.schemas;
+    const created = schemas.LinkRequestCreated as {
+      required?: string[];
+      properties?: Record<string, unknown>;
+    };
+    expect(created.required).toContain("expiresInSeconds");
+    expect(created.required).toContain("expiresAt");
   });
 
   it("the only mail routes that change anything are sync, send, flags, move, the sync choice, the filters and contacts", () => {
@@ -317,32 +418,86 @@ describe("contract with api/openapi.json", () => {
     // only the person's own Recently Written To. Contacts round two writes address books:
     // create, change, delete (with a copy kept first), copy and restore; export is a POST
     // only so its ids travel in the body. Contacts round three: recipients is a POST only so
-    // its ids travel in the body; it changes nothing.
+    // its ids travel in the body; it changes nothing. Contacts round four writes lists:
+    // create, change (line by line), undo a change, and copy; a list is deleted with the
+    // contacts' delete (a copy kept first).
     // Calendar (round one): the calendar sync changes only WeMailIt's own copy, and
     // show/hide is WeMailIt's own choice. Calendar round two writes events: create,
     // change, delete (with a copy kept first) and restore; the settings and a reminder's
     // Snooze or Dismiss are WeMailIt's own. Calendar round three answers invitations (in the
     // calendar and from a message), brings an updated one into the calendar and removes a
-    // cancelled one; each only on a button press, never when a message is opened.
+    // cancelled one; each only on a button press, never when a message is opened. Moving an
+    // event to another calendar keeps a copy under Recently Deleted first; copying makes a new
+    // event without people. Searching events is a POST only so its words travel in the body;
+    // it changes nothing. The Scheduling Assistant's busy times are a POST only so the
+    // addresses travel in the body; it changes nothing and keeps nothing.
     // Drafts (round one): saving writes only the person's own draft into their Drafts
     // folder (replacing the copy it saved before); the Drafts-folder choice creates or
     // remembers one folder, only when the person asks. The vacation reply is written into
-    // the same filter script as the filters; turning it off keeps its text.
+    // the same filter script as the filters; turning it off keeps its text. Drafts round
+    // two: choosing a copy moves the copy not kept to Trash (never removed for good), and
+    // Save To Sent removes the draft only once its copy is in Sent.
+    // Pictures in mail: Always Load From This Sender adds the sender to the person's own
+    // trusted senders, and Settings removes one; neither touches any mail.
+    // Contact merging: Not The Same Person is kept by WeMailIt only; a merge keeps a copy
+    // of every contact (and changed list) before it writes, finish and undo first read
+    // what is really on the server when an answer was lost (a copy is removed only once
+    // the same contact is verified on the server), and the preview reads only.
+    // Subscribed calendars (view 5) are kept by WeMailIt only, never on the mail server:
+    // subscribing, refreshing, changing and removing one (kept 30 days, to put back) change
+    // only WeMailIt's own copy. Importing a file reads it first (nothing written), then adds
+    // the events chosen as the person's own, without people, so nobody is sent anything;
+    // forgetting a file read only drops WeMailIt's copy of it. Exporting a calendar is a POST
+    // like the contacts' export: it reads the stored copy and changes nothing.
+    // Tags: the tag list is WeMailIt's own (removing one marks it, to put back for 30 days;
+    // then only its list entry is deleted); tagging sets or clears one IMAP keyword on the
+    // messages chosen, never anything else on them.
+    // Search (search.html): Search On The Mail Server is a POST only so its words travel
+    // in the body; it changes nothing and keeps nothing. Saved searches are WeMailIt's own
+    // list (a name and the words and filters, never mail); removing one only marks it, to
+    // put back, and it is never deleted.
+    // Send Later and Snooze (send-later-snooze.html): scheduling writes the person's own
+    // draft and a row WeMailIt keeps; pause, Send Now, Change Time, Keep As Draft and
+    // Resume All act only on the person's own scheduled mail (Keep As Draft leaves the
+    // draft in Drafts). Snoozing moves messages to the Snoozed folder and Wake or the time
+    // moves them back; nothing is deleted. The Snoozed-folder choice remembers one folder.
     expect(mail.sort()).toEqual([
+      "DELETE /mail/calendars/imports/{token}",
+      "DELETE /mail/calendars/{calendarId}/subscription",
+      "DELETE /mail/trusted-senders/{senderId}",
+      "POST /mail/accounts/{accountId}/calendars/subscriptions",
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
       "POST /mail/accounts/{accountId}/drafts",
       "POST /mail/accounts/{accountId}/drafts-folder",
       "POST /mail/accounts/{accountId}/filters/apply",
+      "POST /mail/accounts/{accountId}/scheduled",
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/address-books/{bookId}/contacts",
+      "POST /mail/address-books/{bookId}/lists",
       "POST /mail/calendars/deleted/restore",
       "POST /mail/calendars/events/{eventId}/answer",
       "POST /mail/calendars/events/{eventId}/delete",
+      "POST /mail/calendars/events/{eventId}/split",
+      "POST /mail/calendars/events/{eventId}/transfer",
+      "POST /mail/calendars/imports/{token}/events",
+      "POST /mail/calendars/imports/{token}/preview",
       "POST /mail/calendars/reminders/state",
+      "POST /mail/calendars/search",
+      "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
+      "POST /mail/calendars/{calendarId}/export",
+      "POST /mail/calendars/{calendarId}/free-busy",
+      "POST /mail/calendars/{calendarId}/import",
       "POST /mail/calendars/{calendarId}/shown",
+      "POST /mail/calendars/{calendarId}/subscription/refresh",
+      "POST /mail/calendars/{calendarId}/subscription/restore",
+      "POST /mail/contact-duplicates/hidden",
+      "POST /mail/contact-merges",
+      "POST /mail/contact-merges/preview",
+      "POST /mail/contact-merges/{mergeId}/finish",
+      "POST /mail/contact-merges/{mergeId}/undo",
       "POST /mail/contacts/complete",
       "POST /mail/contacts/delete",
       "POST /mail/contacts/deleted/restore",
@@ -354,19 +509,282 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/contacts/{contactId}/copy",
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
+      "POST /mail/folders/{folderId}/snooze",
       "POST /mail/folders/{folderId}/sync",
+      "POST /mail/folders/{folderId}/tags",
+      "POST /mail/list-changes/{changeId}/undo",
+      "POST /mail/lists/{listId}/copy",
+      "POST /mail/messages/{messageId}/draft/choose",
+      "POST /mail/messages/{messageId}/draft/save-to-sent",
       "POST /mail/messages/{messageId}/images",
+      "POST /mail/messages/{messageId}/invitation/add",
       "POST /mail/messages/{messageId}/invitation/answer",
       "POST /mail/messages/{messageId}/invitation/remove",
       "POST /mail/messages/{messageId}/invitation/update",
+      "POST /mail/messages/{messageId}/trusted-sender",
+      "POST /mail/saved-searches",
+      "POST /mail/saved-searches/{savedSearchId}/remove",
+      "POST /mail/saved-searches/{savedSearchId}/restore",
+      "POST /mail/scheduled/resume-held",
+      "POST /mail/scheduled/{scheduledId}/keep-as-draft",
+      "POST /mail/scheduled/{scheduledId}/pause",
+      "POST /mail/scheduled/{scheduledId}/send-now",
       "POST /mail/search",
+      "POST /mail/search/server",
+      "POST /mail/search/server/open",
+      "POST /mail/signatures",
+      "POST /mail/signatures/{signatureId}/remove",
+      "POST /mail/signatures/{signatureId}/restore",
+      "POST /mail/snoozed/{snoozeId}/wake",
+      "POST /mail/tags",
+      "POST /mail/tags/adopt",
+      "POST /mail/tags/common",
+      "POST /mail/tags/{tagId}/remove",
+      "POST /mail/tags/{tagId}/restore",
+      "POST /mail/templates",
+      "POST /mail/templates/{templateId}/remove",
+      "POST /mail/templates/{templateId}/restore",
       "PUT /mail/accounts/{accountId}/filters",
+      "PUT /mail/accounts/{accountId}/snoozed-folder",
       "PUT /mail/accounts/{accountId}/vacation",
       "PUT /mail/calendar-settings",
       "PUT /mail/calendars/events/{eventId}",
+      "PUT /mail/calendars/{calendarId}/subscription",
       "PUT /mail/contacts/{contactId}",
+      "PUT /mail/lists/{listId}",
+      "PUT /mail/saved-searches/{savedSearchId}",
+      "PUT /mail/scheduled/{scheduledId}/time",
+      "PUT /mail/signature-defaults",
+      "PUT /mail/signature-settings",
+      "PUT /mail/signatures/{signatureId}",
+      "PUT /mail/snoozed/{snoozeId}/time",
       "PUT /mail/sync-settings",
+      "PUT /mail/tags/{tagId}",
+      "PUT /mail/templates/{templateId}",
     ]);
+  });
+
+  it("tags: the list, tagging, the tag's own list and every refusal match the contract", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (
+      !mail.tags ||
+      !mail.createTag ||
+      !mail.changeTag ||
+      !mail.removeTag ||
+      !mail.restoreTag ||
+      !mail.adoptTag ||
+      !mail.addCommonTags ||
+      !mail.tagMail ||
+      !mail.folderTagRules ||
+      !mail.tagConversations ||
+      !mail.tagPlaces
+    )
+      throw new Error("the HTTP client has the tag routes");
+    expect((await mail.tags()).tags).toEqual([]);
+    const common = await mail.addCommonTags();
+    expect(common.added).toBe(5);
+    expect(common.list.tags.map((t) => t.name).sort()).toEqual([
+      "Important",
+      "Later",
+      "Personal",
+      "To Do",
+      "Work",
+    ]);
+    const made = await mail.createTag("Finance", "blue");
+    const tagId = made.tagId ?? "";
+    const finance = made.list.tags.find((t) => t.id === tagId);
+    expect(finance?.color).toBe("blue");
+    // The keyword is made from the name; a name already used is a FieldsError.
+    expect(finance?.keyword).toBe("finance");
+    await expect(mail.createTag("finance")).rejects.toBeInstanceOf(FieldsError);
+    await expect(mail.createTag("  ")).rejects.toBeInstanceOf(FieldsError);
+    // Renaming keeps the keyword.
+    const renamed = await mail.changeTag(tagId, { name: "Money" });
+    expect(renamed.list.tags.find((t) => t.id === tagId)?.keyword).toBe("finance");
+    await mail.changeTag(tagId, { color: "green" });
+
+    const inbox = (await mail.folders(accountId)).find((f) => f.role === "inbox")?.id ?? "";
+    expect(await mail.folderTagRules(inbox)).toEqual({
+      known: false,
+      readOnly: false,
+      anyNew: true,
+      notAcceptedTagIds: [],
+    });
+    const first = (await mail.conversations(inbox, { offset: 0, limit: 50 })).items[0];
+    const conversationId = first?.id ?? "";
+    const tagged = await mail.tagMail(inbox, {
+      conversationIds: [conversationId],
+      tagId,
+      add: true,
+    });
+    expect(tagged.done).toBeGreaterThan(0);
+    expect(tagged.results.every((r) => r.wasTagged === false)).toBe(true);
+    const row = (await mail.conversations(inbox, { offset: 0, limit: 50 })).items.find(
+      (c) => c.id === conversationId,
+    );
+    expect(row?.keywords).toContain("finance");
+    const own = await mail.tagConversations(tagId, { offset: 0, limit: 50 });
+    expect(own.items.map((c) => c.id)).toEqual([conversationId]);
+    const places = await mail.tagPlaces(tagId);
+    expect(places.folders.map((f) => f.folderId)).toEqual([inbox]);
+    expect((await mail.tags()).tags.find((t) => t.id === tagId)?.conversationCount).toBe(1);
+    // Taken off again; Undo would put it back from wasTagged.
+    const off = await mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add: false });
+    expect(off.results.every((r) => r.wasTagged === true)).toBe(true);
+
+    // A folder that keeps no new keywords refuses, and says so.
+    fake.fullKeywordFolders.add(inbox);
+    await expect(
+      mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add: true }),
+    ).rejects.toThrow(/does not accept new tags/);
+    expect((await mail.folderTagRules(inbox)).known).toBe(true);
+    fake.fullKeywordFolders.delete(inbox);
+
+    // A folder the mail server opens read-only (the Read-Only Folder state): the rules say
+    // so, and a tag change there is `folder_read_only` with the approved wording.
+    fake.readOnlyFolders.add(inbox);
+    expect(await mail.folderTagRules(inbox)).toEqual({
+      known: true,
+      readOnly: true,
+      anyNew: true,
+      notAcceptedTagIds: [],
+    });
+    for (const add of [true, false])
+      await expect(
+        mail.tagMail(inbox, { conversationIds: [conversationId], tagId, add }),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: "folder_read_only",
+        message: "This folder is read-only, so tags cannot be changed here.",
+      });
+    fake.readOnlyFolders.delete(inbox);
+
+    // Removed (kept 30 days) and put back.
+    const removed = await mail.removeTag(tagId);
+    expect(removed.list.recentlyRemoved.map((t) => t.id)).toEqual([tagId]);
+    const back = await mail.restoreTag(tagId);
+    expect(back.list.tags.some((t) => t.id === tagId)).toBe(true);
+    // Unknown tags are not found.
+    await expect(mail.removeTag("tag-unknown")).rejects.toMatchObject({ status: 404 });
+
+    // A keyword from another program is found and can be added.
+    const messageId = places.folders[0]?.messageIds[0] ?? "";
+    fake.setKeywords(FAKE_MAILBOX.email, messageId, ["$label3", "Project_Board"]);
+    const found = (await mail.tags()).found;
+    expect(found.map((f) => f.name)).toContain("Project Board");
+    const adopted = await mail.adoptTag("Project_Board");
+    expect(adopted.list.tags.find((t) => t.id === adopted.tagId)?.keyword).toBe("Project_Board");
+    expectContract(fake);
+  });
+
+  it("signatures and templates: every route and refusal match the contract", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    const store = mail.signatureStore;
+    if (!store) throw new Error("the HTTP client has signatures");
+    expect(store.keptOn).toBe("server");
+    const empty = await store.list();
+    expect(empty.signatures).toEqual([]);
+    expect(empty.defaults).toEqual([{ accountId, newMessages: null, replies: null }]);
+    const png = btoa("\x89PNG\r\n\x1a\n0000IHDR");
+    const cid = "0123456789abcdef0123456789abcdef@wemailit";
+    const made = await store.create({
+      name: "Work Full",
+      format: "rich",
+      body: `<p style="color:red"><b>Dana</b></p><img src="https://t.example/p.gif"><div><img src="cid:${cid}" alt="Logo"></div>`,
+      pictures: [{ contentId: cid, filename: "logo.png", contentBase64: png }],
+    });
+    expect(made.cleaned).toEqual({ remotePictures: 1, other: true });
+    const id = made.signature.id;
+    expect((await store.get(id)).pictures[0]?.contentType).toBe("image/png");
+    await expect(
+      store.create({ name: "work full", format: "plain", body: "" }),
+    ).rejects.toBeInstanceOf(FieldsError);
+    const saved = await store.save(id, { name: "Work Full", format: "plain", body: "Dana" });
+    expect(saved.signature.pictures).toEqual([]);
+    const set = await store.setDefaults(accountId, id, null);
+    expect(set.defaults[0]?.newMessages).toBe(id);
+    expect((await store.setDashLine(false)).dashLine).toBe(false);
+    const removed = await store.remove(id);
+    expect(removed.signature.restoreUntil).toBe((removed.signature.removedAt ?? 0) + 30 * 86_400);
+    expect((await store.list()).defaults[0]?.newMessages).toBeNull();
+    await store.restore(id);
+    expect((await store.list()).defaults[0]?.newMessages).toBe(id);
+    await expect(store.get("987654321")).rejects.toMatchObject({ status: 404 });
+
+    const tpl = await store.createTemplate({
+      name: "Invoice Reminder",
+      accountId,
+      subject: "Invoice",
+      html: "<p>Hi [First Name],</p>",
+      files: [{ filename: "terms.pdf", contentType: "application/pdf", contentBase64: "JVBERg==" }],
+    });
+    const fileId = tpl.template.files[0]?.id ?? "";
+    expect((await store.templateFile(tpl.template.id, fileId)).contentBase64).toBe("JVBERg==");
+    expect((await store.template(tpl.template.id)).accountId).toBe(accountId);
+    const kept = await store.saveTemplate(tpl.template.id, {
+      name: "Invoice Reminder",
+      html: "<p>x</p>",
+      keptFiles: [fileId],
+    });
+    expect(kept.template.files.map((f) => f.id)).toEqual([fileId]);
+    expect((await store.templates()).fileBytes).toBe(4);
+    await store.removeTemplate(tpl.template.id);
+    await store.restoreTemplate(tpl.template.id);
+    await expect(
+      store.createTemplate({ name: "Y", html: "", accountId: "987654321" }),
+    ).rejects.toBeInstanceOf(FieldsError);
+    expectContract(fake);
+  });
+
+  it("pictures in mail: the list and the trusted senders match the contract", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    fake.pictureLists.set("m2", {
+      pictures: [
+        {
+          index: 0,
+          filename: "logo.png",
+          kind: "webp",
+          size: 1200,
+          width: 60,
+          height: 20,
+          description: "Logo",
+          state: "shown",
+        },
+        {
+          index: 1,
+          filename: "big.jpg",
+          kind: "jpeg",
+          size: 9_000_000,
+          width: 4000,
+          height: 3000,
+          description: null,
+          state: "large",
+        },
+      ],
+      sender: { address: "News@Example.test", verified: true },
+    });
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (!mail.pictures || !mail.trustSender || !mail.trustedSenders || !mail.removeTrustedSender)
+      throw new Error("the HTTP client has the pictures routes");
+    const list = await mail.pictures("m2");
+    // The labels are the server's ("WebP", not "WEBP").
+    expect(list.pictures.map((p) => p.label)).toEqual(["WebP", "JPEG"]);
+    const added = await mail.trustSender("m2");
+    // Kept as it was shown; only the lookup ignores case.
+    expect(added.address).toBe("News@Example.test");
+    expect(await mail.trustedSenders()).toEqual([added]);
+    await mail.removeTrustedSender(added.id);
+    expectContract(fake);
   });
 
   it("sending: every request and answer matches, and HTML is never echoed", async () => {
@@ -524,22 +942,26 @@ describe("contract with api/openapi.json", () => {
       kind: "invalid",
       fields: [expect.objectContaining({ field: "forwardAttachments[1]", code: "duplicate" })],
     });
-    // The engine's rule: only an inline part with a Content-ID stays behind.
+    // The engine's rule since decision 17: every part can be forwarded as a file, a picture
+    // in the original's text (an inline part with a Content-ID) too.
     const email = FAKE_MAILBOX.email;
     const file = { contentType: "image/png", size: 4, inline: true };
     const cid = fake.addAttachment(email, "m3", { ...file, filename: "logo.png" }, true);
     const photo = fake.addAttachment(email, "m3", { ...file, filename: "photo.png" });
     const listed = (await mail.body("m3")).attachments;
-    expect(listed.map((a) => a.forwardable)).toEqual([true, true, true, false, true]);
-    expect(await send("cid", { link: forward, forwardAttachments: [cid] })).toMatchObject({
-      kind: "invalid",
-      fields: [expect.objectContaining({ field: "forwardAttachments[0]", code: "not_found" })],
-    });
-    expect(fake.transmitted).toHaveLength(0);
-    expect(await send("photo", { link: forward, forwardAttachments: [photo] })).toMatchObject({
+    expect(listed.map((a) => a.forwardable)).toEqual([true, true, true, true, true]);
+    // The picture's Content-ID is read (to show it in the text), the other inline part has none.
+    expect(listed.map((a) => a.contentId ?? null)).toEqual([
+      null,
+      null,
+      null,
+      `part${String(cid)}@example.org`,
+      null,
+    ]);
+    expect(await send("cid", { link: forward, forwardAttachments: [cid, photo] })).toMatchObject({
       kind: "sent",
     });
-    expect(fake.transmitted[0]?.files).toEqual(["photo.png"]);
+    expect(fake.transmitted[0]?.files).toEqual(["logo.png", "photo.png"]);
     fake.transmitted.length = 0;
 
     // A forward with numbers.csv: sent along, and the original is marked forwarded.
@@ -586,6 +1008,208 @@ describe("contract with api/openapi.json", () => {
         kind: "invalid",
       });
     expect(fake.transmitted).toHaveLength(before);
+  });
+
+  it("drafts round two: choosing a copy and Save To Sent match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (!mail.saveDraft || !mail.chooseDraftCopy || !mail.saveDraftToSent || !mail.openDraft)
+      throw new Error("the HTTP client chooses copies and saves to Sent");
+    const request = {
+      keptAttachments: [],
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Plans",
+      text: "one",
+      attachments: [],
+    };
+    const saveDraft = mail.saveDraft.bind(mail);
+    const conflict = async () => {
+      const first = await saveDraft(accountId, request);
+      if (first.kind !== "saved") throw new Error(first.kind);
+      fake.changeDraftElsewhere(FAKE_MAILBOX.email, first.saved.messageId);
+      const mine = await saveDraft(accountId, {
+        ...request,
+        text: "two",
+        draftId: first.saved.draftId,
+        savedCopyId: first.saved.messageId,
+      });
+      if (mine.kind !== "saved") throw new Error(mine.kind);
+      expect(mine.saved.note).toBe("newer_copy_elsewhere");
+      return { mine: mine.saved, other: mine.saved.otherCopyId ?? "" };
+    };
+    // Keep My Copy: the other goes to Trash, with its id there for Undo.
+    let c = await conflict();
+    const kept = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: c.other,
+      keep: "mine",
+    });
+    expect(kept).toMatchObject({ outcome: "done", keptId: c.mine.messageId });
+    expect(kept.trashed[0]?.messageId).toBe(c.other);
+    expect(fake.trashedDrafts(FAKE_MAILBOX.email).size).toBe(1);
+    // Undo moves it back.
+    await mail.moveMessages(kept.trashFolderId ?? "", {
+      messageIds: [kept.trashed[0]?.trashMessageId ?? ""],
+      targetFolderId: kept.draftsFolderId,
+    });
+    expect(fake.trashedDrafts(FAKE_MAILBOX.email).size).toBe(0);
+    // Use The Other Copy; changed again first.
+    c = await conflict();
+    fake.changeDraftAgain(FAKE_MAILBOX.email, c.other);
+    const again = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: c.other,
+      keep: "other",
+    });
+    expect(again).toMatchObject({ outcome: "changed_again", trashed: [] });
+    const used = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: c.other,
+      keep: "other",
+    });
+    expect(used).toMatchObject({ outcome: "done", keptId: c.other });
+    // Refusals.
+    await expect(
+      mail.chooseDraftCopy(c.other, {
+        draftId: "nope",
+        otherCopyId: c.mine.messageId,
+        keep: "mine",
+      }),
+    ).rejects.toBeInstanceOf(Error);
+    await expect(
+      mail.chooseDraftCopy("m-missing", {
+        draftId: c.mine.draftId,
+        otherCopyId: c.other,
+        keep: "mine",
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    c = await conflict();
+    fake.refuseNextChoice();
+    await expect(
+      mail.chooseDraftCopy(c.mine.messageId, {
+        draftId: c.mine.draftId,
+        otherCopyId: c.other,
+        keep: "mine",
+      }),
+    ).rejects.toMatchObject({ status: 422 });
+    fake.busyNextChoice();
+    await expect(
+      mail.chooseDraftCopy(c.mine.messageId, {
+        draftId: c.mine.draftId,
+        otherCopyId: c.other,
+        keep: "mine",
+      }),
+    ).rejects.toMatchObject({ status: 429, code: "mail_busy" });
+    // Another program's draft in Drafts (no record of it here) can be the other copy, as
+    // in the engine: it goes to Trash like any copy.
+    const foreign = fake.storeOtherDraft(FAKE_MAILBOX.email, { subject: "Plans", text: "there" });
+    (fake as unknown as { mailboxes: Map<string, { drafts: Map<string, unknown> }> }).mailboxes
+      .get(FAKE_MAILBOX.email)
+      ?.drafts.delete(foreign);
+    const theirs = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: foreign,
+      keep: "mine",
+    });
+    expect(theirs).toMatchObject({ outcome: "done", keptId: c.mine.messageId });
+    expect(theirs.trashed[0]?.messageId).toBe(foreign);
+
+    // Save To Sent: a draft kept for a failed copy in Sent.
+    const saved = await mail.saveDraft(accountId, { ...request, text: "ready" });
+    if (saved.kind !== "saved") throw new Error(saved.kind);
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-0")).toMatchObject({
+      kind: "failed",
+      status: 422,
+    });
+    fake.sentCopyMode = "failed";
+    await mail.send(accountId, {
+      idempotencyKey: "kept-for-sent",
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Plans",
+      text: "ready",
+      attachments: [],
+      draft: {
+        messageId: saved.saved.messageId,
+        draftId: saved.saved.draftId,
+        keptAttachments: [],
+      },
+    });
+    const drafts = (await mail.folders(accountId)).find((f) => f.role === "drafts")?.id ?? "";
+    const row = (await mail.conversations(drafts, { offset: 0, limit: 50 })).items.find(
+      (r) => r.draft?.messageId === saved.saved.messageId,
+    );
+    expect(row?.draft).toMatchObject({ sent: "kept_here", sentCopyMissing: true });
+    fake.failNextSavesToSent("busy", "rate_limited", "full", "refused");
+    // 429 mail_busy (this draft is being saved) and 429 rate_limited (WeMailIt's own
+    // limit) are told apart by `throttled`.
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "busy",
+      throttled: false,
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "busy",
+      throttled: true,
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toEqual({
+      kind: "mailboxFull",
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "failed",
+    });
+    const done = await mail.saveDraftToSent(saved.saved.messageId, "sts-1");
+    expect(done).toMatchObject({ kind: "saved", saved: { draft: "removed", replayed: false } });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "saved",
+      saved: { replayed: true },
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "bad key")).toMatchObject({
+      kind: "failed",
+    });
+    // As the server: with an unknown draft, a bad key is not found too.
+    expect(await mail.saveDraftToSent("m-missing", "bad key")).toMatchObject({
+      kind: "failed",
+      status: 404,
+    });
+
+    // The copy goes to Sent but the draft stays (changed elsewhere): listed as in Sent,
+    // never again as kept here with Save To Sent.
+    const second = await mail.saveDraft(accountId, { ...request, text: "again" });
+    if (second.kind !== "saved") throw new Error(second.kind);
+    await mail.send(accountId, {
+      idempotencyKey: "kept-for-sent-2",
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Plans",
+      text: "again",
+      attachments: [],
+      draft: {
+        messageId: second.saved.messageId,
+        draftId: second.saved.draftId,
+        keptAttachments: [],
+      },
+    });
+    fake.failNextSavesToSent("not_removed");
+    expect(await mail.saveDraftToSent(second.saved.messageId, "sts-2")).toMatchObject({
+      kind: "saved",
+      saved: { draft: "not_removed" },
+    });
+    const stays = (await mail.conversations(drafts, { offset: 0, limit: 50 })).items.find(
+      (r) => r.draft?.messageId === second.saved.messageId,
+    );
+    expect(stays?.draft).toMatchObject({ sent: "in_sent", sentCopyMissing: false });
+    expect(await mail.saveDraftToSent(second.saved.messageId, "sts-3")).toMatchObject({
+      kind: "failed",
+      status: 422,
+    });
+    expectContract(fake);
   });
 
   it("sending: a lost answer is retried with the same key and never sends twice", async () => {
@@ -805,6 +1429,128 @@ describe("contract with api/openapi.json", () => {
     expectContract(fake);
   });
 
+  it("pictures in the text: saved once, kept by index, sent, and refused by their place", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (!mail.saveDraft) throw new Error("the HTTP client saves drafts");
+    const saveDraft = mail.saveDraft.bind(mail);
+    const header = new Uint8Array(33);
+    header.set([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    header.set([0, 0, 1, 0, 0, 0, 0, 200], 16);
+    const pngBase64 = btoa(String.fromCharCode(...header));
+    const cid = "0123456789abcdef0123456789abcdef@wemailit";
+    const html = `<p>The harbour:</p><div><img src="cid:${cid}" alt="Harbour" width="256" style="max-width:100%;height:auto"></div>`;
+    const request = {
+      keptAttachments: [],
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Harbour",
+      text: "The harbour:\n\n[Picture: Harbour]",
+      html,
+      attachments: [],
+    };
+    const picture = { contentId: cid, filename: "harbour.png", contentBase64: pngBase64 };
+    const first = await saveDraft(accountId, { ...request, pictures: [picture] });
+    if (first.kind !== "saved") throw new Error(first.kind);
+    // The saved copy lists the picture by its Content-ID.
+    const part = first.saved.attachments.find((a) => a.contentId === cid);
+    expect(part).toMatchObject({ inline: true, contentType: "image/png" });
+    // The next save keeps it by index, nothing uploaded again.
+    const second = await saveDraft(accountId, {
+      ...request,
+      draftId: first.saved.draftId,
+      savedCopyId: first.saved.messageId,
+      keptPictures: [{ index: part?.index ?? -1 }],
+    });
+    if (second.kind !== "saved") throw new Error(second.kind);
+    // A moving WebP (VP8X, animation flag) is refused, as the engine refuses it.
+    const webp = new Uint8Array(30);
+    webp.set([0x52, 0x49, 0x46, 0x46, 22, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
+    webp.set([0x56, 0x50, 0x38, 0x58, 10, 0, 0, 0, 0x02], 12);
+    const movingBase64 = btoa(String.fromCharCode(...webp));
+    const kept = second.saved.attachments.find((a) => a.contentId === cid);
+    expect(kept).toBeDefined();
+    // Refusals name the picture by its place.
+    const refused: [Record<string, unknown>, string, string][] = [
+      [
+        { pictures: [{ ...picture, contentId: "mine@example.org" }] },
+        "pictures[0].contentId",
+        "invalid",
+      ],
+      [{ pictures: [picture, picture] }, "pictures[1]", "duplicate"],
+      [{ pictures: [{ ...picture, contentBase64: btoa("<svg/>") }] }, "pictures[0]", "not_allowed"],
+      [{ pictures: [picture], html: "<p>No picture</p>" }, "pictures[0]", "not_in_text"],
+      [{ keptPictures: [{ index: 99 }] }, "keptPictures[0]", "kept_file_missing"],
+      [{ pictures: [{ ...picture, contentBase64: movingBase64 }] }, "pictures[0]", "not_allowed"],
+      // The text shows the picture, and the request carries it neither way: never lost.
+      [{}, "pictures", "not_found"],
+    ];
+    for (const [extra, field, code] of refused)
+      expect(
+        await saveDraft(accountId, {
+          ...request,
+          draftId: second.saved.draftId,
+          savedCopyId: second.saved.messageId,
+          ...extra,
+        }),
+      ).toMatchObject({
+        kind: "invalid",
+        fields: expect.arrayContaining([expect.objectContaining({ field, code })]) as unknown,
+      });
+    // More than 50 pictures in one message.
+    const many = Array.from({ length: 51 }, (_, i) => ({
+      ...picture,
+      contentId: `${i.toString(16).padStart(32, "0")}@wemailit`,
+    }));
+    expect(
+      await saveDraft(accountId, {
+        ...request,
+        html: many.map((p) => `<img src="cid:${p.contentId}" alt="">`).join(""),
+        pictures: many,
+      }),
+    ).toMatchObject({ kind: "tooLarge" });
+    // Sent from the saved copy: the picture is kept by index, in multipart/related.
+    // A send has no top-level keptAttachments (they are in `draft`).
+    const message = {
+      to: request.to,
+      cc: request.cc,
+      bcc: request.bcc,
+      subject: request.subject,
+      text: request.text,
+      html: request.html,
+      attachments: request.attachments,
+    };
+    expect(
+      await mail.send(accountId, {
+        idempotencyKey: "pictures",
+        ...message,
+        draft: {
+          messageId: second.saved.messageId,
+          draftId: second.saved.draftId,
+          keptAttachments: [],
+          keptPictures: [{ index: kept?.index ?? -1 }],
+        },
+      }),
+    ).toMatchObject({ kind: "sent" });
+    expect(fake.transmitted.at(-1)?.pictures).toEqual([cid]);
+    // A new message sends its picture with its bytes.
+    expect(
+      await mail.send(accountId, {
+        idempotencyKey: "new-picture",
+        ...message,
+        pictures: [picture],
+      }),
+    ).toMatchObject({ kind: "sent" });
+    expect(fake.transmitted.at(-1)?.pictures).toEqual([cid]);
+    expectContract(fake);
+  });
+
   it("mailbox sign-in and reading mail: every request and answer matches", async () => {
     const fake = new FakeServer({ start: "signedOut" });
     const { auth, mail } = fake;
@@ -1010,6 +1756,48 @@ describe("contract with api/openapi.json", () => {
     expectContract(busy);
     expect(fake.exchanges.map((e) => e.status)).toEqual([
       401, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 429, 202, 409,
+    ]);
+  });
+
+  it("Look Up: found, nothing found, refusals, limits and the end of setup match", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    expect(await setup.lookUpMailSettings("priya@example.test")).toEqual({
+      kind: "sessionExpired",
+    });
+    await setup.startSession(FAKE_SETUP_CODE);
+    const found = await setup.lookUpMailSettings("priya@example.test");
+    expect(found).toMatchObject({
+      kind: "done",
+      lookup: {
+        domain: "example.test",
+        found: {
+          source: "autoconfig_host",
+          imap: { host: "mail.example.test", port: 993, place: "in_domain", addresses: "public" },
+        },
+      },
+    });
+    expect(await setup.lookUpMailSettings("priya@elsewhere.test")).toMatchObject({
+      kind: "done",
+      lookup: { found: { source: "well_known", imap: { place: "elsewhere" } } },
+    });
+    expect(await setup.lookUpMailSettings("priya@nothing.test")).toMatchObject({
+      kind: "done",
+      lookup: { found: null, tried: [{ problem: "not_published" }, { problem: "not_published" }] },
+    });
+    expect((await setup.lookUpMailSettings("not an address")).kind).toBe("invalid");
+    for (let i = 0; i < 7; i += 1) await setup.lookUpMailSettings("priya@example.test");
+    expect(await setup.lookUpMailSettings("priya@example.test")).toMatchObject({
+      kind: "throttled",
+      retryAfterSeconds: 900,
+    });
+    await setup.complete(buildCompleteRequest(fullState(), "dark"));
+    expect(await setup.lookUpMailSettings("priya@example.test")).toEqual({
+      kind: "alreadyComplete",
+    });
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([
+      401, 200, 200, 200, 200, 422, 200, 200, 200, 200, 200, 200, 200, 429, 202, 409,
     ]);
   });
 
@@ -1329,6 +2117,67 @@ describe("contract with api/openapi.json", () => {
     expectContract(fake);
   });
 
+  it("reset wemailit password: links, the page, refusals, limits and the notice match", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const { passwordLinks: links, account } = fake;
+    await fake.auth.getSession();
+    const status = await links.status("u2");
+    expect(status).toMatchObject({
+      kind: "ok",
+      value: { id: "u2", refused: null, openLink: null, recovery: false },
+    });
+    expect(await links.status("u1")).toMatchObject({ value: { refused: "yourself" } });
+    expect(await links.make("u2", true, null)).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await links.make("u1", true, null)).toMatchObject({
+      kind: "failed",
+      failure: { status: 409, code: "conflict" },
+    });
+    expect(await links.make("u2", true, "x".repeat(201))).toMatchObject({
+      kind: "failed",
+      failure: { status: 422, fields: [{ field: "reason" }] },
+    });
+    expect(await links.withdraw("u2")).toMatchObject({ failure: { status: 409 } });
+    const made = await links.make("u2", true, "forgot password");
+    if (made.kind !== "ok") throw new Error("no link");
+    expect(made.value).toMatchObject({ passwordStopped: true, linkBase: null });
+    expect(await links.status("u2")).toMatchObject({
+      value: { openLink: { madeBy: FAKE_ADMIN.name, stoppedPassword: true } },
+    });
+    expect(await links.withdraw("u2")).toEqual({ kind: "ok", value: null });
+    expect(await links.checkLink(made.value.linkToken)).toMatchObject({
+      failure: { status: 404, code: "not_found" },
+    });
+    const second = await links.make("u2", false, null);
+    if (second.kind !== "ok") throw new Error("no link");
+    const token = second.value.linkToken;
+    expect(await links.checkLink(token)).toMatchObject({
+      kind: "ok",
+      value: { email: FAKE_USER.email },
+    });
+    expect(await links.setPassword(token, "short")).toMatchObject({
+      failure: { status: 422, fields: [{ field: "password" }] },
+    });
+    // 3 per person per day (D15): the third is made, the fourth refused.
+    const third = await links.make("u2", false, null);
+    if (third.kind !== "ok") throw new Error("no link");
+    expect(await links.make("u2", false, null)).toMatchObject({
+      failure: { status: 429, code: "rate_limited" },
+    });
+    expect(await links.setPassword(third.value.linkToken, "a brand new fake password")).toEqual({
+      kind: "ok",
+      value: null,
+    });
+    await fake.auth.login("local", FAKE_USER.email, "a brand new fake password");
+    expect(await links.notice()).toMatchObject({
+      kind: "ok",
+      value: { madeBy: FAKE_ADMIN.name, passkeys: 0 },
+    });
+    expect(await links.dismissNotice()).toEqual({ kind: "ok", value: null });
+    expect(await links.notice()).toEqual({ kind: "ok", value: null });
+    expectContract(fake);
+  });
+
   it("administration: single sign-on people; allowing re-link needs a proof, cancelling does not", async () => {
     const fake = new FakeServer({ start: "signedIn", singleSignOn: { people: "mixed" } });
     const { admin, account } = fake;
@@ -1357,6 +2206,377 @@ describe("contract with api/openapi.json", () => {
       one.kind === "ok" && one.page.providers[0]?.people.find((p) => p.id === jamie?.id),
     ).toMatchObject({ status: "relink_allowed", relinkAllowedBy: FAKE_ADMIN.email });
     expect(await admin.allowRelinkAll(pid)).toMatchObject({ kind: "ok", allowed: 2, leftOut: 1 });
+    expectContract(fake);
+  });
+
+  it("administration: mailcow control, every route, request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const { mailcow, account } = fake;
+    await fake.auth.getSession();
+    // Before setup: reads are refused, Test and Save work with the setup key.
+    expect(await mailcow.status()).toMatchObject({ kind: "ok", value: { connection: null } });
+    expect(await mailcow.overview()).toMatchObject({ kind: "failed" });
+    const input = {
+      address: "https://mail.example.test",
+      keySource: "setup" as const,
+      changesAllowed: true,
+    };
+    expect(await mailcow.test(input)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.test({ ...input, keySource: "new", apiKey: "bad-key" })).toMatchObject({
+      kind: "failed",
+      failure: { code: "mailcow_key_refused" },
+    });
+    expect(await mailcow.saveConnection(input)).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await mailcow.saveConnection(input)).toMatchObject({ kind: "ok" });
+    // Reads.
+    for (const read of [
+      mailcow.overview(),
+      mailcow.mailboxes(),
+      mailcow.aliases(),
+      mailcow.domains(),
+      mailcow.appPasswords("admin@example.test"),
+      mailcow.quarantine(),
+      mailcow.queue(),
+      mailcow.log("postfix"),
+      mailcow.log("spam_filter"),
+    ])
+      expect(await read).toMatchObject({ kind: "ok" });
+    // Changes.
+    const added = await mailcow.addMailbox({
+      localPart: "sam",
+      domain: "example.test",
+      name: "Sam",
+      quotaMib: 1024,
+      addPerson: true,
+    });
+    expect(added).toMatchObject({ kind: "ok" });
+    expect(
+      await mailcow.addMailbox({
+        localPart: "",
+        domain: "example.test",
+        name: "",
+        quotaMib: 1024,
+        addPerson: false,
+      }),
+    ).toMatchObject({ kind: "failed", failure: { code: "validation_failed" } });
+    const lee = "lee.chen@example.test";
+    expect(await mailcow.setMailboxState(lee, "sign_in_blocked")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.setMailboxState(lee, "allowed")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.editMailbox(lee, { name: "Lee C" })).toMatchObject({ kind: "ok" });
+    expect(await mailcow.editMailbox(lee, { quotaMib: 2048 })).toMatchObject({ kind: "ok" });
+    expect(
+      await mailcow.setProtocols(lee, {
+        imap: true,
+        pop3: false,
+        smtp: true,
+        sieve: true,
+        sogo: true,
+        eas: false,
+        dav: true,
+      }),
+    ).toMatchObject({ kind: "ok" });
+    const link = await mailcow.passwordLink(lee, true);
+    expect(link).toMatchObject({ kind: "ok" });
+    const token = link.kind === "ok" ? link.value.linkToken : "";
+    expect(await mailcow.addAlias("new@example.test", [lee], null)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.editAlias(1, [lee], null)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.setAliasState(1, false)).toMatchObject({ kind: "ok" });
+    expect(
+      await mailcow.createAppPassword("admin@example.test", "Laptop", ["imap", "smtp"]),
+    ).toMatchObject({ kind: "ok" });
+    expect(await mailcow.setAppPasswordState("admin@example.test", 2, true)).toMatchObject({
+      kind: "ok",
+    });
+    expect(await mailcow.releaseQuarantine(1)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.retryQueue("4A7F21C9E3")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.retryQueue(null)).toMatchObject({ kind: "ok" });
+    // A refused change and a lost answer.
+    // The link blocked Lee's sign-in; Info's is allowed, so these send a change.
+    const info = "info@example.test";
+    fake.mailcowServer.nextTroubles.push("refused");
+    expect(await mailcow.setMailboxState(info, "sign_in_blocked")).toMatchObject({
+      kind: "failed",
+      failure: { code: "mailcow_refused" },
+    });
+    fake.mailcowServer.nextTroubles.push("lost");
+    expect(await mailcow.setMailboxState(info, "sign_in_blocked")).toMatchObject({
+      kind: "failed",
+      failure: { code: "mailcow_outcome_unknown" },
+    });
+    expect(await mailcow.changes()).toMatchObject({ kind: "ok" });
+    // The public password page.
+    expect(await mailcow.checkLink(token)).toMatchObject({ kind: "ok", value: { mailbox: lee } });
+    expect(await mailcow.setPassword(token, "short")).toMatchObject({ kind: "failed" });
+    expect(await mailcow.setPassword(token, "correct horse battery")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.checkLink(token)).toMatchObject({ kind: "failed" });
+    // Withdraw Link stops an open link; a second time nothing is open.
+    const second = await mailcow.passwordLink(lee, false);
+    const secondToken = second.kind === "ok" ? second.value.linkToken : "";
+    expect(await mailcow.withdrawPasswordLink(lee)).toEqual({
+      kind: "ok",
+      value: { result: "done", linksWithdrawn: 1 },
+    });
+    expect(await mailcow.withdrawPasswordLink(lee)).toEqual({
+      kind: "ok",
+      value: { result: "already", linksWithdrawn: 0 },
+    });
+    expect(await mailcow.checkLink(secondToken)).toMatchObject({ kind: "failed" });
+    // Block Sign-In withdraws an open link too.
+    await mailcow.passwordLink(lee, false);
+    expect(await mailcow.setMailboxState(lee, "sign_in_blocked")).toEqual({
+      kind: "ok",
+      value: { result: "done", linksWithdrawn: 1 },
+    });
+    // Turning changes off and removing the connection need no proof.
+    expect(await mailcow.setChangesAllowed(false)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.removeConnection()).toMatchObject({ kind: "ok" });
+    expectContract(fake);
+    // No answer carries the key, and nothing went to a delete route.
+    const answers = JSON.stringify(fake.exchanges.map((e) => e.response));
+    expect(answers).not.toContain("rw-setup-key");
+    expect(fake.exchanges.some((e) => e.method === "DELETE" && e.path.includes("mailcow"))).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ["read_only", "read_only"],
+    ["not_set_up", "not_set_up"],
+    ["key_refused", "key_refused"],
+    ["not_answering", "unreachable"],
+  ] as const)(
+    "administration: people, Mailcow %s never stops the WeMailIt block",
+    async (state, failure) => {
+      const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+      fake.confirmMailcowForSession();
+      fake.peopleState.mailcow = state;
+      const { people } = fake;
+      await fake.auth.getSession();
+      const page = await people.people();
+      expect(page.mailcow.canBlock).toBe(false);
+      const uid = page.people.find((p) => p.email === FAKE_USER.email)?.id ?? "";
+      // The Mailcow block alone: refused, nothing done.
+      expect(await people.block(uid, false, true)).toMatchObject({ kind: "refused" });
+      // With WeMailIt sign-in: blocked in WeMailIt; the Mailcow half is not done.
+      expect(await people.block(uid, true, true)).toMatchObject({
+        kind: "ok",
+        outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: failure },
+        panel: { detail: { mailcowSignIn: "block_failed", person: { status: "blocked" } } },
+      });
+      expect(fake.peopleState.mailcowCalls).toEqual([]);
+    },
+  );
+
+  it("administration: people, Block Person without the Mailcow confirmation", async () => {
+    const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+    const { people } = fake;
+    await fake.auth.getSession();
+    const page = await people.people();
+    const uid = page.people.find((p) => p.email === FAKE_USER.email)?.id ?? "";
+    expect(await people.block(uid, false, true)).toEqual({ kind: "confirmRequired" });
+    expect(await people.block(uid, true, true)).toMatchObject({
+      kind: "ok",
+      outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: "confirm_required" },
+    });
+    expect(fake.peopleState.mailcowCalls).toEqual([]);
+  });
+
+  it("administration: people, a mixed-case Mailcow mailbox is the person's", async () => {
+    const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+    fake.confirmMailcowForSession();
+    fake.mailcowServer.ensureMailbox("Mixed.Case@example.test", "Mixed Case");
+    const { people } = fake;
+    await fake.auth.getSession();
+    let page = await people.people();
+    expect(page.sync?.withoutAccount.map((m) => m.address)).toContain("Mixed.Case@example.test");
+    const added = await people.addPerson("mixed.case@example.test", "Mixed Case");
+    expect(added).toMatchObject({ kind: "ok" });
+    page = await people.people();
+    expect(page.sync?.withoutAccount.map((m) => m.address)).not.toContain(
+      "Mixed.Case@example.test",
+    );
+    const person = page.people.find((p) => p.email === "mixed.case@example.test");
+    expect(person?.mailbox).toBe("not_linked");
+    expect(await people.block(person?.id ?? "", true, true)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "done" },
+      panel: { detail: { person: { mailbox: "sign_in_blocked" } } },
+    });
+  });
+
+  it("administration: people, block, Mailcow, devices and linking match", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      twoStep: { policy: "optional", enabledFor: [FAKE_ADMIN.email] },
+      mailcow: "readWrite",
+    });
+    const { people, account } = fake;
+    await fake.auth.getSession();
+    const page = await people.people();
+    expect(page.mailcow).toMatchObject({ state: "changes_allowed", canBlock: true });
+    const me = page.you;
+    const user = page.people.find((p) => p.email === FAKE_USER.email);
+    const uid = user?.id ?? "";
+    expect(await people.person(uid)).toMatchObject({ kind: "ok" });
+    expect(await people.person("no-such-person")).toEqual({ kind: "notFound" });
+    // Two-step verification is on for the administrator: Block needs a fresh proof.
+    expect(await people.block(uid, true, true)).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) })).toMatchObject({
+      kind: "ok",
+    });
+    expect(await people.block(me, true, false)).toMatchObject({ kind: "refused" });
+    expect(await people.block(uid, false, false)).toMatchObject({ kind: "refused" });
+    fake.peopleState.mailcowFails = "refused";
+    expect(await people.block(uid, true, true)).toMatchObject({
+      kind: "ok",
+      outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: "refused" },
+    });
+    // Too slow: not known (Mailcow may have done it), never "failed".
+    fake.peopleState.mailcowFails = "not_answering";
+    expect(await people.mailcowBlock(uid)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "unknown", mailcowFailure: "not_answering" },
+      panel: { detail: { mailcowSignIn: "block_pending" } },
+    });
+    fake.peopleState.mailcowFails = null;
+    expect(await people.mailcowBlock(uid)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "done" },
+    });
+    expect(await people.unblock(uid)).toMatchObject({ kind: "ok" });
+    expect(await people.unblock(uid)).toMatchObject({ kind: "refused" });
+    expect(await people.mailcowAllow(uid)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "done" },
+    });
+    expect(await people.addPerson(FAKE_MAILBOX.email, "Mia Box")).toMatchObject({ kind: "ok" });
+    expect(await people.addPerson(FAKE_MAILBOX.email, "Mia Box")).toMatchObject({
+      kind: "refused",
+    });
+    expect(await people.addPerson("nobody@example.test", "Nobody")).toMatchObject({
+      kind: "refused",
+    });
+
+    const devices = await people.devices();
+    const laptop = devices.devices.find((d) => d.name === "PERSON-LAPTOP");
+    const did = laptop?.id ?? "";
+    expect(await people.deviceAction(did, "lock")).toMatchObject({ kind: "ok" });
+    expect(await people.deviceAction(did, "lock")).toMatchObject({ kind: "refused" });
+    expect(await people.deviceAction(did, "unlock")).toMatchObject({ kind: "ok" });
+    expect(await people.deviceAction(did, "unlink")).toMatchObject({ kind: "ok" });
+    expect(await people.deviceAction("no-such-device", "lock")).toEqual({ kind: "notFound" });
+    expect(await people.ownDevices()).toHaveLength(1);
+
+    const rid = fake.peopleState.addLinkRequest();
+    const shown = await people.linkRequest(rid);
+    expect(shown).toMatchObject({ kind: "ok", request: { state: "waiting" } });
+    // The browser is never told the code: the person types it.
+    expect(JSON.stringify(shown)).not.toContain("K7F");
+    expect(await people.approveLink(rid, "")).toMatchObject({ kind: "wrongCode" });
+    expect(await people.approveLink(rid, "AAA-AAA")).toEqual({
+      kind: "wrongCode",
+      message: "That code does not match the one in your app.",
+    });
+    expect(await people.approveLink(rid, " k7f 29q ")).toMatchObject({
+      kind: "ok",
+      request: { state: "approved" },
+    });
+    expect(await people.denyLink(rid)).toMatchObject({ kind: "refused" });
+    // The fifth wrong code cancels the request.
+    const phished = fake.peopleState.addLinkRequest("FRONT-DESK", "CDE-FGH");
+    for (let i = 0; i < 4; i++)
+      expect(await people.approveLink(phished, "AAA-AAA")).toMatchObject({ kind: "wrongCode" });
+    expect(await people.approveLink(phished, "AAA-AAA")).toMatchObject({ kind: "refused" });
+    expect(await people.approveLink(phished, "CDE-FGH")).toMatchObject({ kind: "refused" });
+    expect(await people.linkRequest(phished)).toMatchObject({ request: { state: "denied" } });
+    expect(await people.linkRequest("no-such-request")).toEqual({ kind: "notFound" });
+    // Nothing secret is ever answered by these routes.
+    const answers = fake.exchanges
+      .filter((e) => /^\/(admin\/people|admin\/devices|account\/devices|device-links)/.test(e.path))
+      .map((e) => e.response);
+    expect(answers.length).toBeGreaterThan(10);
+    expect(JSON.stringify(answers)).not.toMatch(/token|hash|password"\s*:\s*"/i);
+    expect(JSON.stringify(answers)).not.toMatch(/K7F|CDE-?FGH/);
+    expectContract(fake);
+  });
+
+  it("your own links: mailbox and single sign-on, every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedIn", singleSignOn: { allowAdministrators: true } });
+    const { people, account } = fake;
+    await fake.auth.getSession();
+    const before = await people.mailbox();
+    expect(before).toMatchObject({ address: FAKE_ADMIN.email, canLink: true, mailboxes: [] });
+    // Linking and unlinking need a fresh Confirm It Is You.
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toEqual({
+      kind: "confirmRequired",
+    });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({
+      kind: "ok",
+    });
+    // Administrators link only their own address.
+    expect(await people.linkMailbox("other@example.test", FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "invalid",
+      field: "email",
+    });
+    expect(await people.linkMailbox(FAKE_ADMIN.email, "")).toMatchObject({
+      kind: "invalid",
+      field: "password",
+    });
+    expect(await people.linkMailbox(FAKE_ADMIN.email, "wrong")).toMatchObject({
+      kind: "wrongPassword",
+    });
+    fake.linksState.mailServerDown = true;
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "unreachable",
+    });
+    fake.linksState.mailServerDown = false;
+    const linked = await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD);
+    expect(linked).toMatchObject({ kind: "ok", shownAgain: false, mailbox: { main: true } });
+    const id = linked.kind === "ok" ? (linked.mailbox?.accountId ?? "") : "";
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "refused",
+    });
+    expect(await people.replaceMailboxPassword(id, "wrong")).toMatchObject({
+      kind: "wrongPassword",
+    });
+    expect(await people.replaceMailboxPassword(id, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "ok",
+    });
+    expect(await people.replaceMailboxPassword("999", FAKE_LINK_PASSWORD)).toEqual({
+      kind: "notFound",
+    });
+    expect(await people.unlinkMailbox(id)).toEqual({ kind: "ok" });
+    expect(await people.unlinkMailbox(id)).toEqual({ kind: "notFound" });
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "ok",
+      shownAgain: true,
+    });
+
+    const methods = await people.signInMethods();
+    expect(methods).toMatchObject({ canLink: true, linkedMailbox: FAKE_ADMIN.email });
+    const pid = methods.providers[0]?.id ?? "";
+    // Linking a provider asks for the WeMailIt password in the request itself.
+    expect(await people.linkSso(pid, { password: "" })).toMatchObject({
+      kind: "invalid",
+      field: "password",
+    });
+    expect(await people.linkSso(pid, { password: "wrong" })).toMatchObject({
+      kind: "invalid",
+      field: "password",
+    });
+    const proof = { password: FAKE_ADMIN.password };
+    expect(await people.linkSso("no-such-provider", proof)).toEqual({ kind: "notFound" });
+    expect(await people.linkSso(pid, proof)).toMatchObject({ kind: "ok" });
+    expect(await people.linkSso(pid, proof)).toMatchObject({ kind: "refused" });
+    expect(await people.unlinkSso(pid)).toEqual({ kind: "ok" });
+    expect(await people.unlinkSso(pid)).toEqual({ kind: "notFound" });
+
+    // The mailbox password is sent, never answered.
+    const answers = fake.exchanges
+      .filter((e) => e.path.startsWith("/account/mailbox") || e.path.startsWith("/account/sso"))
+      .map((e) => e.response);
+    expect(JSON.stringify(answers)).not.toContain(FAKE_LINK_PASSWORD);
     expectContract(fake);
   });
 
@@ -1833,14 +3053,29 @@ describe("contract with api/openapi.json", () => {
     expect(people?.items.every((c) => !c.list && c.members === 0)).toBe(true);
     const all = await mail.queryContacts?.({});
     expect(all?.total).toBe((lists?.total ?? 0) + (people?.total ?? 0));
-    // A list's card: read-only, its members from its own book.
+    // A list's card: changed with Edit List (no fields), its members from its own book.
     const team = await mail.contact?.("l1");
-    expect(team).toMatchObject({ editable: false, notEditable: "list", fields: null });
+    expect(team).toMatchObject({ editable: true, notEditable: null, fields: null });
     expect(team?.list).toEqual({
       members: [
-        { contactId: "c1", name: "Mira Okafor", address: "mira@okafor.example.test" },
-        { contactId: "c2", name: "Daniel Berg", address: "daniel@berg.example.test" },
-        { contactId: null, name: "", address: "studio@okafor.example.test" },
+        {
+          contactId: "c1",
+          name: "Mira Okafor",
+          address: "mira@okafor.example.test",
+          key: "c:mira-okafor",
+        },
+        {
+          contactId: "c2",
+          name: "Daniel Berg",
+          address: "daniel@berg.example.test",
+          key: "c:daniel-berg",
+        },
+        {
+          contactId: null,
+          name: "",
+          address: "studio@okafor.example.test",
+          key: "a:studio@okafor.example.test",
+        },
       ],
       notFound: 1,
       nested: 0,
@@ -1871,13 +3106,160 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.contactRecipients?.(["l1", "not-mine"])).rejects.toMatchObject({
       status: 404,
     });
-    // Lists are never changed, copied or deleted.
-    await expect(mail.deleteContacts?.(["c2", "l1"])).rejects.toMatchObject({
+    // A list is never copied as a contact (Copy List does that).
+    await expect(mail.copyContact?.("l1", "b1")).rejects.toMatchObject({ status: 422 });
+    expect((await mail.queryContacts?.({ show: "lists" }))?.total).toBe(2);
+    expectContract(fake);
+  });
+
+  it("contacts round four: lists made, changed, undone, copied and deleted match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    fake.contacts.withLists = true;
+    await mail.syncContacts?.("a1");
+    // A new list: a contact of the book and a plain address with a name.
+    const made = await mail.createList?.("b1", "Crew", [
+      { contactId: "c1" },
+      { address: "guest@example.test", name: "Guest" },
+    ]);
+    expect(made).toMatchObject({ outcome: "saved", kept: true, undoId: null });
+    if (made?.outcome !== "saved") throw new Error("not saved");
+    expect(made.contact.summary).toMatchObject({ name: "Crew", list: true, members: 2 });
+    expect(made.contact.editable).toBe(true);
+    // Field problems, a read-only book, another person's book.
+    await expect(mail.createList?.("b1", " ", [])).rejects.toMatchObject({
+      status: 422,
+      code: "validation_failed",
+    });
+    await expect(mail.createList?.("b1", "X", [{ contactId: "c6" }])).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "add.0", code: "other_book" }],
+    });
+    await expect(mail.createList?.("b2", "X", [])).rejects.toMatchObject({
       status: 422,
       code: "mail_action_refused",
     });
-    await expect(mail.copyContact?.("l1", "b1")).rejects.toMatchObject({ status: 422 });
-    expect((await mail.queryContacts?.({ show: "lists" }))?.total).toBe(2);
+    await expect(mail.createList?.("not-mine", "X", [])).rejects.toMatchObject({ status: 404 });
+    // Edit List: rename, add, take out by key; then undo it.
+    const crew = made.contact;
+    const key = crew.list?.members[0]?.key ?? "";
+    const changed = await mail.updateList?.(crew.summary.id, {
+      revision: crew.revision ?? "",
+      name: "Close Crew",
+      add: [{ contactId: "c2" }],
+      remove: [key],
+    });
+    expect(changed).toMatchObject({ outcome: "saved", undoId: expect.any(String) as string });
+    if (changed?.outcome !== "saved") throw new Error("not saved");
+    expect(changed.contact.summary.name).toBe("Close Crew");
+    expect(changed.contact.list?.members.map((m) => m.name)).toEqual(["", "Daniel Berg"]);
+    // An old revision: nothing written.
+    const stale = await mail.updateList?.(crew.summary.id, {
+      revision: crew.revision ?? "",
+      name: "Kin",
+    });
+    expect(stale?.outcome).toBe("changed");
+    const undone = await mail.undoListChange?.(changed.undoId ?? "");
+    expect(undone).toMatchObject({ outcome: "saved", contact: { summary: { name: "Crew" } } });
+    await expect(mail.undoListChange?.(changed.undoId ?? "")).rejects.toMatchObject({
+      status: 404,
+    });
+    // The lists of a contact, with its member key.
+    const ofMira = await mail.contactLists?.("c1");
+    expect(ofMira?.map((l) => [l.list.name, l.memberKey])).toEqual([
+      ["Book Club", "c:mira-okafor"],
+      ["Crew", "c:mira-okafor"],
+      ["Design Team", "c:mira-okafor"],
+    ]);
+    // Copy List To My Contacts, then Delete List to Recently Deleted and Restore.
+    const copied = await mail.copyList?.("l1", "b1");
+    expect(copied).toMatchObject({
+      outcome: "saved",
+      contact: { summary: { name: "Design Team" } },
+    });
+    await expect(mail.copyList?.("l1", "b2")).rejects.toMatchObject({ status: 422 });
+    const deleted = await mail.deleteContacts?.([crew.summary.id]);
+    expect(deleted?.[0]).toMatchObject({ outcome: "deleted" });
+    const kept = await mail.deletedContacts?.({ byItself: true });
+    expect(kept?.[0]).toMatchObject({ name: "Crew", list: true });
+    const restored = await mail.restoreContacts?.([kept?.[0]?.id ?? ""]);
+    expect(restored?.[0]).toMatchObject({ outcome: "restored" });
+    expectContract(fake);
+  });
+
+  it("contacts round five: duplicates found, hidden, merged, finished and undone match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    fake.contacts.withLists = true;
+    fake.contacts.withDuplicates = true;
+    await mail.syncContacts?.("a1");
+    // The same address (likely) before the same name (possible).
+    const found = await mail.contactDuplicates?.("a1", false);
+    expect(
+      found?.groups.map((g) => [g.reason, g.likely, g.contacts.map((c) => c.contact.id)]),
+    ).toEqual([
+      ["email", true, ["c1", "d1"]],
+      ["name", false, ["c2", "d2"]],
+    ]);
+    // Not The Same Person, then shown again with the hidden ones.
+    expect(await mail.hideDuplicates?.(["c2", "d2"], true)).toBe(1);
+    expect((await mail.contactDuplicates?.("a1", false))?.hidden).toBe(1);
+    const withHidden = await mail.contactDuplicates?.("a1", true);
+    expect(withHidden?.groups.at(-1)).toMatchObject({ hidden: true });
+    expect(await mail.hideDuplicates?.(["c2", "d2"], false)).toBe(1);
+    await expect(mail.hideDuplicates?.(["c2", "not-mine"], true)).rejects.toMatchObject({
+      status: 404,
+    });
+    // A read-only book: Copy Details Into instead.
+    const blocked = await mail.mergePreview?.(["c2", "d2"]);
+    expect(blocked).toMatchObject({ blocked: "read_only" });
+    await expect(mail.mergePreview?.(["l1", "c1"])).rejects.toMatchObject({ status: 422 });
+    // The merge: Mira's note from the other card, then a stale revision changes nothing.
+    const preview = await mail.mergePreview?.(["c1", "d1"]);
+    expect(preview).toMatchObject({ blocked: null, keepId: "c1" });
+    const revisions = (preview?.sides ?? []).map((s) => ({
+      contactId: s.contact.summary.id,
+      revision: s.contact.revision ?? "",
+    }));
+    const stale = await mail.mergeContacts?.({
+      keepId: "c1",
+      otherIds: ["d1"],
+      revisions: revisions.map((r) => ({ ...r, revision: "old" })),
+    });
+    expect(stale?.outcome).toBe("changed");
+    fake.contacts.mergeStopNext = true;
+    const half = await mail.mergeContacts?.({
+      keepId: "c1",
+      otherIds: ["d1"],
+      revisions,
+      choices: { noteId: "d1", companyId: null },
+    });
+    if (half?.outcome !== "merged") throw new Error("not merged");
+    expect(half.finished).toBe(false);
+    expect(half.steps.at(-1)).toMatchObject({ kind: "delete", state: "unavailable" });
+    // Until it finishes, the kept contact's copy is listed as an unfinished merge (L1).
+    const before = await mail.deletedContacts?.({ byItself: true });
+    expect(before?.find((d) => d.mergeId === half.mergeId)).toMatchObject({
+      mergeKept: true,
+      mergeUnfinished: true,
+    });
+    const done = await mail.finishMerge?.(half.mergeId);
+    expect(done).toMatchObject({ outcome: "merged", finished: true });
+    const deleted = await mail.deletedContacts?.({ byItself: true });
+    expect(deleted?.find((d) => d.mergeId === half.mergeId && d.mergeKept === false)).toBeTruthy();
+    expect(deleted?.find((d) => d.mergeId === half.mergeId && d.mergeKept)).toMatchObject({
+      mergeUnfinished: false,
+    });
+    // Undo puts both back as they were.
+    const parts = await mail.undoMerge?.(half.mergeId);
+    expect(parts?.map((p) => [p.kind, p.state])).toEqual([
+      ["delete", "restored"],
+      ["save", "restored"],
+    ]);
+    await expect(mail.undoMerge?.(half.mergeId)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.finishMerge?.("not-mine")).rejects.toMatchObject({ status: 404 });
     expectContract(fake);
   });
 
@@ -1919,7 +3301,14 @@ describe("contract with api/openapi.json", () => {
     );
     fake.contacts.addList(owner, "Inner", [{ uid: "mira-okafor" }], "inner-1");
     expect((await mail.contact?.(outer))?.list).toEqual({
-      members: [{ contactId: "c1", name: "Mira Okafor", address: "MIRA@okafor.example.test" }],
+      members: [
+        {
+          contactId: "c1",
+          name: "Mira Okafor",
+          address: "MIRA@okafor.example.test",
+          key: "a:mira@okafor.example.test",
+        },
+      ],
       notFound: 0,
       nested: 2,
       more: 0,
@@ -2020,6 +3409,122 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.syncCalendars?.("a1")).rejects.toMatchObject({ status: 429 });
     fake.calendar.forbidden = true;
     await expect(mail.calendars?.()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+  });
+
+  it("calendar search: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const found = await mail.searchEvents?.({ q: "stand", timeZone: "Europe/Berlin" });
+    expect(found?.timeZone).toBe("Europe/Berlin");
+    expect(found?.to).toBe((found?.now ?? 0) + 731 * 86_400);
+    const stand = found?.results.filter((r) => r.occurrence.summary === "Daily Stand-Up") ?? [];
+    // A repeating event shows once.
+    expect(stand.length).toBe(1);
+    expect(stand[0]?.matched).toContain("title");
+    // With how it repeats.
+    expect(stand[0]?.rule?.frequency).toBe("weekly");
+    // The words travel in the body, never in the address.
+    const last = fake.exchanges.at(-1);
+    expect(last?.path).not.toContain("stand");
+    // Asked again by itself: passive; aborted: never answered.
+    await mail.searchEvents?.({ q: "stand", timeZone: "UTC" }, { byItself: true });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(true);
+    const stop = new AbortController();
+    stop.abort();
+    await expect(
+      mail.searchEvents?.({ q: "stand", timeZone: "UTC" }, { signal: stop.signal }),
+    ).rejects.toMatchObject({ status: 0, code: "aborted" });
+    // Cut short with nothing found: `truncated` with no results.
+    fake.calendar.searchCap = 0;
+    expect(await mail.searchEvents?.({ q: "stand", timeZone: "UTC" })).toMatchObject({
+      results: [],
+      truncated: true,
+    });
+    fake.calendar.searchCap = null;
+    // Busy: 429 with the delay to wait.
+    fake.calendar.failSearch = 429;
+    await expect(mail.searchEvents?.({ q: "stand", timeZone: "UTC" })).rejects.toMatchObject({
+      status: 429,
+      retryAfterSeconds: 1,
+    });
+    fake.calendar.failSearch = null;
+    await mail.searchEvents?.({ q: "stand", timeZone: "UTC", showDeclined: true });
+    expect(
+      await mail.searchEvents?.({ q: "nothing-like-this-anywhere", timeZone: "UTC" }),
+    ).toMatchObject({ results: [], truncated: false });
+    await expect(mail.searchEvents?.({ q: "  ", timeZone: "UTC" })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(
+      mail.searchEvents?.({ q: "x".repeat(201), timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.searchEvents?.({ q: "stand", timeZone: "Not A Zone!" }),
+    ).rejects.toMatchObject({ status: 422 });
+    expectContract(fake);
+  });
+
+  it("busy times (Scheduling Assistant): every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    await mail.calendarSyncStatus?.("a1");
+    const list = await mail.calendars?.();
+    const calendarId = list?.accounts[0]?.calendars[0]?.id ?? "";
+    const from = fake.now - (fake.now % 86_400);
+    const day = { from, to: from + 86_400 };
+    fake.calendar.freeBusy.setBusy("lee@example.test", [
+      { start: from + 9 * 3600, end: from + 10 * 3600, kind: "busy" },
+      { start: from + 11 * 3600, end: from + 12 * 3600, kind: "tentative" },
+      { start: from + 13 * 3600, end: from + 14 * 3600, kind: "away" },
+    ]);
+    const found = await mail.freeBusy?.(calendarId, {
+      people: ["lee@example.test", "kim@example.test", "out@elsewhere.test"],
+      ...day,
+    });
+    expect(found?.outcome).toBe("answered");
+    expect(found?.people.map((p) => [p.you, p.state])).toEqual([
+      [true, "known"],
+      [false, "known"],
+      [false, "not_known"],
+      [false, "outside"],
+    ]);
+    expect(found?.people[1]?.busy.map((b) => b.kind)).toEqual(["busy", "tentative", "away"]);
+    // The addresses travel in the body, never in the address.
+    expect(fake.exchanges.at(-1)?.path).not.toContain("lee");
+    for (const outcome of ["not_offered", "sign_in_refused", "unavailable"] as const) {
+      fake.calendar.freeBusy.outcome = outcome;
+      expect((await mail.freeBusy?.(calendarId, { people: [], ...day }))?.outcome).toBe(outcome);
+    }
+    fake.calendar.freeBusy.outcome = null;
+    // Refused: another person's calendar, bad values, too many questions.
+    await expect(mail.freeBusy?.("not-mine", { people: [], ...day })).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(
+      mail.freeBusy?.(calendarId, { people: ["not an address"], ...day }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.freeBusy?.(calendarId, { people: [], from: day.to, to: day.from }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.freeBusy?.(calendarId, { people: [], from, to: from + 15 * 86_400 }),
+    ).rejects.toMatchObject({ status: 422 });
+    fake.calendar.freeBusy.fail = 429;
+    await expect(mail.freeBusy?.(calendarId, { people: [], ...day })).rejects.toMatchObject({
+      status: 429,
+      retryAfterSeconds: 1,
+    });
+    fake.calendar.freeBusy.fail = null;
+    const stop = new AbortController();
+    stop.abort();
+    await expect(
+      mail.freeBusy?.(calendarId, { people: [], ...day }, { signal: stop.signal }),
+    ).rejects.toMatchObject({ status: 0, code: "aborted" });
     expectContract(fake);
   });
 
@@ -2167,6 +3672,205 @@ describe("contract with api/openapi.json", () => {
     expectContract(fake);
   });
 
+  it("calendar: moving and copying to another calendar match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    // Moved by the server: the safety copy is gone once the move is known (review H1).
+    const dentist = await mail.eventEditor?.("e7");
+    const moved = await mail.transferEvent?.("e7", {
+      calendarId: "k5",
+      mode: "move",
+      revision: dentist?.revision ?? "",
+    });
+    expect(moved).toMatchObject({ outcome: "moved", way: "server_move", withoutPeople: false });
+    expect(moved?.transfer ?? null).toBeNull();
+    expect(await mail.deletedEvents?.()).toEqual([]);
+    const movedId = moved?.eventId ?? "";
+    expect(await mail.eventEditor?.(movedId)).toMatchObject({ calendarId: "k5" });
+    // A server that does not move: copied, checked and removed.
+    fake.calendar.refuseMoves = true;
+    const again = await mail.eventEditor?.(movedId);
+    expect(
+      await mail.transferEvent?.(movedId, {
+        calendarId: "k1",
+        mode: "move",
+        revision: again?.revision ?? "",
+      }),
+    ).toMatchObject({ outcome: "moved", way: "copy_then_remove" });
+    // ...and a meeting is then not moved at all.
+    const budget = await mail.eventEditor?.("e5");
+    await expect(
+      mail.transferEvent?.("e5", {
+        calendarId: "k5",
+        mode: "move",
+        revision: budget?.revision ?? "",
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    fake.calendar.refuseMoves = false;
+    // Half way: both exist.
+    fake.calendar.halfDone = "removal_unanswered";
+    expect(
+      await mail.transferEvent?.("e5", {
+        calendarId: "k5",
+        mode: "move",
+        revision: budget?.revision ?? "",
+      }),
+    ).toMatchObject({
+      outcome: "half_done",
+      transfer: {
+        why: "removal_unanswered",
+        place: "both",
+        originalEventId: "e5",
+        canRemove: true,
+      },
+    });
+    fake.calendar.halfDone = null;
+    // Listed until resolved; Keep Both forgets it.
+    const open = await mail.openTransfers?.();
+    expect(open).toHaveLength(1);
+    expect(await mail.resolveTransfer?.(open?.[0]?.id ?? "", "keep_both")).toMatchObject({
+      outcome: "closed",
+    });
+    expect(await mail.openTransfers?.()).toEqual([]);
+    await expect(mail.resolveTransfer?.("t999", "check")).rejects.toMatchObject({ status: 404 });
+    // Changed elsewhere: nothing moved, the version there now.
+    expect(
+      await mail.transferEvent?.("e5", { calendarId: "k5", mode: "move", revision: '"old"' }),
+    ).toMatchObject({ outcome: "changed", current: { eventId: "e5" } });
+    // The fields: the same calendar, no revision for a move; read-only calendars.
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k1", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k5", mode: "move" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k3", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "not-mine", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 404 });
+    // Copy To My Calendar from a read-only calendar: a new event without people.
+    await mail.setCalendarShown?.("k4", true);
+    const copied = await mail.transferEvent?.("e12", { calendarId: "k1", mode: "copy" });
+    expect(copied).toMatchObject({ outcome: "copied" });
+    expect(copied?.eventId).not.toBe("e12");
+    expect(fake.calendar.eventOf(FAKE_MAILBOX.email, "e12")).toBeDefined();
+    // A meeting copied: without people.
+    expect(await mail.transferEvent?.("e5", { calendarId: "k5", mode: "copy" })).toMatchObject({
+      outcome: "copied",
+      withoutPeople: true,
+    });
+    fake.calendar.failWrites = 502;
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k5", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 502 });
+    fake.calendar.failWrites = null;
+    expectContract(fake);
+  });
+
+  it("calendar: This One And All After It (a series split) matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const swim = await mail.eventEditor?.("e11");
+    const base = swim?.fields;
+    if (!swim || !base) throw new Error("the editor");
+    // Four weeks after its first Friday, at 17:30 (frame seconds: the wall-clock time
+    // written as if it were UTC, as the server words an occurrence).
+    const [y, m, d] = base.startDate.split("-").map(Number);
+    const occ = (days: number, minute = 30) =>
+      Math.floor(Date.UTC(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days, 17, minute) / 1000);
+    const day = await mail.eventEditor?.("e11", occ(28));
+    const later = { ...base, ...(day?.fields ?? {}), repeat: base.repeat, startTime: "18:00" };
+    later.endTime = "19:00";
+    // Stale, not one of its days, nobody's: nothing changed.
+    expect(
+      await mail.splitSeries?.("e11", {
+        occurrence: occ(28),
+        revision: '"old"',
+        base,
+        fields: later,
+      }),
+    ).toMatchObject({ outcome: "changed", current: { eventId: "e11" } });
+    await expect(
+      mail.splitSeries?.("e11", {
+        occurrence: occ(28, 31),
+        revision: swim.revision ?? "",
+        base,
+        fields: later,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    await expect(
+      mail.splitSeries?.("not-mine", {
+        occurrence: occ(28),
+        revision: swim.revision ?? "",
+        base,
+        fields: later,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    // Split: a new series from that day; the original ends before it.
+    const split = await mail.splitSeries?.("e11", {
+      occurrence: occ(28),
+      revision: swim.revision ?? "",
+      base,
+      fields: later,
+    });
+    expect(split).toMatchObject({ outcome: "split" });
+    expect(split?.eventId).not.toBe("e11");
+    const ended = await mail.eventEditor?.("e11");
+    expect(ended?.fields?.repeat).toMatchObject({
+      kind: "rule",
+      until: expect.any(String) as string,
+    });
+    expect(await mail.eventEditor?.(split?.eventId ?? "")).toMatchObject({
+      fields: { startTime: "18:00", repeat: { kind: "rule", frequency: "weekly" } },
+    });
+    // Half way: listed with the day it was split at; Finish The Split ends the original.
+    // (As the engine: the original's end got no answer, read again unchanged.)
+    fake.calendar.halfDone = "removal_unanswered";
+    const now = await mail.eventEditor?.(split?.eventId ?? "");
+    const nb = now?.fields;
+    if (!now || !nb) throw new Error("the new series");
+    const [y2, m2, d2] = nb.startDate.split("-").map(Number);
+    const at = Math.floor(Date.UTC(y2 ?? 1970, (m2 ?? 1) - 1, (d2 ?? 1) + 7, 18, 0) / 1000);
+    const half = await mail.splitSeries?.(now.eventId, {
+      occurrence: at,
+      revision: now.revision ?? "",
+      base: nb,
+      fields: { ...nb, summary: "Swimming Club" },
+    });
+    expect(half).toMatchObject({
+      outcome: "half_done",
+      transfer: { place: "both", splitAt: at, canRemove: true },
+    });
+    fake.calendar.halfDone = null;
+    expect(await mail.resolveTransfer?.(half?.transfer?.id ?? "", "remove_original")).toMatchObject(
+      { outcome: "moved" },
+    );
+    // A series with people invited is never split.
+    const meeting = await mail.createEvent?.("k1", {
+      ...base,
+      summary: "Weekly Sync",
+      attendees: ["lee.chen@example.test"],
+    });
+    const mf = (await mail.eventEditor?.(meeting?.eventId ?? ""))?.fields;
+    const mr = (await mail.eventEditor?.(meeting?.eventId ?? ""))?.revision ?? "";
+    if (!mf) throw new Error("the meeting");
+    await expect(
+      mail.splitSeries?.(meeting?.eventId ?? "", {
+        occurrence: occ(28),
+        revision: mr,
+        base: mf,
+        fields: mf,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    expectContract(fake);
+  });
+
   it("calendar round two: another person's ids are a 404, the same as a missing one", async () => {
     const fake = new FakeServer({ start: "signedOut" });
     const { auth, mail } = fake;
@@ -2186,7 +3890,135 @@ describe("contract with api/openapi.json", () => {
       notFound,
     );
     await expect(mail.setReminderState?.("e7", 0, "dismiss")).rejects.toMatchObject(notFound);
+    await expect(
+      mail.transferEvent?.("e7", { calendarId: "k5", mode: "move", revision: "x" }),
+    ).rejects.toMatchObject(notFound);
     expect(await mail.deletedEvents?.()).toEqual([]);
+  });
+
+  it("subscribed calendars and calendar files: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    // Refused addresses keep nothing.
+    for (const address of [
+      "http://holidays.example.org/uk.ics",
+      "https://10.0.0.1/cal.ics",
+      "webcal://169.254.169.254/latest",
+      "https://[::1]/cal.ics",
+      "https://holidays.example.org:8443/uk.ics",
+      "https://user:pass@holidays.example.org/uk.ics",
+    ]) {
+      const refused = await mail.subscribeCalendar?.("a1", { address });
+      expect(refused?.outcome, address).toBe("refused");
+      expect(refused?.calendar ?? null).toBeNull();
+    }
+    await expect(mail.subscribeCalendar?.("a1", { address: "" })).rejects.toBeInstanceOf(
+      FieldsError,
+    );
+    const got = await mail.subscribeCalendar?.("a1", {
+      address: "webcal://holidays.example.org/uk.ics",
+      name: "UK Holidays",
+      refresh: "weekly",
+    });
+    const cal = got?.calendar;
+    if (!cal) throw new Error("subscribed");
+    expect(cal.readOnly).toBe(true);
+    expect(cal.subscription?.host).toBe("holidays.example.org");
+    expect(JSON.stringify(cal)).not.toContain("uk.ics");
+    fake.calendar.feedFails = "timed_out";
+    const failed = await mail.refreshSubscription?.(cal.id);
+    expect(failed?.problem).toBe("timed_out");
+    expect(failed?.calendar.subscription?.failingSince).not.toBeNull();
+    fake.calendar.feedFails = null;
+    expect((await mail.refreshSubscription?.(cal.id))?.problem ?? null).toBeNull();
+    expect(
+      (await mail.updateSubscription?.(cal.id, { name: "Holidays", refresh: "six_hours" }))
+        ?.subscription?.refresh,
+    ).toBe("six_hours");
+    await mail.calendars?.();
+    await mail.removeSubscription?.(cal.id);
+    const removed = await mail.removedSubscriptions?.();
+    expect(removed?.map((r) => r.id)).toEqual([cal.id]);
+    expect((await mail.restoreSubscription?.(cal.id))?.id).toBe(cal.id);
+    expect(await mail.removedSubscriptions?.()).toEqual([]);
+
+    // A calendar file: read, previewed for another calendar, imported, forgotten.
+    const file = [
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:offsite-9",
+      "DTSTART:20270309T090000Z",
+      "SUMMARY:Offsite",
+      "ATTENDEE:mailto:one@example.org",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:yoga-1",
+      "DTSTART;VALUE=DATE:20270310",
+      "SUMMARY:Yoga",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const preview = await mail.readCalendarFile?.("k1", "C:\\files\\offsite.ics", file);
+    if (!preview) throw new Error("read");
+    expect(preview.fileName).toBe("offsite.ics");
+    expect(preview.events.map((e) => [e.uid, e.state, e.people])).toEqual([
+      ["offsite-9", "new", 1],
+      ["yoga-1", "new", 0],
+    ]);
+    expect((await mail.previewImport?.(preview.token, "k5"))?.calendarId).toBe("k5");
+    const added = await mail.importEvents?.(preview.token, "k1", ["offsite-9", "yoga-1"]);
+    expect(added?.results.map((r) => r.result)).toEqual(["added", "added"]);
+    expect(
+      (await mail.importEvents?.(preview.token, "k1", ["offsite-9"]))?.results[0]?.result,
+    ).toBe("already_there");
+    await expect(mail.readCalendarFile?.("k3", "a.ics", file)).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(mail.readCalendarFile?.("k1", "a.ics", "not a calendar")).rejects.toMatchObject({
+      status: 422,
+    });
+    await mail.forgetImport?.(preview.token);
+    await expect(mail.previewImport?.(preview.token, "k1")).rejects.toMatchObject({
+      status: 404,
+    });
+    // Forgetting again is quiet (the window may close twice).
+    await mail.forgetImport?.(preview.token);
+    // Export As Calendar File: every event, or those between two dates; never a subscription.
+    expect(await mail.exportCalendar?.("k1", {})).toMatchObject({
+      kind: "file",
+      fileName: "Personal Calendar.ics",
+    });
+    const march = await mail.exportCalendar?.("k1", {
+      from: "2027-03-01",
+      to: "2027-03-31",
+      timeZone: "UTC",
+    });
+    expect(march?.count).toBe(2);
+    expect(march?.kind === "file" && march.ics.includes("SUMMARY:Offsite")).toBe(true);
+    await expect(mail.exportCalendar?.(cal.id, {})).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.exportCalendar?.("k1", { from: "2027-03-31", to: "2027-03-01", timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
+    expectContract(fake);
+
+    // Another person: the same ids are not found.
+    await auth.logout();
+    await auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    const notFound = { status: 404 };
+    await expect(mail.refreshSubscription?.(cal.id)).rejects.toMatchObject(notFound);
+    await expect(mail.updateSubscription?.(cal.id, { name: "Spy" })).rejects.toMatchObject(
+      notFound,
+    );
+    await expect(mail.removeSubscription?.(cal.id)).rejects.toMatchObject(notFound);
+    await expect(mail.restoreSubscription?.(cal.id)).rejects.toMatchObject(notFound);
+    await expect(mail.readCalendarFile?.("k1", "a.ics", file)).rejects.toMatchObject(notFound);
+    await expect(mail.exportCalendar?.("k1", {})).rejects.toMatchObject(notFound);
+    await expect(
+      mail.subscribeCalendar?.("a1", { address: "https://x.example.org/a.ics" }),
+    ).rejects.toMatchObject(notFound);
+    expect(await mail.removedSubscriptions?.()).toEqual([]);
   });
 
   it("calendar round three: attendees, answers, delete with tell and invitations match", async () => {
@@ -2277,14 +4109,30 @@ describe("contract with api/openapi.json", () => {
     expect(fake.calendar.sent.length).toBe(sentBefore);
     // From outside: Accept adds it to the chosen calendar and sends the answer.
     const outside = await mail.messageInvitation?.("m20");
-    expect(outside).toMatchObject({ replyBy: "wemailit", youAnswerAs: FAKE_MAILBOX.email });
+    expect(outside).toMatchObject({
+      replyBy: "wemailit",
+      youAnswerAs: FAKE_MAILBOX.email,
+      addressedToYou: false,
+      actions: { answer: true, addOnly: true },
+    });
     expect(outside?.conflicts.map((c) => c.summary)).toContain("Lunch With Alex");
+    // Not your address: answering needs the deliberate Answer As (Meetings D3).
+    await expect(
+      mail.answerInvitation?.("m20", {
+        answer: "accepted",
+        sendReply: true,
+        comment: "",
+        calendarId: outside?.calendars[0]?.id ?? null,
+        revision: null,
+      }),
+    ).rejects.toMatchObject({ status: 422, fields: [{ field: "answerAsSelf" }] });
     const added = await mail.answerInvitation?.("m20", {
       answer: "accepted",
       sendReply: true,
       comment: "See you there.",
       calendarId: outside?.calendars[0]?.id ?? null,
       revision: null,
+      answerAsSelf: true,
     });
     expect(added).toMatchObject({ outcome: "saved", sent: true, invitation: { kind: "current" } });
     expect(fake.calendar.sent.at(-1)).toMatchObject({ kind: "answer", comment: "See you there." });
@@ -2301,12 +4149,47 @@ describe("contract with api/openapi.json", () => {
       ).rejects.toMatchObject({ status: 422 });
     // Remove From Calendar of a cancellation: nobody is told.
     const cancelled = await mail.messageInvitation?.("m23");
-    expect(cancelled?.actions).toEqual({ answer: false, update: false, remove: true });
+    expect(cancelled?.actions).toEqual({
+      answer: false,
+      update: false,
+      remove: true,
+      addOnly: false,
+    });
     const sentNow = fake.calendar.sent.length;
     expect(
       await mail.removeInvitation?.("m23", { revision: cancelled?.event?.revision ?? "" }),
     ).toMatchObject({ outcome: "deleted", sent: false });
     expect(fake.calendar.sent.length).toBe(sentNow);
+    expectContract(fake);
+  });
+
+  it("meetings: Add To My Calendar Only, and Put Back asks before inviting again", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    fake.calendar.withInvitations = true;
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    await mail.syncCalendars?.("a1");
+    // D3: an invitation not for your address, added as your own event; nothing sent.
+    const added = await mail.addInvitation?.("m20", { calendarId: "k1" });
+    expect(added).toMatchObject({ outcome: "saved", added: true, sent: false });
+    expect(added?.invitation?.youAnswerAs ?? null).toBeNull();
+    await expect(mail.addInvitation?.("m21", { calendarId: "k1" })).rejects.toMatchObject({
+      status: 422,
+    });
+    expect(fake.calendar.sent).toEqual([]);
+    // D6: your meeting with people is put back only with Invite Again.
+    const budget = await mail.event?.("e5");
+    await mail.deleteEvent?.("e5", { series: true, revision: budget?.revision ?? "", tell: false });
+    const deleted = await mail.deletedEvents?.();
+    expect(deleted?.[0]).toMatchObject({ invited: false });
+    expect(deleted?.[0]?.people).toBeGreaterThan(0);
+    const ids = [deleted?.[0]?.id ?? ""];
+    await expect(mail.restoreEvents?.(ids)).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "inviteAgain" }],
+    });
+    expect((await mail.restoreEvents?.(ids, true))?.[0]).toMatchObject({ outcome: "restored" });
     expectContract(fake);
   });
 
@@ -2855,13 +4738,23 @@ describe("contract with api/openapi.json", () => {
     await mail.syncAccount("a1");
     const read = await mail.setFlags("f1", { conversationIds: ["c1"], seen: true });
     expect(read).toMatchObject({ folderId: "f1", done: 2, failed: 0 });
-    expect(await mail.setFlags("f1", { messageIds: ["m3"], flagged: false })).toMatchObject({
+    // Each message's state before the change, for Undo (wasSeen, wasFlagged).
+    const unflagged = await mail.setFlags("f1", { messageIds: ["m3"], flagged: false });
+    expect(unflagged).toMatchObject({
       done: 1,
-      results: [{ messageId: "m3", outcome: "done" }],
+      results: [{ messageId: "m3", outcome: "done", wasSeen: expect.any(Boolean) as boolean }],
     });
+    const wasFlagged = unflagged.results[0]?.wasFlagged;
+    expect(typeof wasFlagged).toBe("boolean");
+    // Undo of that change: back as it was.
+    expect(
+      (await mail.setFlags("f1", { messageIds: ["m3"], flagged: wasFlagged ?? false })).results[0],
+    ).toMatchObject({ wasFlagged: false });
     const trashed = await mail.moveMessages("f1", { conversationIds: ["c2"], target: "trash" });
     expect(trashed).toMatchObject({ folderId: "f1", targetFolderId: "f4", done: 1 });
     expect(trashed.results[0]?.movedToMessageId).toBe("m3-f4");
+    // A move reports no earlier flags.
+    expect(trashed.results[0]).not.toHaveProperty("wasSeen");
     expect((await mail.conversations("f4", { offset: 0, limit: 10 })).total).toBe(1);
     expect((await mail.folders("a1")).find((f) => f.id === "f1")).toMatchObject({
       totalCount: 2,
@@ -2897,6 +4790,15 @@ describe("contract with api/openapi.json", () => {
     expect(cut.results.map((r) => r.outcome)).toContain("unknown");
     expectContract(fake);
     expect(fake.exchanges.slice(-6).map((e) => e.status)).toEqual([422, 404, 422, 429, 200, 200]);
+    // Undo of Delete: the reported id moved back out of Trash, through the same route.
+    const back = await mail.moveMessages("f4", { messageIds: ["m3-f4"], targetFolderId: "f1" });
+    expect(back).toMatchObject({ folderId: "f4", targetFolderId: "f1", done: 1 });
+    expect(back.results[0]?.movedToMessageId).toEqual(expect.any(String));
+    // The old id in Trash is gone now: a second Undo finds nothing.
+    expect(
+      await refused(mail.moveMessages("f4", { messageIds: ["m3-f4"], targetFolderId: "f1" })),
+    ).toMatch(/no longer here/);
+    expectContract(fake);
   });
 
   it("a server with Local Accounts off answers method_disabled", async () => {
@@ -2907,6 +4809,227 @@ describe("contract with api/openapi.json", () => {
     await fake.auth.getMethods();
     expectContract(fake);
     expect(fake.exchanges[0]?.status).toBe(403);
+  });
+
+  it("passkeys: add, sign in, confirm, rename, remove, review and the second step match", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const authenticator = new FakeAuthenticator();
+    authenticator.install();
+    try {
+      const { passkeys, account, auth } = fake;
+      await auth.getSession();
+      const email = FAKE_ADMIN.email;
+      expect(await passkeys.list()).toMatchObject({
+        keys: [],
+        maxKeys: 10,
+        addUse: "sign_in",
+        addBlocked: null,
+        twoStepOn: false,
+      });
+      // Each key needs its own fresh proof, used up when the registration starts (D29).
+      expect(await passkeys.registerBegin("Edge On Windows")).toEqual({ kind: "confirmRequired" });
+      expect(await passkeys.registerBegin("")).toMatchObject({ kind: "invalid" });
+      await account.confirm({ password: FAKE_ADMIN.password });
+      const begun = await passkeys.registerBegin("Edge On Windows");
+      if (begun.kind !== "ok") throw new Error(begun.kind);
+      expect(await passkeys.registerBegin("Again")).toEqual({ kind: "confirmRequired" });
+      const added = await passkeys.registerFinish(await createPasskey(begun.options));
+      expect(added).toMatchObject({
+        kind: "ok",
+        key: { name: "Edge On Windows", label: "passkey", use: "sign_in", state: "usable" },
+      });
+      if (added.kind !== "ok") throw new Error(added.kind);
+      expect(added.recoveryCodes).toHaveLength(10);
+      expect(await passkeys.rename(added.key.id, "Work Laptop")).toEqual({ kind: "ok" });
+      expect(await passkeys.rename("pk-none", "X")).toEqual({ kind: "notFound" });
+      expect(await account.security()).toMatchObject({
+        twoStep: { enabled: true, enabledAt: null, recoveryCodesLeft: 10 },
+        confirm: { kind: "code", passkeyOffered: true },
+      });
+      await auth.logout();
+
+      // Signing in with it; a used answer is a challenge that expired, never a refusal.
+      const start = await passkeys.signInBegin();
+      if (start.kind !== "ok") throw new Error(start.kind);
+      expect(start.options.allowCredentials).toEqual([]);
+      const assertion = await getPasskey(start.options);
+      expect(await passkeys.signInFinish(assertion)).toMatchObject({
+        kind: "ok",
+        user: { email, secondStep: "passkey" },
+      });
+      expect(await passkeys.signInFinish(assertion)).toEqual({ kind: "challengeExpired" });
+      expect((await account.security()).sessions[0]).toMatchObject({
+        current: true,
+        passkey: true,
+      });
+
+      // Confirm It Is You with a key; then a second key, and removing the first.
+      const confirmStart = await passkeys.confirmBegin();
+      if (confirmStart.kind !== "ok") throw new Error(confirmStart.kind);
+      expect(await passkeys.confirmFinish(await getPasskey(confirmStart.options))).toMatchObject({
+        kind: "ok",
+      });
+      const second = await passkeys.registerBegin("Blue USB Key");
+      if (second.kind !== "ok") throw new Error(second.kind);
+      authenticator.device = "usb";
+      const secondAdded = await passkeys.registerFinish(await createPasskey(second.options));
+      expect(secondAdded).toMatchObject({ kind: "ok", recoveryCodes: null });
+      expect(await passkeys.remove(added.key.id)).toEqual({ kind: "confirmRequired" });
+      await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" });
+      expect(await passkeys.remove(added.key.id)).toMatchObject({ kind: "ok", sessionsEnded: 1 });
+      // This browser signed in with it, so it was signed out too.
+      expect(await auth.getSession()).toBeNull();
+
+      // A removed key gets the uniform refusal.
+      authenticator.choose = (all) => all[0];
+      const again = await passkeys.signInBegin();
+      if (again.kind !== "ok") throw new Error(again.kind);
+      expect(await passkeys.signInFinish(await getPasskey(again.options))).toEqual({
+        kind: "refused",
+      });
+
+      // A security key as the second step after the password, trusting the browser.
+      authenticator.choose = null;
+      const pending = await auth.login("local", email, FAKE_ADMIN.password);
+      expect(pending).toMatchObject({
+        kind: "twoStep",
+        pending: { stage: "code", securityKeyOffered: true, codeOffered: true, appOffered: false },
+      });
+      const keyStart = await passkeys.secondStepBegin();
+      if (keyStart.kind !== "ok") throw new Error(keyStart.kind);
+      expect(keyStart.options.allowCredentials).toHaveLength(1);
+      expect(
+        await passkeys.secondStepFinish(await getPasskey(keyStart.options), true),
+      ).toMatchObject({ kind: "ok", user: { secondStep: "security_key" } });
+
+      // After a password change the keys can be reviewed once, in that session (D28).
+      expect(await passkeys.passwordReview([])).toEqual({ kind: "confirmRequired" });
+      await auth.changePassword(FAKE_ADMIN.password, "a new long password");
+      expect(await passkeys.passwordReview(["pk-none"])).toEqual({ kind: "notFound" });
+      expect(await passkeys.passwordReview([])).toEqual({ kind: "ok", kept: 1, removed: 0 });
+      expect(await passkeys.passwordReview("all")).toEqual({ kind: "confirmRequired" });
+
+      // Turning two-step verification off removes second-step keys, and passkeys when asked.
+      await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" });
+      expect(await account.disable(true)).toEqual({ kind: "ok" });
+      expect((await passkeys.list()).keys).toEqual([]);
+      expectContract(fake);
+    } finally {
+      authenticator.uninstall();
+    }
+  });
+
+  it("passkeys: a first key at the set-up stage, no usable key, and refusals match", async () => {
+    const fake = new FakeServer({ start: "signedOut", twoStep: { policy: "administrators_only" } });
+    const authenticator = new FakeAuthenticator();
+    authenticator.install();
+    try {
+      const { passkeys, auth, twoStep } = fake;
+      const email = FAKE_ADMIN.email;
+      expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+        kind: "twoStep",
+        pending: { stage: "set_up", securityKeyOffered: true },
+      });
+      expect(await passkeys.secondStepBegin()).toEqual({ kind: "wrongStep" });
+      expect(await passkeys.setUpBegin("")).toMatchObject({ kind: "invalid" });
+      const begun = await passkeys.setUpBegin("YubiKey 5C");
+      if (begun.kind !== "ok") throw new Error(begun.kind);
+      expect(begun.options.authenticatorSelection.residentKey).toBe("discouraged");
+      expect(await passkeys.setUpFinish(await createPasskey(begun.options))).toEqual({
+        kind: "ok",
+      });
+      expect(await twoStep.getPending()).toMatchObject({ stage: "codes", codesReason: "set_up" });
+      expect(await twoStep.newRecoveryCodes()).toMatchObject({ kind: "ok" });
+      expect(await twoStep.finish()).toMatchObject({
+        kind: "ok",
+        user: { twoStepEnabled: true, secondStep: "security_key" },
+      });
+      await auth.logout();
+
+      // Keys off as a second step: only a recovery code passes (No Usable Key).
+      fake.passkeyState.secondStep = false;
+      expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+        pending: { stage: "code", securityKeyOffered: false, codeOffered: true, appOffered: false },
+      });
+      expect(await passkeys.secondStepBegin()).toEqual({ kind: "unavailable" });
+      fake.passkeyState.secondStep = true;
+      // A key that is not on the account is refused and counted with wrong codes.
+      const start = await passkeys.secondStepBegin();
+      if (start.kind !== "ok") throw new Error(start.kind);
+      authenticator.add({ id: "c29tZW9uZS1lbHNl", userHandle: "aGFuZGxl", discoverable: true });
+      authenticator.choose = (all) => all[all.length - 1];
+      const foreign = await getPasskey({ ...start.options, allowCredentials: [] });
+      expect(await passkeys.secondStepFinish(foreign, false)).toEqual({ kind: "refused" });
+      await twoStep.cancel();
+
+      // Passkey sign-in is off: the button is not offered.
+      fake.passkeyState.signIn = false;
+      expect(await passkeys.signInBegin()).toEqual({ kind: "unavailable" });
+      expectContract(fake);
+    } finally {
+      authenticator.uninstall();
+    }
+  });
+
+  it("passkeys: the administrator's settings and a person's keys match", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const authenticator = new FakeAuthenticator();
+    authenticator.install();
+    try {
+      const { passkeys, account, people } = fake;
+      await fake.auth.getSession();
+      seedKey(fake, authenticator, FAKE_USER.email, { name: "Pixel 8", synced: true });
+      seedKey(fake, authenticator, FAKE_USER.email, {
+        name: "Old Phone",
+        rpId: "old.example.test",
+      });
+      expect(await passkeys.adminSettings()).toEqual({
+        available: true,
+        rpId: "webmail.example.test",
+        signIn: true,
+        secondStep: true,
+        peopleWithKeys: 1,
+        keys: 2,
+        keysOnlyPeople: 1,
+        keysOnlyWithoutCodes: 0,
+        oldAddressKeys: 1,
+      });
+      const off = { signIn: true, secondStep: false };
+      expect(await passkeys.saveAdminSettings(off)).toEqual({ kind: "confirmRequired" });
+      await account.confirm({ password: FAKE_ADMIN.password });
+      expect(await passkeys.saveAdminSettings(off)).toEqual({ kind: "needsAcknowledge" });
+      expect(await passkeys.saveAdminSettings({ ...off, acknowledgeKeysOnly: true })).toMatchObject(
+        { kind: "ok", admin: { secondStep: false } },
+      );
+      // Only the switch that changes is sent; the other keeps its stored value.
+      expect(await passkeys.saveAdminSettings({ signIn: false })).toMatchObject({
+        kind: "ok",
+        admin: { signIn: false, secondStep: false },
+      });
+      expect(await passkeys.saveAdminSettings({ signIn: true })).toMatchObject({
+        kind: "ok",
+        admin: { signIn: true, secondStep: false },
+      });
+      const page = await people.people();
+      const user = page.people.find((p) => p.email === FAKE_USER.email);
+      expect(user).toMatchObject({ passkey: true, twoStepEnabled: true });
+      const keys = await passkeys.personKeys(user?.id ?? "");
+      expect(keys).toHaveLength(2);
+      expect(await passkeys.personKeys("no-such-person")).toBeNull();
+      const pixel = keys?.find((k) => k.name === "Pixel 8");
+      expect(await passkeys.removeForPerson(user?.id ?? "", pixel?.id ?? "", "")).toMatchObject({
+        kind: "invalid",
+      });
+      expect(await passkeys.removeForPerson(user?.id ?? "", pixel?.id ?? "", "Phone lost")).toEqual(
+        { kind: "ok" },
+      );
+      expect(await passkeys.personKeys(user?.id ?? "")).toContainEqual(
+        expect.objectContaining({ name: "Pixel 8", state: "removed", removedReason: "Phone lost" }),
+      );
+      expectContract(fake);
+    } finally {
+      authenticator.uninstall();
+    }
   });
 
   it("the checker itself catches drift", () => {

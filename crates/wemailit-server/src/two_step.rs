@@ -28,11 +28,10 @@
 //! up by deleting its row in one statement, so it works exactly once.
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use ring::hmac;
-use rusqlite::Connection;
+use wemailit_sql::Conn as Connection;
 use zeroize::Zeroizing;
 
 use crate::crypto::{ct_eq, random_bytes, Keyring};
@@ -413,6 +412,48 @@ pub enum Plan {
     Code,
     /// Two-step verification must be set up first.
     SetUp(RequiredFor),
+    /// The first step was a passkey, which is both steps (passkeys.html, D7),
+    /// but two-step verification is off and must be on: it is turned on now
+    /// and the recovery codes are shown before the session opens (D9).
+    SaveCodes,
+}
+
+/// [`plan`] when the person may have keys (design/mockups/passkeys.html, D9):
+/// `usable_key` is whether they have a key usable as the second step now.
+/// While two-step verification is off and must be on, a person with a usable
+/// key is asked for that key (stage `code`; it then turns two-step on and
+/// shows recovery codes) instead of setting up an app, so merely holding the
+/// password never lets someone enrol their own app over a person's keys.
+pub fn plan_with_keys(
+    policy: TwoStepPolicy,
+    settings: &TwoStepSettings,
+    user: &User,
+    first: FirstStep,
+    trusted_browser: bool,
+    usable_key: bool,
+) -> Plan {
+    match plan(policy, settings, user, first, trusted_browser) {
+        Plan::SetUp(_) if usable_key => Plan::Code,
+        other => other,
+    }
+}
+
+/// [`Plan`] after a passkey sign-in (D7, D9): the session opens at once
+/// (second step `passkey`), unless two-step verification is off and the
+/// policy (or the person's own set-up flag) requires it: then
+/// [`Plan::SaveCodes`]. A passkey signs in only as a WeMailIt password would,
+/// so the policy is read as for [`FirstStep::Local`].
+pub fn plan_after_passkey(policy: TwoStepPolicy, settings: &TwoStepSettings, user: &User) -> Plan {
+    if user.two_step_enabled {
+        return Plan::Session(store::SecondStep::Passkey);
+    }
+    if required_by_policy(policy, settings, user.role, FirstStep::Local).is_some()
+        || user.two_step_setup_required
+    {
+        Plan::SaveCodes
+    } else {
+        Plan::Session(store::SecondStep::Passkey)
+    }
 }
 
 /// Decides [`Plan`]. `trusted_browser` is whether the request carries a live
@@ -503,33 +544,64 @@ pub struct ResetReport {
 /// log (actor `server command`). It does not decide whether the person must set
 /// it up again: the policy does, at their next sign-in.
 ///
-/// It works on the database file directly, so it can run while the server is
-/// running (for example with `docker compose exec`): one `IMMEDIATE` transaction
-/// takes SQLite's write lock (waiting up to 5 seconds for the server's), and the
-/// server reads sessions and two-step state from the database on every request,
-/// so the change applies at once. It needs no master key (it only deletes).
+/// It works on the database directly, so it can run while the server is running
+/// (for example with `docker compose exec`): one transaction takes the server's
+/// write lock (see [`store::write_tx`], waiting up to the connection's lock
+/// timeout for the server's), and the server reads sessions and two-step state
+/// from the database on every request, so the change applies at once. It needs no
+/// master key (it only deletes). It runs on a thread of its own, so it may be
+/// called from anywhere.
 ///
 /// # Errors
 ///
-/// No database, a database of another version, no such person, or SQLite errors.
+/// No server schema, a schema of another version, no such person, or database
+/// errors.
 pub fn reset_from_command(
-    data_dir: &Path,
+    database: &wemailit_sql::PgConfig,
     email: &str,
     reason: Option<&str>,
     now: i64,
 ) -> Result<ResetReport> {
     let normalized = crate::settings::normalize_email(email)
         .ok_or_else(|| anyhow!("{email:?} is not a valid email address"))?;
-    let mut conn = store::open_existing(data_dir)?;
-    let tx = store::write_tx(&mut conn).context("the database is busy; try again")?;
+    std::thread::scope(|s| {
+        match s
+            .spawn(|| reset_in_database(database, &normalized, reason, now))
+            .join()
+        {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+fn reset_in_database(
+    database: &wemailit_sql::PgConfig,
+    normalized: &str,
+    reason: Option<&str>,
+    now: i64,
+) -> Result<ResetReport> {
+    let conn = store::open_existing(database)?;
+    let tx = store::write_tx(&conn).context("the database is busy; try again")?;
     anyhow::ensure!(
         store::setup_completed(&tx)?,
         "this server has not been set up yet"
     );
-    let Some((user, _)) = store::user_with_password(&tx, &normalized)? else {
+    let Some((user, _)) = store::user_with_password(&tx, normalized)? else {
         anyhow::bail!("there is no person with the email address {normalized}");
     };
     let was_enabled = store::delete_two_step(&tx, user.id)?;
+    // D20: the reset also removes every passkey and security key (marked,
+    // kept) and clears the stored "on" fact (`delete_two_step`).
+    let keys_removed = store::passkeys::mark_all_removed(
+        &tx,
+        user.id,
+        false,
+        "server command",
+        "two_step_reset",
+        now,
+    )?
+    .len();
     store::delete_user_sessions(&tx, user.id)?;
     store::set_two_step_reset(&tx, user.id, "server command", now)?;
     let reason = reason
@@ -548,6 +620,7 @@ pub fn reset_from_command(
                 "reason": reason,
                 "sessionsEnded": true,
                 "trustedBrowsersForgotten": true,
+                "passkeysRemoved": keys_removed,
             }),
         },
         now,

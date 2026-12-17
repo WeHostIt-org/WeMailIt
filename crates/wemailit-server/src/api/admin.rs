@@ -15,9 +15,9 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use rusqlite::Connection;
 use serde::Serialize;
 use utoipa::{IntoParams, ToSchema};
+use wemailit_sql::Conn as Connection;
 
 use super::auth::CurrentSession;
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
@@ -482,7 +482,7 @@ fn withdraw_old_trust(
 /// when the server that checks their passwords changed, a method turned off):
 /// drops the mailbox passwords that were waiting for them at once, instead of at
 /// the next timed sweep.
-async fn drop_orphaned_mailbox_passwords(state: &AppState) {
+pub(super) async fn drop_orphaned_mailbox_passwords(state: &AppState) {
     if let Err(e) = super::two_step::sweep_deferred_mailboxes(state).await {
         tracing::warn!(error = %e, "dropping waiting mailbox passwords failed");
     }
@@ -551,7 +551,7 @@ pub async fn get_general(State(state): State<AppState>) -> ApiResult<Json<Genera
     path = "/admin/settings/general",
     tag = "admin",
     security(("session" = [], "csrf" = [])),
-    request_body = GeneralSettings,
+    request_body = GeneralSettingsUpdate,
     responses(
         (status = 200, description = "Saved", body = GeneralSettings),
         (status = 400, description = "`invalid_body`", body = ApiError),
@@ -563,14 +563,22 @@ pub async fn put_general(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     current: CurrentSession,
-    ApiJson(body): ApiJson<GeneralSettings>,
+    ApiJson(update): ApiJson<GeneralSettingsUpdate>,
 ) -> ApiResult<Json<GeneralSettings>> {
     let now = state.clock().now();
     let ip = ip.to_string();
-    state
+    let body = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Left out, Send And Wake Mail While People Are Signed Out keeps
+            // its stored value (an older page never switches it back on).
+            let stored = store::general(&tx)?;
+            let body = GeneralSettings {
+                language: update.language,
+                theme: update.theme,
+                send_while_away: update.send_while_away.unwrap_or(stored.send_while_away),
+            };
             store::put_general(&tx, &body, now)?;
             audit_admin(
                 &tx,
@@ -581,10 +589,26 @@ pub async fn put_general(
                 now,
             )?;
             tx.commit()?;
-            Ok(())
+            Ok(body)
         })
         .await?;
     Ok(Json(body))
+}
+
+/// The body of `PUT /admin/settings/general`.
+#[derive(Debug, Clone, Copy, serde::Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GeneralSettingsUpdate {
+    /// Default language. Default `en-US`.
+    #[serde(default)]
+    pub language: crate::settings::Language,
+    /// Default theme. Default `system`.
+    #[serde(default)]
+    pub theme: crate::settings::Theme,
+    /// Send And Wake Mail While People Are Signed Out (D31). Left out: the
+    /// stored value is kept.
+    #[serde(default)]
+    pub send_while_away: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -658,7 +682,7 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
         (status = 200, description = "Saved", body = SignInMethodsView),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in when anything of single sign-on or Mailbox Login other than turning it off would change), `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)", body = ApiError),
         (status = 409, description = "`conflict`: a provider sent with a `version` was changed since (nothing was saved), or the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
@@ -728,6 +752,16 @@ pub async fn put_sign_in(
                     return Ok(Err(refused));
                 }
             }
+            // Single sign-on decides who can sign in as whom: from a recovery
+            // session nothing of it may change (owner's decision, 2026-12-05,
+            // security review H1): not single sign-on on or off, "Allow
+            // Administrators", a provider added, removed or changed, nor a
+            // client secret. Checked again after saving, below.
+            if recovery_changes_single_sign_on(&before, &cfg, &checks) {
+                if let Err(refused) = refuse_from_recovery(&current, "single sign-on") {
+                    return Ok(Err(refused));
+                }
+            }
             // Who must use two-step verification, letting administrators in through
             // single sign-on, which providers exist, how a provider recognises
             // people, whom it lets in and where it may connect, and whose mail a
@@ -750,6 +784,14 @@ pub async fn put_sign_in(
                 &before,
                 &checks,
             )?;
+            // The backstop of the check above: from a recovery session the
+            // saved single sign-on must be exactly what it was, or nothing is
+            // saved (the transaction is not committed).
+            if after.single_sign_on != before.single_sign_on {
+                if let Err(refused) = refuse_from_recovery(&current, "single sign-on") {
+                    return Ok(Err(refused));
+                }
+            }
             tx.commit()?;
             Ok(Ok((after, changes.forget)))
         })
@@ -757,6 +799,40 @@ pub async fn put_sign_in(
     let (result, forget) = result?;
     after_sign_in_saved(&state, &forget).await?;
     Ok(Json(result))
+}
+
+/// Whether saving `cfg` would change anything of single sign-on: on or off,
+/// "Allow Administrators", a provider added or removed, any stored setting of
+/// a provider, or a new client secret. A recovery session may change none of
+/// it.
+fn recovery_changes_single_sign_on(
+    before: &SignInMethodsView,
+    cfg: &SignInConfig,
+    checks: &SaveChecks,
+) -> bool {
+    let sso = &before.single_sign_on;
+    let provider_changed = cfg.providers.iter().any(|p| {
+        p.client_secret.is_some()
+            || !sso.providers.iter().any(|old| {
+                p.existing_id.as_deref() == Some(old.id.as_str())
+                    && p.provider_type == old.provider_type
+                    && p.button_name == old.button_name
+                    && p.issuer == old.issuer
+                    && p.client_id == old.client_id
+                    && p.scopes == old.scopes
+                    && p.email_claim == old.email_claim
+                    && p.admin_group == old.admin_group
+                    && p.new_people == old.new_people
+                    && p.require_verified_email == old.require_verified_email
+                    && p.private_network == old.private_network
+            })
+    });
+    cfg.sso_enabled != sso.enabled
+        || cfg.sso_allow_administrators != sso.allow_administrators
+        || cfg.providers.len() != sso.providers.len()
+        || checks.provider_added
+        || checks.provider_removed
+        || provider_changed
 }
 
 /// After sign-in settings were saved: drops what was cached for changed or
@@ -1384,6 +1460,9 @@ pub struct TwoStepPerson {
     pub reset_by: Option<String>,
     /// This is the signed-in administrator (who cannot reset themselves).
     pub you: bool,
+    /// Passkeys and security keys (not removed); a reset removes them all
+    /// (passkeys.html, D20).
+    pub passkeys: i64,
 }
 
 /// The two-step settings and everyone's state.
@@ -1409,11 +1488,13 @@ fn two_step_view(conn: &Connection, me: i64) -> anyhow::Result<TwoStepAdminRespo
         s.local.two_step_policy
     });
     let settings = store::two_step_settings(conn)?;
+    let keys = store::passkeys::people_with_keys(conn)?;
     let people = store::two_step_people(conn)?
         .into_iter()
         .map(|p| {
             let first = crate::two_step::usual_first_step(p.has_password, p.origin.as_deref());
             TwoStepPerson {
+                passkeys: keys.get(&p.user.id).map_or(0, |k| k.0),
                 id: p.user.public_id.clone(),
                 name: p.user.name.clone(),
                 email: p.user.email.clone(),
@@ -1571,7 +1652,9 @@ pub const RESET_REASON_MAX: usize = 200;
 /// Turns it off, deletes the app's secret, recovery codes and trusted browsers,
 /// and signs them out everywhere. If the policy requires it, they set it up again
 /// at their next sign-in. Needs a fresh "Confirm It Is You". Administrators can
-/// reset anyone else, including other administrators, but not themselves.
+/// reset anyone else, including other administrators, but not themselves. Works
+/// from the recovery sign-in too (an administrator can always recover another
+/// person's account); the audit entry then has `fromRecoverySignIn: true`.
 #[utoipa::path(
     post,
     path = "/admin/two-step/people/{userId}/reset",
@@ -1582,7 +1665,7 @@ pub const RESET_REASON_MAX: usize = 200;
     responses(
         (status = 204, description = "Reset; they are signed out"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (not an administrator), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
         (status = 409, description = "`conflict`: you cannot reset your own", body = ApiError),
         (status = 422, description = "`validation_failed`: `reason` too long", body = ApiError),
@@ -1595,6 +1678,12 @@ pub async fn reset_two_step(
     axum::extract::Path(user_id): axum::extract::Path<String>,
     ApiJson(body): ApiJson<ResetTwoStepRequest>,
 ) -> ApiResult<StatusCode> {
+    // Allowed from the recovery sign-in too: an administrator can always
+    // recover another person's account (owner's decision, 2026-12-05; this
+    // reverses passkeysweb-sec-recheck C). Still an administrator (route
+    // class), still a fresh proof, never yourself, and the audit entry says
+    // the recovery sign-in was used.
+    let from_recovery = current.session.kind == store::SessionKind::Recovery;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let reason = body
@@ -1618,6 +1707,11 @@ pub async fn reset_two_step(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Security review L3: the actor is still an administrator who can
+            // sign in, checked inside the change.
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(AppError::new(
                     StatusCode::NOT_FOUND,
@@ -1633,6 +1727,17 @@ pub async fn reset_two_step(
                 )));
             }
             let was_enabled = store::delete_two_step(&tx, target.id)?;
+            // passkeys.html D20: the reset also removes every passkey and
+            // security key (marked and kept) and clears the stored "on" fact.
+            let keys_removed = store::passkeys::mark_all_removed(
+                &tx,
+                target.id,
+                false,
+                &current.session.user.email,
+                "two_step_reset",
+                now,
+            )?
+            .len();
             store::delete_user_sessions(&tx, target.id)?;
             store::set_two_step_reset(&tx, target.id, &current.session.user.email, now)?;
             audit_admin(
@@ -1646,6 +1751,8 @@ pub async fn reset_two_step(
                     "wasEnabled": was_enabled,
                     "reason": reason,
                     "sessionsEnded": true,
+                    "passkeysRemoved": keys_removed,
+                    "fromRecoverySignIn": from_recovery,
                 }),
                 now,
             )?;
@@ -1655,5 +1762,7 @@ pub async fn reset_two_step(
         .await??;
     // Their pending sign-ins ended: so do the mailboxes waiting for them.
     state.deferred_mailboxes().forget_user(target, None);
+    // The reset holds their scheduled messages for a check (Send Later M5).
+    crate::later::hold_for_check(&state, target).await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -20,7 +20,13 @@
 //! Only people created by single sign-on whose link to this provider was removed,
 //! without a WeMailIt password, not disabled and linked to no provider can be
 //! allowed; administrators only while "Allow Administrators" is on (checked again
-//! when it is used). Not from the recovery sign-in. A change of the provider's
+//! when it is used). Allowing one person works from the recovery sign-in too
+//! (an administrator can always recover another person's account; owner's
+//! decision, 2026-12-05), never for yourself and there never for an
+//! administrator; Allow All does not. From the recovery sign-in nothing that
+//! decides who signs in as whom may change: Change Provider, Remove Provider,
+//! Remove Link, Add Person and every single sign-on part of `PUT
+//! /admin/settings/sign-in` are refused there (security review H1). A change of the provider's
 //! issuer, client id or email claim, removing the provider, disabling the person
 //! or the person being linked anywhere withdraws the permission. Allowing,
 //! cancelling and using a permission are recorded in the audit log
@@ -79,9 +85,9 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wemailit_sql::Conn as Connection;
 
 use super::admin::{audit_admin, same_issuer, sign_in_view, SaveContext};
 use super::auth::CurrentSession;
@@ -137,7 +143,8 @@ pub struct SsoPerson {
     /// The current link was made by a re-link in the last 7 days (the page
     /// shows "Re-Linked").
     pub relinked_recently: bool,
-    /// When their link to this provider was last removed.
+    /// When an administrator last removed their link to this provider (not
+    /// set when the person unlinked it themselves).
     pub unlinked_at: Option<i64>,
     /// When a permission to re-link was last cancelled.
     pub relink_cancelled_at: Option<i64>,
@@ -279,7 +286,10 @@ fn person_view(row: store::SsoPersonRow, allow_admins: bool, now: i64) -> SsoPer
     };
     let relink_blocked = match status {
         SsoLinkStatus::Linked => None,
-        _ if row.has_password => Some(RelinkBlock::Password),
+        // A person whose link an administrator removed may be allowed even
+        // with a password (`store::relink_grant_refused`): the permission lets
+        // them link it again themselves.
+        _ if row.has_password && row.unlinked_at.is_none() => Some(RelinkBlock::Password),
         _ if row.user.role == Role::Administrator && !allow_admins => {
             Some(RelinkBlock::Administrator)
         }
@@ -446,9 +456,11 @@ pub async fn get_single_sign_on(
         state
             .db()
             .call(move |c| {
-                store::delete_expired_relink_allowances(c, now)?;
-                store::delete_orphan_provisional_people(c, now)?;
-                store::delete_expired_sso_invitations(c, now)?;
+                let tx = store::write_tx(c)?;
+                store::delete_expired_relink_allowances(&tx, now)?;
+                store::delete_orphan_provisional_people(&tx, now)?;
+                store::delete_expired_sso_invitations(&tx, now)?;
+                tx.commit()?;
                 page(c, &st, now, &current.session.method)
             })
             .await?,
@@ -463,8 +475,11 @@ pub async fn get_single_sign_on(
 /// created by single sign-on whose link to this provider was removed, who are
 /// linked to no provider, not disabled and have no WeMailIt password;
 /// administrators only while "Allow Administrators" is on. Replaces an earlier
-/// permission. Needs a fresh "Confirm It Is You"; refused from the recovery
-/// sign-in. Recorded as `sso.relink_allowed`.
+/// permission. Needs a fresh "Confirm It Is You"; never for yourself. Works
+/// from the recovery sign-in too (an administrator can always recover another
+/// person's account; owner's decision, 2026-12-05), but there never for an
+/// administrator (409). Recorded as `sso.relink_allowed`, with
+/// `fromRecoverySignIn`.
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
@@ -479,7 +494,7 @@ pub async fn get_single_sign_on(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider or person", body = ApiError),
-        (status = 409, description = "`conflict`: this person cannot be allowed to re-link (the message says why)", body = ApiError),
+        (status = 409, description = "`conflict`: this person cannot be allowed to re-link (the message says why; from the recovery sign-in also any administrator)", body = ApiError),
     )
 )]
 pub async fn allow_relink(
@@ -489,7 +504,10 @@ pub async fn allow_relink(
     Path((provider_id, user_id)): Path<(String, String)>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
     let now = state.clock().now();
-    super::admin::refuse_from_recovery(&current, "who may re-link to single sign-on")?;
+    // Allowed from the recovery sign-in (owner's decision, 2026-12-05). Still
+    // an administrator (route class), still a fresh proof, never yourself
+    // (below), and the audit entry says the recovery sign-in was used.
+    let from_recovery = current.session.kind == store::SessionKind::Recovery;
     super::account::require_proof(&current, now)?;
     let ip = ip.to_string();
     let st = state.clone();
@@ -497,14 +515,41 @@ pub async fn allow_relink(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Read again here: another administrator may have blocked or
+            // demoted this one a moment ago.
+            if !super::people::actor_still_administrator(&tx, &current)? {
+                return Ok(Err(super::people::no_longer_administrator()));
+            }
             let Some(p) = provider(&tx, &provider_id)? else {
                 return Ok(Err(not_found("provider")));
             };
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found("person")));
             };
+            // As for Remove Link: never for oneself (security recheck L-C).
+            if target.id == current.session.user.id {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "You cannot allow yourself to re-link. Ask another administrator.",
+                )));
+            }
+            // From the recovery sign-in, never an administrator (owner's
+            // decision, security review H1): re-linking an administrator to
+            // an identity would give a normal administrator session.
+            if from_recovery && target.role == Role::Administrator {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "You cannot allow an administrator to re-link from the recovery sign-in. \
+                     Sign in normally to do this.",
+                )));
+            }
+            // A person who linked it themselves and whose link an
+            // administrator removed may be allowed too (Settings → Sign-In
+            // Methods uses the permission); see `store::relink_grant_refused`.
             if let Some(why) =
-                store::relink_refused(&tx, &target, &p.public_id, allow_admins(&tx)?)?
+                store::relink_grant_refused(&tx, &target, &p.public_id, allow_admins(&tx)?)?
             {
                 return Ok(Err(refused(why)));
             }
@@ -520,6 +565,7 @@ pub async fn allow_relink(
                     "targetId": target.public_id,
                     "expiresAt": expires_at,
                     "bulk": false,
+                    "fromRecoverySignIn": from_recovery,
                 }),
                 now,
             )?;
@@ -577,7 +623,10 @@ pub async fn allow_relink_all(
                 if row.link.is_some() || row.allowance.is_some() {
                     continue;
                 }
-                if store::relink_refused(&tx, &row.user, &p.public_id, admins)?.is_some() {
+                // Never the administrator asking (as for the single one).
+                if row.user.id == current.session.user.id
+                    || store::relink_refused(&tx, &row.user, &p.public_id, admins)?.is_some()
+                {
                     left_out += 1;
                     continue;
                 }
@@ -943,7 +992,7 @@ fn provider_diff(
         (status = 200, description = "Saved; the page afterwards", body = SingleSignOnAdminResponse),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider", body = ApiError),
         (status = 409, description = "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
@@ -956,6 +1005,8 @@ pub async fn change_provider(
     Path(provider_id): Path<String>,
     ApiJson(body): ApiJson<ProviderChangeInput>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
+    // A provider decides who can sign in as whom (security review H1).
+    super::admin::refuse_from_recovery(&current, "single sign-on providers")?;
     let now = state.clock().now();
     let ip = ip.to_string();
     let st = state.clone();
@@ -1153,7 +1204,7 @@ pub async fn check_provider(
         (status = 200, description = "Removed; the page afterwards", body = SingleSignOnAdminResponse),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider", body = ApiError),
         (status = 409, description = "`conflict`: the provider has links and `removeIdentityLinks` is not `true`, or `expectedLinkedPeople` is given and is not exactly the people linked now (both with the field code `links_at_risk`), or it is the only way left to sign in; nothing was removed", body = ApiError),
         (status = 422, description = "`validation_failed`: the remaining sign-in settings are not valid", body = ApiError),
@@ -1166,6 +1217,8 @@ pub async fn remove_provider(
     Path(provider_id): Path<String>,
     ApiJson(body): ApiJson<RemoveProviderInput>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
+    // A provider decides who can sign in as whom (security review H1).
+    super::admin::refuse_from_recovery(&current, "single sign-on providers")?;
     let now = state.clock().now();
     let ip = ip.to_string();
     let st = state.clone();
@@ -1272,7 +1325,7 @@ pub async fn remove_provider(
     responses(
         (status = 200, description = "Removed; the page afterwards", body = SingleSignOnAdminResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider or person", body = ApiError),
         (status = 409, description = "`conflict`: this person is not linked to this provider, or it is your own link", body = ApiError),
     )
@@ -1283,6 +1336,9 @@ pub async fn remove_link(
     current: CurrentSession,
     Path((provider_id, user_id)): Path<(String, String)>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
+    // Removing a link is the first step of linking someone to another identity
+    // (security review H1): refused to the recovery sign-in.
+    super::admin::refuse_from_recovery(&current, "single sign-on links")?;
     let now = state.clock().now();
     super::account::require_proof(&current, now)?;
     let ip = ip.to_string();
@@ -1304,7 +1360,8 @@ pub async fn remove_link(
                     "You cannot remove your own link. Ask another administrator.",
                 )));
             }
-            let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, now)? else {
+            let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, false, now)?
+            else {
                 return Ok(Err(AppError::new(
                     StatusCode::CONFLICT,
                     ErrorCode::Conflict,

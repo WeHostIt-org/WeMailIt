@@ -26,8 +26,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Cli
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    for a in accounts.as_array().unwrap() {
+    for a in c.mail_accounts().await {
         let id = a["id"].as_str().unwrap();
         let r = c
             .send(
@@ -83,7 +82,55 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("bookId", "1".to_owned()),
         ("calendarId", "1".to_owned()),
         ("eventId", "1".to_owned()),
+        // The first trusted sender's id (tests/pictures.rs covers real ones).
+        ("senderId", "1".to_owned()),
+        // Lists, their undo and calendar transfers (merged from
+        // claude/next-wave): the first ids they would get.
+        ("listId", "1".to_owned()),
+        ("changeId", "1".to_owned()),
+        ("transferId", "1".to_owned()),
+        ("mergeId", "1".to_owned()),
+        // A calendar file read for an import: a token no one has.
+        ("token", "0123456789abcdef0123456789abcdef".to_owned()),
+        // A tag id no one has (other_peoples_tags_are_not_found covers real
+        // tags of another person).
+        ("tagId", "AAAAAAAAAAAAAAAA".to_owned()),
+        // The first saved search's id (other_peoples_saved_searches_are_not_found
+        // covers real saved searches of another person).
+        ("savedSearchId", "1".to_owned()),
+        // Signatures, templates and template files: the first ids they would
+        // get (tests/signatures.rs covers real ones of another person).
+        ("signatureId", "1".to_owned()),
+        ("templateId", "1".to_owned()),
+        ("fileId", "1".to_owned()),
+        // Scheduled messages and snoozes: the first ids they would get
+        // (tests/later.rs covers real ones of another person).
+        ("scheduledId", "1".to_owned()),
+        ("snoozeId", "1".to_owned()),
     ])
+}
+
+/// The first message of the caller's own Inbox, when it has an account and one.
+async fn own_message(c: &mut Client<'_>) -> Option<String> {
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let account = accounts[0]["id"].as_str()?.to_owned();
+    let folders = c
+        .get(&format!("/api/v1/mail/accounts/{account}/folders"))
+        .await
+        .json();
+    let inbox = folders.as_array()?.iter().find(|f| f["role"] == "inbox")?["id"]
+        .as_str()?
+        .to_owned();
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let conversation = page["items"][0]["id"].as_str()?.to_owned();
+    let conv = c
+        .get(&format!("/api/v1/mail/conversations/{conversation}"))
+        .await
+        .json();
+    conv["messages"][0]["id"].as_str().map(str::to_owned)
 }
 
 fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
@@ -99,10 +146,14 @@ fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     out
 }
 
+/// A saved search's query made from one's own ids and another person's.
+type SavedQueryOf = fn(&HashMap<&'static str, String>, &HashMap<&'static str, String>) -> Value;
+
 /// The body a mail action route needs (its ids travel in the body): a change of
 /// `ids["messageId"]` (and its conversation) in the folder of the path; for
 /// the contacts changes, a valid one (naming `ids["bookId"]` for a copy), so
 /// that only the ids can be what is refused.
+#[allow(clippy::too_many_lines)]
 fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>) -> Option<Value> {
     if *method == Method::GET {
         return None;
@@ -127,15 +178,55 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/calendars/events/{eventId}" {
         return Some(json!({ "revision": "\"1\"", "base": event, "fields": event }));
     }
+    // The Scheduling Assistant's busy times: a valid question.
+    if path == "/mail/calendars/{calendarId}/free-busy" {
+        return Some(json!({ "people": ["lee@example.org"], "from": 0, "to": 3600 }));
+    }
     if path == "/mail/calendars/events/{eventId}/delete" {
         return Some(json!({ "revision": "\"1\"", "series": true }));
     }
+    if path == "/mail/calendars/events/{eventId}/transfer" {
+        return Some(
+            json!({ "calendarId": ids["calendarId"], "mode": "move", "revision": "\"1\"" }),
+        );
+    }
+    if path == "/mail/calendars/transfers/{transferId}" {
+        return Some(json!({ "choice": "keep_both" }));
+    }
+    // Subscriptions and imports: valid ones (a subscription to an address
+    // never fetched: the account is checked first). These sweeps prove a
+    // session kind or an account is refused before any id is looked up;
+    // another person's real subscription on the four subscription routes is
+    // tried in tests/mail.rs (other_peoples_ids_are_not_found_on_every_mail_route),
+    // tests/calendar_subscribe.rs and the engine's
+    // dav/calendar_subscribe_tests.rs and owner_tests.rs.
+    if path == "/mail/accounts/{accountId}/calendars/subscriptions" {
+        return Some(json!({ "address": "https://calendar.example.net/holidays.ics" }));
+    }
+    if path == "/mail/calendars/{calendarId}/subscription" && *method == Method::PUT {
+        return Some(json!({ "name": "Spy", "refresh": "weekly" }));
+    }
+    if path == "/mail/calendars/imports/{token}/preview" {
+        return Some(json!({ "calendarId": ids["calendarId"] }));
+    }
+    if path == "/mail/calendars/imports/{token}/events" {
+        return Some(json!({ "calendarId": ids["calendarId"], "uids": ["x"] }));
+    }
+    // Export As Calendar File: valid dates, so only the calendar can be what
+    // is refused.
+    if path == "/mail/calendars/{calendarId}/export" {
+        return Some(json!({ "from": "2026-01-01", "to": "2026-12-31", "timeZone": "UTC" }));
+    }
     // The meeting answers and invitation actions: valid ones.
+    // Answer As chosen (review M1): it never gets past the session or the ids.
     if path == "/mail/calendars/events/{eventId}/answer" {
-        return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));
+        return Some(json!({ "answer": "accepted", "revision": "\"1\"", "answerAsSelf": true }));
     }
     if path == "/mail/messages/{messageId}/invitation/answer" {
-        return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));
+        return Some(json!({ "answer": "accepted", "revision": "\"1\"", "answerAsSelf": true }));
+    }
+    if path == "/mail/messages/{messageId}/invitation/add" {
+        return Some(json!({ "calendarId": ids["calendarId"] }));
     }
     if path.starts_with("/mail/messages/{messageId}/invitation/") {
         return Some(json!({ "revision": "\"1\"" }));
@@ -147,19 +238,91 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/accounts/{accountId}/drafts" {
         return Some(json!({ "savedCopyId": ids["messageId"], "text": "Spy" }));
     }
-    let targets = json!({
+    // Drafts, round two: keeping a copy (the other one named by the same
+    // message), Save To Sent.
+    if path == "/mail/messages/{messageId}/draft/choose" {
+        return Some(json!({ "draftId": "0123456789abcdef0123456789abcdef",
+            "otherCopyId": ids["messageId"], "keep": "mine" }));
+    }
+    if path == "/mail/messages/{messageId}/draft/save-to-sent" {
+        return Some(json!({ "idempotencyKey": "spy-1" }));
+    }
+    if let Some(body) = tag_body(path) {
+        return Some(body);
+    }
+    if let Some(body) = later_body(path, ids) {
+        return Some(body);
+    }
+    // Search On The Mail Server and saved searches: valid ones.
+    match path {
+        "/mail/search/server" => {
+            return Some(json!({ "accountId": ids["accountId"], "q": "Private" }));
+        }
+        "/mail/search/server/open" => {
+            return Some(json!({ "folderId": ids["folderId"], "uidvalidity": 1, "uid": 1 }));
+        }
+        "/mail/saved-searches" => {
+            return Some(json!({ "name": "Spy", "query": { "text": "private" } }));
+        }
+        "/mail/saved-searches/{savedSearchId}" => return Some(json!({ "name": "Spy" })),
+        _ => {}
+    }
+    let mut body = json!({
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
     });
-    let mut body = targets;
     if path.ends_with("/flags") {
         body["seen"] = json!(true);
+    } else if path == "/mail/folders/{folderId}/tags" {
+        body["tagId"] = json!(ids["tagId"]);
+        body["add"] = json!(true);
     } else if path.ends_with("/move") {
         body["target"] = json!("trash");
+    } else if path == "/mail/folders/{folderId}/snooze" {
+        body["wakeAt"] = json!(LATER);
     } else {
         return None;
     }
     Some(body)
+}
+
+/// An hour past 1 January 2100: a time far ahead (the ids are refused first).
+const LATER: i64 = 4_102_448_400;
+
+/// Send Later and Snooze: valid bodies (the time aside: never reached), so
+/// only the session or the ids can be what is refused. The snooze itself is
+/// built with the other message changes in [`action_body`].
+fn later_body(path: &str, ids: &HashMap<&'static str, String>) -> Option<Value> {
+    match path {
+        "/mail/accounts/{accountId}/scheduled" => Some(json!({
+            "draft": { "to": [{ "address": "eve@example.net" }], "text": "Spy" },
+            "sendAt": LATER, "timeZone": "UTC" })),
+        "/mail/scheduled/{scheduledId}/time" => Some(json!({ "sendAt": LATER })),
+        "/mail/snoozed/{snoozeId}/time" => Some(json!({ "wakeAt": LATER })),
+        "/mail/accounts/{accountId}/snoozed-folder" => Some(json!({ "folderId": ids["folderId"] })),
+        _ => None,
+    }
+}
+
+/// Tags: a valid change of the person's tag list (the tag put on messages is
+/// built with the other message changes in [`action_body`]).
+fn tag_body(path: &str) -> Option<Value> {
+    match path {
+        "/mail/tags" => Some(json!({ "name": "Spy" })),
+        "/mail/tags/adopt" => Some(json!({ "keyword": "spy" })),
+        "/mail/tags/{tagId}" => Some(json!({ "name": "Spy", "color": "pink" })),
+        // Signatures and templates: valid ones, so only the session or the
+        // id can be what is refused.
+        "/mail/signatures" | "/mail/signatures/{signatureId}" => {
+            Some(json!({ "name": "Spy", "format": "rich", "body": "<p>Spy</p>" }))
+        }
+        "/mail/signature-defaults" => Some(json!({ "accountId": "1", "newMessages": null })),
+        "/mail/signature-settings" => Some(json!({ "dashLine": false })),
+        "/mail/templates" | "/mail/templates/{templateId}" => {
+            Some(json!({ "name": "Spy", "html": "<p>Spy</p>" }))
+        }
+        _ => None,
+    }
 }
 
 /// Every mail route that takes an id (reading, syncing, sending, Sent-copy
@@ -282,6 +445,19 @@ async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, Stri
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
     assert_eq!(deleted.json()["items"], json!([]));
 
+    // Review L5: a message of one's own, added to the other person's
+    // calendar, reads like a calendar that does not exist (another person's
+    // real calendar: tests/mail.rs, other_peoples_ids_are_not_found_on_every_mail_route).
+    if let Some(mine) = own_message(c).await {
+        let add = format!("/api/v1/mail/messages/{mine}/invitation/add");
+        let foreign = c
+            .post(&add, &json!({ "calendarId": ids["calendarId"] }))
+            .await;
+        let absent = c.post(&add, &json!({ "calendarId": "987654321" })).await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body);
+    }
+
     // Drafts, from an account of one's own: another's message as the saved
     // copy (to save over, to send from) or another's folder as the Drafts
     // folder reads exactly like one that does not exist, and nothing is
@@ -309,6 +485,32 @@ async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, Stri
         } else {
             assert_eq!(foreign.status, StatusCode::CONFLICT, "{}", foreign.body);
             assert_eq!(foreign.body, absent.body);
+        }
+        // Keeping a copy of one's own draft over another's message as "the
+        // other copy": answered exactly like one that does not exist (no
+        // other copy to choose against, `changed_again`), and nothing is
+        // moved.
+        if foreign.status == StatusCode::OK {
+            let mine = foreign.json();
+            let choose = format!(
+                "/api/v1/mail/messages/{}/draft/choose",
+                mine["messageId"].as_str().unwrap()
+            );
+            for keep in ["mine", "other"] {
+                let body = |id: &str| json!({ "draftId": mine["draftId"], "otherCopyId": id, "keep": keep });
+                let foreign = c.post(&choose, &body(&ids["messageId"])).await;
+                let absent = c.post(&choose, &body("987654321")).await;
+                assert_eq!(foreign.status, StatusCode::OK, "{}", foreign.body);
+                assert_eq!(
+                    foreign.json()["outcome"],
+                    "changed_again",
+                    "{}",
+                    foreign.body
+                );
+                assert_eq!(foreign.json()["trashed"], json!([]));
+                assert_eq!(foreign.json()["otherCopyId"], Value::Null);
+                assert_eq!(foreign.body, absent.body);
+            }
         }
         let cases: Vec<(String, BodyWith<'_>)> = vec![
             (
@@ -382,10 +584,62 @@ async fn search_finds_none(c: &mut Client<'_>, ids: &HashMap<&'static str, Strin
         assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
         assert_eq!(foreign.body, absent.body);
     }
+    // The folder filter, with words and without.
+    for words in [json!("Private"), Value::Null] {
+        let at = |id: &str| json!({ "q": words, "folderIds": [id], "unread": true });
+        let foreign = c.post("/api/v1/mail/search", &at(&ids["folderId"])).await;
+        let absent = c.post("/api/v1/mail/search", &at("987654321")).await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body);
+    }
+    // Search On The Mail Server: the account, or a folder with an account
+    // of one's own; never reaches that mail server.
+    let server = "/api/v1/mail/search/server";
+    let own = c.get("/api/v1/mail/accounts").await.json()[0]["id"]
+        .as_str()
+        .map(str::to_owned);
+    let mut cases = vec![
+        (
+            json!({ "accountId": ids["accountId"], "q": "Private" }),
+            json!({ "accountId": "987654321", "q": "Private" }),
+        ),
+        (
+            json!({ "accountId": ids["accountId"], "folderId": ids["folderId"], "q": "Private" }),
+            json!({ "accountId": "987654321", "folderId": "987654321", "q": "Private" }),
+        ),
+    ];
+    if let Some(own) = own {
+        cases.push((
+            json!({ "accountId": own, "folderId": ids["folderId"], "q": "Private" }),
+            json!({ "accountId": own, "folderId": "987654321", "q": "Private" }),
+        ));
+    }
+    for (foreign_body, absent_body) in cases {
+        let foreign = c.post(server, &foreign_body).await;
+        let absent = c.post(server, &absent_body).await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{foreign_body}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{foreign_body}");
+    }
+    // Opening a hit of another person's folder (any UID): not found, and
+    // never reaches that mail server.
+    let open = "/api/v1/mail/search/server/open";
+    let at = |folder: &str| json!({ "folderId": folder, "uidvalidity": 1, "uid": 1 });
+    let foreign = c.post(open, &at(&ids["folderId"])).await;
+    let absent = c.post(open, &at("987654321")).await;
+    let malformed = c.post(open, &at("abc")).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    assert_eq!(foreign.body, malformed.body);
 }
 
 /// Every mail route (reading, sending, limits, Sent-copy outcomes) answers `403
 /// forbidden` for this session, whatever the ids.
+#[allow(clippy::too_many_lines)] // one body per route that reads its body first
 async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
     let (_, table) = routes(&s.state);
     let ids: HashMap<&'static str, String> = [
@@ -399,6 +653,19 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "bookId",
         "calendarId",
         "eventId",
+        "senderId",
+        "listId",
+        "changeId",
+        "transferId",
+        "mergeId",
+        "token",
+        "tagId",
+        "savedSearchId",
+        "signatureId",
+        "templateId",
+        "fileId",
+        "scheduledId",
+        "snoozeId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
@@ -446,6 +713,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/accounts/{accountId}/send",
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
         "/mail/messages/{messageId}/attachments/{index}",
+        "/mail/messages/{messageId}/attachment-archive",
         "/mail/folders/{folderId}/flags",
         "/mail/folders/{folderId}/move",
         "/mail/address-books/{bookId}/contacts",
@@ -456,6 +724,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/contacts/export",
         "/mail/contacts/recipients",
         "/mail/calendars/{calendarId}/events",
+        "/mail/calendars/{calendarId}/free-busy",
         "/mail/calendars/events/{eventId}",
         "/mail/calendars/events/{eventId}/editor",
         "/mail/calendars/events/{eventId}/delete",
@@ -469,12 +738,335 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/messages/{messageId}/invitation/answer",
         "/mail/messages/{messageId}/invitation/update",
         "/mail/messages/{messageId}/invitation/remove",
+        "/mail/messages/{messageId}/invitation/add",
         "/mail/accounts/{accountId}/drafts-folder",
         "/mail/accounts/{accountId}/drafts",
         "/mail/messages/{messageId}/draft",
+        "/mail/messages/{messageId}/draft/choose",
+        "/mail/messages/{messageId}/draft/save-to-sent",
+        "/mail/accounts/{accountId}/calendars/subscriptions",
+        "/mail/calendars/{calendarId}/subscription",
+        "/mail/calendars/{calendarId}/subscription/refresh",
+        "/mail/calendars/{calendarId}/subscription/restore",
+        "/mail/calendars/subscriptions/removed",
+        "/mail/calendars/{calendarId}/import",
+        "/mail/calendars/imports/{token}/preview",
+        "/mail/calendars/imports/{token}/events",
+        "/mail/calendars/imports/{token}",
+        "/mail/calendars/{calendarId}/export",
+        "/mail/tags",
+        "/mail/tags/adopt",
+        "/mail/tags/common",
+        "/mail/tags/{tagId}",
+        "/mail/tags/{tagId}/conversations",
+        "/mail/tags/{tagId}/places",
+        "/mail/tags/{tagId}/remove",
+        "/mail/tags/{tagId}/restore",
+        "/mail/folders/{folderId}/tag-rules",
+        "/mail/folders/{folderId}/tags",
+        "/mail/search/server",
+        "/mail/search/server/open",
+        "/mail/saved-searches",
+        "/mail/saved-searches/{savedSearchId}",
+        "/mail/saved-searches/{savedSearchId}/remove",
+        "/mail/saved-searches/{savedSearchId}/restore",
+        "/mail/signatures",
+        "/mail/signatures/{signatureId}",
+        "/mail/signatures/{signatureId}/remove",
+        "/mail/signatures/{signatureId}/restore",
+        "/mail/signature-defaults",
+        "/mail/signature-settings",
+        "/mail/templates",
+        "/mail/templates/{templateId}",
+        "/mail/templates/{templateId}/files/{fileId}",
+        "/mail/templates/{templateId}/remove",
+        "/mail/templates/{templateId}/restore",
+        "/mail/scheduled",
+        "/mail/accounts/{accountId}/scheduled",
+        "/mail/scheduled/{scheduledId}/pause",
+        "/mail/scheduled/{scheduledId}/time",
+        "/mail/scheduled/{scheduledId}/send-now",
+        "/mail/scheduled/{scheduledId}/keep-as-draft",
+        "/mail/scheduled/resume-held",
+        "/mail/snoozed",
+        "/mail/folders/{folderId}/snooze",
+        "/mail/snoozed/{snoozeId}/time",
+        "/mail/snoozed/{snoozeId}/wake",
+        "/mail/accounts/{accountId}/snoozed-folder",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }
+}
+
+/// A message whose attachment names try every unsafe trick (Save All).
+fn unsafe_names_mail() -> String {
+    "From: Mallory <mallory@example.net>\r\n\
+To: ada@example.com, bea@example.org\r\n\
+Subject: Unsafe Names\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <unsafe-names@example.net>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+Files.\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"../../../../Users/Public/evil.bat\"\r\n\
+\r\n\
+one\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename*=UTF-8''..%5C..%5CWindows%5CSystem32%5Cx.dll\r\n\
+\r\n\
+two\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"AUX.txt\"\r\n\
+\r\n\
+three\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename*=UTF-8''a%01b%1Fc%7F%E2%80%AEtxt.exe\r\n\
+\r\n\
+four\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"..\"\r\n\
+\r\n\
+five\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"C:evil.txt\"\r\n\
+\r\n\
+six\r\n\
+--b\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"LONGNAME.pdf\"\r\n\
+\r\n\
+seven\r\n\
+--b--\r\n"
+        .replace("LONGNAME", &"y".repeat(300))
+}
+
+/// The id of the message with the unsafe names, in this person's own copy.
+async fn unsafe_message(c: &mut Client<'_>) -> String {
+    message_with_subject(c, "Unsafe Names").await
+}
+
+/// The id of the Inbox message with `subject`, in this person's own copy.
+async fn message_with_subject(c: &mut Client<'_>, subject: &str) -> String {
+    let ids = ids_of(c).await;
+    let inbox = &ids["folderId"];
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    for item in page["items"].as_array().unwrap() {
+        let conv = c
+            .get(&format!(
+                "/api/v1/mail/conversations/{}",
+                item["id"].as_str().unwrap()
+            ))
+            .await
+            .json();
+        for m in conv["messages"].as_array().unwrap() {
+            if m["subject"] == subject {
+                return m["id"].as_str().unwrap().to_owned();
+            }
+        }
+    }
+    panic!("the message {subject:?} is listed")
+}
+
+/// A message with `count` small attachments, `f0.txt` …
+fn many_attachments_mail(subject: &str, count: usize) -> String {
+    let mut raw = String::from("From: Sam <sam@example.org>\r\nTo: ada@example.com\r\nSubject: ");
+    raw.push_str(subject);
+    raw.push_str("\r\nDate: Mon, 03 Jun 2024 12:00:00 +0000\r\nMessage-ID: <");
+    raw.push_str(&subject.replace(' ', "-"));
+    raw.push_str(
+        "@example.org>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nMany.\r\n",
+    );
+    for i in 0..count {
+        raw.push_str(
+            "--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"f",
+        );
+        raw.push_str(&i.to_string());
+        raw.push_str(".txt\"\r\n\r\nx\r\n");
+    }
+    raw.push_str("--b--\r\n");
+    raw
+}
+
+/// Save All takes at most 100 files: 100 make one ZIP of 100 entries; 101 are
+/// refused with `413 message_too_large` before anything is decoded or sent,
+/// with no file name and no slot left taken. (No test here produces
+/// `x-attachments-left-out`: see the core test
+/// `listed_sizes_match_the_decoded_bytes_for_malformed_bodies`, which shows the
+/// listed sizes are exact with this parser, so that header is a defence only.)
+#[tokio::test]
+async fn save_all_takes_at_most_100_files() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message(
+        "INBOX",
+        many_attachments_mail("Hundred Files", 100).as_bytes(),
+    );
+    fake.add_raw_message(
+        "INBOX",
+        many_attachments_mail("Hundred And One Files", 101).as_bytes(),
+    );
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let hundred = message_with_subject(&mut ada, "Hundred Files").await;
+    let over = message_with_subject(&mut ada, "Hundred And One Files").await;
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&hundred)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(common::zip_entries(&r.bytes).len(), 100);
+    assert_eq!(r.headers.get("x-attachments-left-out"), None);
+
+    let r = ada.get(&path(&over)).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+        "{}",
+        r.body
+    );
+    assert_eq!(r.headers.get("content-disposition"), None);
+    assert_eq!(s.state.downloads_running(), 0, "no slot is left taken");
+}
+
+/// Save All (`GET /mail/messages/{messageId}/attachment-archive`): the
+/// owner's Mailbox Login and WeMailIt-password sessions get the ZIP; another
+/// person's message reads exactly like a missing one (no ZIP, no file name);
+/// recovery and single sign-on sessions are refused by the sweep above; a
+/// browser request from outside the app is refused before anything is looked
+/// up; and entry names from the sender are made safe. The limits are in
+/// `save_all_keeps_the_download_limits` (size, slot, rate) and
+/// `save_all_takes_at_most_100_files`.
+#[tokio::test]
+async fn save_all_is_only_for_the_owner_and_names_are_made_safe() {
+    let (fake, s) = mailfake::start().await;
+    s.add_user(ADA, USER_PASSWORD).await;
+    fake.add_raw_message("INBOX", unsafe_names_mail().as_bytes());
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let ada_id = unsafe_message(&mut ada).await;
+    let bea_id = unsafe_message(&mut bea).await;
+    let path = |id: &str| format!("/api/v1/mail/messages/{id}/attachment-archive");
+
+    let r = ada.get(&path(&ada_id)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.headers.get("content-disposition").unwrap(),
+        "attachment; filename=\"attachments.zip\"; filename*=UTF-8''attachments.zip"
+    );
+    let names: Vec<String> = common::zip_entries(&r.bytes)
+        .into_iter()
+        .map(|(n, _, method)| {
+            assert_eq!(method, 0, "stored only");
+            n
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "_.._.._.._Users_Public_evil.bat",
+            "_.._Windows_System32_x.dll",
+            "_AUX.txt",
+            "a_b_c__txt.exe",
+            "attachment",
+            "C_evil.txt",
+            format!("{}.pdf", "y".repeat(116)).as_str(),
+        ]
+    );
+    for name in &names {
+        assert!(!name.contains(['/', '\\', ':']), "{name}");
+        assert!(
+            !name.chars().any(|c| c.is_control() || c == '\u{202E}'),
+            "{name}"
+        );
+        assert!(name != ".." && !name.starts_with('.'), "{name}");
+    }
+
+    // Ada's WeMailIt-password session reads her own mail too.
+    let mut local = s.client();
+    assert_eq!(local.login(ADA, USER_PASSWORD).await.status, StatusCode::OK);
+    assert_eq!(local.get(&path(&ada_id)).await.status, StatusCode::OK);
+
+    // Bea's copy, named by Ada: exactly what a missing message gets.
+    let foreign = ada.get(&path(&bea_id)).await;
+    let missing = ada.get(&path("987654321")).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, missing.body);
+    assert_eq!(foreign.headers.get("content-disposition"), None);
+    // Bea's own works.
+    assert_eq!(bea.get(&path(&bea_id)).await.status, StatusCode::OK);
+
+    // A link in a message or on another site: refused before anything is read.
+    for site in ["cross-site", "same-site", "none"] {
+        let r = ada
+            .send(
+                Method::GET,
+                &path(&ada_id),
+                None,
+                &[("sec-fetch-site", site), ("sec-fetch-mode", "navigate")],
+            )
+            .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{site}"
+        );
+        assert_eq!(r.headers.get("content-disposition"), None);
+    }
+}
+
+/// Save All holds no more of the server than one attachment download: a ZIP
+/// over the one-attachment limit is refused before anything is sent, and it
+/// takes a download slot and counts towards the download rate.
+#[tokio::test]
+async fn save_all_keeps_the_download_limits() {
+    let (_fakes, s) = mailfake::start_with(
+        FakeSmtpOptions::default(),
+        |mut o| {
+            o.limits.max_attachment_download_size = 8;
+            o
+        },
+        |b| {
+            let mut policies = Policies::default();
+            policies.mail_download.max = 2;
+            b.throttle(&policies)
+        },
+    )
+    .await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let id = own_message(&mut ada).await.unwrap();
+    let path = format!("/api/v1/mail/messages/{id}/attachment-archive");
+    // `a.pdf` is 9 bytes: over the limit of 8.
+    for _ in 0..2 {
+        let r = ada.get(&path).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+            "{}",
+            r.body
+        );
+    }
+    // Both counted as downloads: the third is over the rate.
+    let r = ada.get(&path).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        r.body
+    );
+    assert_eq!(s.state.downloads_running(), 0, "no slot is left taken");
 }
 
 /// Two fake IMAP servers: the real Mail Server, where Bea has her mailbox and a
@@ -609,6 +1201,66 @@ async fn a_custom_verifier_does_not_open_existing_mail() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(atk.get("/api/v1/mail/accounts").await.body, "[]");
     none_reachable(&mut atk, &s, &bea_ids).await;
+}
+
+/// Link Mailbox review H1: a Mailbox Login session checked by another server
+/// cannot unlink (nor reach in any way) the person's account at the Mail
+/// Server, even after it confirmed it is you with that server's password:
+/// `404` as for an unknown account, and the account is not hidden.
+#[tokio::test]
+async fn a_custom_verifier_session_cannot_unlink_the_mail_server_account() {
+    let (_real, attacker, s) = real_and_attacker_servers(None).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let bea_ids = ids_of(&mut bea).await;
+    let account = bea_ids["accountId"].clone();
+
+    let mut admin = s.client();
+    admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
+    let si = admin.get("/api/v1/admin/settings/sign-in").await.json();
+    let body = sign_in_body(
+        &si,
+        si["localAccounts"].clone(),
+        custom_imap(attacker.port()),
+    );
+    let r = admin.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let mut atk = s.client();
+    let r = atk.login_mailbox(BEA, ATTACKER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = atk
+        .post(
+            "/api/v1/account/confirm",
+            &json!({ "password": ATTACKER_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for id in [account.as_str(), "1", "2", "3"] {
+        let r = atk
+            .post(&format!("/api/v1/account/mailbox/{id}/unlink"), &json!({}))
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{id}: {}", r.body);
+        let r = atk
+            .put(
+                &format!("/api/v1/account/mailbox/{id}/password"),
+                &json!({ "password": ATTACKER_PASSWORD }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{id}: {}", r.body);
+    }
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM mail_account_links WHERE state = 'unlinked'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        audit_entries(&s, "mail.mailbox_unlinked").await,
+        Vec::<Value>::new()
+    );
 }
 
 /// Finding 1, Mail Server re-point: the administrator points the Mail Server at
@@ -992,11 +1644,16 @@ async fn a_late_rejection_keeps_a_newer_password_and_its_session() {
         reached.notified().await;
         let r = new.login_mailbox(ADA, "Ada-Mailbox-New-2").await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-        // Wait until the new password is stored.
-        for _ in 0..100 {
-            if count(&s, version_sql).await != v1 {
-                break;
-            }
+        // Wait until the new password is stored (the sign-in may store it in
+        // the background, after answering): the stalled sync must only go on
+        // once it is, or this tests nothing.
+        let deadline = std::time::Instant::now() + common::SYNC_DEADLINE;
+        while count(&s, version_sql).await == v1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the new password was not stored within {:?}",
+                common::SYNC_DEADLINE
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         release.notify_one();
@@ -1321,7 +1978,17 @@ async fn recovery_and_single_sign_on_sessions_cannot_use_mail_routes() {
     rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
     every_mail_route_forbidden(&mut rec, &s).await;
 
-    // A session of Bea's (who has mail) that came from single sign-on.
+    // A session of Bea's (who has mail) that came from single sign-on. Since
+    // Link Mailbox, such a session opens the linked mailbox at the Mail Server
+    // while its password is stored (tests/sso.rs); without one it opens no mail.
+    s.state
+        .db()
+        .call(|c| {
+            c.batch("DELETE FROM mail_secrets")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let mut sso = s.client();
     assert_eq!(sso.login(BEA, USER_PASSWORD).await.status, StatusCode::OK);
     s.state
@@ -1410,4 +2077,630 @@ async fn a_mailbox_session_that_opens_no_account_cannot_change_the_sync_choice()
     let r = admin.put(SETTINGS, &json!({ "choice": "every30" })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(count(&s, "SELECT COUNT(*) FROM mail_sync_choices").await, 1);
+}
+
+/// Undo moves mail back by the ids a move answered with: another person's
+/// moved copy cannot be moved, nor its earlier read state learned, through
+/// any folder; the owner's Undo still works afterwards.
+#[tokio::test]
+async fn undo_cannot_reach_another_persons_moved_mail() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let a_inbox = &a_ids["folderId"];
+    let a_folders = a
+        .get(&format!(
+            "/api/v1/mail/accounts/{}/folders",
+            a_ids["accountId"]
+        ))
+        .await
+        .json();
+    let a_trash = a_folders
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["role"] == "trash")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{a_inbox}/move"),
+            &json!({ "messageIds": [a_ids["messageId"]], "target": "trash" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let moved = r.json()["results"][0]["movedToMessageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let in_trash = fake.uids("Trash").len();
+
+    let tries = [
+        (
+            format!("/api/v1/mail/folders/{a_trash}/move"),
+            json!({ "messageIds": [moved], "targetFolderId": b_ids["folderId"] }),
+        ),
+        (
+            format!("/api/v1/mail/folders/{a_trash}/move"),
+            json!({ "messageIds": [moved], "targetFolderId": a_inbox }),
+        ),
+        (
+            format!("/api/v1/mail/folders/{}/move", b_ids["folderId"]),
+            json!({ "messageIds": [moved], "target": "inbox" }),
+        ),
+        (
+            format!("/api/v1/mail/folders/{a_trash}/flags"),
+            json!({ "messageIds": [moved], "seen": true }),
+        ),
+    ];
+    for (path, body) in &tries {
+        let r = b.post(path, body).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{path} {body}: {}", r.body);
+        assert!(!r.body.contains("wasSeen"), "{}", r.body);
+    }
+    assert_eq!(fake.uids("Trash").len(), in_trash);
+
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{a_trash}/move"),
+            &json!({ "messageIds": [moved], "targetFolderId": a_inbox }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// Review L5 (recheck residual): the checks of the routes with ids in the
+/// body run for a caller who has a message of her own, so adding her own
+/// message to another person's calendar is tried and reads as not found.
+#[tokio::test]
+async fn ids_in_the_body_are_checked_for_a_caller_with_mail_of_her_own() {
+    let (_fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    assert!(
+        own_message(&mut b).await.is_some(),
+        "the Add check runs for this caller"
+    );
+    body_ids_not_found(&mut b, &a_ids).await;
+}
+
+/// Export As Calendar File: another person's calendar is the same `404` as
+/// none, before the body is read or a download counted; a subscribed
+/// calendar is refused (its site publishes its own file); the body is
+/// small, and exports count towards the rate limits.
+#[tokio::test]
+async fn calendar_exports_are_the_owners_never_a_subscription_and_limited() {
+    use common::feed_site::{start, FeedSite};
+    const DAYS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Team//EN\r\n\
+X-WR-CALNAME:Team Days\r\nBEGIN:VEVENT\r\nUID:fair-1\r\nDTSTAMP:20260101T000000Z\r\n\
+DTSTART:20261110T090000Z\r\nDTEND:20261110T120000Z\r\nSUMMARY:Holiday Fair\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let dav = wemailit_core::testing::FakeContacts::start(ADA, ADA_PASSWORD).await;
+    let work = dav.add_calendar("work", "Work", None);
+    dav.put_event(
+        &work,
+        "board.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\n\
+DTSTART:20261126T130000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let site = FeedSite::start(DAYS).await;
+    let (_fakes, s) = start(&dav, Some(&site)).await;
+    let mut a = s.client();
+    assert_eq!(
+        a.login_mailbox(ADA, ADA_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let account = a.first_account().await;
+    let sync = format!("/api/v1/mail/accounts/{account}/calendars/sync");
+    assert_eq!(
+        a.send(Method::POST, &sync, None, &[]).await.status,
+        StatusCode::OK
+    );
+    a.sync_finished(&sync).await;
+    let list = a.get("/api/v1/mail/calendars").await.json();
+    let work = list["accounts"][0]["calendars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Work")
+        .unwrap_or_else(|| panic!("{list}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.post(
+        &format!("/api/v1/mail/calendars/{work}/shown"),
+        &json!({ "shown": true }),
+    )
+    .await;
+    assert_eq!(
+        a.send(Method::POST, &sync, None, &[]).await.status,
+        StatusCode::OK
+    );
+    a.sync_finished(&sync).await;
+    let r = a
+        .post(
+            &format!("/api/v1/mail/accounts/{account}/calendars/subscriptions"),
+            &json!({ "address": site.address() }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "subscribed", "{}", r.body);
+    let subscribed = r.json()["calendar"]["id"].as_str().unwrap().to_owned();
+    let export = |id: &str| format!("/api/v1/mail/calendars/{id}/export");
+
+    // Ada's own: a file.
+    let r = a.post(&export(&work), &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["count"], 1, "{}", r.body);
+    // Her subscription: refused, nothing in the answer.
+    let r = a.post(&export(&subscribed), &json!({})).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["code"], "mail_action_refused", "{}", r.body);
+    assert!(
+        !r.body.contains("Holiday Fair") && !r.body.contains("BEGIN:"),
+        "{}",
+        r.body
+    );
+
+    // Bea: Ada's calendar and Ada's subscription are the same 404 as none,
+    // also with a body Bea may not send (the calendar is looked up first).
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let none = b.post(&export("987654321"), &json!({})).await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND, "{}", none.body);
+    for id in [&work, &subscribed] {
+        for body in [json!({}), json!({ "spy": true })] {
+            let r = b.post(&export(id), &body).await;
+            assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+            assert_eq!(r.body, none.body);
+        }
+    }
+
+    // The body is small (a few dates): a large one is refused unread.
+    let big = json!({ "from": "x".repeat(70 * 1024) });
+    let r = a.post(&export(&work), &big).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
+
+    // Exports count: at most 60 a minute (calendar changes and exports,
+    // downloads), then 429. Every request counts, so an answer whose
+    // download slot is not given back yet (`mail_busy`, two per person) only
+    // delays the limit, never hides it.
+    let mut limited = None;
+    for done in 0..130 {
+        let r = a.post(&export(&work), &json!({})).await;
+        if r.status == StatusCode::OK {
+            continue;
+        }
+        if r.code() == "mail_busy" {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            continue;
+        }
+        limited = Some((done, r.status, r.code()));
+        break;
+    }
+    let (done, status, code) = limited.expect("exports are rate limited");
+    assert!(done <= 60, "{done} exports before the limit");
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
+}
+
+/// The earlier read and flag state a flag change reports (`wasSeen`,
+/// `wasFlagged`) is only ever about the caller's own messages: another person
+/// who sends someone's message id (moved or not) to the flags route of her own
+/// folder gets "not found", learns nothing, and changes nothing.
+#[tokio::test]
+async fn flag_changes_never_report_another_persons_earlier_state() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let a_inbox = &a_ids["folderId"];
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{a_inbox}/move"),
+            &json!({ "messageIds": [a_ids["messageId"]], "target": "trash" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let moved = r.json()["results"][0]["movedToMessageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let snapshot = || -> Vec<(&'static str, u32, Option<Vec<String>>)> {
+        let mut out = Vec::new();
+        for m in ["INBOX", "Trash"] {
+            for u in fake.uids(m) {
+                out.push((m, u, fake.flags(m, u)));
+            }
+        }
+        out
+    };
+    let before = snapshot();
+
+    let b_flags = format!("/api/v1/mail/folders/{}/flags", b_ids["folderId"]);
+    for id in [moved.as_str(), a_ids["messageId"].as_str()] {
+        let r = b
+            .post(&b_flags, &json!({ "messageIds": [id], "flagged": true }))
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{id}: {}", r.body);
+        assert!(
+            !r.body.contains("wasSeen") && !r.body.contains("wasFlagged"),
+            "{}",
+            r.body
+        );
+    }
+    // Together with her own message: still refused as a whole.
+    let r = b
+        .post(
+            &b_flags,
+            &json!({ "messageIds": [b_ids["messageId"], moved], "seen": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert!(!r.body.contains("wasSeen"), "{}", r.body);
+    assert_eq!(snapshot(), before, "nothing changed");
+}
+
+/// Tags (design/mockups/tags.html, D22): another person's tag id, in the
+/// path or in the body of a tag change on one's own mail, reads exactly like
+/// a tag that does not exist; nothing of theirs changes, their list is never
+/// shown, and their keywords cannot be adopted from mail one has not got.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn other_peoples_tags_are_not_found() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let r = b
+        .post("/api/v1/mail/tags", &json!({ "name": "Secret Project" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let b_tag = r.json()["tagId"].as_str().unwrap().to_owned();
+    let b_list = b.get("/api/v1/mail/tags").await.body;
+
+    // A's list does not show it, and A can make a tag of the same name.
+    let list = a.get("/api/v1/mail/tags").await.json();
+    assert_eq!(list["tags"], json!([]), "{list}");
+    let r = a
+        .post("/api/v1/mail/tags", &json!({ "name": "Secret Project" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let a_tag = r.json()["tagId"].as_str().unwrap().to_owned();
+    assert_ne!(a_tag, b_tag);
+
+    // B's tag in the path: exactly the answer of one that does not exist.
+    let paths = [
+        (Method::PUT, "", Some(json!({ "name": "Mine Now" }))),
+        (Method::GET, "/conversations", None),
+        (Method::GET, "/places", None),
+        (Method::POST, "/remove", None),
+        (Method::POST, "/restore", None),
+    ];
+    for (method, rest, body) in &paths {
+        let foreign = a
+            .send(
+                method.clone(),
+                &format!("/api/v1/mail/tags/{b_tag}{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        let absent = a
+            .send(
+                method.clone(),
+                &format!("/api/v1/mail/tags/AAAAAAAAAAAAAAAA{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{method} {rest}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{method} {rest}");
+    }
+
+    // B's tag in the body of a change of A's own message: the same, and the
+    // message keeps its flags (the keyword never reaches the mail server).
+    let a_tags = format!("/api/v1/mail/folders/{}/tags", a_ids["folderId"]);
+    let uid = fake.uids("INBOX")[0];
+    let before = fake.flags("INBOX", uid);
+    for add in [true, false] {
+        let body =
+            |tag: &str| json!({ "messageIds": [a_ids["messageId"]], "tagId": tag, "add": add });
+        let foreign = a.post(&a_tags, &body(&b_tag)).await;
+        let absent = a.post(&a_tags, &body("AAAAAAAAAAAAAAAA")).await;
+        let malformed = a.post(&a_tags, &body("../../x")).await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body);
+        assert_eq!(foreign.body, malformed.body);
+        assert!(!foreign.body.contains("wasTagged"), "{}", foreign.body);
+    }
+    assert_eq!(fake.flags("INBOX", uid), before, "nothing changed");
+    // A's own tag on B's message (through B's folder): not found either.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{}/tags", b_ids["folderId"]),
+            &json!({ "messageIds": [b_ids["messageId"]], "tagId": a_tag, "add": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(fake.flags("INBOX", uid), before, "nothing changed");
+
+    // A keyword only on B's stored mail (B synced after it was set, A did
+    // not) is not A's to adopt.
+    fake.set_flags("INBOX", uid, &["bearsonly"]);
+    let sync = format!("/api/v1/mail/accounts/{}/sync", b_ids["accountId"]);
+    let r = b.send(Method::POST, &sync, None, &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let found = b.get("/api/v1/mail/tags").await.json();
+    assert_eq!(found["found"][0]["keyword"], "bearsonly", "{found}");
+    let r = a
+        .post(
+            "/api/v1/mail/tags/adopt",
+            &json!({ "keyword": "bearsonly" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["code"], "not_found", "{}", r.body);
+
+    // B's list is as it was (found aside, which follows B's mail).
+    let after = b.get("/api/v1/mail/tags").await.json();
+    let earlier: Value = serde_json::from_str(&b_list).unwrap();
+    assert_eq!(after["tags"], earlier["tags"]);
+    assert_eq!(after["recentlyRemoved"], json!([]));
+}
+
+/// Saved searches (design/mockups/search.html D24): another person's saved
+/// search in the path, or their account or folder in the query of one's own,
+/// reads exactly like one that does not exist; their list is never shown
+/// and nothing of theirs changes.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn other_peoples_saved_searches_are_not_found() {
+    const SAVED: &str = "/api/v1/mail/saved-searches";
+    let (_fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let r = b
+        .post(
+            SAVED,
+            &json!({ "name": "Secret", "query": { "text": "private", "scope": "folder",
+                "accountId": b_ids["accountId"], "folderId": b_ids["folderId"] } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let b_saved = r.json()["id"].as_str().unwrap().to_owned();
+    let b_list = b.get(SAVED).await.body;
+
+    // A's list does not show it.
+    let list = a.get(SAVED).await.json();
+    assert_eq!((&list["items"], &list["removed"]), (&json!([]), &json!([])));
+
+    // B's saved search in the path.
+    let paths = [
+        (Method::PUT, "", Some(json!({ "name": "Mine Now" }))),
+        (Method::POST, "/remove", None),
+        (Method::POST, "/restore", None),
+    ];
+    for (method, rest, body) in &paths {
+        let foreign = a
+            .send(
+                method.clone(),
+                &format!("{SAVED}/{b_saved}{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        let absent = a
+            .send(
+                method.clone(),
+                &format!("{SAVED}/987654321{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        let malformed = a
+            .send(
+                method.clone(),
+                &format!("{SAVED}/abc{rest}"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{method} {rest}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{method} {rest}");
+        assert_eq!(foreign.body, malformed.body, "{method} {rest}");
+    }
+
+    // B's account or folder in the query of A's own (new or changed).
+    let r = a
+        .post(SAVED, &json!({ "name": "Mine", "query": { "text": "x" } }))
+        .await;
+    let a_saved = r.json()["id"].as_str().unwrap().to_owned();
+    let queries: [SavedQueryOf; 4] = [
+        |_, them| json!({ "scope": "account", "accountId": them["accountId"] }),
+        |_, them| {
+            json!({ "scope": "folder", "accountId": them["accountId"],
+                "folderId": them["folderId"] })
+        },
+        |me, them| {
+            json!({ "scope": "folder", "accountId": me["accountId"],
+                "folderId": them["folderId"] })
+        },
+        |_, them| json!({ "folders": [them["folderId"]] }),
+    ];
+    let missing: HashMap<&'static str, String> =
+        b_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
+    for query in queries {
+        for (method, path) in [
+            (Method::POST, SAVED.to_owned()),
+            (Method::PUT, format!("{SAVED}/{a_saved}")),
+        ] {
+            let body = |them| json!({ "name": "Spy", "query": query(&a_ids, them) });
+            let foreign = a
+                .send(method.clone(), &path, Some(&body(&b_ids)), &[])
+                .await;
+            let absent = a
+                .send(method.clone(), &path, Some(&body(&missing)), &[])
+                .await;
+            assert_eq!(
+                foreign.status,
+                StatusCode::NOT_FOUND,
+                "{method} {}: {}",
+                body(&b_ids),
+                foreign.body
+            );
+            assert_eq!(foreign.body, absent.body, "{method} {}", body(&b_ids));
+        }
+    }
+    // A's own is as A saved it; B's list is as it was.
+    let mine = a.get(SAVED).await.json();
+    assert_eq!(mine["items"].as_array().map(Vec::len), Some(1), "{mine}");
+    assert_eq!(mine["items"][0]["name"], "Mine");
+    assert_eq!(b.get(SAVED).await.body, b_list);
+}
+
+/// The Read-Only Folder state (tags.html): whether another person's folder
+/// is read-only is never told. Their folder's tag rules and a tag change
+/// through it are the same 404 as a folder that does not exist, never
+/// `folder_read_only`; one's own read-only folder answers `folder_read_only`
+/// with WeMailIt's fixed wording only (no mail server text).
+#[tokio::test]
+async fn whether_another_persons_folder_is_read_only_is_not_told() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let r = a
+        .post("/api/v1/mail/tags", &json!({ "name": "Legal" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let a_tag = r.json()["tagId"].as_str().unwrap().to_owned();
+
+    // B's Inbox is read-only, and B's sync has seen it.
+    fake.set_mailbox_read_only("INBOX", true);
+    let sync = format!("/api/v1/mail/accounts/{}/sync", b_ids["accountId"]);
+    let r = b.send(Method::POST, &sync, None, &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let b_rules = format!("/api/v1/mail/folders/{}/tag-rules", b_ids["folderId"]);
+    assert_eq!(b.get(&b_rules).await.json()["readOnly"], true);
+
+    let foreign = a.get(&b_rules).await;
+    let absent = a.get("/api/v1/mail/folders/987654321/tag-rules").await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    let body = json!({ "messageIds": [b_ids["messageId"]], "tagId": a_tag, "add": true });
+    let foreign = a
+        .post(
+            &format!("/api/v1/mail/folders/{}/tags", b_ids["folderId"]),
+            &body,
+        )
+        .await;
+    let absent = a.post("/api/v1/mail/folders/987654321/tags", &body).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    assert!(!foreign.body.contains("read"), "{}", foreign.body);
+
+    // A's own Inbox (read-only for A too): the fixed refusal.
+    let r = a
+        .post(
+            &format!("/api/v1/mail/folders/{}/tags", a_ids["folderId"]),
+            &json!({ "messageIds": [a_ids["messageId"]], "tagId": a_tag, "add": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["code"], "folder_read_only", "{}", r.body);
+    assert_eq!(
+        r.json()["message"],
+        "This folder is read-only, so tags cannot be changed here."
+    );
+    assert!(!r.body.contains("READ-ONLY"), "{}", r.body);
+}
+
+/// Search On The Mail Server (review L4): what a person types never becomes
+/// IMAP syntax. Line breaks and other control characters are refused before
+/// the mail server is reached; a quote goes out escaped inside a quoted
+/// string; text outside ASCII goes out as a counted literal, never inline.
+#[tokio::test]
+async fn server_search_text_never_becomes_imap_syntax() {
+    let (fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let server = "/api/v1/mail/search/server";
+
+    let logins = fake.logins();
+    let searches = fake.commands_starting("UID SEARCH").len();
+    for (field, bad) in [
+        ("q", "plan\r\nA1 DELETE INBOX"),
+        ("q", "plan\nA1 LOGOUT"),
+        ("q", "plan\rx"),
+        ("q", "plan\u{0}x"),
+        ("from", "a\r\nA1 DELETE INBOX"),
+        ("sentTo", "b\nx"),
+        // A line break inside the text (one at the end is trimmed away).
+        ("subject", "c\r\nA1 LOGOUT"),
+    ] {
+        let mut body = json!({ "accountId": account, "q": "plan" });
+        body[field] = json!(bad);
+        let r = c.post(server, &body).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field} {bad:?}: {}",
+            r.body
+        );
+        assert_eq!(r.json()["fields"][0]["field"], field, "{}", r.body);
+    }
+    assert_eq!(fake.logins(), logins, "refused before any connection");
+    assert_eq!(fake.commands_starting("UID SEARCH").len(), searches);
+
+    // A quote and command words: one escaped quoted string.
+    let r = c
+        .post(
+            server,
+            &json!({ "accountId": account, "q": "x\" OR ALL {5}" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["matched"], 0, "{}", r.body);
+    let sent = fake.commands_starting("UID SEARCH");
+    let last = sent.last().unwrap();
+    assert!(last.contains("\"x\\\"\""), "{last}");
+    assert!(
+        last.contains("\"OR\"") && last.contains("\"ALL\""),
+        "{last}"
+    );
+    assert!(last.contains("\"{5}\""), "{last}");
+    assert!(!last.contains('\r') && !last.contains('\n'), "{last}");
+
+    // Text outside ASCII: CHARSET UTF-8 and a counted literal.
+    let r = c
+        .post(server, &json!({ "accountId": account, "q": "grüße" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let sent = fake.commands_starting("UID SEARCH");
+    let last = sent.last().unwrap();
+    assert!(last.contains("CHARSET UTF-8"), "{last}");
+    assert!(last.contains("\u{0}LIT7\u{0}grüße"), "{last:?}");
+    assert!(!last.contains("\"grüße\""), "{last}");
 }

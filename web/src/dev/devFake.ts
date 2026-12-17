@@ -105,6 +105,8 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
   const clients = new FakeServer(options);
   // The address books show the round-three lists too.
   clients.contacts.withLists = true;
+  // Round five: a few possible duplicates to find and merge.
+  clients.contacts.withDuplicates = true;
   // Calendar round three: the inbox carries the example invitations.
   clients.calendar.withInvitations = true;
   if (search?.failing) clients.failingSearch = true;

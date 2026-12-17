@@ -500,7 +500,11 @@ async fn deleting_a_whole_event_keeps_a_copy_first_and_restore_puts_it_back() {
     assert_eq!(listed[0].calendar_name, "Work");
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
+        .restore_calendar_events(
+            vec![copy],
+            false,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -872,7 +876,11 @@ async fn deleting_a_changed_day_keeps_it_to_restore_as_its_own_event() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
+        .restore_calendar_events(
+            vec![copy],
+            false,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(
@@ -938,7 +946,11 @@ async fn a_changed_day_whose_delete_got_no_answer_is_never_put_back_twice() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
+        .restore_calendar_events(
+            vec![copy],
+            false,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(
@@ -970,7 +982,11 @@ async fn a_changed_day_whose_delete_got_no_answer_is_never_put_back_twice() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
+        .restore_calendar_events(
+            vec![copy],
+            false,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(
@@ -1061,7 +1077,11 @@ async fn a_copy_is_put_back_only_inside_its_own_calendar() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
+        .restore_calendar_events(
+            vec![copy],
+            false,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(
@@ -1188,3 +1208,12 @@ async fn all_day_and_repeating_new_events() {
 
 #[path = "meeting_tests.rs"]
 mod meeting_tests;
+
+#[path = "calendar_transfer_tests.rs"]
+mod transfer_tests;
+
+#[path = "calendar_subscribe_tests.rs"]
+mod subscribe_tests;
+
+#[path = "calendar_split_tests.rs"]
+mod split_tests;

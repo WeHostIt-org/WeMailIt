@@ -43,7 +43,10 @@ describe("search", () => {
     const { source, calls } = spySource();
     await renderApp({ source });
     box().focus();
-    vi.useFakeTimers();
+    // Only the pause before the search waits on a fake clock that the test moves (as in
+    // actions.test.tsx). Dates, intervals and animation frames stay real: anything else
+    // the app schedules while the clock is held then still runs after it is handed back.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     type("i");
     type("inv");
     type("invoice");
@@ -62,7 +65,9 @@ describe("search", () => {
     await waitFor(() => {
       expect(listTitle()).toHaveTextContent("Results For “invoice”");
     });
-    expect(screen.getByText(/^1 Conversation · Except Junk And Trash$/)).toBeVisible();
+    expect(
+      screen.getByText(/^1 Conversation · All Accounts · Except Junk And Trash$/),
+    ).toBeVisible();
     expect(options()).toHaveLength(1);
     // Typing never took the focus away from the box.
     expect(box()).toHaveFocus();
@@ -95,8 +100,12 @@ describe("search", () => {
     await waitFor(() => {
       expect(listTitle()).toHaveTextContent("No Results");
     });
-    expect(screen.getByText("For “zzqx” · Except Junk And Trash")).toBeVisible();
-    expect(screen.getByText("Nothing in the sample data matches these words.")).toBeVisible();
+    expect(screen.getByText("For “zzqx” · All Accounts · Except Junk And Trash")).toBeVisible();
+    // What was searched, where, and what is not (D21).
+    expect(screen.getByRole("heading", { name: "Nothing Found" })).toBeVisible();
+    expect(
+      screen.getByText(/^Nothing in your synced mail matches “zzqx” in All Accounts\. Searched:/),
+    ).toBeVisible();
     expect(screen.queryByRole("listbox", { name: "Conversations" })).toBeNull();
 
     fireEvent.keyDown(box(), { key: "Escape" });
@@ -152,7 +161,7 @@ describe("search", () => {
     await waitFor(() => {
       expect(listTitle()).toHaveTextContent("No Results");
     });
-    expect(screen.getByText("For “invoice” · In Junk")).toBeVisible();
+    expect(screen.getByText(/^For “invoice” · Junk\b/)).toBeVisible();
 
     fireEvent.click(within(folders).getAllByRole("button", { name: /^Inbox/ })[0] as HTMLElement);
     expect(box()).toHaveValue("");

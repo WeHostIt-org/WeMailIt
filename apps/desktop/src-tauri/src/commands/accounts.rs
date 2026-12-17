@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `account_list` | The accounts with their servers, last sync and status. |
 //! | `account_detect` | Runs the engine's Detect Settings for `mail.<domain>` (the Mailcow layout, the same detection as the web setup's), without signing in; `found` says whether IMAP answered on 993. |
+//! | `account_lookup` | Looks up the settings the address's domain publishes (`autoconfig.<domain>`, then the domain's web site; the engine's `lookup_mail_settings`), without signing in: a suggestion with where it came from and, for each server, whether it is in the address's domain and whether its addresses are public. Stopped by `account_add_cancel`. |
 //! | `account_add` | Signs in to the incoming server, then to the outgoing server (nothing is sent), then adds the account and saves its passwords. |
 //! | `account_add_cancel` | Stops the check `account_add` is running, while it can still be stopped. |
 //! | `account_change_password` | Signs in to both servers with the new password(s), then saves them (and the separate sending password, or removes it). |
@@ -78,6 +79,7 @@ use super::wire::{AccountArgs, NoArgs};
 pub const ACCOUNT_COMMANDS: &[&str] = &[
     "account_list",
     "account_detect",
+    "account_lookup",
     "account_add",
     "account_add_cancel",
     "account_change_password",
@@ -88,6 +90,9 @@ pub const ACCOUNT_COMMANDS: &[&str] = &[
 
 /// Longest name shown to recipients (the server's limit on sender names).
 pub const MAX_NAME_CHARS: usize = 256;
+
+/// Longest login name accepted (as a looked-up one).
+pub const MAX_LOGIN_CHARS: usize = wemailit_core::autoconfig::MAX_LOGIN_CHARS;
 
 /// Longest password accepted (the server's limit on stored secrets).
 pub const MAX_PASSWORD_CHARS: usize = 1024;
@@ -269,6 +274,117 @@ pub struct DetectView {
     pub smtp: Endpoint,
 }
 
+/// One server `account_lookup` suggests.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedView {
+    /// Host name in ASCII (an international name in its `xn--` form).
+    pub host: String,
+    /// 993 or 143 (IMAP), 465 or 587 (SMTP).
+    pub port: u16,
+    /// Never unencrypted.
+    pub security: Security,
+    /// `in_domain` (the address's domain or a subdomain) or `elsewhere`.
+    pub place: &'static str,
+    /// `public`, `not_public` (any private, loopback, link-local or reserved
+    /// address: the person must confirm it separately) or `not_found`.
+    pub addresses: &'static str,
+    /// A login name other than the email address, if the file names one.
+    pub username: Option<String>,
+}
+
+/// Settings `account_lookup` found: a suggestion to show and confirm.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundView {
+    /// `autoconfig_host` or `well_known`.
+    pub source: &'static str,
+    /// The address that answered, without its query.
+    pub source_address: String,
+    /// Incoming server.
+    pub imap: SuggestedView,
+    /// Outgoing server.
+    pub smtp: SuggestedView,
+    /// IMAP and SMTP entries of the file that were refused.
+    pub refused: u32,
+}
+
+/// A source that gave nothing.
+#[derive(Debug, Clone, Serialize)]
+pub struct TriedView {
+    /// `autoconfig_host` or `well_known`.
+    pub source: &'static str,
+    /// Why (`not_published`, `unreachable`, `timed_out`, `refused`,
+    /// `too_large`, `not_settings`, `no_secure_settings`,
+    /// `redirected_elsewhere`).
+    pub problem: &'static str,
+}
+
+/// What `account_lookup` found.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookupView {
+    /// The domain asked, in ASCII.
+    pub domain: String,
+    /// The settings, if a source gave usable ones.
+    pub found: Option<FoundView>,
+    /// The sources that gave none, in order.
+    pub tried: Vec<TriedView>,
+}
+
+fn suggested_view(
+    endpoint: &ServerEndpoint,
+    check: wemailit_core::HostCheck,
+    username: Option<String>,
+) -> SuggestedView {
+    SuggestedView {
+        host: endpoint.host.clone(),
+        port: endpoint.port,
+        security: Endpoint::from(endpoint).security,
+        place: match check.place {
+            wemailit_core::HostPlace::InDomain => "in_domain",
+            wemailit_core::HostPlace::Elsewhere => "elsewhere",
+        },
+        addresses: match check.addresses {
+            wemailit_core::HostAddresses::Public => "public",
+            wemailit_core::HostAddresses::NotPublic => "not_public",
+            wemailit_core::HostAddresses::NotFound => "not_found",
+        },
+        username,
+    }
+}
+
+impl LookupView {
+    fn of(domain: String, found: wemailit_core::MailSettingsLookup) -> Self {
+        Self {
+            domain,
+            found: found.found.map(|f| FoundView {
+                source: f.source.as_str(),
+                source_address: f.source_address,
+                imap: suggested_view(&f.imap, f.imap_host, f.imap_username),
+                smtp: suggested_view(&f.smtp, f.smtp_host, f.smtp_username),
+                refused: f.refused,
+            }),
+            tried: found
+                .tried
+                .iter()
+                .map(|t| TriedView {
+                    source: t.source.as_str(),
+                    problem: t.problem.as_str(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// `account_lookup`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LookupArgs {
+    /// The email address whose domain's published settings are looked up.
+    pub email: String,
+}
+
 /// A password argument: wiped when dropped, `[redacted]` when printed, never
 /// serialised.
 pub struct Password(Secret);
@@ -315,6 +431,31 @@ pub struct AddArgs {
     /// Outgoing server.
     #[serde(default)]
     pub smtp: Option<Endpoint>,
+    /// A login name other than the email address (Server Settings' Login
+    /// Name, filled in from a looked-up suggestion); absent, `null` or
+    /// empty: the email address. Used for both servers.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Server hosts that came from `account_lookup` (Use These Settings) and
+    /// are still in use, also after other edits, and the ones the person's
+    /// private-network tick named. Every `imap` or `smtp` host named here
+    /// and not freed by that tick must resolve to public addresses only when
+    /// it is connected to, whatever it resolved to during the lookup.
+    #[serde(default)]
+    pub looked_up: Option<LookedUpArgs>,
+}
+
+/// [`AddArgs::looked_up`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LookedUpArgs {
+    /// The host names the lookup suggested that are still in use (at most two).
+    pub hosts: Vec<String>,
+    /// The hosts "Use A Server On A Private Network" named, when it was
+    /// ticked (at most two, each one of `hosts`): only these are freed, per
+    /// host, never another host the tick did not name.
+    #[serde(default)]
+    pub private_hosts: Vec<String>,
 }
 
 /// `account_update_servers` (Server Settings): both servers, always.
@@ -363,7 +504,11 @@ pub struct ChangePasswordArgs {
 ///
 /// The command's error; `not_found` for a name that is not an account command.
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    let result = run(host, name, args).await;
+    // A locked app answers nothing, before the arguments are read.
+    let result = match host.check_unlocked() {
+        Ok(()) => run(host, name, args).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = &result {
         // The command and the code only: never arguments or content.
         if err.status >= 500 && err.code != ErrorCode::MailServerUnavailable {
@@ -384,6 +529,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
     match name {
         "account_list" => to_json(list(host, parse(args)?).await),
         "account_detect" => to_json(detect(host, parse(args)?).await),
+        "account_lookup" => to_json(lookup(host, parse(args)?).await),
         "account_add" => to_json(add(host, parse(args)?).await),
         "account_add_cancel" => {
             let NoArgs {} = parse(args)?;
@@ -611,13 +757,92 @@ fn add_config(args: &AddArgs) -> Result<AccountConfig, CommandError> {
             None
         }
     };
+    let username = match args.username.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(login)
+            if login.len() <= MAX_LOGIN_CHARS && login.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            Some(login.to_owned())
+        }
+        Some(_) => {
+            problems.add(
+                "username",
+                "invalid",
+                &format!(
+                    "Use at most {MAX_LOGIN_CHARS} letters, digits or symbols, without spaces."
+                ),
+            );
+            None
+        }
+    };
     problems.finish()?;
     let mut config = mailcow(name, &email);
+    config.username = username.filter(|u| !u.eq_ignore_ascii_case(&email));
     if let Some((imap, smtp)) = servers {
+        // Servers typed in: not known to be a Mailcow server (Always Load
+        // From This Sender relies on one).
         config.imap = imap.to_core();
         config.smtp = smtp.to_core();
+        config.made_for_mailcow = false;
     }
     Ok(config)
+}
+
+/// The hosts of `config` that must resolve to public addresses only while
+/// `account_add` connects ([`AddArgs::looked_up`]): the looked-up names that
+/// are still the IMAP or SMTP host, except those the private-network tick
+/// named.
+fn public_only_hosts(
+    looked_up: Option<&LookedUpArgs>,
+    config: &AccountConfig,
+) -> Result<Vec<String>, CommandError> {
+    let Some(looked_up) = looked_up else {
+        return Ok(Vec::new());
+    };
+    if looked_up.hosts.len() > 2 || looked_up.private_hosts.len() > 2 {
+        return Err(CommandError::invalid_body());
+    }
+    let private = looked_up
+        .private_hosts
+        .iter()
+        .map(|h| parse_host(h).ok_or_else(CommandError::invalid_body))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut hosts = Vec::new();
+    for host in &looked_up.hosts {
+        let host = parse_host(host).ok_or_else(CommandError::invalid_body)?;
+        if !private.iter().any(|p| p.eq_ignore_ascii_case(&host))
+            && [&config.imap.host, &config.smtp.host]
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(&host))
+            && !hosts.contains(&host)
+        {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
+}
+
+/// A looked-up server refused because its name now points to a private
+/// network or this computer: said plainly on its host field.
+fn not_public_now(err: CommandError) -> CommandError {
+    let Some(field) = err
+        .fields
+        .as_ref()
+        .and_then(|f| f.first())
+        .filter(|f| f.code == ConnectProblem::NotAllowed.as_str())
+        .map(|f| f.field.clone())
+    else {
+        return err;
+    };
+    let message = "WeMailIt did not connect: this server's name now points to a private network \
+                   or to this computer, and the settings found did not say so. Press Detect \
+                   Settings again, or enter the settings yourself.";
+    with_field(
+        CommandError::new(502, ErrorCode::MailServerUnavailable, message),
+        &field,
+        ConnectProblem::NotAllowed.as_str(),
+        message,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -771,6 +996,9 @@ fn unreachable(err: &MailError, server: Server) -> CommandError {
         Some(ConnectProblem::NotEncrypted) => "The server offers no encrypted connection.",
         Some(ConnectProblem::NoAnswer) => "The mail server did not answer in time.",
         Some(ConnectProblem::NotMailServer) => "The server did not answer like a mail server.",
+        Some(ConnectProblem::NotAllowed) => {
+            "WeMailIt does not connect to the address this server's name points to."
+        }
         _ => "The mail server could not be reached.",
     };
     with_field(
@@ -931,17 +1159,21 @@ async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, Command
         .ok_or_else(|| CommandError::problem("email", "invalid", EMAIL_MESSAGE))?;
     let config = mailcow("-", &email);
     let engine = host.engine()?.clone();
-    let (slot, _cancel) = host.check_slot()?;
+    let (slot, cancel) = host.check_slot()?;
     // The engine's one Detect Settings (as the server's setup): one lookup,
     // every address vetted, the connections pinned to them, no credentials.
     // On this computer a private address is the person's own network, so
     // private addresses are allowed; loopback, link-local, cloud metadata
     // and reserved ones never are. The view shows whether IMAP answered.
-    let detection = tokio::time::timeout(
-        host.policy().check_timeout,
-        engine.detect_mailcow(&config.imap.host, true),
-    )
-    .await;
+    // Stop (`account_add_cancel`) ends it at once, as a lookup.
+    let detection = tokio::select! {
+        Ok(()) = cancel => return Err(lookup_stopped()),
+        d = tokio::time::timeout(
+            host.policy().check_timeout,
+            engine.detect_mailcow(&config.imap.host, true),
+        ) => d,
+    };
+    host.keep_check(&slot);
     drop(slot);
     let found = match detection {
         Ok(Ok(detection)) => detection.services().imap == wemailit_core::Finding::Found,
@@ -957,6 +1189,60 @@ async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, Command
     })
 }
 
+/// `409 conflict`: the lookup was stopped (`account_add_cancel`).
+fn lookup_stopped() -> CommandError {
+    CommandError::new(
+        409,
+        ErrorCode::Conflict,
+        "The lookup was stopped. Nothing was filled in.",
+    )
+}
+
+/// Looks up the settings the address's domain publishes (the engine's
+/// `lookup_mail_settings`: its rules and limits, nothing signed in to). On
+/// this computer a suggested server on a private address is kept and marked
+/// `not_public`, for the form to confirm separately; it is never fetched
+/// from. Stopped by `account_add_cancel` (Stop).
+async fn lookup(host: &MailHost, args: LookupArgs) -> Result<LookupView, CommandError> {
+    let email = args.email.trim().to_owned();
+    let domain = wemailit_core::lookup_domain(&email)
+        .ok_or_else(|| CommandError::problem("email", "invalid", EMAIL_MESSAGE))?;
+    let mail = host.mail()?;
+    let (slot, cancel) = host.check_slot()?;
+    let found = tokio::select! {
+        Ok(()) = cancel => return Err(lookup_stopped()),
+        found = mail.lookup_mail_settings(email) => found,
+    };
+    host.keep_check(&slot);
+    drop(slot);
+    let found = found.map_err(|e| lookup_error(&e))?;
+    Ok(LookupView::of(domain, found))
+}
+
+/// A lookup the engine refused: its own limit (minutes), or one running or
+/// every place taken (a moment), each said as it is.
+fn lookup_error(err: &MailError) -> CommandError {
+    if wemailit_core::is_lookup_limit(err) {
+        return CommandError {
+            retry_after_seconds: Some(
+                i64::try_from(wemailit_core::PERSON_LOOKUP_WINDOW.as_secs()).unwrap_or(600),
+            ),
+            ..CommandError::new(
+                429,
+                ErrorCode::RateLimited,
+                "Too many lookups in a short time. Try again in a few minutes, or enter the \
+                 settings yourself.",
+            )
+        };
+    }
+    if err.code == MailCode::Busy {
+        return CommandError::mail_busy(
+            "WeMailIt is busy looking up mail settings. Try again in a moment.",
+        );
+    }
+    field_or_mail_error(err)
+}
+
 /// Checks the password with the incoming server, then the sending password with
 /// the outgoing server (both stoppable with `account_add_cancel`), then adds
 /// the account in a task of its own that neither a closed window nor app exit
@@ -965,6 +1251,7 @@ async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, Command
 async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError> {
     host.hit_check()?;
     let config = add_config(&args)?;
+    let public_only = public_only_hosts(args.looked_up.as_ref(), &config)?;
     let Password(password) = args.password;
     let smtp_password = args.smtp_password.map(|Password(p)| p);
     let mail = host.mail()?;
@@ -982,6 +1269,13 @@ async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError
     let engine = host.engine()?.clone();
     let (slot, cancel) = host.check_slot()?;
     let limit = host.policy().check_timeout;
+    // Looked-up servers without the private-network tick: every connection
+    // of this add (both checks and the save) resolves the name once, checks
+    // every address is public and connects only to a checked one. The hold
+    // is counted per host in the engine (sec N3): a stopped add of the same
+    // host that ends meanwhile never lifts it.
+    let refused_private = !public_only.is_empty();
+    let public_only = engine.require_public(public_only);
     let checks = async {
         engine
             .verify_login_within(&config.imap, config.login_name(), &password, Some(limit))
@@ -993,18 +1287,25 @@ async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError
             .await
             .map_err(|f| smtp_verify_error(&f, Purpose::Add, smtp_password.is_some()))
     };
+    let not_public = move |e: CommandError| {
+        if refused_private {
+            not_public_now(e)
+        } else {
+            e
+        }
+    };
     tokio::select! {
         Ok(()) = cancel => return Err(check_stopped()),
-        checked = checks => checked?,
+        checked = checks => checked.map_err(not_public)?,
     }
-    host.keep_check();
+    host.keep_check(&slot);
     let guard = host.in_flight().start();
     let task = tokio::spawn(async move {
-        let _held = (slot, guard);
+        let _held = (slot, guard, public_only);
         let account = mail
             .add_account(config, password)
             .await
-            .map_err(|e| save_error(&e))?;
+            .map_err(|e| not_public(save_error(&e)))?;
         if let Some(sending) = smtp_password {
             if let Err(e) = mail.set_smtp_password(account.id, Some(sending)).await {
                 // Do not leave an account without its sending password behind.
@@ -1064,7 +1365,7 @@ async fn change_password(
         .verify_smtp_login_within(&account.config.smtp, login, sending, Some(limit))
         .await
         .map_err(|f| smtp_verify_error(&f, Purpose::ChangePassword, smtp_password.is_some()))?;
-    host.keep_check();
+    host.keep_check(&slot);
     let guard = host.in_flight().start();
     let task_host = host.clone();
     let task = tokio::spawn(async move {
@@ -1348,7 +1649,7 @@ async fn update_servers(
     let mail = host.mail()?;
     let (slot, _cancel) = host.check_slot()?;
     // Not stoppable: the dialog's Cancel is off while it checks.
-    host.keep_check();
+    host.keep_check(&slot);
     if let Some(change) = HostChange::between(&account.config, &imap, &smtp) {
         change.check_lengths()?;
         let confirm = host.server_confirm()?;
@@ -1438,8 +1739,8 @@ async fn set_filter_server(
     let account = own_account(host, account_id).await?;
     // One check or confirmation at a time, as in `update_servers`: no second
     // native dialog over a first one.
-    let (_slot, _cancel) = host.check_slot()?;
-    host.keep_check();
+    let (slot, _cancel) = host.check_slot()?;
+    host.keep_check(&slot);
     let new_host = server
         .as_ref()
         .map_or_else(|| account.config.imap.host.clone(), |s| s.host.clone());
@@ -1509,6 +1810,7 @@ async fn remove(host: &MailHost, args: AccountArgs) -> Result<(), CommandError> 
 pub(super) fn example_errors() -> Vec<CommandError> {
     let mail = |code, message: &str| MailError {
         retry_after: None,
+        picture: None,
         code,
         message: message.to_owned(),
         field: Some("imap.host"),
@@ -1684,6 +1986,8 @@ mod tests {
         assert_eq!(config.imap.fingerprint(), "tls://mail.example.org:993");
         assert_eq!(config.smtp.fingerprint(), "starttls://mail.example.org:587");
         assert_eq!(kind_of(&config), AccountKind::Mailcow);
+        // Detect Settings without servers typed in: a Mailcow account.
+        assert!(config.made_for_mailcow);
 
         let manual = add_config(&add_args(serde_json::json!({
             "displayName": "Ada", "email": "ada@example.org", "password": "pw",
@@ -1693,6 +1997,16 @@ mod tests {
         .unwrap();
         assert_eq!(manual.imap.fingerprint(), "starttls://192.168.1.10:143");
         assert_eq!(kind_of(&manual), AccountKind::Imap);
+        assert!(!manual.made_for_mailcow);
+        // Servers typed in, even in the Mailcow layout, are not known to be
+        // a Mailcow server.
+        let typed = add_config(&add_args(serde_json::json!({
+            "displayName": "Ada", "email": "ada@example.org", "password": "pw",
+            "imap": { "host": "mail.example.org", "port": 993, "security": "tls" },
+            "smtp": { "host": "mail.example.org", "port": 587, "security": "starttls" }
+        })))
+        .unwrap();
+        assert!(!typed.made_for_mailcow);
 
         let err = add_config(&add_args(serde_json::json!({
             "displayName": "", "email": "nope", "password": "",
@@ -1754,6 +2068,7 @@ mod tests {
     fn statuses_follow_the_failure() {
         let err = |code| MailError {
             retry_after: None,
+            picture: None,
             code,
             message: "x".into(),
             field: None,
@@ -1777,6 +2092,7 @@ mod tests {
         let failure = |code, kind, message: &str| VerifyFailure {
             error: MailError {
                 retry_after: None,
+                picture: None,
                 code,
                 message: message.to_owned(),
                 field: None,
@@ -1836,6 +2152,7 @@ mod tests {
         }
         let smtp = save_error(&MailError {
             retry_after: None,
+            picture: None,
             code: MailCode::ConnectionFailed,
             message: "Could not connect to the mail server.".into(),
             field: None,

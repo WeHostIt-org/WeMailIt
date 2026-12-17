@@ -81,6 +81,41 @@
   margin: var(--space-0);
 }
 
+/* Always Load Images From: one row per sender, Remove at its end. */
+.sender-list {
+  list-style: none;
+  margin: var(--space-0);
+  padding: var(--space-0);
+  display: grid;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.sender-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-5);
+  font-size: var(--font-size-sm);
+}
+
+.sender-row + .sender-row {
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.sender-address {
+  flex: 1;
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+/* The account a sender belongs to, when the senders span several accounts. */
+.sender-account {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
 /* Phone (under 720px): Settings keeps its top bar (Back To Mail) above the page, the
    page has the phone's side margins, and the choices are finger-sized rows. */
 .app.app--settings[data-layout="phone"] {
@@ -113,4 +148,326 @@
   .sync-choice input {
     margin: var(--space-0);
   }
+}
+
+/* ---------- Settings → Tags (design/mockups/tags.html, views 5 and 6) ---------- */
+.tags-head {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.tags-full {
+  padding: var(--space-0) var(--space-7);
+}
+
+.tag-rows {
+  display: grid;
+}
+
+.tag-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-7);
+  border-top: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-sm);
+}
+
+.tag-row.editing {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  background: var(--color-surface-sunken);
+}
+
+.tag-row__who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  min-width: var(--space-0);
+}
+
+.tag-row__kw,
+.tag-row__cnt {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.tag-row__acts,
+.tags-edit-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tags-lbl {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.tags-palette {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tags-palette button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+}
+
+.tags-palette button[aria-checked="true"] {
+  border-color: var(--color-accent);
+  box-shadow: inset var(--space-0) var(--space-0) var(--space-0) var(--border-width)
+    var(--color-accent);
+}
+
+.tags-palette .tag-swatch {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.tags-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  font-size: var(--font-size-sm);
+}
+
+.tags-note > span {
+  flex: 1;
+  min-width: var(--space-0);
+}
+
+.tags-note.busy svg.icon {
+  color: var(--color-text-muted);
+}
+
+.tags-empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-4);
+  padding: var(--space-7);
+}
+
+.tags-empty__icon {
+  color: var(--color-text-muted);
+}
+
+.tags-starter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tags-skeleton {
+  height: var(--control-h);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+
+.tags-skeleton + .tags-skeleton {
+  margin-top: var(--space-3);
+}
+
+.tags-remove-choices {
+  display: grid;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.tags-save-error {
+  margin: var(--space-0);
+}
+
+/* Phone: each tag's actions go under its name. */
+.app[data-layout="phone"] .tag-row {
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--space-4) var(--space-5);
+}
+
+.app[data-layout="phone"] .tag-row__acts .btn {
+  min-height: var(--touch-min);
+}
+
+/* Settings → Signatures and Templates (design/mockups/signatures-templates.html) */
+.sig-rows {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.sig-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6);
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.sig-row__who {
+  flex: 1;
+  min-width: var(--space-0);
+  display: grid;
+  gap: var(--space-1);
+}
+
+.sig-row__text {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sig-row__meta {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.sig-row__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sig-empty {
+  padding: var(--space-6);
+}
+
+.sig-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.sig-menu__list {
+  position: absolute;
+  top: 100%;
+  right: var(--space-0);
+  z-index: 20;
+  display: grid;
+  min-width: var(--suggest-w);
+  padding: var(--space-2);
+}
+
+.sig-defaults {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.sig-defaults th,
+.sig-defaults td {
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-0);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.sig-defaults thead th {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-semibold);
+}
+
+.sig-defaults tbody th {
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.sig-dash {
+  margin-top: var(--space-5);
+}
+
+.sig-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+}
+
+@media (min-width: 1100px) {
+  .sig-editor {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+}
+
+.sig-editor__main {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.sig-text {
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.sig-text__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.sig-text__bar .fmt {
+  flex: 1;
+  border: 0;
+  padding: var(--space-0);
+}
+
+.sig-text__box .editor {
+  min-height: calc(var(--space-10) * 3);
+  padding: var(--space-4) var(--space-5);
+}
+
+.sig-preview__body {
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.sig-preview__plain {
+  margin: var(--space-0);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+}
+
+.sig-pic {
+  max-width: 100%;
+  height: auto;
+}
+
+.sig-link {
+  color: var(--color-accent-text);
+  text-decoration: underline;
+}
+
+.sig-files {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.sig-files li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
 }

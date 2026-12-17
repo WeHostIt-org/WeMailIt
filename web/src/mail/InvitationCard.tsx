@@ -27,6 +27,7 @@ import {
 import { dateWords, wallText, withoutControls } from "../calendar/eventEdit.ts";
 import { addedOf, replyStateOf, replyText } from "../calendar/meetingWords.ts";
 import { writeErrorText } from "../calendar/writeHelpers.ts";
+import { usePendingFocus } from "../ui/focusRequest.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { shownConflicts, tileDay } from "./invitationDays.ts";
 import "./invitation.css";
@@ -79,6 +80,9 @@ export type InvitationView = InvitationWire & {
 
 type Note = { tone: "info" | "ok" | "warn" | "bad"; icon: IconName; text: string };
 
+/** `add` is Add To My Calendar Only (Meetings D3). */
+type Action = "answer" | "update" | "remove" | "add";
+
 const isAnswer = (a: MyAnswer | null | undefined): a is AnswerChoice =>
   a === "accepted" || a === "tentative" || a === "declined";
 
@@ -120,7 +124,7 @@ function organizerTime(inv: InvitationWire, zone: string): string | null {
 /** The card's state after an action, as the person reads it. */
 function actionNote(
   result: InvitationActionWire,
-  action: "answer" | "update" | "remove",
+  action: Action,
   inv: InvitationWire,
   answer: AnswerChoice | null,
   calendarName: string,
@@ -161,12 +165,29 @@ function actionNote(
     default:
       break;
   }
-  if (action === "update") {
-    const reset = result.invitation?.yourAnswer === "needs_action";
+  if (action === "add")
+    // Meetings D3: your own copy, without people; nothing is ever sent for it.
     return {
       tone: "ok",
       icon: "checkCircle",
-      text: `Your calendar now has the new version. Nothing was sent.${reset ? " Your earlier answer was reset because the time changed; please answer again." : ""}`,
+      text: `Added to ${calendarName || "your calendar"} as your own event. Nothing was sent, and nobody is told.`,
+    };
+  if (action === "remove")
+    // Meetings D2: one day left out of the series (a whole event is `deleted`, above).
+    return {
+      tone: "ok",
+      icon: "checkCircle",
+      text: `This day was left out of the series in ${calendarName || "your calendar"}. Nobody was told.${result.deletedId ? " WeMailIt keeps that day for 30 days under Recently Deleted." : ""}`,
+    };
+  if (action === "update") {
+    // Meetings D2 (review M2): one day's time changed; the answer to the series stays.
+    const moved = inv.occurrence && inv.changes?.timeChanged === true;
+    // The whole event at a new time: the engine resets the answer, so it is asked again.
+    const reset = !inv.occurrence && result.invitation?.yourAnswer === "needs_action";
+    return {
+      tone: "ok",
+      icon: "checkCircle",
+      text: `${inv.occurrence ? "This day now has the organizer's version in your calendar" : "Your calendar now has the new version"}. Nothing was sent.${moved ? " That day's time changed; your answer to the series still stands with the organizer." : ""}${reset ? " Your earlier answer was reset because the time changed; please answer again." : ""}`,
     };
   }
   const state = replyStateOf(result, inv.replyBy);
@@ -305,6 +326,37 @@ function Card({
   const [given, setGiven] = useState<AnswerChoice | null>(null);
   /** Remove From Calendar, or Update My Calendar from a sender not confirmed, asking. */
   const [asking, setAsking] = useState<"remove" | "update" | null>(null);
+  /**
+   * Meetings D3: an invitation not addressed to you leads with Add To My Calendar Only; the
+   * answer buttons show only after Answer As… and your address are chosen on purpose.
+   */
+  const [answerAs, setAnswerAs] = useState(false);
+  const [asMenu, setAsMenu] = useState(false);
+  const asButton = useRef<HTMLButtonElement>(null);
+  const asItem = useRef<HTMLButtonElement>(null);
+  const asWrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (asMenu) asItem.current?.focus();
+  }, [asMenu]);
+  // The Answer As menu closes on a press outside it.
+  useEffect(() => {
+    if (!asMenu) return;
+    const away = (e: PointerEvent) => {
+      if (asWrap.current && !asWrap.current.contains(e.target as Node)) setAsMenu(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+    };
+  }, [asMenu]);
+  /** Where the focus goes once the actions change under it (Answer As chosen, an action done). */
+  // Kept until the target has really taken the focus: the answer buttons are disabled
+  // while an action runs.
+  const firstAnswer = useRef<HTMLButtonElement>(null);
+  const noteRef = useRef<HTMLDivElement>(null);
+  const focusNext = usePendingFocus((next: "answer" | "note") =>
+    next === "answer" ? (answerAs ? firstAnswer.current : null) : note ? noteRef.current : null,
+  );
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const askYes = useRef<HTMLButtonElement>(null);
@@ -329,13 +381,19 @@ function Card({
   const canComment = inv.replyBy === "wemailit" && sendReply;
   const yourAnswer = isAnswer(inv.yourAnswer) ? inv.yourAnswer : null;
   const shownAnswer = given ?? yourAnswer;
-  const answering = inv.actions.answer && !outdated && (changing || shownAnswer === null);
+  /** Not addressed to you: answering is a deliberate Answer As choice (Meetings D3). */
+  const notForYou = Boolean(inv.youAnswerAs) && inv.actions.answer && !outdated;
+  const answering =
+    inv.actions.answer &&
+    !outdated &&
+    (changing || shownAnswer === null) &&
+    (!notForYou || answerAs);
+  /** A mail about one day of a series (Meetings D2). */
+  const oneDay = inv.occurrence && (inv.kind === "update" || inv.kind === "cancel");
+  const canAdd = inv.actions.addOnly === true && Boolean(client?.addInvitation);
   const sender = clean(inv.senderAddress ?? "") || "an unknown address";
 
-  const run = async (
-    action: "answer" | "update" | "remove",
-    answer: AnswerChoice | null = null,
-  ) => {
+  const run = async (action: Action, answer: AnswerChoice | null = null) => {
     if (!client) return;
     setBusy(true);
     setError(null);
@@ -352,8 +410,13 @@ function Card({
           comment: canComment ? comment.trim() : "",
           calendarId: inv.kind === "new" && answer !== "declined" ? calendarId || null : null,
           revision: inv.kind === "current" ? revision : null,
+          // Sent only after Answer As… was chosen: the answer buttons show only then.
+          ...(notForYou && answerAs ? { answerAsSelf: true } : {}),
         };
         result = await client.answerInvitation(inv.messageId, request);
+      } else if (action === "add") {
+        if (!client.addInvitation) return;
+        result = await client.addInvitation(inv.messageId, { calendarId });
       } else {
         const request: InvitationChangeRequestWire & { confirmUnverified?: boolean } = {
           revision: revision ?? "",
@@ -365,13 +428,15 @@ function Card({
             : await client.removeInvitation(inv.messageId, request);
       }
       setNote(actionNote(result, action, inv, answer, target, sendReply));
+      // The Add, Update or Remove button goes away: the focus moves to what it did.
+      if (action !== "answer") focusNext("note");
       if (action === "answer" && (result.outcome === "saved" || result.outcome === "sent")) {
         setGiven(answer);
         setChanging(false);
         setCommentOpen(false);
         setComment("");
       }
-      if (action !== "answer") setAsking(null);
+      if (action === "update" || action === "remove") setAsking(null);
       if (result.invitation) onFresh(result.invitation);
     } catch (e) {
       if (e instanceof FieldsError) {
@@ -389,13 +454,17 @@ function Card({
   const d = tileDay(inv);
   const kindText = outdated
     ? "Outdated Invitation"
-    : inv.kind === "update"
-      ? "Updated Invitation"
-      : inv.kind === "cancel"
-        ? "Cancelled"
-        : inv.kind === "reply"
-          ? "Answer To Your Invitation"
-          : "Invitation";
+    : oneDay
+      ? inv.kind === "cancel"
+        ? "One Day Cancelled"
+        : "One Day Changed"
+      : inv.kind === "update"
+        ? "Updated Invitation"
+        : inv.kind === "cancel"
+          ? "Cancelled"
+          : inv.kind === "reply"
+            ? "Answer To Your Invitation"
+            : "Invitation";
   const replier = inv.reply
     ? clean(inv.reply.name ?? "") || clean(inv.reply.address) || "Someone"
     : "";
@@ -510,7 +579,23 @@ function Card({
         {inv.attendeeCount > 0 && (
           <>
             <dt>Invited</dt>
-            <dd>{others === 0 ? "You" : `You and ${plural(others, "other", "others")}`}</dd>
+            {inv.addressedToYou || !inv.youAnswerAs ? (
+              <dd>{others === 0 ? "You" : `You and ${plural(others, "other", "others")}`}</dd>
+            ) : inv.via ? (
+              // The list it came through: shown only, never answered as (Meetings D4).
+              <dd>
+                <bdi>{clean(inv.via)}</bdi>
+                {inv.attendeeCount > 1
+                  ? ` and ${plural(inv.attendeeCount - 1, "other", "others")}`
+                  : ""}
+                , <b>not you</b>
+              </dd>
+            ) : (
+              <dd>
+                {plural(inv.attendeeCount, "person", "people")}, <b>not you</b> (
+                <bdi>{clean(inv.youAnswerAs)}</bdi>)
+              </dd>
+            )}
           </>
         )}
         {(inv.kind === "new" || inv.kind === "current" || inv.kind === "update") && !outdated && (
@@ -584,13 +669,28 @@ function Card({
         icon: "info",
         text: `This invitation was changed later: ${inv.event ? `your calendar (${clean(inv.event.calendarName)})` : "your calendar"} has a newer version, so it cannot be answered here. Open the event in the calendar to answer.`,
       });
+    else if (notForYou && !answerAs)
+      notes.push({
+        tone: "warn",
+        icon: "alert",
+        // Recheck N3: the list address is shown only as a value under Invited, never inside
+        // WeMailIt's own words.
+        text: `Your address is not among the people invited: this reached you through a list or another address. ${
+          canAdd ? "Adding it to your calendar tells nobody. " : ""
+        }Answering as yourself adds you to the organizer's list as a person they did not invite.`,
+      });
     else if (inv.kind === "new" && inv.actions.answer)
       notes.push({
         tone: "info",
         icon: "info",
         text: "Not in your calendar yet. Accept or Tentative adds it to the calendar under Add To; Decline adds nothing. Nothing is sent until you answer.",
       });
-    else if (inv.kind === "current" && inv.event)
+    else if (
+      inv.kind === "current" &&
+      inv.event &&
+      // Your own copy (added without answering) waits for no answer: its reason says so.
+      !(yourAnswer === null && !inv.actions.answer && inv.reason)
+    )
       notes.push(
         yourAnswer === null
           ? {
@@ -608,13 +708,17 @@ function Card({
       notes.push({
         tone: "warn",
         icon: "alert",
-        text: `${org} changed this event. Your calendar (${calName || "your calendar"}) still has the old version.`,
+        text: oneDay
+          ? `${org} changed one day of this series. Your calendar (${calName || "your calendar"}) still has that day as it was. Nothing changes until you press the button; nobody is told.`
+          : `${org} changed this event. Your calendar (${calName || "your calendar"}) still has the old version.`,
       });
     else if (inv.kind === "cancel" && inv.actions.remove && asking === null)
       notes.push({
         tone: "info",
         icon: "info",
-        text: `${org} cancelled this event. It is still in ${calName || "your calendar"}.`,
+        text: oneDay
+          ? `${org} cancelled one day of this series. That day is still in ${calName || "your calendar"}. Nothing changes until you press the button; nobody is told.`
+          : `${org} cancelled this event. It is still in ${calName || "your calendar"}.`,
       });
     else if (inv.kind === "reply" && inv.reply)
       notes.push(
@@ -707,15 +811,113 @@ function Card({
     );
   } else if (!off && outdated) {
     acts = openInCalendar;
+  } else if (!off && notForYou && !answerAs && shownAnswer === null) {
+    // Meetings D3: lead with Add To My Calendar Only; Answer As… is the deliberate choice.
+    // Only the account's own address is offered: WeMailIt knows no aliases (D4).
+    acts = (
+      <>
+        {canAdd && inv.calendars.length > 0 && (
+          <div className="field inv-addto">
+            <label htmlFor={f("cal")} className="help">
+              Add To
+            </label>
+            <select
+              id={f("cal")}
+              className="select"
+              value={calendarId}
+              disabled={busy}
+              aria-invalid={problems.calendarId ? true : undefined}
+              aria-describedby={problems.calendarId ? f("cal-e") : undefined}
+              onChange={(e) => {
+                setCalendarId(e.target.value);
+              }}
+            >
+              {inv.calendars.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {clean(c.name) || "Calendar"}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <span className="spacer" />
+        {canAdd && inv.calendars.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => {
+              void run("add");
+            }}
+          >
+            <Icon name={busy ? "loader" : "calendar"} size="sm" />
+            {busy ? "Adding…" : "Add To My Calendar Only"}
+          </button>
+        )}
+        <div className="menu-wrap" ref={asWrap}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            ref={asButton}
+            aria-haspopup="menu"
+            aria-expanded={asMenu}
+            aria-controls={asMenu ? f("as") : undefined}
+            disabled={busy}
+            onClick={() => {
+              setAsMenu((o) => !o);
+            }}
+          >
+            Answer As…
+            <Icon name="chevronDown" size="sm" />
+          </button>
+          {asMenu && (
+            <div
+              className="menu"
+              role="menu"
+              id={f("as")}
+              aria-label="Answer As"
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                e.preventDefault();
+                e.stopPropagation();
+                setAsMenu(false);
+                asButton.current?.focus();
+              }}
+              onBlur={(e) => {
+                // Tab out of the menu closes it.
+                if (!asWrap.current?.contains(e.relatedTarget)) setAsMenu(false);
+              }}
+            >
+              <button
+                type="button"
+                className="menu-item"
+                role="menuitem"
+                ref={asItem}
+                onClick={() => {
+                  setAsMenu(false);
+                  focusNext("answer");
+                  setAnswerAs(true);
+                  setNote(null);
+                }}
+              >
+                <bdi className="menu-item__label">{clean(inv.youAnswerAs ?? "")}</bdi>
+                <span className="help">You</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </>
+    );
   } else if (!off && answering) {
     acts = (
       <>
         <div className="answer" role="group" aria-label="Your Answer">
-          {ANSWERS.map((a) => (
+          {ANSWERS.map((a, i) => (
             <button
               key={a.answer}
               type="button"
               className="btn btn-secondary"
+              ref={i === 0 ? firstAnswer : undefined}
               aria-pressed={shownAnswer === a.answer}
               disabled={busy}
               onClick={() => {
@@ -866,26 +1068,42 @@ function Card({
             }}
           >
             <Icon name={busy ? "loader" : "refresh"} size="sm" />
-            {busy ? "Updating…" : "Update My Calendar"}
+            {busy ? "Updating…" : oneDay ? "Update This Day In My Calendar" : "Update My Calendar"}
           </button>
           <span className="spacer" />
           <span className="help">
-            Shows the new version in <bdi>{calName || "your calendar"}</bdi>. Nothing is sent.
+            {oneDay ? "Shows the organizer's version of this day in " : "Shows the new version in "}
+            <bdi>{calName || "your calendar"}</bdi>. Nothing is sent.
           </span>
         </>
       );
   } else if (!off && inv.kind === "cancel" && inv.actions.remove) {
     acts =
       asking === "remove" ? (
-        confirmGroup(
-          "remove",
-          <>
-            Remove <bdi>{clean(inv.summary) || "No Title"}</bdi> From{" "}
-            <bdi>{calName || "Your Calendar"}</bdi>?
-          </>,
-          `WeMailIt keeps a copy for 30 days under Recently Deleted. Nobody is told; the organizer already cancelled it.${unverified ? ` WeMailIt cannot confirm that ${sender} sent this cancellation.` : ""}`,
-          unverified ? "Remove Anyway" : "Remove",
-          "Keep It",
+        oneDay ? (
+          // Meetings D2: the day is left out of your copy of the series and kept 30 days under
+          // Recently Deleted as an event of its own, without people.
+          confirmGroup(
+            "remove",
+            <>
+              Remove This Day Of <bdi>{clean(inv.summary) || "No Title"}</bdi> From{" "}
+              <bdi>{calName || "Your Calendar"}</bdi>?
+            </>,
+            `Only this day is left out of the series; the other days stay. WeMailIt keeps that day for 30 days under Recently Deleted. Nobody is told; the organizer already cancelled it.${unverified ? ` WeMailIt cannot confirm that ${sender} sent this cancellation.` : ""}`,
+            unverified ? "Remove Anyway" : "Remove This Day",
+            "Keep It",
+          )
+        ) : (
+          confirmGroup(
+            "remove",
+            <>
+              Remove <bdi>{clean(inv.summary) || "No Title"}</bdi> From{" "}
+              <bdi>{calName || "Your Calendar"}</bdi>?
+            </>,
+            `WeMailIt keeps a copy for 30 days under Recently Deleted. Nobody is told; the organizer already cancelled it.${unverified ? ` WeMailIt cannot confirm that ${sender} sent this cancellation.` : ""}`,
+            unverified ? "Remove Anyway" : "Remove",
+            "Keep It",
+          )
         )
       ) : (
         <button
@@ -899,9 +1117,11 @@ function Card({
           }}
         >
           <Icon name="trash" size="sm" />
-          Remove From Calendar
+          {oneDay ? "Remove This Day From My Calendar…" : "Remove From Calendar"}
         </button>
       );
+  } else if (!off && inv.kind === "current" && !shownAnswer && !answering) {
+    acts = openInCalendar;
   } else if (!off && (inv.kind === "reply" || inv.kind === "update" || inv.kind === "cancel"))
     acts = openInCalendar;
 
@@ -923,7 +1143,10 @@ function Card({
         </div>
         <div className="inv-main">
           <span className="inv-kind">
-            <Icon name={inv.kind === "cancel" ? "xCircle" : "calendar"} size="sm" />
+            <Icon
+              name={oneDay && !outdated ? "repeat" : inv.kind === "cancel" ? "xCircle" : "calendar"}
+              size="sm"
+            />
             {kindText}
           </span>
           <h2 id={f("h")} className={inv.kind === "cancel" ? "struck" : undefined}>
@@ -937,27 +1160,34 @@ function Card({
           key={i}
           className={`inv-note ${n.tone}`}
           role={n.tone === "bad" ? "alert" : note === n ? "status" : undefined}
+          ref={note === n ? noteRef : undefined}
+          tabIndex={note === n ? -1 : undefined}
         >
           <Icon name={n.icon} />
           <span>{n.text}</span>
         </div>
       ))}
-      {(problems.calendarId || problems.comment || error) && (
+      {(problems.calendarId || problems.comment || problems.answerAsSelf || error) && (
         <div className="inv-note bad" role="alert">
           <Icon name="alert" />
           <span>
             {problems.calendarId && <span id={f("cal-e")}>{problems.calendarId} </span>}
             {problems.comment && <span id={f("cmt-e")}>{problems.comment} </span>}
+            {problems.answerAsSelf && <span>{problems.answerAsSelf} </span>}
             {error}
           </span>
         </div>
       )}
       {acts && <div className="inv-acts">{acts}</div>}
-      {!off && !outdated && inv.youAnswerAs && (inv.actions.answer || shownAnswer) && (
-        <p className="inv-as">
-          You Answer As <bdi>{clean(inv.youAnswerAs)}</bdi>
-        </p>
-      )}
+      {!off &&
+        !outdated &&
+        inv.youAnswerAs &&
+        (inv.actions.answer || shownAnswer) &&
+        (!notForYou || answerAs || shownAnswer) && (
+          <p className="inv-as">
+            You Answer As <bdi>{clean(inv.youAnswerAs)}</bdi>
+          </p>
+        )}
     </section>
   );
 }

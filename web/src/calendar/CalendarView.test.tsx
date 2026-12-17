@@ -190,7 +190,12 @@ describe("Calendar window: problem states", () => {
       await screen.findByRole("heading", { name: "Calendars Need Your Mail Account" }),
     ).toBeTruthy();
     expect(screen.getByText(/Sign in with your mail account \(Mailbox Login\)/)).toBeTruthy();
-    expect(statuses.at(-1)?.text).toBe("Calendars Need Your Mail Account");
+    // The status bar hears it from an effect, which React runs after the heading is
+    // drawn, in a task of its own when the render was slow: wait for it, do not read
+    // it in the same breath (a loaded run saw the earlier "" here).
+    await waitFor(() => {
+      expect(statuses.at(-1)?.text).toBe("Calendars Need Your Mail Account");
+    });
   });
 
   it("unreachable: the last copy stays, with when it was synced and Try Again", async () => {
@@ -235,7 +240,10 @@ describe("Calendar window: problem states", () => {
       await screen.findByText(/^Offline\. Showing Your Calendars As Synced At \d\d:\d\d\.$/),
     ).toBeTruthy();
     expect(await screen.findByRole("button", { name: /^Budget Review,/ })).toBeTruthy();
-    expect(statuses.at(-1)?.text).toMatch(/^Offline · Calendars Synced \d\d:\d\d$/);
+    // Told through an effect after the drawing (see the single sign-on case above).
+    await waitFor(() => {
+      expect(statuses.at(-1)?.text).toMatch(/^Offline · Calendars Synced \d\d:\d\d$/);
+    });
     expect(screen.getByRole("button", { name: /^Sync Calendars/ })).toBeDisabled();
     expect(syncs(fake)).toHaveLength(0);
   });

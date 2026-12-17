@@ -22,15 +22,15 @@
 
 From left to right:
 
-| Area            | What it shows                                                                                                                                                                                                                                                                                                                                |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Only Mail is built; the others show a "Not Available Yet" page.                                                                                                                                                                                                         |
-| Top bar         | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                             |
-| Folder pane     | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders.                                                                 |
-| Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
-| Reading pane    | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation.                                                                                                      |
-| Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                    |
-| Status bar      | Connection and storage, how many conversations are listed, the engine version, and the vacation reply when it is on, has ended or could not be checked.                                                                                                                                                                                      |
+| Area            | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Mail, Calendar and Contacts are built; Tasks and Notes show a "Not Available Yet" page.                                                                                                                                                                                                                                                                                                                                        |
+| Top bar         | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                                                                                                                                                                                    |
+| Folder pane     | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. Folders inside folders are indented one step per level (up to four), named by their own part of the path; screen readers hear the level ("Renewals, level 4"). A folder that only holds other folders is shown greyed. |
+| Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button.                                                                                                                                                        |
+| Reading pane    | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation.                                                                                                                                                                                                                                                             |
+| Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                                                                                                                                                                           |
+| Status bar      | Connection and storage, how many conversations are listed, the engine version, and the vacation reply when it is on, has ended or could not be checked.                                                                                                                                                                                                                                                                                                                                             |
 
 ### The Vacation Reply Bar
 
@@ -44,8 +44,10 @@ check the reply (**Vacation Reply Could Not Be Checked**, with **Retry**).
 ## Your Mail in the Web Client
 
 **Where it comes from.** The WeMailIt server keeps a copy of your mail and syncs it
-with your mail server when you ask. Your mailbox is added when you sign in with your
-Mail Account, if the administrator allows that (see [Signing In](signing-in.md)).
+with your mail server when you ask and in the background. Your mailbox is added when
+you sign in with your Mail Account, if the administrator allows that (see
+[Signing In](signing-in.md)), or when you link it in **Settings → Mail Accounts** (see
+[Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)).
 You only ever see your own mailboxes; administrators too see only their own.
 
 **Sync.** The sync chip in the top bar says when your mail was last synced ("Synced ·
@@ -147,7 +149,7 @@ your mailbox was added but has never been synced: press Sync.
   attachment can be at most **40 MB** (the administrator can change this with
   `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, one tried while several downloads
   are still running, or more than 60 downloads in a minute, shows the reason under the
-  attachments instead. **Save All** and previewing attachments are not available yet.
+  attachments instead. Previewing attachments is not available yet.
   Downloads (and all other mail) are handed out only to WeMailIt's own page: a link in
   a message, or on another site, that points at an attachment's address is refused, so
   a message cannot make your browser download one of your attachments for you.
@@ -162,6 +164,35 @@ your mailbox was added but has never been synced: press Sync.
   `COM¹`, `LPT³`, `CONIN$`, `CONOUT$`…) gets a leading `_`; a name longer than 120 characters is shortened, keeping an
   extension of up to 16 characters, and trimmed again. A name with nothing usable left
   is `attachment`.
+- **Save All** appears next to the attachments when a message has two or more (with one,
+  its chip already downloads it; pictures shown in the text have their own Save All under
+  Pictures In This Message). It downloads one file, **attachments.zip**, with every listed
+  attachment in it:
+  - The server only puts the files into the ZIP as they are; nothing is compressed and
+    nothing is ever unpacked on the server. There are no folders inside it.
+  - Names inside the ZIP are cleaned as described under **Attachment names**, and made
+    unique ignoring upper and lower case: if two attachments are both called `photo.jpg`,
+    the second is `photo (2).jpg` in the ZIP, and the line under the attachments says so.
+    No name in it can unpack outside the folder you unpack it into.
+  - **Limits**: at most **40 MB** together and at most **100** files. Above that, Save All
+    is greyed and says why ("These attachments are 52.4 MB together, more than one ZIP
+    holds"), and you can still download the attachments one at a time. The server also
+    keeps to the one-attachment limit above: if the administrator set it lower than
+    40 MB, the page cannot know that beforehand, so the button is offered, and when the
+    server answers that the ZIP is too large the button turns greyed with that reason
+    (there is no Try Again, since it could not work).
+  - Greyed, the button can still be reached with the keyboard and a screen reader reads
+    it with its reason; pressing it does nothing.
+  - It counts as one download (two at once, 60 a minute, as above), and does not mark the
+    message as read. While the server prepares it the button says "Preparing ZIP…".
+  - An attachment that cannot be read from the message is left out; the ZIP still
+    downloads, and the line under the attachments names what is missing so you can try
+    its chip on its own.
+  - If the ZIP cannot be prepared (for example the mail server does not answer in time),
+    nothing is downloaded and **Try Again** is offered.
+  - Without a connection Save All is greyed ("Needs A Connection").
+  - On a phone, the attachments are listed one per row and **Save All** is a full-width
+    button under them, with its line under it.
 - **Slow downloads end.** The server gives each download 60 seconds plus one second per
   64 KiB of the file (about 11 minutes for 40 MB) to be taken; a browser that reads more
   slowly is cut off and the download fails (try again on a better connection). The
@@ -193,8 +224,8 @@ that one message only:
   message, and when, and sees the WeMailIt server's address, not yours; in the desktop
   app they also see your internet address.
 - **For this message only, and not remembered.** Other messages stay blocked, and this
-  one is blocked again when you open it again later. There is no "always load from
-  this sender" yet.
+  one is blocked again when you open it again later, unless you choose **Always Load
+  From …** (see [Always Load From A Sender](#always-load-from-a-sender) below).
 - **Never in Junk.** In the Junk folder the strip says "Images are never loaded in
   Junk." and has no button: junk mail often uses pictures to check that your address
   is read. Press **Not Junk** first if the message is not junk.
@@ -225,6 +256,85 @@ that one message only:
   server.
 - While the pictures load, the message stays readable; the message is shown again once
   with all the pictures in place.
+
+### Always Load From A Sender
+
+Next to **Load Images**, a message can offer **Always Load From news@example.com**. Press
+it and that sender's remote images load by themselves whenever you open one of their
+messages (with Load Images, so everything above still applies). The strip then says
+"Remote images loaded, because you chose to always load them from …", with **Stop
+Loading From This Sender**.
+
+- **Only for a sender your mail server confirmed.** WeMailIt offers it only when your
+  own receiving mail server checked the message and recorded, in exactly one DMARC
+  result, that the sender's domain passed DMARC (a DKIM signature alone is not enough).
+  The newest `Authentication-Results` line must name your mail server (the account's
+  incoming mail server), and it must be the only line that does: a line added by any
+  other server, a second line naming your server, two DMARC results, a failed DMARC
+  check, a message with more than one sender address or anything WeMailIt cannot read
+  strictly means the offer is not shown. So a message that only pretends to come from
+  your bank, or comes from a look-alike address, cannot be trusted this way.
+- **Only on Mailcow accounts.** The check above is only as good as the receiving mail
+  server: it must add its own line to every message and put it on top. WeMailIt knows a
+  Mailcow server does, so it offers Always Load only for accounts set up for Mailcow:
+  in the desktop app, an account added with Detect Settings (the Mailcow layout, without
+  typing the servers yourself); on a WeMailIt server, accounts on a Mail Server the
+  administrator set up as Mailcow. On any other account it is never offered, because a
+  sender could write a line that looks like your server's own.
+- **Only for mail that came in.** Messages in Sent and Drafts never came through your
+  receiving server's check (they were saved by a mail program, which could also put any
+  line in them), so it is not offered there either.
+- **The exact address.** The button shows the address that will be trusted; it is taken
+  from the message, never typed, and compared ignoring capital letters, as elsewhere in
+  WeMailIt. Another address of the same company is not included.
+- **Never in Junk.** In the Junk folder it is never offered and never applied.
+- **Yours only.** The list is kept for you and the account the message is in (with your
+  mail on the WeMailIt server, or on your computer in the desktop app). Settings → Mail
+  → **Always Load Images From** lists the senders, each with **Remove**; removing one
+  only stops the automatic loading.
+
+### Pictures Sent Inside A Message
+
+Pictures that came inside the message (not loaded from the internet) are shown as the
+message opens, up to 2 MB each and 5 MB together. Showing them tells nobody that you
+read the message. Under the message, **Pictures In This Message** lists them (folded
+away when there are more than six), each with its type, size and the sender's
+description; press one to open it larger. **Save All…** saves them all: a ZIP file
+(`pictures.zip`) on the web, a folder you choose in the desktop app (an existing file is
+never replaced; a new name like `logo (2).png` is used instead).
+
+- **Large pictures** (over 2 MB) are held back so messages open quickly: the strip "N
+  large pictures sent inside this message are not shown yet" offers **Show Large
+  Pictures**, which shows them for this message, up to 15 MB each and 40 MB together.
+- **Pictures that cannot be shown** are said in a strip and in the list: types WeMailIt
+  never shows (SVG and others), pictures that cannot be read, and ones too large (over
+  15 MB, over 40 megapixels, or more than one message shows together: a picture used
+  several times in the text counts each time, and one message shows at most 100
+  megapixels in all). **Save Picture** still saves the file as it came, without opening
+  it. In the message itself such a picture is a dashed box with the sender's description;
+  the box does not yet say why the picture is not shown.
+- **Only pictures the message places in its text are listed.** An attachment that merely
+  carries an id for that (some mail programs give one to every attachment) stays under
+  Attachments.
+- **If the list cannot be had** (for example after opening many messages quickly), a line
+  says so with **Try Again**; in Junk, **Show Pictures Sent Inside** is still offered.
+- **In Junk**, the pictures sent inside are hidden too, because junk mail often uses them
+  to look like a bank or a shop: **Show Pictures Sent Inside** shows them for that
+  message. Remote images are never loaded in Junk.
+- **The viewer** opens over the reading pane (the whole screen on a phone): the picture
+  never larger than it is, the sender's description, **Save Picture…**, **Copy Picture**
+  where the browser allows it, and small pictures to move between them. Left and Right
+  move (on a phone, swipe), Escape closes it and returns to the picture you opened. A
+  picture that could not be fetched (for example while two downloads are running)
+  offers **Try Again**.
+- Only PNG, JPEG, GIF and WebP are ever shown, decided by the picture's own bytes, not
+  by what the message says it is. The page shows a picture from a private copy of its
+  bytes made in the page (a `data:` address rather than the `blob:` one the mockup
+  named), never from the message.
+- **Always Load From** lists each sender under **Settings → Mail → Always Load Images
+  From**; with several accounts, each row says which account it is for. In the desktop
+  app, when Save All stops part-way, the message says how many pictures are already in
+  the folder.
 
 ## Your Mail in the Desktop App
 
@@ -272,7 +382,48 @@ web client, with your computer doing the server's part. The differences:
   a USB stick formatted FAT32 or exFAT) the file is saved without it.
 - **Limits**: as on the server, an attachment can be at most **40 MB**, at most two are
   saved at once and at most 60 a minute, and saving an attachment does not mark its
-  message as read. **Save All** and previews are not available yet.
+  message as read. Previews are not available yet.
+- **Save All…** appears next to the attachments when a message has two or more. It asks
+  once for a folder (Windows' own folder dialog, "Choose A Folder For 5 Attachments",
+  starting in **Downloads**), then saves each attachment into that folder as its own
+  file:
+  - **Nothing is ever replaced.** If a file of that name is already in the folder, the
+    attachment is saved as `name (2)`, `name (3)`… and the list says so ("Saved as
+    Q4 Planning (2).pdf: Q4 Planning.pdf was already there."). Two attachments with the
+    same name get the same treatment ("two attachments are named photo.jpg").
+  - Each file is saved the same way as one attachment: written to a `.wemailit-…part`
+    file first and renamed only when complete, marked as coming from the internet, and
+    never opened or run. The names and the folder are decided by the app, never by the
+    page.
+  - While it saves, a bar and the list show how far it is: "Saving 2 of 5 to
+    Downloads…" when two are saved and the third is being written (the bar says "2 of 5
+    saved"). A screen reader hears that line at most every few seconds, and the result
+    at the end. **Stop** finishes the file being written and saves no more; what is
+    saved stays, no half-written file is left, and **Save The Other 3** saves the rest
+    into the same folder. After the result, focus goes to its first button (or back to
+    Save All when there is none).
+  - **One file failing does not stop the others** (for example one that cannot be read
+    from the message, that takes too long, or whose name the folder does not take, such
+    as when every `name (2)` … `name (100)` is taken). The result lists each file
+    ("Saved", "Not saved: …"). **Try Again For The Other 2** saves only those, into the
+    same folder, without asking again; **Choose Another Folder…** asks for a new folder
+    for them, and the result then says that the files saved before are still in the
+    earlier folder.
+  - A name too long to take ` (2)` is shortened first, so the numbered name keeps its
+    number and extension.
+  - Each message keeps its own Try Again (for the 20 messages saved most recently), so
+    saving another message's attachments does not take it away. Leaving the message
+    while it saves and coming back shows the run, or how it ended, with its Try Again.
+    Locking the app (which is also what signing out of or blocking a linked app does)
+    forgets what waits for Try Again and stops a running Save All before its next file.
+  - **A folder that cannot be written to stops at once** (full, read only, or no longer
+    there): "Nothing was saved" (or how many were), with **Choose Another Folder…**.
+  - Pressing Cancel in the folder dialog saves nothing and is not an error.
+  - **Limits**: one Save All counts as one save towards the 60 a minute and holds one of
+    the two at once; each file can be at most **40 MB** and a message at most **100**
+    attachments (above that Save All is greyed and says so). There is no total limit,
+    since files are written one at a time. There is no warning for program files (as for
+    one attachment) and no Show In Folder button yet.
 
 ## Writing and Sending
 
@@ -305,7 +456,12 @@ of the composer. What happens when a message is sent, and the limits, are descri
   numbered lists, quotes, links and Clear Formatting; a plain-text version is always
   sent along. Plain Text sends text only. Links can only be web (`https://`,
   `http://`) or email (`mailto:`) addresses. Pasted text keeps only these kinds of
-  formatting; anything else (images, colours, fonts, scripts) is removed.
+  formatting; anything else (colours, fonts, scripts) is removed, and pictures from the
+  internet in what you paste are left out, with a note saying how many (WeMailIt never
+  fetches them into a message; save them and use Insert Picture).
+- **Pictures in the text** (Formatted only, see
+  [Pictures In The Text](#pictures-in-the-text) below): **Insert Picture** in the
+  formatting bar, pasting a picture, or dragging pictures onto **Put In The Text**.
 - **The original** is quoted below a reply or forward as plain text, collapsed; Show
   Quoted Message shows it. A forward also sends the original's attachments: they are
   listed under **Include Attachments From The Original**, all ticked; untick any you
@@ -341,10 +497,20 @@ of the composer. What happens when a message is sent, and the limits, are descri
   the composer asks once: **Create Drafts Folder** or **Choose A Folder** (Inbox, Sent,
   Trash, Junk, Archive and the server's All and Flagged views cannot be chosen; a plain
   folder, or one with a mark WeMailIt does not know such as `\Important`, can). If the
-  draft was changed on another device, both copies are kept and the composer says so
-  ("A Newer Copy Was Found"), with **Open The Other Copy** when the server names it: the
-  Drafts folder opens with that copy shown. If the saved copy was removed elsewhere, the
-  text is saved as a new draft and the composer says so.
+  draft was changed on another device, both copies are kept and the composer says
+  **This Draft Changed On Another Device**, with **Keep Both** (the main button: both stay
+  in Drafts), **Keep My Copy**, **Use The Other Copy** (it opens in this composer) and
+  **Compare Copies**. Compare Copies shows This Copy and The Other Copy side by side (on a
+  phone, one above the other in a sheet): To, Cc, the files and the first lines that
+  differ, with what only one copy has marked. Keep Both says "Both Copies Are In
+  Drafts." Keep My Copy and Use The Other Copy save your latest changes first; while one
+  runs, the buttons are greyed and the focus stays on the one pressed. The copy you do
+  not keep goes to Trash, and the note after it has **Undo** when the mail server names
+  where in Trash it went (otherwise it says it can be moved back from Trash); the note
+  stays while the pointer or the focus is on it. If a copy was saved again while you
+  were choosing, nothing is moved and the comparison shows both copies again as they are
+  now, with the focus on its title. If the saved copy was removed elsewhere, the text is
+  saved as a new draft and the composer says so.
 - **Files a saved draft no longer has** (the file or its copy was deleted elsewhere)
   stay listed, marked **Not In Drafts Any More**, with a note naming them: attach them again or
   remove them. The draft is not saved or sent until then.
@@ -363,8 +529,12 @@ of the composer. What happens when a message is sent, and the limits, are descri
 - **The Drafts folder** lists each saved draft as its own row, by who it is to ("No
   Recipients Yet" when there is nobody), with a red **Draft** tag; a draft already sent
   is tagged **Sent · Kept Here** (the copy in Sent could not be saved, so the draft is
-  your copy; Save To Sent comes in a later round) or **Sent · Removing** (it leaves
-  Drafts at the next sync). A folder you chose as Drafts works the same way, and the
+  your copy; choosing it shows **Save To Sent**, which puts it in Sent and then removes
+  it from Drafts, or says why it could not, with **Try Again**; only a limited number of
+  sent messages per account are kept for Save To Sent), **Sent · Removing** (it leaves
+  Drafts at the next sync) or **Sent · Now In Sent** (Save To Sent put it in Sent, but
+  the draft changed elsewhere, so it stays until you discard it, which moves it to
+  Trash; no Save To Sent). A folder you chose as Drafts works the same way, and the
   indicator's details show its own name. Choosing a draft shows it in the reading pane with
   **Edit Draft**; double-click or Enter opens it in the composer, with its From,
   recipients, subject, text, files and the line saying what it replies to or forwards,
@@ -373,6 +543,81 @@ of the composer. What happens when a message is sent, and the limits, are descri
   draft opens it in the composer straight away, or says why it could not.
 - **Pop Out** (the arrow button at the top right, or Shift+Ctrl+O) shows the message in
   a larger window on top of the mail window; the same button or shortcut brings it back.
+
+### Pictures In The Text
+
+A formatted message can show pictures in its text, sent inside the message (not loaded
+from the internet).
+
+- **Ways in.** **Insert Picture** (the picture button in the formatting bar) opens a
+  menu: **From This Computer…** (a file picker) and **Paste Picture** (the picture on
+  the clipboard; where the browser does not allow that, the menu says to press Ctrl+V in
+  the text). You can also paste a picture (a screenshot, for example) or drag pictures
+  onto the message. While files are dragged over a formatted message, two targets
+  appear: **Drop To Put In The Text** (the picture goes where you drop it) and **Drop To
+  Attach** (any file, as it is). While a picture is being prepared, a "Preparing The
+  Picture…" box holds its place in the text. In Plain Text, dragged and pasted files are
+  attached.
+- **Pasted content.** Pictures inside pasted content that are already in the message
+  (cut and pasted within the composer) and pictures carried in the pasted content itself
+  are kept. Only pictures that would be loaded from the internet are left out, and a
+  note says how many.
+- **Types.** Only PNG, JPEG, GIF and WebP go in the text, decided by the file's own
+  bytes, not its name. Moving (animated) WebP pictures are not put in the text. Any other
+  file (HEIC, TIFF, SVG, a PDF) is attached as a file instead, and a note says so.
+- **Limits.** Up to 10 MB per picture and 50 pictures per message; pictures count in the
+  message's 25 MB like attachments do. A picture over 10 MB, or past the 50th, is not
+  attached by itself: a note offers **Attach As File** and says that its location and
+  camera details stay in it. A picture whose header says more than 16,384 pixels a side
+  or 100 million pixels (or whose size cannot be read) is not put in the text, with the
+  reason. The size line under the message counts the pictures in the text. When the
+  message is over its limit and pictures could be smaller, the composer offers **Make
+  All Pictures Smaller**; it keeps whatever you write meanwhile.
+- **Large photos.** A photo over 2 MB or 2560 pixels a side asks **This Photo Is Large**:
+  **Make It Smaller** (at most 2048 pixels a side, done in your browser or the app before
+  it goes in the text), **Keep Original Size** or **Cancel**. **Do Not Ask Again**
+  remembers the answer on this device; **Settings → Mail → Pictures In Messages You
+  Write** changes it back. GIF pictures are never made smaller (they could lose their
+  animation). Make It Smaller is the only time WeMailIt changes the picture itself: JPEG
+  and WebP are saved again at high quality, PNG without loss, turned the way the photo
+  was taken. When a photo would only be attached (every one over 10 MB at its original
+  size), the question says that its details stay and shows no location tick.
+- **Location and camera details** (Exif, XMP and similar: where and with what a photo
+  was taken) are removed from every picture in the text when the draft is saved or the
+  message is sent, unless you untick **Remove Location And Camera Details** in the large
+  photo question or in Settings → Mail. A picture whose details cannot be removed safely
+  is neither saved nor sent: the composer says so, and you can attach it as a file
+  instead. Removing details never changes the picture itself. Attachments are never
+  changed, so before a picture of the text becomes an attachment (Attach As File
+  Instead, Switch To Plain Text, over 10 MB or past 50 pictures) the composer says that
+  its details are not removed.
+- **The picture bar.** Click a picture, or reach it with the arrow keys from the line
+  next to it (or choose it in the **N pictures in the text** list under the formatting
+  bar), to show its bar: **Small**, **Medium**, **Large** and **Original** sizes (a
+  picture is never wider than the text, and never made larger than it is; there are no
+  drag handles), **Description…**, **Attach As File Instead** and **Remove Picture**. The
+  arrow keys move between the bar's buttons. Under the bar a line says what is read out
+  for the picture, and whether its details are kept. Delete or Backspace removes the
+  chosen picture, and so does Backspace at the start of the line after a picture or
+  Delete at the end of the line before it; **Undo** in the note, or Ctrl+Z, puts it back.
+  Escape lets it go, and typing goes on after it.
+- **Lists and quotes.** A picture is always a line of its own. A picture put inside a
+  quote stays in the quote; a picture put inside a list ends the list there, and the
+  list goes on after the picture.
+- **Description.** Optional. It starts from the file name without its extension when
+  that is words ("beach_at-dusk.jpg" becomes "Beach at dusk"; "IMG_2041.jpg" gives
+  none). People who listen to their mail hear it, and it shows when pictures are not
+  loaded.
+- **Switching to Plain Text** with pictures in the text asks first: the pictures become
+  attachments, and their descriptions stay in the text as "[Picture: description]".
+- **Forwarding** a message whose text shows pictures lists them under **Include
+  Attachments From The Original** as files, each marked **Picture Shown In The Text**;
+  pictures under 50 KB (logos, signatures) start unticked.
+- **Drafts.** A picture is uploaded once, with the next save; later saves and the send
+  take it from the saved draft. A draft opened from Drafts shows its pictures again.
+  While one of its pictures is still loading, or could not be loaded, the draft is not
+  saved or sent and Switch To Plain Text waits: the composer says which picture, and
+  offers **Try Again**. Nothing is saved without it, so it is never lost.
 
 **While and after sending.** The composer shows "Sending To … Recipients…" and cannot
 be edited meanwhile. Then:
@@ -399,11 +644,15 @@ when you have chosen several (see
 | **Move To** (V)                                     | Opens a list of the account's folders under the button (see [Move To](#move-to)).                                                                                                                                                                     |
 | **Mark Unread** (Shift+U) / **Mark Read** (Shift+I) | One button beside Flag; its icon and name say what it will do (an unread conversation shows Mark Read). A conversation you mark unread stays unread while it is open.                                                                                 |
 | **Flag**                                            | Flags the conversation, or removes the flag (**Remove Flag**). The button shows whether it is flagged.                                                                                                                                                |
+| **Tag** (T)                                         | Opens your tag list under the button, to put tags on the conversation or take them off (see [Tags](#tags)). Web client with a WeMailIt server, and the desktop app.                                                                                      |
 
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
   is. In **All Inboxes**, **Flagged** and search results, it is the folder the
-  conversation is listed from.
+  conversation is listed from. When the chosen conversations come from several folders,
+  WeMailIt changes two folders at a time and the others wait their turn, so the mail
+  server does not turn part of your change away as busy. (Changes made at the same
+  moment in another tab or the desktop app still count towards the server's limit.)
 - **At once, and taken back if refused.** The change shows immediately: an archived,
   deleted, junked or moved conversation leaves the list, the next one opens and the
   keyboard focus moves to it in the list. If the mail server refuses the change (for
@@ -446,10 +695,59 @@ when you have chosen several (see
   [Filters](filters.md#create-rule-from-this-message)). It is also the last item of a
   conversation's right-click menu, greyed (**Works On One Message**) with several
   conversations chosen. With sample data More is not available yet.
-- **Not available yet:** Tag, **Open in New Window**, Reply, Reply All
-  and Forward on several conversations at once, and undoing a change (move the
-  conversation back by hand instead). See [Mail Sync](mail-sync.md#changing-mail) for how
+- **Not available yet:** **Open in New Window**, and Reply,
+  Reply All and Forward on several conversations at once. See [Mail Sync](mail-sync.md#changing-mail) for how
   changes are made on the mail server.
+
+### Undo
+
+Every change you make by hand can be taken back: Archive, Delete, Junk, Not Junk, Move
+To, Mark Read, Mark Unread, Flag, Remove Flag and tag changes, for one conversation or several
+(design/mockups/mail-actions-more.html).
+
+- **The note.** While a move is under way a note at the bottom of the reading pane says
+  "Moving 3 Conversations To Archive…". Once the mail server has answered it says what
+  happened, where to ("3 Conversations Moved To Archive.", "1 Conversation Moved To
+  Projects / Harbor Migration.", "3 Conversations Marked Unread."), never "deleted", and
+  has **Undo**. After Junk it adds that the spam filter is told, where the mail server
+  allows that. The note stays 10 seconds, longer while the pointer or the keyboard focus
+  is on it, and **Dismiss** (×) closes it and gives the focus back to where it was. Only
+  the last change can be undone: a new change replaces the note. Leaving the folder,
+  searching or a sync does not remove it. The note never takes the focus by itself.
+- **Z** or **Ctrl+Z** undoes while the note (or the strip's Undo, below) shows, from
+  anywhere in the window except a text field (where Ctrl+Z keeps undoing typing), and not
+  while the composer, a menu, Move To or a dialog is open.
+- **Undo of a move** moves the messages back from where they went to the folder each came
+  from, by the ids the mail server reported for them there. Undo of Delete takes them
+  out of Trash; nothing is ever deleted permanently. Undo of Junk takes them out of Junk,
+  and the mail server is then told they are not junk (the same as Not Junk). If the mail
+  server did not say where the messages went, there is no Undo: the note says "Undo is
+  not possible: the mail server did not say where they went. Open Archive to move them
+  back." with **Open Archive**.
+- **Undo of Mark Read, Mark Unread, Flag and Remove Flag** puts each message back as it
+  was on the mail server just before the change, so a conversation that was half read is
+  half read again, and a flag set in another mail program meanwhile stays. A message
+  whose earlier state the server did not report is left alone, and if that is all of
+  them (or none changed at all) the note has no Undo.
+- **After Undo** the rows come back in their places, are chosen again if you had chosen
+  several, and the first of them gets the keyboard focus (while Undo is under way, the
+  focus stays on the note); the open conversation stays as it is and nothing is marked
+  read, also when Undo makes it unread again. This happens only in the list Undo was
+  pressed in: in another folder, or if they do not come back in that list, nothing is
+  chosen. The note says "3 Conversations Moved Back To Inbox."
+  (or "… Put Back As They Were.") for 4 seconds, without Undo: there is no Undo of an
+  Undo.
+- **If Undo fails** the note says why and where the mail is, for example "Cannot move
+  these 3 conversations back to Inbox: The mail server cannot be reached right now. They
+  are in Archive." with **Open Archive**. If only some went back, the red strip says, for
+  example, "2 of 5 messages could not be moved back to Inbox. They are still in
+  Projects. The list shows them as they are now."
+- **When not everything changed** (see below), Undo is in the red strip instead of a
+  second note: **Undo The 5 That Moved** moves back only what moved; copies left in both
+  folders stay where they are. A change the mail server refused as a whole changed
+  nothing, so it has no Undo.
+- Marking read by opening a conversation (the one-second rule) gets no note: Mark Unread
+  undoes it.
 
 ### Choosing Several Conversations
 
@@ -471,13 +769,35 @@ when you have chosen several (see
   Selection** button. The toolbar above it and the right-click menu change all of them.
   Reply, Reply All and Forward are greyed: they work on one conversation.
 - **After a move** of the chosen conversations, the choice ends and the conversation
-  below the last one moved opens.
+  below the last one moved opens. **Undo** brings them back chosen again (see
+  [Undo](#undo)).
 
 ### Move To
 
 **Move To** (or **V**) opens a list of the folders of the conversation's account under
-the button, with a filter box. Type part of a folder's name (or of the folder it is in)
-to narrow the list; **Up** and **Down** choose, **Enter** moves, **Escape** closes it
+the button, with a filter box.
+
+- **Recent Folders** come first: the last three folders you moved to with Move To in
+  this account, newest first, each with its path. They show only while the filter is
+  empty; Archive, Trash, Junk and the Inbox are left out (they have their own buttons),
+  and so is the current folder. They are kept in this browser (or the desktop app) only,
+  as folder ids, never names; a folder that no longer exists drops out, an account that
+  is removed or unlinked takes its recent folders with it, and signing out forgets them
+  all. If the browser blocks site storage there are no recent folders and nothing else
+  changes.
+- **All Folders** follows the folder pane's order, each folder inside another indented
+  one step deeper (up to four steps). A folder that only holds other folders (one that
+  cannot hold mail) is shown greyed with **Cannot Hold Mail** and cannot be chosen.
+- **The filter** matches any part of a folder's whole path, so "vendor" finds Vendor
+  Contracts and every folder inside it; a path can be typed with "/" too
+  ("projects/vendor"). Matches show their path ("Projects / Vendor Contracts / 2026"), so
+  two folders with the same name can be told apart. Sent, Drafts, Archive, Junk and Trash
+  always stay at the top level, also on mail servers that keep every folder inside the
+  Inbox.
+
+Screen readers hear each folder with its path ("Cutover Weekend, in Projects, Harbor
+Migration") and the two groups by name. **Up** and **Down** go through Recent Folders
+and All Folders as one list, skipping greyed folders; **Enter** moves, **Escape** closes it
 and the keyboard focus goes to the toolbar's **Move To** button (also when you opened
 it with **V**); opened from the right-click menu, the focus goes back to the row. A
 click elsewhere closes it too. It also closes when its conversations leave the list
@@ -490,11 +810,88 @@ Messages can only be moved to a folder of their own account, so Move To is greye
 the chosen conversations come from two accounts; pointing at it (or focusing it) says
 "Choose conversations from one account to move them to a folder."
 
+### Tags
+
+Tags mark mail across folders, for example everything about one project
+(design/mockups/tags.html). They work in the web client with a WeMailIt server and in
+the desktop app. You have one list of up to 20 tags for all your mail accounts.
+
+- **The desktop app's list.** The desktop app keeps its tag list (names and colours) on
+  your computer. It is not copied to or from a WeMailIt server, even when the app is
+  linked to one. Both read the tags on the mail itself, so a tag made in the web client
+  shows in the desktop app under **Found In Your Mail** in Settings → Tags, where **Add To
+  My Tags** puts it on the desktop list too (and the other way round).
+
+- **Where tags are kept.** A tag is stored on the messages themselves, as a keyword on
+  the mail server, so Thunderbird, SOGo and other mail programs can see it. Each tag's
+  keyword is made from its name when you create it ("Board Minutes" becomes
+  `board_minutes`) and never changes, so renaming a tag or changing its colour only
+  changes your list, not the mail. The keyword is shown in Settings → Tags.
+- **Putting tags on mail.** **Tag** in the reading pane's toolbar, **Tag…** in the
+  right-click menu, or **T** opens the tag list for the chosen conversations, or the
+  open one. A tick means a tag is on all of them, a dash on some of them. Click a tag
+  (or press **Enter**) to put it on or take it off and close the list; **Space** or
+  **1** to **9** do the same and keep the list open, while the field is empty. On a phone
+  the list is a sheet that stays open until **Done**. Typing finds a tag; if none has
+  that name, **Create Tag "…"** makes it and puts it on at once. Like Flag, a tag
+  changes the conversation's messages in the folder you are looking at.
+- **Folders that keep no new tags.** Some mail servers limit the keywords one folder can
+  hold. A tag the folder does not accept is greyed with **Not Accepted Here**. WeMailIt
+  knows this only after it has once changed tags in that folder since the WeMailIt
+  server (or the desktop app) last started; before that, the mail server's refusal shows in the red strip and
+  nothing changes.
+- **Read-only folders.** In a folder the mail server opens read-only, **Tag** is greyed
+  with "This folder is read-only, so tags cannot be changed here." as its tooltip, and
+  the same words show in a grey strip under the toolbar. The list does not open: **T**
+  does nothing, **Tag…** is greyed in the right-click menu, in **More** and in the
+  phone's sheet, and the tags under the subject show without × and **Add Tag**.
+  WeMailIt knows a folder is read-only after a sync of it, or after the mail server
+  refused a change there, since the WeMailIt server (or the desktop app) last started;
+  before that, a change is refused before anything changes and the red strip says
+  why, and Tag is greyed from then on. When the chosen conversations are in several
+  folders and only some are read-only, Tag still opens: the read-only folders' part is
+  refused with the same words, and the rest changes.
+- **Seeing tags.** A conversation in the list shows up to two tags, then "+2" for the
+  rest (one on a phone); a long tag name is cut short with "…". The reading pane shows
+  all of them under the subject: × takes one off, **Add Tag** opens the list. The folder
+  pane's **Tags** section lists your tags; choose one to see every conversation with it,
+  in every folder except Junk and Trash, each row saying which folder it is in. **Tag**
+  above the list shows only the conversations with one tag; × on it clears the filter.
+  If the rows the tag list was opened for leave the list (the filter hides them, or a
+  sync moves them), the tag list closes and the focus goes back.
+- **Two quick changes.** Putting a tag on and taking it straight off again reach the
+  mail server in that order.
+- **Undo.** The note says, for example, "Finance Added To 3 Conversations." with
+  **Undo**, which puts each message back as it was.
+- **Settings → Tags** (also **Manage Tags…** in the folder pane and the tag list): create
+  a tag (a name of up to 40 characters in any language, and one of six colours), rename
+  it, change its colour, or remove it from your list. **Found In Your Mail** lists
+  keywords other mail programs put on your messages; **Add To My Tags** makes one a tag,
+  without changing the mail. With no tags yet, **Add The Five Common Tags** adds
+  Important, Work, Personal, To Do and Later, the ones Thunderbird and SOGo already know.
+  A name that is already one of your tags is refused: "You already have a tag called
+  Finance (upper and lower case do not count)."
+- **Removing a tag** asks first. **Keep It On The Mail** (chosen first) only takes the
+  tag off your list: the messages keep it, so other mail programs still show it. **Also
+  Take It Off N Conversations** takes it off the messages too, in every folder except
+  Trash (Junk included, and counted in N), folder by folder; no mail is moved or
+  deleted. If some messages cannot be changed, the tag stays in your list and the note
+  says how many still have it. Both have **Undo** on the note for a short while; Undo
+  puts the tag back only on the messages it was taken off. Leaving Settings stops a
+  take-off between batches.
+- **Recently Removed.** A removed tag can be restored for 30 days with **Restore**. After
+  30 days it is deleted from your list for good. Your mail is never changed by this: the
+  messages keep the tag's keyword, and it can show again under **Found In Your Mail**.
+  If you restore a tag you also took off the mail, and this browser tab (or the desktop
+  app's window) still has the list of those messages, the note offers **Put It Back On N Messages**.
+- **Limits.** Up to 20 tags in your list, and up to 200 tags made in the last 30 days,
+  counting the removed ones (they stop counting once deleted).
+
 ### The Right-Click Menu
 
 Right-click a row (or press the **Menu** key or **Shift+F10** on the focused row) for
 the same actions: Reply, Reply All, Forward; Mark Read or Mark Unread, Flag or Remove
-Flag; Archive, Delete, Junk or Not Junk, and Move To. Right-clicking a row that is not
+Flag; Archive, Delete, Junk or Not Junk, Move To…, and Tag… (web client). Right-clicking a row that is not
 chosen changes only that row and does not open it; an outline shows which row it is.
 Right-clicking a chosen row changes every chosen conversation ("3 Conversations" at the
 top; screen readers hear it in the menu's name, "Conversation Actions, 3
@@ -616,13 +1013,15 @@ Filters**, for example by date or by sender only).
 
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
-client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
-junk, move, mark read or unread and flag conversations (one or several at once, from the
-toolbar, the right-click menu or the keyboard), load a message's remote images, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
+client), download attachments one at a time or with Save All (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
+junk, move, mark read or unread, flag and tag conversations (one or several at once, from the
+toolbar, the right-click menu or the keyboard), load a message's remote images (and always
+load them from a sender your mail server confirmed), see, open and save the pictures sent
+inside a message, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Tag, More Actions (with sample data), Open in New Window, Save All and previewing attachments, contact actions, and
+More Actions (with sample data), Open in New Window, previewing attachments (and Save All with sample data), contact actions, and
 reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
@@ -649,7 +1048,12 @@ On a phone:
   has Back, Archive, Delete, Mark Read or Unread and **More** (Flag, Move To, Junk,
   Contact Details, Tag, and Create Rule From This Message for server mail). Reply, Reply All and Forward are at the bottom. Formatted mail
   uses the full width and is never taller than the screen; wide mail scrolls sideways.
-  After Archive, Delete, Junk or Move To you are back in the list.
+  After Archive, Delete, Junk or Move To you are back in the list. The note with
+  **Undo** then sits across the bottom of the list, and New Message moves up above it
+  while it shows; on a phone it stays 10 seconds (a touch does not keep it), and its time
+  starts again when the screen comes back from the background. The phone's Back does not
+  undo. The **Move To** sheet has Recent Folders first, then every folder at its depth,
+  as on the desktop.
 - **Choosing several conversations**: press and hold a conversation, or tap its avatar.
   Tap more conversations to add or remove them. The bar at the top then shows how many
   are chosen, with Archive, Delete, Mark Read or Unread and More; X ends choosing.
@@ -659,8 +1063,9 @@ On a phone:
   The formatting buttons show above the keyboard while you write the message text.
 - **Search** opens its own screen with the keyboard. The keyboard's Search key searches
   at once; Back ends the search.
-- Menus and questions (Move To, More, Discard This Message?) come up from the bottom of
-  the screen. Close them with Back, Escape, a tap above them or a swipe down on the
+- Menus and questions (Move To, More, Discard This Message?, and Compare Copies' Which
+  Copy Do You Want To Keep?, which fills the screen) come up from the bottom of the
+  screen. Close them with Back, Escape, a tap above them or a swipe down on the
   handle. They stay open when the keyboard opens. Turning the phone on its side (most
   phones are wider than 720 pixels then) closes menus and More; a question about the
   message you are writing is asked again in the new layout.
@@ -706,7 +1111,13 @@ storage (for example in a private window), the choice applies until you close th
 | Escape in the list                       | End the choice (back to the conversation clicked last)                                                                                                                              |
 | Ctrl+Click, Shift+Click                  | Add or remove one row; choose a range of rows                                                                                                                                       |
 | Menu, Shift+F10                          | Open the right-click menu for the focused conversation; Up and Down move, Enter chooses, Escape closes                                                                              |
-| Up, Down, Enter, Escape in Move To       | Choose a folder, move there, close the list                                                                                                                                         |
+| Up, Down, Enter, Escape in Move To       | Choose a folder (Recent Folders, then All Folders; greyed ones are skipped), move there, close the list                                                                             |
+| T                                        | Open the tag list for the chosen conversations, or the open one (not while typing; web client)                                                                                      |
+| 1 to 9 in the tag list                   | Put the first nine tags on or take them off, while the field is empty; the list stays open                                                                                          |
+| Up, Down, Enter in the tag list          | Move through the tags; Enter puts the highlighted one on or takes it off and closes, or creates the typed tag                                                                       |
+| Space in the tag list                    | Put the highlighted tag on or take it off and keep the list open, while the field is empty                                                                                          |
+| Escape in the tag list                   | Close it; the focus goes back to the Tag button or the row                                                                                                                          |
+| Z, Ctrl+Z                                | Undo the last change (also a tag change) while its note (or the red strip's Undo) shows; not in a text field                                                                        |
 | Ctrl+1 to Ctrl+5                         | Switch to Mail, Calendar, Contacts, Tasks or Notes                                                                                                                                  |
 | Ctrl+K                                   | Go to the search box; in the composer's message text, Insert Link                                                                                                                   |
 | Enter in the search box                  | Search now, without waiting                                                                                                                                                         |

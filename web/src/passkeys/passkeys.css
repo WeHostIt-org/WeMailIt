@@ -1,0 +1,254 @@
+/*
+ * Passkeys and security keys (design/mockups/passkeys.html): the sign-in button and its
+ * notes, the card on Sign-In Methods, the key rows, the dialogs as bottom sheets at phone
+ * width, and the administrator's lists. Values come from styles/tokens.css only.
+ */
+
+/* ---------- Sign-in page (view 1) ---------- */
+.btn.signin-passkey[aria-busy="true"] {
+  cursor: progress;
+}
+
+.signin-busy-note {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+}
+
+/* A calm line: "No passkey was used." (not an error). */
+.signin-info {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.signin-info .icon {
+  margin-top: var(--space-1);
+}
+
+.signin-info:focus,
+.signin-note:focus,
+.signin-error:focus {
+  outline: none;
+}
+
+.signin > .signin-info,
+.signin > .signin-note,
+.signin--live > .signin-info,
+.signin--live > .signin-note {
+  margin-top: var(--space-7);
+}
+
+/* ---------- The card on Sign-In Methods (view 3) ---------- */
+.pk-card .set-body.flush {
+  padding-left: var(--space-7);
+}
+
+.btn-row-start {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.pk-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.pk-foot .help {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 0;
+  margin: var(--space-0);
+}
+
+.pk-foot .help > .icon {
+  flex: none;
+  margin-top: var(--space-1);
+}
+
+.pk-list {
+  list-style: none;
+  margin: var(--space-0);
+  padding: var(--space-0);
+}
+
+.pk-row {
+  display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto;
+  column-gap: var(--space-6);
+  row-gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-6) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.set-icon.warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.pk-text {
+  min-width: 0;
+}
+
+.pk-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: var(--space-0);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.pk-name:focus {
+  outline: none;
+}
+
+.pk-name:focus-visible {
+  outline: var(--border-width-strong) solid var(--color-focus);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius-xs);
+}
+
+.pk-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-1) var(--space-0) var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+}
+
+.pk-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  justify-content: flex-end;
+}
+
+.pk-row > .pk-state {
+  grid-column: 2 / -1;
+}
+
+.pk-busy {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.pk-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-7);
+  margin-top: var(--space-6);
+}
+
+.pk-review li {
+  align-items: center;
+}
+
+.pk-review li > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.pk-review li.with-act .btn {
+  flex: none;
+}
+
+/* ---------- Administration (view 6) ---------- */
+.item.gone {
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-width) dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+
+.row-acts.pk-admin-acts {
+  justify-content: flex-start;
+  margin-top: var(--space-3);
+}
+
+/* The spinner in a busy button (the settings pages have no other). */
+.settings-shell .icon.spin,
+.signin-frame .icon.spin {
+  animation: pk-spin var(--spin);
+}
+
+@keyframes pk-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-shell .icon.spin,
+  .signin-frame .icon.spin {
+    animation: none;
+  }
+}
+
+/* ---------- Phone and the installed web app (view 8) ---------- */
+@media (max-width: 600px) {
+  .pk-row {
+    grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+  }
+
+  /* Row actions go under the text, full touch height. */
+  .pk-acts {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .pk-acts .btn,
+  .pk-review li.with-act .btn {
+    min-height: var(--touch-min);
+  }
+
+  /* The dialogs become a sheet at the bottom of the screen. */
+  .scrim:has(> .dialog.pk-sheet) {
+    align-items: end;
+    padding: var(--space-0);
+  }
+
+  .dialog.pk-sheet {
+    width: 100%;
+    max-width: none;
+    max-height: 92dvh;
+    overflow-y: auto;
+    border-bottom-left-radius: var(--space-0);
+    border-bottom-right-radius: var(--space-0);
+  }
+
+  .dialog.pk-sheet .acts {
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .dialog.pk-sheet .btn,
+  .btn.signin-passkey {
+    min-height: var(--touch-min);
+  }
+
+  .pk-links .link-btn {
+    min-height: var(--touch-min);
+  }
+}

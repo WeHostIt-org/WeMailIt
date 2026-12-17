@@ -65,8 +65,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let id = c.first_account().await;
     (c, id)
 }
 
@@ -119,9 +118,9 @@ async fn entries(s: &TestServer) -> Vec<(String, String, Value)> {
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
+                        r.get::<String>(0)?,
+                        r.get::<String>(1)?,
+                        r.get::<String>(2)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

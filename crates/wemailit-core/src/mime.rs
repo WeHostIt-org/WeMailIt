@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use mail_parser::{DateTime, MessageParser, MessagePart, PartKind};
 
 use crate::error::{Error, Result};
-use crate::html::{raster_type, HtmlLimits, HtmlProblem, MAX_INLINE_PARTS};
+use crate::html::{claimed_raster, HtmlLimits, HtmlProblem, MAX_INLINE_PARTS};
 use crate::html_worker::HtmlInput;
 use crate::model::{Attachment, AttachmentContent, HtmlOutcome, MessageBody, MessageId};
 use crate::thread::clean_message_id;
@@ -68,7 +68,7 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
 }
 
 /// The listing entry of attachment `index` (as numbered by `attachments()`).
-fn attachment_of(index: usize, part: &MessagePart<'_>) -> Attachment {
+pub(crate) fn attachment_of(index: usize, part: &MessagePart<'_>) -> Attachment {
     Attachment {
         index: u32::try_from(index).unwrap_or(u32::MAX),
         filename: part.attachment_name().map(str::to_owned),
@@ -122,6 +122,80 @@ pub(crate) fn kept_parts(
     room: usize,
 ) -> Result<Vec<crate::compose::OutgoingAttachment>> {
     take_parts(raw, requested, each_limit, room, |_| true)
+}
+
+/// The pictures in the text of a saved draft ([`crate::Draft::kept_pictures`])
+/// from the complete copy `raw`, from **one** parse, with their own
+/// Content-ID: each named part must have a usable Content-ID and at most
+/// [`MAX_PICTURE_BYTES`](crate::compose::pictures::MAX_PICTURE_BYTES)
+/// (checked before it is decoded), and together they must fit `room`.
+/// Whether each is a picture is checked afterwards, with the new ones
+/// ([`crate::compose::pictures::prepare_pictures`]).
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a copy that cannot be parsed,
+/// [`Error::PictureRefused`] (kept) for an entry the copy does not have as a
+/// part with a Content-ID, named twice or too large, [`Error::InvalidDraft`]
+/// (`draft`) when they do not fit into `room`.
+pub(crate) fn kept_pictures(
+    raw: &[u8],
+    requested: &[crate::compose::pictures::KeptPicture],
+    room: usize,
+) -> Result<Vec<crate::compose::pictures::OutgoingPicture>> {
+    use crate::compose::pictures::{
+        kept_content_id_ok, OutgoingPicture, PictureProblem, MAX_PICTURE_BYTES,
+    };
+    let refused = |place: usize, problem: PictureProblem| Error::PictureRefused {
+        kept: true,
+        place,
+        problem,
+    };
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let parts: Vec<MessagePart<'_>> = message.attachments().collect();
+    let mut seen = HashSet::new();
+    let mut used = 0usize;
+    let mut out = Vec::with_capacity(requested.len());
+    for (place, kept) in requested.iter().enumerate() {
+        if !seen.insert(kept.index) {
+            return Err(refused(place, PictureProblem::Duplicate));
+        }
+        let Some(part) = usize::try_from(kept.index).ok().and_then(|i| parts.get(i)) else {
+            return Err(refused(place, PictureProblem::NotFound));
+        };
+        let Some(content_id) = part
+            .content_id()
+            .and_then(clean_message_id)
+            .filter(|id| kept_content_id_ok(id))
+        else {
+            return Err(refused(place, PictureProblem::NotFound));
+        };
+        if part.decoded_len() > MAX_PICTURE_BYTES {
+            return Err(refused(place, PictureProblem::TooLarge));
+        }
+        let data = part.decoded().into_owned();
+        if data.len() > MAX_PICTURE_BYTES {
+            return Err(refused(place, PictureProblem::TooLarge));
+        }
+        used = used.saturating_add(data.len());
+        if used > room {
+            return Err(Error::InvalidDraft {
+                field: "draft",
+                reason: "with the pictures of the saved draft the message is over the size \
+                         limit"
+                    .into(),
+            });
+        }
+        out.push(OutgoingPicture {
+            content_id,
+            filename: part.attachment_name().unwrap_or_default().to_owned(),
+            data,
+            keep_details: kept.keep_details,
+        });
+    }
+    Ok(out)
 }
 
 fn take_parts(
@@ -187,7 +261,7 @@ fn take_parts(
 }
 
 /// The lower-case `type/subtype` of a part (`application/octet-stream` without one).
-fn content_type_of(part: &MessagePart<'_>) -> String {
+pub(crate) fn content_type_of(part: &MessagePart<'_>) -> String {
     part.content_type().map_or_else(
         || "application/octet-stream".to_owned(),
         |ct| match ct.subtype() {
@@ -338,7 +412,11 @@ pub(crate) fn prepare_html(
             continue;
         }
         let data = part.decoded();
-        if data.len() > limits.max_image_bytes || raster_type(&data).is_none() {
+        // Only a picture whose bytes are the type it claims (the picture
+        // list applies the same rule, `pictures::list_pictures`).
+        if data.len() > limits.max_image_bytes
+            || claimed_raster(&content_type_of(&part), &data).is_none()
+        {
             continue;
         }
         if seen.insert(id.to_ascii_lowercase()) {
@@ -416,7 +494,7 @@ pub(crate) struct DraftContent {
 const MAX_DRAFT_ADDRESSES: usize = 500;
 
 /// The header block of a complete message (up to the first empty line).
-fn header_block(raw: &[u8]) -> &[u8] {
+pub(crate) fn header_block(raw: &[u8]) -> &[u8] {
     let end = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -500,7 +578,7 @@ pub(crate) fn parse_draft(raw: &[u8]) -> Result<DraftContent> {
 }
 
 /// The unfolded values of every `name:` field (lower case) in a header block.
-fn header_values(header: &[u8], name: &str) -> Vec<String> {
+pub(crate) fn header_values(header: &[u8], name: &str) -> Vec<String> {
     let text = String::from_utf8_lossy(header);
     let mut out: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
@@ -528,28 +606,32 @@ fn header_values(header: &[u8], name: &str) -> Vec<String> {
     out
 }
 
+/// The snippet text: whitespace runs made one space, U+0000 made U+FFFD
+/// ([`crate::nul_text`]).
 fn tidy_snippet(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::nul_text::clean(s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value from an IMAP
-/// `ENVELOPE`. Bytes that are not valid UTF-8 are replaced.
+/// `ENVELOPE`. Bytes that are not valid UTF-8 are replaced, and so is U+0000
+/// (raw or encoded, [`crate::nul_text`]).
 pub(crate) fn decode_header_text(raw: &[u8]) -> String {
     let cleaned: Vec<u8> = raw
         .iter()
         .map(|&b| if b == b'\r' || b == b'\n' { b' ' } else { b })
         .collect();
     if !cleaned.windows(2).any(|w| w == b"=?") {
-        return String::from_utf8_lossy(&cleaned).trim().to_owned();
+        return crate::nul_text::clean(String::from_utf8_lossy(&cleaned).trim().to_owned());
     }
     let mut header = Vec::with_capacity(cleaned.len() + 16);
     header.extend_from_slice(b"Subject: ");
     header.extend_from_slice(&cleaned);
     header.extend_from_slice(b"\r\n\r\n");
-    MessageParser::new()
+    let decoded = MessageParser::new()
         .parse_headers(&header)
         .and_then(|m| m.subject().map(str::to_owned))
-        .unwrap_or_else(|| String::from_utf8_lossy(&cleaned).trim().to_owned())
+        .unwrap_or_else(|| String::from_utf8_lossy(&cleaned).trim().to_owned());
+    crate::nul_text::clean(decoded)
 }
 
 /// Parses an RFC 5322 date (`Date` header) to Unix time.
@@ -652,6 +734,9 @@ PHA+YQAAAGI8L3A+\r\n";
             "Hallo ü"
         );
         assert_eq!(decode_header_text(b"plain"), "plain");
+        // U+0000, encoded or raw, cannot be stored (`crate::nul_text`).
+        assert_eq!(decode_header_text(b"=?UTF-8?B?QQBC?="), "A\u{FFFD}B");
+        assert_eq!(decode_header_text(b"A\0B"), "A\u{FFFD}B");
     }
 
     #[test]

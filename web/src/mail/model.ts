@@ -8,11 +8,33 @@
  * Dates are `Date` objects; sizes are bytes.
  */
 
+import type {
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
+  SearchParamsWire,
+  ServerSearchParamsWire,
+  ServerSearchWire,
+} from "../api/types.ts";
+
+/** Saved searches and Search On The Mail Server, as the sources hand them over. */
+export type {
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
+  ServerSearchParamsWire,
+  ServerSearchWire,
+};
+
 /** Identity colour slot for an account (maps to `--color-account-N`). */
 export type AccountColor = 1 | 2;
 
 /** Tag colour (maps to `--tag-<color>-bg/fg`). */
-export type TagColor = "cyan" | "green" | "blue" | "amber" | "pink";
+export type TagColor = "cyan" | "green" | "blue" | "amber" | "pink" | "grey";
 
 /** Avatar colour slot (maps to `--avatar-N-bg/fg`); 6 is neutral. */
 export type AvatarColor = 1 | 2 | 3 | 4 | 5 | 6;
@@ -37,6 +59,11 @@ export interface Folder {
   role: FolderRole;
   /** Parent folder for nested folders, if any. */
   parentId?: string;
+  /**
+   * A folder only for folders (IMAP `\Noselect`): shown greyed so the folders inside it
+   * read right, never opened or moved to.
+   */
+  cannotHoldMail?: boolean;
   /** Messages in the folder, as reported by the server. */
   totalCount: number;
   unreadCount: number;
@@ -48,6 +75,11 @@ export interface Tag {
   color: TagColor;
   /** Conversations carrying this tag. */
   conversationCount: number;
+  /**
+   * Its IMAP keyword on the mail (tags.html D2), fixed when the tag was made; the server's
+   * tags only. Messages whose keywords hold it (no case) carry the tag.
+   */
+  keyword?: string;
 }
 
 /** Messages a Mailcow server's spam filter is holding for an account. */
@@ -154,6 +186,11 @@ export interface MessageBody {
   /** How the HTML part can be shown; null without one. */
   html: MessageHtml | null;
   attachments: Attachment[];
+  /**
+   * The pictures its text shows (by `cid:`), which a forward offers as files (decision
+   * 17). Not listed with the files when reading.
+   */
+  pictureFiles?: Attachment[];
 }
 
 /** A thread as shown in the message list (no message bodies). */
@@ -181,6 +218,15 @@ export interface Conversation {
    * the recipients (`to`) with a Draft tag instead of the sender.
    */
   draft?: DraftEntry;
+  /** Search results only: how many of its messages match ("2 of 5 match", D12). */
+  matchedMessages?: number;
+  /** Search results only: how many folders it is in ("+1 folder", D14). */
+  folderCount?: number;
+  /**
+   * Search On The Mail Server only (D22): found on the mail server, not downloaded yet; it
+   * cannot be opened until the next sync stores it.
+   */
+  onServer?: boolean;
 }
 
 /** A saved draft as the Drafts folder lists it. */
@@ -190,9 +236,16 @@ export interface DraftEntry {
   to: Person[];
   /**
    * It was sent already (drafts.html, view 7): `kept_here` the copy in Sent failed, so the
-   * draft stays as the person's copy; `removing` it leaves Drafts at the next sync.
+   * draft stays as the person's copy; `removing` it leaves Drafts at the next sync;
+   * `in_sent` Save To Sent put it in Sent, but the draft stays (it changed elsewhere), never
+   * removed by itself: the person discards it when it is no longer needed.
    */
-  sent?: "kept_here" | "removing";
+  sent?: "kept_here" | "removing" | "in_sent";
+  /**
+   * With `kept_here`: the message as it was sent is kept, so Save To Sent can put it in
+   * Sent (drafts round two).
+   */
+  sentCopyMissing?: boolean;
 }
 
 export interface Contact {
@@ -251,7 +304,10 @@ export type MailboxView =
   | { kind: "flagged" }
   | { kind: "folder"; folderId: string }
   | { kind: "tag"; tagId: string }
-  | { kind: "quarantine"; accountId: string };
+  | { kind: "quarantine"; accountId: string }
+  // Send Later and Snooze (send-later-snooze.html D5, D21): across every account.
+  | { kind: "scheduled" }
+  | { kind: "snoozed" };
 
 export type ListFilter = "all" | "unread" | "flagged" | "attachments";
 export type ListSort = "newest" | "oldest";
@@ -264,15 +320,43 @@ export interface ConversationQuery {
 
 /** A search of the mail, from the search box. */
 export interface SearchQuery {
-  /** What the person typed: plain words. */
+  /** What the person typed: plain words (shortcuts already read into `filters`). */
   text: string;
   /**
    * Search only this folder. Without one, every folder except Junk and Trash is searched;
    * those are searched only from inside them.
    */
   folderId?: string;
+  /** Search only this account (the scope This Account, D1). */
+  accountId?: string;
   filter: ListFilter;
   sort: ListSort;
+  /**
+   * The filters of design/mockups/search.html (D7): fields of the request, applied by the
+   * source over every match. Absent: none.
+   */
+  params?: Omit<SearchParamsWire, "offset" | "limit">;
+  /** Pages of `SEARCH_PAGE_SIZE` wanted (Show 100 More, D17): 1 to 10. Default 1. */
+  pages?: number;
+}
+
+/** How fresh one searched account's copy is (D19, D20). */
+export interface SearchedAccount {
+  accountId: string;
+  /** Folders searched. */
+  folders: number;
+  /** Of those, never synced: a first sync still running. */
+  unsyncedFolders: number;
+  /** The oldest last sync of the searched folders. */
+  syncedUpTo: Date | null;
+  /** The newest last sync. */
+  lastSynced: Date | null;
+  /** `connected`, `password_needed`, `cannot_connect`, or null when unknown. */
+  syncState: string | null;
+  /** Messages stored in the searched folders (0 from older servers). */
+  storedMessages?: number;
+  /** About how many the mail server holds there; null while unknown (D20). */
+  serverMessages?: number | null;
 }
 
 /** What a search found. */
@@ -286,12 +370,16 @@ export interface SearchResults {
   total: number;
   /** How many the source returned before the filter. */
   returned: number;
+  /** Each searched account's copy (absent: not known). */
+  accounts?: SearchedAccount[];
 }
 
 export function sameView(a: MailboxView, b: MailboxView): boolean {
   switch (a.kind) {
     case "unified-inbox":
     case "flagged":
+    case "scheduled":
+    case "snoozed":
       return b.kind === a.kind;
     case "folder":
       return b.kind === "folder" && b.folderId === a.folderId;
@@ -306,6 +394,38 @@ export function sameView(a: MailboxView, b: MailboxView): boolean {
 export interface ConversationSelection {
   folderId: string;
   conversationIds: string[];
+  /**
+   * Undo: these messages of the folder only, by their ids (the ids a move reported, or the
+   * messages a flag change changed). `conversationIds` then only name their rows.
+   */
+  messageIds?: string[];
+}
+
+/** What a mail action did to one message, for Undo. */
+export interface MessageResult {
+  messageId: string;
+  /** Changed (moved, or its flags set). */
+  done: boolean;
+  /** After a move: the message's id in the folder it went to, when the server said it. */
+  movedTo?: string;
+  /** After a flag change: read before it, when the server said it (older servers do not). */
+  wasSeen?: boolean;
+  /** After a flag change: flagged before it, when the server said it. */
+  wasFlagged?: boolean;
+  /** After a tag change: whether it had the tag before it, when the server said it. */
+  wasTagged?: boolean;
+}
+
+/** What is known of whether a folder keeps new tags (tags.html D8, Read-Only Folder). */
+export interface FolderTagRules {
+  /** The mail server said, when the folder was last opened to change mail or synced. */
+  known: boolean;
+  /** The mail server opens the folder read-only: no tag can be put on or taken off. */
+  readOnly: boolean;
+  /** New tags (keywords not used there yet) can be put on its mail. */
+  anyNew: boolean;
+  /** The listed tags this folder does not accept. */
+  notAccepted: string[];
 }
 
 /**
@@ -334,6 +454,10 @@ export interface ActionOutcome {
    * folder until the next sync shows where they are.
    */
   unknown: number;
+  /** Per message, when the source reports it (Undo works from these). */
+  results?: MessageResult[];
+  /** After a move: the folder the mail went to, as the source says (Undo moves it back from there). */
+  targetFolderId?: string;
 }
 
 /** An outcome where every message changed (or was gone already). */

@@ -3,7 +3,7 @@
  * views 5 and 6): Remove Link and Add Person. Both open after "Confirm It Is You".
  */
 
-import { useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
+import { useId, useState, type SubmitEvent } from "react";
 
 import type {
   AddPersonResult,
@@ -12,6 +12,7 @@ import type {
   SsoPerson,
   SsoProviderPeople,
 } from "../api/types.ts";
+import { useLayoutFocusRequest } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { ErrorLine } from "../twostep/parts.tsx";
@@ -154,15 +155,9 @@ export function AddPersonDialog({
   const [errors, setErrors] = useState<Partial<Record<AddField, string>>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const focusNext = useRef<string | null>(null);
+  // Kept until the field is enabled and focused (the fields are disabled while adding).
+  const askFocus = useLayoutFocusRequest();
   const providerName = provider.buttonName;
-
-  useLayoutEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    document.getElementById(target)?.focus();
-  });
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -185,7 +180,7 @@ export function AddPersonDialog({
           }
           setErrors(next);
           setError(other.length > 0 ? other.join(" ") : null);
-          focusNext.current = next.name ? `${id}-name` : next.email ? `${id}-email` : null;
+          askFocus(next.name ? `${id}-name` : next.email ? `${id}-email` : null);
           return;
         }
         case "refused":

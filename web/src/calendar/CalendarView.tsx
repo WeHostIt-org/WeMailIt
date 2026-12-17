@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -22,6 +23,7 @@ import {
   type EventFieldsWire,
   type EventRangeRequest,
   type EventRangeWire,
+  type EventSearchHitWire,
   type EventWire,
   type OccurrenceWire,
 } from "../api/types.ts";
@@ -35,11 +37,31 @@ import {
   type WritableCalendar,
 } from "./CalendarWrite.tsx";
 import { writeErrorText } from "./writeHelpers.ts";
+import {
+  ChangeSubscriptionDialog,
+  ImportDialog,
+  RemovedSubscriptions,
+  RemoveSubscriptionDialog,
+  SubscribeDialog,
+} from "./CalendarFeeds.tsx";
+import { ExportDialog } from "./CalendarExport.tsx";
+import { failingText, lowerFirst, readCalendarFile, type CalendarFile } from "./feedWords.ts";
+import { MoreMenu, type MoreItem } from "../contacts/MoreMenu.tsx";
+import { MoveDialogs } from "./EventMove.tsx";
+import { useEventMoves, type MoveCalendar } from "./eventMoves.ts";
+import { fromDay, isFirstDay, SPLIT_MEETING_TEXT } from "./eventDrag.ts";
 import { replyStateOf, replyText } from "./meetingWords.ts";
 import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
 import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
 import { isTauri } from "../engine.ts";
+import { PhoneSearchBar } from "../shell/PhoneBars.tsx";
 import type { CalendarStatusInfo } from "../shell/StatusBar.tsx";
+import { EventSearchPanel } from "./EventSearch.tsx";
+import {
+  EVENT_SEARCH_BUTTON_ID,
+  EVENT_SEARCH_ID,
+  type EventSearchControl,
+} from "./eventSearchModel.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import type { CalendarClient } from "./calendarClient.ts";
@@ -139,6 +161,8 @@ export interface CalendarViewProps {
   show?: { eventId: string; occurrence: number; start: number; n: number } | null;
   /** Counted up when Settings → Calendar was saved: the settings are read again. */
   settingsRev?: number;
+  /** Searching events (calendar-next.html, view 3): the top bar's box; absent: no search. */
+  eventSearch?: EventSearchControl | undefined;
   /** Tests: the clock, the week's first day (0 = Sunday), 12-hour times, the zone. */
   now?: () => Date;
   weekStart?: number;
@@ -192,13 +216,24 @@ interface Open {
 /** Round two: where making, changing or deleting an event stands. */
 type WriteStep =
   /** "Change (or Delete) A Repeating Event": this day or the series. */
-  | { kind: "ask"; action: "change" | "delete"; occ: OccurrenceWire; attendees?: number }
+  | {
+      kind: "ask";
+      action: "change" | "delete";
+      occ: OccurrenceWire;
+      attendees?: number;
+      /** Change: This One And All After It, from the series and this day as read. */
+      after?: { series: EventEditorWire; day: EventEditorWire };
+      /** Change: why This One And All After It is not offered (a meeting). */
+      afterReason?: string;
+    }
   /** The editor: an event read for editing, or a new one (`editor` null). */
   | {
       kind: "edit";
       editor: EventEditorWire | null;
       initial?: EventFieldsWire;
       calendarId?: string;
+      /** This One And All After It: Save splits the series at this occurrence. */
+      split?: { occurrence: number };
       n: number;
     }
   /** "Delete X?" for an event that does not repeat. */
@@ -212,6 +247,13 @@ type WriteStep =
     }
   | { kind: "notice"; title: string; text: string }
   | { kind: "deleted" };
+
+/** Subscribe, Change Subscription, Remove Subscription and Import (calendar-next.html, view 5). */
+type FeedStep =
+  | { kind: "subscribe" }
+  | { kind: "change"; cal: CalendarWire }
+  | { kind: "remove"; cal: CalendarWire }
+  | { kind: "import"; calendarId: string; file: CalendarFile };
 
 /** What survives the window being closed and opened again (Settings and back). */
 interface Remembered {
@@ -350,6 +392,7 @@ export function CalendarView({
   discard = 0,
   show,
   settingsRev = 0,
+  eventSearch,
   now: nowOf = () => new Date(),
   weekStart: weekStartProp,
   hour12: hour12Prop,
@@ -626,6 +669,10 @@ export function CalendarView({
    * window or the browser tab is hidden (it is read again when shown). Gives up after
    * `giveUpMs` and says so.
    */
+  // Each followed sync that ended (or was given up): what is stored may have changed, so an
+  // open search runs again. Counted where the sync ends, not from `running` going false: a
+  // sync that starts and ends before a render would never be seen running.
+  const [syncsEnded, setSyncsEnded] = useState(0);
   const followSync = useCallback(
     async (a: AccountRow, start: boolean) => {
       following.current.add(a.accountId);
@@ -647,6 +694,7 @@ export function CalendarView({
               `The calendar sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The events here are as of the last sync; press Sync to ask again.`,
             );
             setSyncs((s) => ({ ...s, [a.accountId]: { ...now, state: "idle", running: false } }));
+            setSyncsEnded((n) => n + 1);
             return;
           }
           await pause(wait);
@@ -662,9 +710,11 @@ export function CalendarView({
             reloadSoon();
           }
         }
+        setSyncsEnded((n) => n + 1);
         reloadAll();
       } catch (e) {
         if (!alive.current) return;
+        setSyncsEnded((n) => n + 1);
         setSyncError(errorOf(e).message);
         setSyncs((s) => {
           const was = s[a.accountId];
@@ -1051,7 +1101,11 @@ export function CalendarView({
     deleted: boolean;
     /** Round three: Undo of a decline (or Show Declined Meetings). */
     undo?: { label: string; run: () => void } | undefined;
+    /** How long it stays (milliseconds; 8 seconds when not said). */
+    ms?: number | undefined;
   } | null>(null);
+  /** The pointer is on the toast or it has the focus: it stays. */
+  const [toastHeld, setToastHeld] = useState(false);
   const [draft, setDraftState] = useState<string | null>(null);
   const setDraft = useCallback((name: string | null) => {
     setDraftState(name);
@@ -1089,10 +1143,342 @@ export function CalendarView({
   const reload = () => {
     setRev((r) => ({ n: r.n + 1, byItself: false }));
   };
-  const say = (text: string, deleted = false, undo?: { label: string; run: () => void }) => {
+  const say = (
+    text: string,
+    deleted = false,
+    undo?: { label: string; run: () => void },
+    ms?: number,
+  ) => {
     setLive(text);
-    setToast({ text, deleted, undo });
+    setToastHeld(false);
+    setToast({ text, deleted, undo, ms });
   };
+
+  // ------------------------------------------- subscribed calendars and calendar files
+
+  const feeds = client.feeds ?? null;
+  const [feedStep, setFeedStep] = useState<FeedStep | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  /** The calendar a file chosen with Import… goes to first. */
+  const importTo = useRef<string | null>(null);
+  const openFile = async (file: File, calendarId: string | null) => {
+    const target = calendarId ?? writable[0]?.id ?? null;
+    if (!target) {
+      setStep({
+        kind: "notice",
+        title: "Nowhere To Import",
+        text: "None of your calendars can be changed here, so the file cannot be imported.",
+      });
+      return;
+    }
+    const got = await readCalendarFile(file);
+    if (!alive.current) return;
+    if ("problem" in got) setStep({ kind: "notice", title: "Cannot Import", text: got.problem });
+    else setFeedStep({ kind: "import", calendarId: target, file: got });
+  };
+  const chooseFile = (calendarId: string | null) => {
+    importTo.current = calendarId;
+    if (fileInput.current) {
+      fileInput.current.value = "";
+      fileInput.current.click();
+    }
+  };
+  // A subscribed calendar that cannot be refreshed: said once in this window (Try Now).
+  const failingSaid = useRef(new Set<string>());
+  const failingKey = (c: CalendarWire) => `${c.id}:${String(c.subscription?.failingSince ?? "")}`;
+  const refreshNow = (cal: CalendarWire) => {
+    if (!feeds) return;
+    const name = clean(cal.name) || "Calendar";
+    setShownBusy((s) => new Set(s).add(cal.id));
+    feeds
+      .refreshSubscription(cal.id)
+      .then(
+        (got) => {
+          if (!alive.current) return;
+          // Said here: not again as soon as the calendars are read.
+          failingSaid.current.add(failingKey(got.calendar));
+          reloadAll();
+          if (got.problem)
+            say(
+              `“${name}” could not be refreshed${got.message ? ` (${lowerFirst(got.message)})` : ""}. The events read before are still shown.`,
+            );
+          else say(`Refreshed “${name}”.`);
+        },
+        (e: unknown) => {
+          if (alive.current) say(writeErrorText(e));
+        },
+      )
+      .finally(() => {
+        if (!alive.current) return;
+        setShownBusy((s) => {
+          const next = new Set(s);
+          next.delete(cal.id);
+          return next;
+        });
+      });
+  };
+  const sayFailing = useEffectEvent(() => {
+    if (!feeds || toast) return;
+    for (const a of accounts)
+      for (const c of a.calendars) {
+        const text = failingText(c, nowOf());
+        const key = failingKey(c);
+        if (!text || failingSaid.current.has(key)) continue;
+        failingSaid.current.add(key);
+        say(
+          text,
+          false,
+          {
+            label: "Try Now",
+            run: () => {
+              refreshNow(c);
+            },
+          },
+          15_000,
+        );
+        return;
+      }
+  });
+  useEffect(() => {
+    if (!visible) return;
+    const t = window.setTimeout(() => {
+      sayFailing();
+    }, 0);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [accounts, visible]);
+  // Export As Calendar File (calendar-export-save-all.html, D1, D2): your calendars and the
+  // ones shared with you, never a subscription; the web needs a connection, the desktop app
+  // exports from the copy on the computer.
+  const exporter = client.exportCalendar ?? null;
+  const desktop = isTauri();
+  const [exportCal, setExportCal] = useState<CalendarWire | null>(null);
+  const exportItem = (c: CalendarWire): MoreItem[] =>
+    exporter && !c.subscription
+      ? [
+          {
+            icon: "download",
+            label: "Export As Calendar File…",
+            disabled:
+              !online && !desktop
+                ? "Needs A Connection"
+                : !c.shown
+                  ? "Show The Calendar To Export It"
+                  : null,
+            onSelect: () => {
+              setExportCal(c);
+            },
+          },
+        ]
+      : [];
+  const calendarMenu = (c: CalendarWire): MoreItem[] => {
+    if (!feeds) return exportItem(c);
+    if (c.subscription)
+      return [
+        {
+          icon: "refresh",
+          label: "Refresh Now",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            refreshNow(c);
+          },
+        },
+        {
+          icon: "pen",
+          label: "Change Subscription…",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            setFeedStep({ kind: "change", cal: c });
+          },
+        },
+        {
+          icon: "trash",
+          label: "Remove Subscription…",
+          danger: true,
+          separated: true,
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            setFeedStep({ kind: "remove", cal: c });
+          },
+        },
+      ];
+    if (writer && !c.readOnly && writable.some((w) => w.id === c.id))
+      return [
+        {
+          icon: "upload",
+          label: "Import From File…",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            chooseFile(c.id);
+          },
+        },
+        ...exportItem(c),
+      ];
+    return exportItem(c);
+  };
+  const exportDialog =
+    exporter && exportCal ? (
+      <ExportDialog
+        cal={exportCal}
+        exportCalendar={exporter}
+        desktop={desktop}
+        online={online}
+        phone={phone}
+        zone={zone}
+        hour12={hour12}
+        onClose={() => {
+          setExportCal(null);
+        }}
+        onDone={(text) => {
+          setExportCal(null);
+          say(text);
+        }}
+      />
+    ) : null;
+  const addMenu: MoreItem[] = feeds
+    ? [
+        {
+          icon: "link",
+          label: "Subscribe To A Calendar…",
+          disabled: online ? null : "Needs A Connection",
+          onSelect: () => {
+            setFeedStep({ kind: "subscribe" });
+          },
+        },
+        ...(writer
+          ? [
+              {
+                icon: "upload" as const,
+                label: "Import From File…",
+                disabled: !online
+                  ? "Needs A Connection"
+                  : writable.length === 0
+                    ? "No Calendar Of Yours Can Be Changed Here"
+                    : null,
+                onSelect: () => {
+                  chooseFile(null);
+                },
+              },
+            ]
+          : []),
+      ]
+    : [];
+  // An .ics file dropped on the window: imported into the calendar it was dropped on (its row
+  // in the pane), else the first of yours.
+  const dropHandlers =
+    feeds && writer
+      ? {
+          onDragOver: (e: DragEvent<HTMLElement>) => {
+            if (e.dataTransfer.types.includes("Files")) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+            }
+          },
+          onDrop: (e: DragEvent<HTMLElement>) => {
+            const file = e.dataTransfer.files[0];
+            if (!file) return;
+            e.preventDefault();
+            const row =
+              e.target instanceof Element
+                ? e.target.closest<HTMLElement>("[data-cal-drop]")?.dataset.calDrop
+                : undefined;
+            const onto = row && writable.some((w) => w.id === row) ? row : null;
+            if (online) void openFile(file, onto);
+          },
+        }
+      : {};
+  const feedDialogs = feeds ? (
+    <>
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".ics,text/calendar"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void openFile(file, importTo.current);
+        }}
+      />
+      {feedStep?.kind === "subscribe" && (
+        <SubscribeDialog
+          feeds={feeds}
+          accounts={accounts.map((a) => ({ accountId: a.accountId, email: a.email }))}
+          phone={phone}
+          online={online}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onSubscribed={(cal) => {
+            setFeedStep(null);
+            reloadAll();
+            say(`Subscribed to “${clean(cal.name) || "Calendar"}”. It is read only.`);
+          }}
+        />
+      )}
+      {feedStep?.kind === "change" && (
+        <ChangeSubscriptionDialog
+          feeds={feeds}
+          cal={feedStep.cal}
+          phone={phone}
+          online={online}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onChanged={(cal) => {
+            setFeedStep(null);
+            reloadAll();
+            say(`Saved “${clean(cal.name) || "Calendar"}”.`);
+          }}
+        />
+      )}
+      {feedStep?.kind === "remove" && (
+        <RemoveSubscriptionDialog
+          feeds={feeds}
+          cal={feedStep.cal}
+          phone={phone}
+          online={online}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onRemoved={() => {
+            const name = clean(feedStep.cal.name) || "Calendar";
+            setFeedStep(null);
+            reloadAll();
+            say(
+              `Removed “${name}”. WeMailIt keeps it for 30 days under Recently Deleted.`,
+              writer !== null,
+            );
+          }}
+        />
+      )}
+      {feedStep?.kind === "import" && (
+        <ImportDialog
+          feeds={feeds}
+          file={feedStep.file}
+          calendarId={feedStep.calendarId}
+          calendars={writable}
+          phone={phone}
+          online={online}
+          hour12={hour12}
+          zone={zone}
+          onClose={() => {
+            setFeedStep(null);
+          }}
+          onImported={(added, missed, calendarName) => {
+            setFeedStep(null);
+            reload();
+            say(
+              `Imported ${added === 1 ? "1 event" : `${String(added)} events`} into “${calendarName}”.` +
+                (missed > 0
+                  ? ` ${missed === 1 ? "1 event was" : `${String(missed)} events were`} not added.`
+                  : ""),
+            );
+          }}
+        />
+      )}
+    </>
+  ) : null;
 
   /** The editor of `occ`: the series (`series`) or this day only. */
   const editorFor = async (occ: OccurrenceWire, series: boolean): Promise<EventEditorWire> => {
@@ -1172,7 +1558,48 @@ export function CalendarView({
         setStepBusy(false);
       }
     }
+    // This One And All After It: a later day (not the first, not one changed on its own) of
+    // a series without people; for a meeting the question says why it is not offered.
+    if (writer?.splitSeries && !occ.changed) {
+      setStepBusy(true);
+      try {
+        const series = await editorFor(occ, true);
+        const sf = series.fields;
+        if (sf && series.editable && sf.attendees.length > 0) {
+          setStep({ kind: "ask", action: "change", occ, afterReason: SPLIT_MEETING_TEXT });
+          return;
+        }
+        if (sf && series.editable) {
+          const day = await editorFor(occ, false);
+          if (
+            day.fields &&
+            day.editable &&
+            day.occurrence !== null &&
+            !isFirstDay(sf, day.fields)
+          ) {
+            setStep({ kind: "ask", action: "change", occ, after: { series, day } });
+            return;
+          }
+        }
+      } catch (e) {
+        failed("The Event Cannot Be Opened", e);
+        return;
+      } finally {
+        setStepBusy(false);
+      }
+    }
     setStep({ kind: "ask", action: "change", occ });
+  };
+  /** This One And All After It: the series' editor, from this day, saved as a split. */
+  const openSplit = (series: EventEditorWire, day: EventEditorWire) => {
+    if (!series.fields || !day.fields || day.occurrence == null) return;
+    setStep({
+      kind: "edit",
+      editor: series,
+      initial: fromDay(series.fields, day.fields),
+      split: { occurrence: day.occurrence },
+      n: Date.now(),
+    });
   };
   const startDelete = async (occ: OccurrenceWire, event: EventWire | null) => {
     const role = roleOf(event);
@@ -1323,6 +1750,8 @@ export function CalendarView({
     answer: AnswerChoice,
     /** Undo of a decline: the event is read again first (the decline changed its version). */
     fresh = false,
+    /** Meetings D3: Answer As… was chosen (the event does not name your address). */
+    asSelf = false,
   ) => {
     if (!writer) return;
     const name = clean(event.summary) || "No Title";
@@ -1332,7 +1761,12 @@ export function CalendarView({
       const revision = fresh
         ? ((await client.event(event.id)).revision ?? "")
         : (event.revision ?? "");
-      const result = await writer.answerEvent(event.id, { answer, revision, sendReply: true });
+      const result = await writer.answerEvent(event.id, {
+        answer,
+        revision,
+        sendReply: true,
+        ...(asSelf ? { answerAsSelf: true } : {}),
+      });
       reload();
       if (result.outcome === "saved") {
         // A declined invitation leaves the calendar views (unless declined ones are shown).
@@ -1354,7 +1788,7 @@ export function CalendarView({
               ? {
                   label: "Undo",
                   run: () => {
-                    void answerEvent(occ, event, before, true);
+                    void answerEvent(occ, event, before, true, asSelf);
                   },
                 }
               : hidden
@@ -1418,22 +1852,26 @@ export function CalendarView({
       if (day && (day < range.from || day >= range.to)) setAnchor(day);
     }
   };
-  // The toast leaves after a while.
+  // The toast leaves after a while; not while the pointer is on it or it has the focus
+  // (Undo stays within reach, review L6): its time starts again once left.
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toastHeld) return;
     const t = window.setTimeout(() => {
       setToast(null);
-    }, 8000);
+    }, toast.ms ?? 8000);
     return () => {
       window.clearTimeout(t);
     };
-  }, [toast]);
+  }, [toast, toastHeld]);
 
   // A reminder's Open: its day is shown, and the event opened once the days are read.
   const [showSeen, setShowSeen] = useState(0);
-  const [pendingShow, setPendingShow] = useState<{ eventId: string; occurrence: number } | null>(
-    null,
-  );
+  const [pendingShow, setPendingShow] = useState<{
+    eventId: string;
+    occurrence: number;
+    /** A search result: the occurrence's own key. */
+    key?: string;
+  } | null>(null);
   if (show && show.n !== showSeen) {
     setShowSeen(show.n);
     setPendingShow({ eventId: show.eventId, occurrence: show.occurrence });
@@ -1441,7 +1879,7 @@ export function CalendarView({
   }
   // Once the days are read, the event is opened (during render: state of this view only).
   if (pendingShow && events.data) {
-    const key = `${pendingShow.eventId}@${String(pendingShow.occurrence)}`;
+    const key = pendingShow.key ?? `${pendingShow.eventId}@${String(pendingShow.occurrence)}`;
     const occ =
       occs.find((o) => o.key === key) ?? occs.find((o) => o.eventId === pendingShow.eventId);
     if (occ) {
@@ -1452,6 +1890,124 @@ export function CalendarView({
       setOpen({ occ, focusId: id });
     }
   }
+
+  // ---------------------------------------------------------------- searching events
+
+  // A result chosen: the calendar jumps to its day and opens it; the results stay.
+  const chooseHit = (hit: EventSearchHitWire) => {
+    const o = hit.occurrence;
+    setPendingShow({ eventId: o.eventId, occurrence: o.start, key: o.key });
+    const day = o.allDay ? fromDayKey(o.startDate) : null;
+    setAnchor(day ?? shownDate(o.start, shown));
+  };
+  const hiddenCals = useMemo(() => calendars.filter((c) => !c.shown), [calendars]);
+  const shownCals = calendars.length - hiddenCals.length;
+  // Search It Too: the hidden calendars are shown (each starts a sync of its account). They
+  // keep no events until that sync ends: until then the panel says they are still syncing,
+  // and the search runs again once it ended (not before, when it would look complete).
+  const [searchShown, setSearchShown] = useState<{ ids: readonly string[]; ended: number }>({
+    ids: [],
+    ended: 0,
+  });
+  if (searchShown.ids.length > 0 && searchShown.ended !== syncsEnded)
+    setSearchShown({ ids: [], ended: syncsEnded });
+  const syncingNames = searchShown.ids
+    .map((id) => cals.get(id)?.cal)
+    .filter((c): c is CalendarWire => c !== undefined && c.shown)
+    .map((c) => clean(c.name) || "Calendar");
+  const shownKey = calendars
+    .filter((c) => c.shown && !searchShown.ids.includes(c.id))
+    .map((c) => c.id)
+    .join(",");
+  const searchHidden = () => {
+    const ids = hiddenCals.filter((c) => !shownBusy.has(c.id));
+    for (const c of ids) setShown(c, true);
+    setSearchShown({ ids: ids.map((c) => c.id), ended: syncsEnded });
+  };
+  const phoneSearchRef = useRef<HTMLInputElement>(null);
+  const searchListId = EVENT_SEARCH_ID;
+  const searching = eventSearch && client.searchEvents ? eventSearch : null;
+  // (Called while rendering below, once the status words are known.)
+  const searchPanel = (bar?: ReactNode) =>
+    searching && client.searchEvents ? (
+      <EventSearchPanel
+        search={client.searchEvents}
+        control={
+          phone
+            ? {
+                ...searching,
+                onFocusBox: () => {
+                  phoneSearchRef.current?.focus();
+                },
+              }
+            : searching
+        }
+        zone={zone}
+        shownZone={shown}
+        showDeclined={showDeclined}
+        hour12={hour12}
+        now={now}
+        cals={cals}
+        shownCount={shownCals}
+        hidden={hiddenCals}
+        onSearchHidden={searchHidden}
+        hiddenBusy={shownBusy.size > 0}
+        syncing={syncingNames}
+        online={online}
+        local={isTauri()}
+        syncedClock={syncedClock}
+        rerun={`${String(syncsEnded)}:${shownKey}`}
+        onChoose={chooseHit}
+        phone={phone}
+        listId={searchListId}
+        bar={bar}
+      />
+    ) : null;
+
+  // ---------------------------------------------------------------- moving events
+
+  const moveCalendars: MoveCalendar[] = useMemo(
+    () =>
+      accounts.flatMap((a) =>
+        a.calendars.map((c) => ({
+          id: c.id,
+          name: c.name,
+          accountId: a.accountId,
+          email: a.email,
+          readOnly: c.readOnly,
+          colorIndex: c.colorIndex,
+        })),
+      ),
+    [accounts],
+  );
+  const moves = useEventMoves({
+    writer,
+    online,
+    hour12,
+    calendars: moveCalendars,
+    editorFor,
+    loneChangedDay,
+    reload,
+    say: (text, action, ms) => {
+      say(text, false, action, ms);
+    },
+    notice: (title, text) => {
+      setStep({ kind: "notice", title, text });
+    },
+    openEditor: (editor, fields) => {
+      setStep({ kind: "edit", editor, initial: fields, n: Date.now() });
+    },
+    gone: (eventId) => {
+      if (open?.occ.eventId === eventId) setOpen(null);
+    },
+    dataStamp: events.data,
+    // A keyboard move past the days shown: the view follows it (review M6).
+    shows: (day) => range.days.some((d) => dayKey(d) === dayKey(day)),
+    follow: (day) => {
+      setAnchor(day);
+    },
+  });
+  const drawnOccs = moves.drawn(occs);
 
   // ---------------------------------------------------------------- keys
 
@@ -1508,6 +2064,17 @@ export function CalendarView({
     onOpen: openEvent,
     onFocusId: setFocusId,
     onRove: rove,
+    // Agenda is a list, not a grid of times: no dragging and no M there (review L5).
+    drag:
+      writer && current !== "agenda"
+        ? {
+            marks: moves.marks,
+            pointer: moves.pointerProps,
+            consumeClick: moves.consumeClick,
+            keyDown: moves.keyDown,
+            startKeys: moves.startKeys,
+          }
+        : undefined,
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -1675,6 +2242,12 @@ export function CalendarView({
           {shownError}
         </p>
       )}
+      {addMenu.length > 0 && found && (
+        <div className="cal-add">
+          <span className="cal-add-label">Calendars</span>
+          <MoreMenu label="Add Calendar" items={addMenu} phone={phone} icon="plus" />
+        </div>
+      )}
       <CalendarsList
         accounts={accounts}
         syncs={syncs}
@@ -1682,6 +2255,8 @@ export function CalendarView({
         busy={shownBusy}
         onShown={setShown}
         idBase={idBase}
+        menuFor={feeds || exporter ? calendarMenu : undefined}
+        phone={phone}
       />
       {anyCalendars && (
         // Round three: meetings you declined are hidden; this shows them again (struck
@@ -1757,6 +2332,7 @@ export function CalendarView({
             </div>
           )}
           {whole}
+          {!phone && searching?.open && searchPanel()}
         </section>
         {liveRegion}
       </main>
@@ -1961,7 +2537,7 @@ export function CalendarView({
         <MonthGrid
           days={range.days}
           month={anchor}
-          occs={occs}
+          occs={drawnOccs}
           cals={cals}
           now={now}
           hour12={hour12}
@@ -2022,7 +2598,7 @@ export function CalendarView({
     return (
       <TimeGrid
         days={range.days}
-        occs={occs}
+        occs={drawnOccs}
         cals={cals}
         now={now}
         hour12={hour12}
@@ -2071,6 +2647,45 @@ export function CalendarView({
             Delete
           </button>
         )}
+        {!cancelled && why === null && current !== "agenda" && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            title="Or press M on the event"
+            onClick={() => {
+              moves.startKeys(openOcc);
+            }}
+          >
+            Move To Another Time
+          </button>
+        )}
+        {!cancelled && moves.canTransfer && why === null && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            onClick={() => {
+              void moves.pick(openOcc, "move");
+            }}
+          >
+            Move To Calendar…
+          </button>
+        )}
+        {!cancelled && moves.canTransfer && online && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            onClick={() => {
+              void moves.pick(openOcc, "copy");
+            }}
+          >
+            {openOcc.readOnly || roleOf(detEvent) === "attendee"
+              ? "Copy To My Calendar…"
+              : "Copy To Calendar…"}
+          </button>
+        )}
         {why && (
           <p className="help" id={`${headingId}-why`}>
             {why}
@@ -2099,8 +2714,14 @@ export function CalendarView({
               value: detEvent.myAnswer ?? null,
               busy: answering,
               disabled: online ? null : "Answering needs a connection.",
-              onAnswer: (a) => {
-                void answerEvent(openOcc, detEvent, a);
+              // Meetings D3: not named among the people, answered as you only by Answer As….
+              answerAs:
+                detEvent.myAnswer == null
+                  ? (accounts.find((a) => a.accountId === detEvent.accountId)?.email ?? null) ||
+                    null
+                  : null,
+              onAnswer: (a, asSelf) => {
+                void answerEvent(openOcc, detEvent, a, false, asSelf);
               },
             }
           : null
@@ -2147,12 +2768,16 @@ export function CalendarView({
           calendarName={calName(writeStep.occ.calendarId)}
           changedDay={writeStep.occ.changed}
           attendees={writeStep.action === "delete" ? (writeStep.attendees ?? 0) : 0}
+          after={!!writeStep.after}
+          afterReason={writeStep.afterReason ?? null}
           busy={stepBusy}
           onCancel={() => {
             setStep(null);
           }}
-          onChoose={(series, tell) => {
-            if (writeStep.action === "change") void openEditor(writeStep.occ, series);
+          onChoose={(series, tell, fromHere) => {
+            if (writeStep.action === "change" && fromHere && writeStep.after)
+              openSplit(writeStep.after.series, writeStep.after.day);
+            else if (writeStep.action === "change") void openEditor(writeStep.occ, series);
             else
               void doDelete(
                 writeStep.occ,
@@ -2201,6 +2826,13 @@ export function CalendarView({
           editor={writeStep.editor}
           {...(writeStep.initial ? { initial: writeStep.initial } : {})}
           {...(writeStep.calendarId ? { initialCalendarId: writeStep.calendarId } : {})}
+          {...(writeStep.split ? { split: writeStep.split } : {})}
+          onSplitHalf={(t) => {
+            setStep(null);
+            setDraftState(null);
+            reload();
+            moves.showHalf(t);
+          }}
           zone={settings?.timeZone ?? zone}
           phone={phone}
           online={online}
@@ -2221,6 +2853,7 @@ export function CalendarView({
           }}
         />
       )}
+      <MoveDialogs moves={moves} />
       {writeStep?.kind === "deleted" && (
         <RecentlyDeletedDialog
           writer={writer}
@@ -2234,10 +2867,36 @@ export function CalendarView({
             reload();
             say(count === 1 ? "Put back 1 event." : `Put back ${String(count)} events.`);
           }}
+          removedSubscriptions={
+            feeds ? (
+              <RemovedSubscriptions
+                feeds={feeds}
+                online={online}
+                onRestored={(cal) => {
+                  reloadAll();
+                  say(`Put back “${clean(cal.name) || "Calendar"}” with its events.`);
+                }}
+              />
+            ) : undefined
+          }
         />
       )}
       {toast && (
-        <div className="cal-toast">
+        <div
+          className="cal-toast"
+          onPointerEnter={() => {
+            setToastHeld(true);
+          }}
+          onPointerLeave={() => {
+            setToastHeld(false);
+          }}
+          onFocus={() => {
+            setToastHeld(true);
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setToastHeld(false);
+          }}
+        >
           <span>{toast.text}</span>
           {toast.deleted && (
             <button
@@ -2255,7 +2914,7 @@ export function CalendarView({
             <button
               type="button"
               className="link-btn"
-              disabled={answering}
+              disabled={answering || moves.busy}
               onClick={() => {
                 const undo = toast.undo;
                 setToast(null);
@@ -2293,12 +2952,42 @@ export function CalendarView({
     // The editor's full-screen sheet is modal: the calendar behind it is inert (no Tab, no
     // screen-reader cursor) until it closes.
     const behindSheet = writeStep?.kind === "edit" ? true : undefined;
+    // Search fills the screen (view 3, phone); an event opened from it comes over it, and
+    // Back from the event returns to the results.
+    const searchScreen = searching?.open === true && open === null;
     return (
-      <main className="calendar calendar--phone" id={mainId} hidden={!visible} onKeyDown={onKey}>
+      <main
+        className="calendar calendar--phone"
+        id={mainId}
+        hidden={!visible}
+        onKeyDown={onKey}
+        {...dropHandlers}
+      >
+        {searching &&
+          searchScreen &&
+          searchPanel(
+            <PhoneSearchBar
+              id={`${searchListId}-box`}
+              inputRef={phoneSearchRef}
+              chrome={{
+                onCloseSearch: searching.onClose,
+                search: {
+                  value: searching.text,
+                  onChange: searching.onChange,
+                  onSubmit: searching.onSubmit,
+                  onEscape: searching.onClose,
+                  onDown: searching.onDown,
+                  placeholder: "Search Events",
+                  label: "Search Events",
+                  controls: searchListId,
+                },
+              }}
+            />,
+          )}
         <section
           className="cal-main"
           aria-label="Calendar"
-          hidden={open !== null}
+          hidden={open !== null || searchScreen}
           ref={bodyRef}
           inert={behindSheet}
         >
@@ -2308,6 +2997,18 @@ export function CalendarView({
             sub={phoneView === "agenda" ? spanText(range) : statusText}
             right={
               <>
+                {searching && (
+                  <button
+                    type="button"
+                    className="icon-btn tap"
+                    id={EVENT_SEARCH_BUTTON_ID}
+                    aria-label="Search Events"
+                    title="Search Events (/)"
+                    onClick={searching.onOpen}
+                  >
+                    <Icon name="search" size="lg" />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-ghost tap-text"
@@ -2359,6 +3060,8 @@ export function CalendarView({
         {detailsPane}
         {drawerPane}
         {writeDialogs}
+        {feedDialogs}
+        {exportDialog}
         {liveRegion}
       </main>
     );
@@ -2370,6 +3073,7 @@ export function CalendarView({
       id={mainId}
       hidden={!visible}
       onKeyDown={onKey}
+      {...dropHandlers}
     >
       {!inDrawer && pane}
       {drawerPane}
@@ -2438,9 +3142,12 @@ export function CalendarView({
         {banners.length > 0 && <div className="cal-banner">{banners}</div>}
         {softError && <div className="cal-banner">{softError}</div>}
         <div className="cal-body">{body}</div>
+        {searching?.open && searchPanel()}
       </section>
       {detailsPane}
       {writeDialogs}
+      {feedDialogs}
+      {exportDialog}
       {liveRegion}
     </main>
   );

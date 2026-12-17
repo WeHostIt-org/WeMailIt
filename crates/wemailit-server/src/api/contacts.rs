@@ -79,6 +79,9 @@ pub enum Counted {
     Write,
     /// `mail_contacts_recipients` (lists expanded into their members).
     Recipients,
+    /// `mail_contacts_duplicates`: Find Duplicates over a whole account
+    /// ([`super::contacts_merge`]).
+    Duplicates,
 }
 
 // ---------------------------------------------------------------------------
@@ -362,14 +365,15 @@ pub struct ContactSummaryView {
     pub company: String,
     /// Its address book is read-only on the server.
     pub read_only: bool,
-    /// A contact list (a vCard of kind `group`), not a person. Lists are
-    /// read-only in this version.
+    /// A contact list (a vCard of kind `group`, or SOGo's own list), not a
+    /// person: changed with `PUT /mail/lists/{listId}`, never the contact
+    /// editor.
     pub list: bool,
     /// A list's members (0 for a person).
     pub members: u32,
 }
 
-fn summary_view(s: ContactSummary) -> ContactSummaryView {
+pub(super) fn summary_view(s: ContactSummary) -> ContactSummaryView {
     ContactSummaryView {
         id: s.id.0.to_string(),
         book_id: s.book.0.to_string(),
@@ -402,6 +406,9 @@ pub struct ListMemberView {
     /// list's address); `null` when the contact has none (it is left out
     /// when sending).
     pub address: Option<String>,
+    /// The member's key in the list (opaque): name it in `remove` to take
+    /// the member out (`PUT /mail/lists/{listId}`).
+    pub key: Option<String>,
 }
 
 /// The members of a list, looked up in the list's own address book only.
@@ -430,6 +437,7 @@ fn list_view(l: ContactList) -> ListView {
                 contact_id: m.contact.map(|id| id.0.to_string()),
                 name: m.name,
                 address: m.address,
+                key: m.key,
             })
             .collect(),
         not_found: l.not_found,
@@ -688,13 +696,14 @@ pub struct ContactView {
     /// (`PUT /mail/contacts/{contactId}`). `null` when the server gave none.
     pub revision: Option<String>,
     /// WeMailIt can change this card: its address book is writable and the
-    /// card is safe to change line by line.
+    /// card is safe to change line by line. For a list: Edit List can
+    /// change it (`PUT /mail/lists/{listId}`).
     pub editable: bool,
     /// Why not: `read_only_book`, `unreadable`, `old_version`,
     /// `undecodable`, `no_version`, `too_large` (more lines than WeMailIt
     /// changes safely), `not_kept` (saved on the mail server but not
-    /// stored here yet: it shows after the next sync) or `list` (lists are
-    /// read-only in this version).
+    /// stored here yet: it shows after the next sync) or `list` (a list:
+    /// the contact editor never changes it).
     pub not_editable: Option<String>,
     /// What the editor starts from, read from the stored card (`null` when
     /// not editable). Send it unchanged as `base` with a change. Its note is

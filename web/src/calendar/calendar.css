@@ -216,6 +216,34 @@
   color: var(--color-warning-text);
 }
 
+/* View 5: the "…" of a calendar (Import, Refresh Now, Remove) and the pane's "+" menu. */
+.cal-row-more {
+  display: inline-flex;
+  flex: none;
+}
+
+.cal-pane .c-menu-group {
+  display: contents;
+}
+
+.cal-pane .c-danger {
+  color: var(--color-danger);
+}
+
+.cal-add {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-0) var(--space-2) var(--space-0) var(--space-4);
+}
+
+.cal-add-label {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+}
+
 .pane-empty {
   display: flex;
   gap: var(--space-2);
@@ -1632,6 +1660,143 @@ button.tg-dh:hover {
   display: block;
 }
 
+/* View 5: Subscribe To A Calendar, Change Subscription and Import "file.ics". */
+.feed-form {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.feed-form .dlg-text {
+  margin: var(--space-0);
+}
+
+.feed-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--field-sm), 1fr));
+  gap: var(--space-6);
+}
+
+.feed-target {
+  margin-top: var(--space-6);
+}
+
+/* Export As Calendar File (calendar-export-save-all.html, view 2). */
+.export-form .radios {
+  display: grid;
+  gap: var(--space-4);
+}
+
+/* Each choice's explanation sits inside its label text, on a line of its own. */
+.export-form .check .help {
+  display: block;
+}
+
+.export-file {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.export-file b {
+  color: var(--color-text);
+}
+
+.export-form .help .icon {
+  vertical-align: middle;
+}
+
+.feed-sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+
+.ics-list {
+  max-height: var(--ics-preview-h);
+  margin-top: var(--space-5);
+  overflow-y: auto;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.ics-row {
+  display: grid;
+  grid-template-columns: auto minmax(var(--space-0), 1fr) auto;
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--space-4) var(--space-5);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.ics-row:first-child {
+  border-top: var(--space-0);
+}
+
+.ics-row input {
+  margin: var(--space-0);
+  accent-color: var(--color-accent);
+}
+
+.ics-text {
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.ics-row .m {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.ics-row.skip {
+  color: var(--color-text-faint);
+  cursor: default;
+}
+
+.feed-limits {
+  margin-top: var(--space-5);
+}
+
+.feed-body {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-5) var(--gutter-touch);
+}
+
+.feed-sheet .ics-list {
+  max-height: none;
+}
+
+.feed-removed {
+  margin-top: var(--space-7);
+  padding-top: var(--space-5);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.feed-removed-head {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.feed-removed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+}
+
+.feed-removed-row > span {
+  min-width: var(--space-0);
+}
+
 /* The editor on a phone: a full-screen sheet, Close left and Save right. */
 .ev-page {
   position: fixed;
@@ -1657,6 +1822,17 @@ button.tg-dh:hover {
   flex: 1;
   overflow-y: auto;
   padding: var(--space-2) var(--gutter-touch) var(--space-10);
+}
+
+/* Export on a phone (calendar-export-save-all.html, view 5, D11): the editor's page and bar.
+   A long calendar name ends in "…" so Cancel and Export stay in view, and the form scrolls
+   clear of the phone's home bar. */
+.export-bar-title {
+  min-width: var(--space-0);
+}
+
+.export-scroll {
+  padding-bottom: calc(var(--space-10) + env(safe-area-inset-bottom, var(--space-0)));
 }
 
 .ev-page .ev-row {
@@ -1932,4 +2108,306 @@ button.tg-dh:hover {
   flex-wrap: wrap;
   gap: var(--space-4);
   margin-top: var(--space-3);
+}
+
+/* ------------------------------------------------ moving events (calendar-next.html, view 7) */
+
+/* The event at its old place while it moves. */
+.ev.ghost,
+.ad-ev.ghost,
+.mchip.ghost {
+  opacity: var(--ev-ghost-opacity);
+  border-style: dashed;
+  border-color: var(--ev-fg);
+  pointer-events: none;
+}
+
+.ev.moving,
+.ad-ev.moving,
+.mchip.moving {
+  z-index: 3;
+  overflow: visible;
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--space-0);
+  cursor: grabbing;
+  touch-action: none;
+}
+
+.ev.saving,
+.ad-ev.saving,
+.mchip.saving {
+  cursor: progress;
+}
+
+/* "Wed 2 Dec · 14:30 – 15:30" above the event moving, "Saving…" once let go. */
+.ev-tip {
+  position: absolute;
+  bottom: calc(100% + var(--space-2));
+  left: var(--space-0);
+  z-index: var(--z-tooltip);
+  padding: var(--space-1) var(--space-4);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ad-ev,
+.mchip {
+  position: relative;
+}
+
+/* The bottom edge of a timed event: dragged, the event gets longer or shorter. */
+.ev-grip {
+  position: absolute;
+  right: var(--space-0);
+  bottom: var(--space-0);
+  left: var(--space-0);
+  height: var(--ev-grip-h);
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.ev.ghost .ev-grip {
+  display: none;
+}
+
+/* The calendar picker (Move To Calendar…, Copy To Calendar…, Copy To My Calendar…). */
+.mv-cals {
+  display: grid;
+  gap: var(--space-6);
+  margin: var(--space-6) var(--space-0);
+}
+
+.mv-acct {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  padding: var(--space-0);
+  border: none;
+}
+
+.mv-acct legend {
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.mv-cal {
+  align-items: center;
+}
+
+.mv-cal.off {
+  color: var(--color-text-faint);
+}
+
+.mv-dot {
+  flex: none;
+  width: var(--space-5);
+  height: var(--space-5);
+  border-radius: var(--radius-pill);
+  background: var(--ev-fg);
+}
+
+.ev-acts-wrap {
+  flex-wrap: wrap;
+}
+
+@media (pointer: coarse) {
+  .ev-grip {
+    height: calc(var(--ev-grip-h) * 2);
+  }
+}
+
+/* ---------- Searching events (calendar-next.html, view 3) ---------- */
+.sr-pane {
+  position: absolute;
+  top: var(--space-0);
+  right: var(--space-0);
+  bottom: var(--space-0);
+  z-index: var(--z-menu);
+  display: flex;
+  flex-direction: column;
+  width: min(var(--search-pane-w), 100%);
+  background: var(--color-surface-raised);
+  border-left: var(--border-width) solid var(--color-border-strong);
+}
+
+.sr-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.sr-head h2 {
+  flex: 1;
+  min-width: var(--space-0);
+  margin: var(--space-0);
+  overflow: hidden;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sr-scroll {
+  flex: 1;
+  min-height: var(--space-0);
+  overflow-y: auto;
+}
+
+.sr-day {
+  padding: var(--space-2) var(--row-pad-x);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps);
+  text-transform: uppercase;
+}
+
+.sr-row {
+  display: grid;
+  grid-template-columns: var(--stripe-width) minmax(0, 1fr) auto;
+  gap: var(--space-5);
+  padding: var(--row-pad-y) var(--row-pad-x);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.sr-row:hover {
+  background: var(--color-surface-hover);
+}
+
+.sr-row[aria-selected="true"] {
+  background: var(--color-surface-selected);
+}
+
+.sr-row:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: calc(var(--focus-width) * -1);
+}
+
+.sr-row .bar {
+  border-radius: var(--radius-pill);
+  background: var(--ev-fg);
+}
+
+.sr-text {
+  min-width: var(--space-0);
+}
+
+.sr-row .t {
+  display: block;
+  overflow-wrap: anywhere;
+  font-weight: var(--font-weight-medium);
+}
+
+.sr-row .m {
+  display: block;
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.sr-row .w {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
+/* Cancelled or declined: struck through as in the grid, and said in words (".m strong"). */
+.sr-row.sr-off .t {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.sr-row .m strong {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* A found word: its own background and weight, never colour alone. */
+.sr-row mark {
+  border-radius: var(--radius-xs);
+  background: var(--color-warning-soft);
+  color: inherit;
+  font-weight: var(--font-weight-semibold);
+}
+
+.sr-skel {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--row-pad-y) var(--row-pad-x);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.sr-skel span {
+  display: block;
+  width: var(--skel-w-sum);
+  height: var(--skel-h);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
+}
+
+.sr-skel span + span {
+  width: var(--skel-w-name);
+}
+
+.sr-more {
+  margin: var(--space-0);
+  padding: var(--space-4) var(--row-pad-x);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.sr-foot {
+  padding: var(--space-4) var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-body);
+}
+
+.sr-foot .icon {
+  vertical-align: middle;
+}
+
+.sr-foot .link-btn {
+  display: inline;
+  font-size: inherit;
+}
+
+/* The phone: search fills the screen. */
+.calendar--phone > .sr-pane--phone {
+  position: static;
+  flex: 1;
+  width: auto;
+  min-height: var(--space-0);
+  border-left: var(--space-0);
+}
+
+.sr-pane--phone .sr-row {
+  grid-template-columns: var(--stripe-width) minmax(0, 1fr);
+  padding: var(--row-touch-pad-y) var(--gutter-touch);
+  font-size: var(--font-size-touch-sm);
+}
+
+.sr-pane--phone .sr-day,
+.sr-pane--phone .sr-foot {
+  padding-right: var(--gutter-touch);
+  padding-left: var(--gutter-touch);
+}
+
+.sr-pane--phone .sr-foot .link-btn {
+  min-height: var(--touch-min);
 }

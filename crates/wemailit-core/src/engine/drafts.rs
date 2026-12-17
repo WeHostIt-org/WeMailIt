@@ -73,6 +73,13 @@
 //! treats it as a real copy: it is recorded as live, kept, listed, and the
 //! save says the draft was changed elsewhere. One not found on the server
 //! (the `APPEND` never happened) is forgotten.
+//!
+//! ## Round two
+//!
+//! Choosing which copy to keep after a change elsewhere (the copy not kept
+//! goes to Trash) and Save To Sent are in [`round_two`]; neither adds a
+//! permanent removal: Save To Sent retires the draft through
+//! [`Scope::retire_after_send`], once its copy is in Sent.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -98,6 +105,9 @@ use crate::model::{
 };
 use crate::owner::OwnerId;
 use crate::store::{CopyState, DraftCopy, NewDraftCopy};
+
+mod round_two;
+pub use round_two::{ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, SavedToSent, TrashedCopy};
 
 /// Drafts larger than this (bytes, as [`draft_size`] counts, with kept and
 /// forwarded files) are saved automatically at most once every
@@ -177,7 +187,7 @@ pub enum OldCopy {
 
 /// What became of the draft a sent message was written in
 /// ([`SentCopyHandle`](crate::SentCopyHandle)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DraftRemoval {
@@ -275,6 +285,9 @@ pub struct OpenedDraft {
     /// `false` for an encrypted or signed draft WeMailIt cannot rebuild: it
     /// opens to read only.
     pub editable: bool,
+    /// When it was saved (Unix time: its `Date` header, else when the server
+    /// received it), for comparing two copies.
+    pub saved_at: Option<i64>,
 }
 
 /// One save per draft at a time, and the times of large saves.
@@ -342,6 +355,8 @@ struct SavePlan {
     /// Composed before anything is asked of the server (so a draft that
     /// cannot be written is refused first); again only on a conflict.
     composed: Composed,
+    /// The Send Later time written into the copy, if any.
+    send_at: Option<i64>,
 }
 
 /// Composes the copy to store, off the async threads.
@@ -361,6 +376,8 @@ async fn compose_copy(
 /// The copy a save continues.
 #[derive(Debug, Clone)]
 struct Base {
+    /// The message it was found by.
+    message: MessageId,
     account: AccountId,
     folder: FolderId,
     uidvalidity: Option<u32>,
@@ -407,6 +424,35 @@ fn all_kept_missing(kept: &[u32]) -> Error {
             .collect(),
         copy_missing: true,
     }
+}
+
+/// The saved copy a draft keeps files or pictures from is gone: every kept
+/// file as missing, or, when it keeps only pictures, its first picture.
+fn copy_missing(draft: &Draft) -> Error {
+    if draft.kept_attachments.is_empty() {
+        Error::PictureRefused {
+            kept: true,
+            place: 0,
+            problem: crate::compose::pictures::PictureProblem::NotFound,
+        }
+    } else {
+        all_kept_missing(&draft.kept_attachments)
+    }
+}
+
+/// The pictures in the text of a draft whose kept files and pictures are
+/// gathered: the kept ones (taken from the copy) first, then the new ones,
+/// each checked and cleaned off the async threads.
+async fn ready_pictures(
+    kept: Vec<crate::compose::pictures::OutgoingPicture>,
+    new: Vec<crate::compose::pictures::OutgoingPicture>,
+    html: Option<String>,
+) -> Result<Vec<crate::compose::pictures::OutgoingPicture>> {
+    if kept.is_empty() && new.is_empty() {
+        // No bytes to walk: only the check that the text shows none of its own.
+        return crate::compose::pictures::prepare_pictures(kept, new, html.as_deref());
+    }
+    blocking(move || crate::compose::pictures::prepare_pictures(kept, new, html.as_deref())).await
 }
 
 /// A kept-files refusal of [`crate::mime::kept_parts`], relabelled.
@@ -668,6 +714,7 @@ impl Scope {
             attachments: content.attachments,
             link,
             editable: !content.sealed,
+            saved_at: summary.date,
         })
     }
 
@@ -677,8 +724,26 @@ impl Scope {
         &self,
         account: AccountId,
         draft_id: Option<String>,
+        draft: Draft,
+        manual: bool,
+    ) -> Result<DraftSaved> {
+        // Not saved over while its scheduled send is going out (E4); the
+        // Send Later paths refuse that on their own.
+        self.refuse_while_scheduled_sending(draft_id.clone(), Vec::new())
+            .await?;
+        self.save_draft_at(account, draft_id, draft, manual, None)
+            .await
+    }
+
+    /// [`Self::save_draft`], writing the Send Later time `send_at` into the
+    /// copy ([`crate::later::SEND_AT_HEADER`]) when given.
+    pub(crate) async fn save_draft_at(
+        &self,
+        account: AccountId,
+        draft_id: Option<String>,
         mut draft: Draft,
         manual: bool,
+        send_at: Option<i64>,
     ) -> Result<DraftSaved> {
         if draft_id.as_deref().is_some_and(|id| !is_draft_id(id)) {
             return Err(Error::DraftNotSaved {
@@ -749,6 +814,7 @@ impl Scope {
                 draft_id: draft_id.clone(),
                 revision,
                 forwarded: forwarded.clone(),
+                send_at,
             },
         )
         .await?;
@@ -763,6 +829,7 @@ impl Scope {
             base_gone,
             revision,
             composed,
+            send_at,
         };
         let saved = self
             .run_detached(account, move |scope, access| async move {
@@ -800,8 +867,8 @@ impl Scope {
         if found.is_some() {
             return Ok((found, false));
         }
-        if !draft.kept_attachments.is_empty() {
-            return Err(all_kept_missing(&draft.kept_attachments));
+        if !draft.kept_attachments.is_empty() || !draft.kept_pictures.is_empty() {
+            return Err(copy_missing(draft));
         }
         draft.saved_copy = None;
         Ok((None, true))
@@ -882,6 +949,7 @@ impl Scope {
         }
         let ours = row.filter(|r| r.folder_path == location.folder_path);
         Ok(Some(Base {
+            message: id,
             account: summary.account_id,
             folder: summary.folder_id,
             uidvalidity: location.uidvalidity,
@@ -908,9 +976,10 @@ impl Scope {
     ) -> Result<Draft> {
         let each = limits.max_attachment_size;
         let mut files = Vec::new();
-        if !draft.kept_attachments.is_empty() {
+        let mut kept_pictures = Vec::new();
+        if !draft.kept_attachments.is_empty() || !draft.kept_pictures.is_empty() {
             let (Some(id), Some(_)) = (draft.saved_copy, base) else {
-                return Err(all_kept_missing(&draft.kept_attachments));
+                return Err(copy_missing(&draft));
             };
             let raw = match self.load_message(id).await {
                 Ok(Loaded::Cached(raw) | Loaded::Downloaded(raw, _)) => raw,
@@ -922,17 +991,29 @@ impl Scope {
                         ),
                     })
                 }
-                Err(Error::NotFound { .. }) => {
-                    return Err(all_kept_missing(&draft.kept_attachments))
-                }
+                Err(Error::NotFound { .. }) => return Err(copy_missing(&draft)),
                 Err(e) => return Err(e),
             };
-            let indices = std::mem::take(&mut draft.kept_attachments);
-            let room = limits.max_draft_size.saturating_sub(draft_size(&draft));
-            let kept = blocking(move || crate::mime::kept_parts(&raw, &indices, each, room))
-                .await
-                .map_err(|err| for_saving(kept_refusal(err)))?;
-            files.extend(kept);
+            let raw = std::sync::Arc::new(raw);
+            if !draft.kept_attachments.is_empty() {
+                let indices = std::mem::take(&mut draft.kept_attachments);
+                let room = limits.max_draft_size.saturating_sub(draft_size(&draft));
+                let raw = raw.clone();
+                let kept = blocking(move || crate::mime::kept_parts(&raw, &indices, each, room))
+                    .await
+                    .map_err(|err| for_saving(kept_refusal(err)))?;
+                files.extend(kept);
+            }
+            if !draft.kept_pictures.is_empty() {
+                let wanted = std::mem::take(&mut draft.kept_pictures);
+                let used = files
+                    .iter()
+                    .fold(draft_size(&draft), |n, a| n.saturating_add(a.data.len()));
+                let room = limits.max_draft_size.saturating_sub(used);
+                kept_pictures = blocking(move || crate::mime::kept_pictures(&raw, &wanted, room))
+                    .await
+                    .map_err(for_saving)?;
+            }
         }
         if !draft.forward_attachments.is_empty() {
             let Some(DraftLink::Forward(original)) = draft.link else {
@@ -951,6 +1032,8 @@ impl Scope {
         }
         files.append(&mut draft.attachments);
         draft.attachments = files;
+        let new_pictures = std::mem::take(&mut draft.pictures);
+        draft.pictures = ready_pictures(kept_pictures, new_pictures, draft.html.clone()).await?;
         // The real sizes, now that every file is here.
         check_draft(
             &Draft {
@@ -975,8 +1058,12 @@ impl Scope {
         copy: MessageId,
         draft_id: Option<&str>,
         kept: Vec<u32>,
+        kept_pictures: Vec<crate::compose::pictures::KeptPicture>,
         room: usize,
-    ) -> Result<Vec<crate::compose::OutgoingAttachment>> {
+    ) -> Result<(
+        Vec<crate::compose::OutgoingAttachment>,
+        Vec<crate::compose::pictures::OutgoingPicture>,
+    )> {
         let base = if draft_id.is_some_and(|d| !is_draft_id(d)) {
             None
         } else {
@@ -985,15 +1072,26 @@ impl Scope {
         // Without a draft id, only a draft of another program (no row here)
         // may be named: every copy this engine wrote has one.
         let base = base.filter(|b| draft_id.is_some() || b.ours.is_none());
+        let missing = |kept: &[u32]| {
+            if kept.is_empty() {
+                Error::PictureRefused {
+                    kept: true,
+                    place: 0,
+                    problem: crate::compose::pictures::PictureProblem::NotFound,
+                }
+            } else {
+                all_kept_missing(kept)
+            }
+        };
         if base.is_none() {
-            return Err(if kept.is_empty() {
+            return Err(if kept.is_empty() && kept_pictures.is_empty() {
                 message_not_found(copy)
             } else {
-                all_kept_missing(&kept)
+                missing(&kept)
             });
         }
-        if kept.is_empty() {
-            return Ok(Vec::new());
+        if kept.is_empty() && kept_pictures.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
         let raw = match self.load_message(copy).await {
             Ok(Loaded::Cached(raw) | Loaded::Downloaded(raw, _)) => raw,
@@ -1005,13 +1103,27 @@ impl Scope {
                     ),
                 })
             }
-            Err(Error::NotFound { .. }) => return Err(all_kept_missing(&kept)),
+            Err(Error::NotFound { .. }) => return Err(missing(&kept)),
             Err(e) => return Err(e),
         };
         let each = self.inner().limits.max_attachment_size;
-        blocking(move || crate::mime::kept_parts(&raw, &kept, each, room))
-            .await
-            .map_err(kept_refusal)
+        blocking(move || {
+            let files = if kept.is_empty() {
+                Vec::new()
+            } else {
+                crate::mime::kept_parts(&raw, &kept, each, room).map_err(kept_refusal)?
+            };
+            let used = files
+                .iter()
+                .fold(0usize, |n, a| n.saturating_add(a.data.len()));
+            let pictures = if kept_pictures.is_empty() {
+                Vec::new()
+            } else {
+                crate::mime::kept_pictures(&raw, &kept_pictures, room.saturating_sub(used))?
+            };
+            Ok((files, pictures))
+        })
+        .await
     }
 
     /// The save, under the account's sync lock (see the module docs).
@@ -1063,6 +1175,7 @@ impl Scope {
             base_gone,
             mut revision,
             mut composed,
+            send_at,
         } = plan;
         session.enable_qresync().await?;
         let selected = session.select(&place.path).await?;
@@ -1103,6 +1216,19 @@ impl Scope {
         for (uid, m) in &marks {
             if m.draft_id.as_deref() != Some(draft_id.as_str()) {
                 // `HEADER` search matches part of a value: not this draft.
+                continue;
+            }
+            // The very copy this save continues, written by WeMailIt on
+            // another device (no record here: a draft opened from there, or
+            // the other copy chosen after a conflict): the predecessor, not a
+            // change elsewhere. It goes to Trash below, never further.
+            if base_here.is_some_and(|b| {
+                b.ours.is_none()
+                    && b.uidvalidity == Some(validity)
+                    && b.uid == *uid
+                    && b.message_id_header.is_some()
+                    && b.message_id_header == m.message_id
+            }) {
                 continue;
             }
             let row = rows.iter().find(|r| {
@@ -1177,6 +1303,7 @@ impl Scope {
                     draft_id: draft_id.clone(),
                     revision,
                     forwarded,
+                    send_at,
                 },
             )
             .await?;
@@ -1807,12 +1934,27 @@ impl Scope {
     /// After a send whose Sent copy was saved: retires the draft it came
     /// from, in the session of the sending account (`account`), and says
     /// what became of it. The draft `copy` was checked to be this owner's
-    /// before the send.
+    /// before the send. A draft that stays (`not_removed`) is listed as kept
+    /// here.
     pub(super) async fn retire_after_send(
         &self,
         session: &mut Session,
         account: AccountId,
         copy: MessageId,
+    ) -> DraftRemoval {
+        self.retire_sent_as(session, account, copy, DraftSentState::KeptHere)
+            .await
+    }
+
+    /// [`Self::retire_after_send`], with a draft that stays marked `stays`:
+    /// [`DraftSentState::KeptHere`] after a send, [`DraftSentState::InSent`]
+    /// after Save To Sent (the message is in Sent now).
+    pub(super) async fn retire_sent_as(
+        &self,
+        session: &mut Session,
+        account: AccountId,
+        copy: MessageId,
+        stays: DraftSentState,
     ) -> DraftRemoval {
         let outcome = self.retire_sent_draft(session, account, copy).await;
         let removal = match outcome {
@@ -1849,8 +1991,9 @@ impl Scope {
             }
             // WeMailIt's own copy that stays (no size to check, or a server
             // that can neither remove nor move it): listed as kept here.
+            // After Save To Sent: listed as in Sent instead.
             DraftRemoval::NotRemoved => {
-                self.mark_sent_draft(copy, DraftSentState::KeptHere).await;
+                self.mark_sent_draft(copy, stays).await;
             }
             DraftRemoval::Removed | DraftRemoval::KeptHere => {}
         }
@@ -1989,6 +2132,15 @@ impl Scope {
     /// At a sync: the removals still to be done for `account` (at most
     /// [`REMOVALS_PER_SYNC`]), each checked again. Failures are only logged.
     pub(super) async fn retire_pending(&self, session: &mut Session, account: AccountId) {
+        // Sent messages kept for Save To Sent past their time, or beyond the
+        // limits, go (their drafts stay, without Save To Sent).
+        if let Err(err) = self
+            .db()
+            .call(move |s| s.sweep_sent_copies_now(account))
+            .await
+        {
+            tracing::warn!(owner = %self.owner, error = %err, "dropping old kept sent messages failed");
+        }
         let rows = match self
             .db()
             .read(move |s| s.pending_draft_removals(account, REMOVALS_PER_SYNC))
@@ -2034,7 +2186,8 @@ impl Scope {
             .db()
             .call(move |s| {
                 if sent {
-                    s.set_draft_copy_sent(r, Some(DraftSentState::KeptHere))
+                    // Already in Sent (Save To Sent): it stays so marked.
+                    s.mark_draft_copy_kept(r)
                 } else {
                     s.supersede_draft_copy(r)
                 }

@@ -14,6 +14,11 @@ export interface ActionNotice {
   items?: string[];
   /** After the list. */
   tail?: string;
+  /**
+   * A partly done change that can be undone (D15): the button's text ("Undo The 5 That
+   * Moved") and its spoken name.
+   */
+  undo?: { text: string; label: string };
 }
 
 const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
@@ -33,6 +38,7 @@ export function addOutcomes(a: ActionOutcome, b: ActionOutcome): ActionOutcome {
     copiedNotRemoved: a.copiedNotRemoved + b.copiedNotRemoved,
     copiedMarkedDeleted: a.copiedMarkedDeleted + b.copiedMarkedDeleted,
     unknown: a.unknown + b.unknown,
+    ...(a.results || b.results ? { results: [...(a.results ?? []), ...(b.results ?? [])] } : {}),
   };
 }
 
@@ -166,6 +172,17 @@ export function refusedNotice(
   const where = verb === "move" && to !== undefined ? ` to ${to}` : "";
   const word = verb === "move" ? "Cannot move" : "Cannot change";
   return { text: `${word} ${theseConversations(conversations)}${where}: ${reason}` };
+}
+
+/** A tag change refused as a whole: "Cannot add Finance to these 3 conversations: …" */
+export function tagRefusedNotice(
+  name: string,
+  add: boolean,
+  conversations: number,
+  reason: string,
+): ActionNotice {
+  const verb = add ? `Cannot add ${name} to` : `Cannot take ${name} off`;
+  return { text: `${verb} ${theseConversations(conversations)}: ${reason}` };
 }
 
 /** Joins a refusal of some folders with the outcome of the others. */

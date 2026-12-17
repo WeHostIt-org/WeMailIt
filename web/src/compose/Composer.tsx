@@ -8,7 +8,10 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
-import type { SendRequestWire } from "../api/types.ts";
+import { problemText, type ScheduledWire, unix, whenText } from "../api/later.ts";
+import type { PictureInputWire, SendRequestWire } from "../api/types.ts";
+import { isTauri } from "../engine.ts";
+import { ChooseTimeDialog, SendLaterMenu } from "../later/LaterParts.tsx";
 import { clock, fileBadge } from "../mail/format.ts";
 import { useContactsClient } from "../contacts/contactsClient.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -18,7 +21,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { Sheet, SheetItem } from "../ui/Sheet.tsx";
 import type { Recipient } from "./addresses.ts";
-import { useCompose } from "./composeApi.ts";
+import { type ChooseResult, type OtherCopy, useCompose } from "./composeApi.ts";
 import {
   type Banner,
   composerTitle,
@@ -36,8 +39,13 @@ import {
 } from "./composeState.ts";
 import { ConfirmDialog, LinkDialog } from "./Dialogs.tsx";
 import {
+  ChangedElsewhereBanner,
+  CompareCopiesDialog,
+  type CompareState,
+  type CopyChoice,
   DraftAnnouncer,
   DraftIndicator,
+  DraftToastView,
   ElsewhereNote,
   FolderMissingNote,
   LinkLine,
@@ -46,17 +54,37 @@ import {
 } from "./DraftParts.tsx";
 import {
   draftLink,
+  forwardIncluded,
+  forwardOffer,
   hostOf,
   messageBlocks,
+  messageHtml,
   missingFiles,
   missingFilesText,
+  missingPicturesText,
+  NO_PICTURE_PLAN,
+  pictureInputs,
+  picturePlan,
+  savePlan,
   sentDraft,
+  toggleForward,
+  widthOf,
   wireAddress,
   wireSubject,
 } from "./draftRequest.ts";
 import { runCommand } from "./editingEngine.ts";
 import { Editor, type EditorHandle, FormatToolbar } from "./Editor.tsx";
-import { normaliseText, toHtml, toText, withoutFormatting } from "./editorModel.ts";
+import {
+  DescriptionDialog,
+  DropTargets,
+  LargePhotoDialog,
+  PictureBar,
+  PictureList,
+  PictureNoteBar,
+} from "./PictureParts.tsx";
+import { useComposerPictures } from "./composerPictures.ts";
+import { useComposerSignatures } from "./ComposerSignatures.tsx";
+import { normaliseText, toText, withoutFormatting } from "./editorModel.ts";
 import {
   type AttachedFile,
   base64Of,
@@ -124,9 +152,7 @@ function forwardProblem(
       const m = /^forwardAttachments\[(\d+)\]$/.exec(problem.field);
       const index = m ? request.forwardAttachments?.[Number(m[1])] : undefined;
       const file =
-        index === undefined
-          ? undefined
-          : current.context?.body?.attachments.find((a) => a.id === String(index));
+        index === undefined ? undefined : forwardOffer(current).find((a) => a.id === String(index));
       const what = file
         ? `${safeFileName(file.fileName)} is no longer available from the original.`
         : "An attachment of the original is no longer available.";
@@ -142,6 +168,16 @@ function forwardProblem(
       return "The attachments of the original could not be included. Nothing was sent.";
   }
 }
+
+/** Now, in milliseconds (read when a scheduled message is settled, not while drawing). */
+function nowMs(): number {
+  return Date.now();
+}
+
+/** The states of a scheduled message that can be edited in the composer (D6). */
+const EDITABLE_STATES = new Set<ScheduledWire["state"]>(["waiting", "paused", "held", "not_sent"]);
+/** A draft's committed recipient lists. */
+type Recipients = Pick<Draft, "to" | "cc" | "bcc">;
 
 export function Composer({
   draftKey,
@@ -195,6 +231,82 @@ export function Composer({
   const [writing, setWriting] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const online = useOnline();
+  /** Round two: Compare Copies, the choice running, and why the last one moved nothing. */
+  const [compare, setCompare] = useState<CompareState | null>(null);
+  const [choosing, setChoosing] = useState<CopyChoice>(null);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
+  const compareRef = useRef<HTMLButtonElement>(null);
+  /** Counts Compare Copies reads, so an older read never replaces a newer one. */
+  const compareRead = useRef(0);
+  /** Bumped when a choice is done: the banner is gone, so the focus goes to the text. */
+  const [refocus, setRefocus] = useState(0);
+  useEffect(() => {
+    if (refocus > 0) root.current?.querySelector<HTMLElement>(".editor")?.focus();
+  }, [refocus]);
+
+  const openCompare = useCallback(
+    async (again: boolean) => {
+      const n = ++compareRead.current;
+      setCompare({ status: "loading", again });
+      try {
+        const other = await compose.loadOtherCopy(draftKey);
+        if (compareRead.current === n) setCompare({ status: "ready", other, again });
+      } catch (err) {
+        if (compareRead.current === n)
+          setCompare({
+            status: "error",
+            message: err instanceof Error ? err.message : String(err),
+            again,
+          });
+      }
+    },
+    [compose, draftKey],
+  );
+
+  /** A choice runs (set in the handler itself, so a second press at once does nothing). */
+  const choosingRef = useRef(false);
+  /** Bumped to put the focus on Compare Copies' title again (the copies changed again). */
+  const [compareFocus, setCompareFocus] = useState(0);
+  const chooseCopy = useCallback(
+    async (keep: "mine" | "other", other: OtherCopy | undefined) => {
+      if (choosingRef.current) return;
+      choosingRef.current = true;
+      setChoosing(keep);
+      setChoiceError(null);
+      let result: ChooseResult;
+      try {
+        result = await compose.chooseCopy(draftKey, keep, other);
+      } finally {
+        choosingRef.current = false;
+      }
+      // Another press is running this choice already (this one did nothing).
+      if (result.kind === "running") return;
+      setChoosing(null);
+      switch (result.kind) {
+        case "done":
+          compareRead.current += 1;
+          setCompare(null);
+          setRefocus((n) => n + 1);
+          break;
+        case "changedAgain":
+          if (result.otherCopyId !== null) {
+            // Compared again from the top: the title has the focus, inside the dialog.
+            setCompareFocus((n) => n + 1);
+            void openCompare(true);
+          } else {
+            // No other copy is left: there is nothing to choose (a note says so).
+            compareRead.current += 1;
+            setCompare(null);
+            setRefocus((n) => n + 1);
+          }
+          break;
+        case "failed":
+          setChoiceError(result.message);
+          break;
+      }
+    },
+    [compose, draftKey, openCompare],
+  );
 
   const change = useCallback(
     (fn: (d: Draft) => Draft) => {
@@ -284,13 +396,134 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Files to attach (the picking, the Attach drop target, pictures sent as files). */
+  const attachFiles = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return;
+      change((d) => ({
+        ...d,
+        files: [...d.files, ...files.map((file) => ({ id: `f${String(nextFileId++)}`, file }))],
+      }));
+    },
+    [change],
+  );
+  /** A change the person did not make (a picture of a draft opened from Drafts loaded). */
+  const quiet = useCallback(
+    (fn: (d: Draft) => Draft) => {
+      update(draftKey, fn);
+    },
+    [update, draftKey],
+  );
+  const pics = useComposerPictures({
+    draft,
+    editor,
+    change,
+    quiet,
+    addFiles: attachFiles,
+    client: compose.client,
+    busy:
+      !draft ||
+      draft.status !== "editing" ||
+      draft.opened?.editable === false ||
+      draft.choosing === true,
+  });
+  const sigs = useComposerSignatures({
+    draftKey,
+    draft,
+    change,
+    quiet,
+    editor,
+    accounts: compose.accounts,
+    busy:
+      !draft ||
+      draft.status !== "editing" ||
+      draft.opened?.editable === false ||
+      draft.choosing === true,
+    phone: layout === "phone",
+    attachFiles,
+    pictures: pics.editorPictures,
+  });
+  const pictureInput = useRef<HTMLInputElement>(null);
+  /** After the description dialog: back to the button that opened it, else the text. */
+  const backToDescribe = () => {
+    window.setTimeout(() => {
+      const button = root.current?.querySelector<HTMLElement>(".pic-bar [data-describe]");
+      if (button) button.focus();
+      else editor.current?.focus();
+    }, 0);
+  };
+
+  // Send Later (send-later-snooze.html D1): only where drafts are saved on the server, and
+  // not while the administrator has switched it off (D31).
+  const laterClient = compose.savesDrafts ? compose.client?.laterStore : undefined;
+  const [laterOffered, setLaterOffered] = useState(false);
+  useEffect(() => {
+    let live = true;
+    laterClient?.isOffered().then(
+      (on) => {
+        if (live) setLaterOffered(on);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [laterClient]);
+  const [laterOpen, setLaterOpen] = useState(false);
+  // The Send Later menu of the arrow beside Send (D1, D2).
+  const [laterMenu, setLaterMenu] = useState(false);
+  // A quick choice that could not be scheduled: said under the buttons.
+  const [laterError, setLaterError] = useState<string | null>(null);
+  const laterArrow = useRef<HTMLButtonElement>(null);
+  // Editing a scheduled message (D6): it is paused while it is open here, so it never goes
+  // out half-edited; Keep Schedule saves it and puts it back on its time.
+  const schedDraftId = laterClient ? (draft?.server.draftId ?? null) : null;
+  const schedAccount = draft?.accountId ?? null;
+  const [sched, setSched] = useState<ScheduledWire | null>(null);
+  // Its time passed while it was being edited: closing asks what to do (nothing was sent).
+  const [timePassed, setTimePassed] = useState(false);
+  // Closing while it is paused asks first (E2): it never stays paused without the person
+  // knowing.
+  const [leavePaused, setLeavePaused] = useState(false);
+  useEffect(() => {
+    if (!laterClient || schedDraftId === null) return;
+    const run = { live: true };
+    laterClient.scheduled().then(
+      (list) => {
+        const item = list.items.find(
+          (i) =>
+            i.draftId === schedDraftId &&
+            i.accountId === schedAccount &&
+            EDITABLE_STATES.has(i.state),
+        );
+        if (!item || !run.live) return;
+        const pausing =
+          item.state === "waiting" ? laterClient.pause(item.id) : Promise.resolve(item);
+        return pausing.then(
+          (paused) => {
+            if (run.live) setSched(paused);
+          },
+          // Not paused (it may be going out right now): shown as it is, never hidden.
+          () => {
+            if (run.live) setSched(item);
+          },
+        );
+      },
+      () => undefined,
+    );
+    return () => {
+      run.live = false;
+    };
+  }, [laterClient, schedDraftId, schedAccount]);
+  const editing = sched !== null && sched.draftId === schedDraftId ? sched : null;
+
   // A draft closed with Save Draft while offline is kept on this device, out of sight.
   if (!draft || draft.parked) return null;
 
   const now = source.now();
   /** A draft WeMailIt cannot rebuild (encrypted or signed): shown to read only. */
   const readOnly = draft.opened?.editable === false;
-  const busy = draft.status !== "editing" || readOnly;
+  const busy = draft.status !== "editing" || readOnly || draft.choosing === true;
   const saves = compose.savesDrafts;
   /** Files of a draft opened from Drafts: kept on the server, sent from the saved copy. */
   const remoteFiles = draft.server.files.filter((f) => f.origin === "remote");
@@ -300,18 +533,23 @@ export function Composer({
   const limits = compose.limits.status === "ready" ? compose.limits.limits : null;
   const blocks = messageBlocks(draft, now);
   const text = normaliseText(toText(blocks));
-  const html = draft.format === "rich" ? toHtml(blocks) : null;
-  const textBytes = utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0);
+  const html = draft.format === "rich" ? messageHtml(draft, now, widthOf(draft)) : null;
+  // The pictures in the text count in the message's size (decision 13).
+  const plannedPictures = html === null ? NO_PICTURE_PLAN : picturePlan(draft, blocks);
+  const pictureBytes = plannedPictures.bytes;
+  const textBytes =
+    utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0) + pictureBytes;
   // A forward sends the original's attachments along (ticked by default); the server
   // takes them from the original, so they count here but are never uploaded.
   const forwarding = draft.kind === "reply" && draft.mode === "forward";
-  // Only attachments the server can name by number (its attachment index) are offered.
-  const origAttachments = (draft.context?.body?.attachments ?? []).filter((a) =>
-    /^\d{1,9}$/.test(a.id),
-  );
+  // Only attachments the server can name by number (its attachment index) are offered;
+  // the pictures of the original's text too, as files (decision 17).
+  const origAttachments = forwardOffer(draft);
+  /** Of those, the pictures the original's text shows (labelled as pictures). */
+  const pictureIds = new Set((draft.context?.body?.pictureFiles ?? []).map((p) => p.id));
   const forwardedFiles: ForwardedFile[] = forwarding
     ? origAttachments
-        .filter((a) => !draft.forwardLeftOut.includes(a.id))
+        .filter((a) => forwardIncluded(draft, a.id))
         .map((a) => ({ id: a.id, name: safeFileName(a.fileName), size: a.sizeBytes }))
     : [];
   const check = limits ? checkAttachments(draft.files, textBytes, limits, forwardedFiles) : null;
@@ -343,25 +581,17 @@ export function Composer({
 
   const addFiles = (files: File[]) => {
     if (busy || files.length === 0) return;
-    change((d) => ({
-      ...d,
-      files: [...d.files, ...files.map((file) => ({ id: `f${String(nextFileId++)}`, file }))],
-    }));
+    attachFiles(files);
   };
 
   const removeFile = (file: AttachedFile) => {
     change((d) => ({ ...d, files: d.files.filter((f) => f.id !== file.id) }));
   };
 
-  /** Ticks or unticks one of the original's attachments. */
+  /** Ticks or unticks one of the original's attachments (or pictures, decision 17). */
   const toggleForwarded = (attachmentId: string) => {
     if (busy) return;
-    change((d) => ({
-      ...d,
-      forwardLeftOut: d.forwardLeftOut.includes(attachmentId)
-        ? d.forwardLeftOut.filter((x) => x !== attachmentId)
-        : [...d.forwardLeftOut, attachmentId],
-    }));
+    change((d) => toggleForward(d, attachmentId));
   };
 
   const close = () => {
@@ -370,6 +600,11 @@ export function Composer({
 
   const requestClose = () => {
     if (draft.status === "sending") return;
+    if (editing?.state === "paused") setLeavePaused(true);
+    else closeNow();
+  };
+  /** Closes as Close does once nothing about a schedule is left to ask. */
+  const closeNow = () => {
     if (draft.status === "maybe" || !hasContent(draft)) close();
     // With drafts on the server: ask only when something changed since the last save
     // (drafts.html, view 4); a draft already in Drafts closes at once.
@@ -389,6 +624,7 @@ export function Composer({
   const setFrom = (accountId: string) => {
     const moved = accountId !== draft.accountId;
     change((d) => ({ ...d, accountId }));
+    if (moved) sigs.fromChanged(accountId);
     if (moved && saves) compose.saveDraft(draftKey);
   };
 
@@ -413,6 +649,11 @@ export function Composer({
 
   const setFormat = (format: "rich" | "plain") => {
     if (format === draft.format) return;
+    // Plain text cannot show pictures: asked first (decision 16).
+    if (format === "plain" && pics.inText.length > 0) {
+      pics.askPlain();
+      return;
+    }
     if (format === "plain") editor.current?.replace(withoutFormatting(draft.body));
     change((d) => ({ ...d, format }));
   };
@@ -490,7 +731,33 @@ export function Composer({
             serverErrors[m[1] as Field] = `The server did not accept an address here: ${f.message}`;
           else if (f.field === "link.messageId")
             messages.push("The message you are replying to or forwarding is no longer available.");
-          else if (f.field.startsWith("draft.")) {
+          else if (/^(draft\.keptPictures|pictures)(\[|$)/.test(f.field)) {
+            // A picture of the text was refused: say which and why; the files are fine.
+            const keptAt = /^draft\.keptPictures\[(\d+)\]/.exec(f.field);
+            const keptIndex = keptAt
+              ? request.draft?.keptPictures?.[Number(keptAt[1])]?.index
+              : undefined;
+            const picId =
+              keptIndex !== undefined
+                ? current.server.pictures.find((s) => s.index === keptIndex)?.id
+                : (() => {
+                    const at = /^pictures\[(\d+)\]/.exec(f.field);
+                    return at ? request.pictures?.[Number(at[1])]?.contentId : undefined;
+                  })();
+            const p = current.pictures.find((x) => x.id === picId);
+            messages.push(
+              `Nothing was sent. ${p ? `The picture ${p.name}` : "A picture in the text"}: ${f.message}`,
+            );
+            // A kept picture the saved copy no longer has goes with its bytes next time.
+            if (keptIndex !== undefined && f.code === "kept_file_missing")
+              update(draftKey, (d) => ({
+                ...d,
+                server: {
+                  ...d.server,
+                  pictures: d.server.pictures.filter((s) => s.index !== keptIndex),
+                },
+              }));
+          } else if (f.field.startsWith("draft.")) {
             // The saved draft (or one of its files) is gone: nothing was sent. Files only
             // it held stay listed, marked, until attached again or removed; the text is
             // saved as a new draft from now on.
@@ -554,10 +821,13 @@ export function Composer({
     }
   };
 
-  const trySend = async (opts: { skipSubject?: boolean; skipAttach?: boolean } = {}) => {
+  const trySend = async (
+    opts: { skipSubject?: boolean; skipAttach?: boolean; skipPlaceholders?: boolean } = {},
+  ) => {
     // A reply or forward waits for its original (or for it to fail): sending earlier would
-    // leave out the quote without saying so.
-    if (busy || quotePending) return;
+    // leave out the quote without saying so. A picture being read or made smaller is not
+    // in the text yet: Send waits for it too.
+    if (busy || quotePending || pics.working) return;
     const to = fields.to.current?.commit() ?? draft.to;
     const cc = fields.cc.current?.commit() ?? draft.cc;
     const bcc = fields.bcc.current?.commit() ?? draft.bcc;
@@ -572,6 +842,10 @@ export function Composer({
     );
     if (badField) {
       fields[badField].current?.focusBad();
+      return;
+    }
+    if (editing) {
+      sendEditedNow().catch(laterFailed);
       return;
     }
     if (!limits) {
@@ -602,6 +876,25 @@ export function Composer({
       }));
       return;
     }
+    // Pictures of the text that can be neither kept nor sent: never sent without them.
+    if (plannedPictures.missing.length > 0) {
+      update(draftKey, (d) => ({
+        ...d,
+        banner: {
+          kind: "invalid",
+          messages: [`Nothing was sent. ${missingPicturesText(plannedPictures.missing)}`],
+        },
+      }));
+      return;
+    }
+    // Placeholders of a template still in the text: asked first (D18).
+    if (
+      !opts.skipPlaceholders &&
+      !sigs.checkBeforeSend(() => {
+        void trySend({ ...opts, skipPlaceholders: true });
+      })
+    )
+      return;
     if (!opts.skipSubject && draft.subject.trim() === "") {
       setDialog("subject");
       return;
@@ -641,7 +934,30 @@ export function Composer({
       return;
     }
     let attachments: SendRequestWire["attachments"];
+    // The text's pictures: those in the saved copy are taken from it by index, the rest
+    // go with their bytes (decision 18: the server sends them as multipart/related).
+    const sentPictures =
+      html === null
+        ? NO_PICTURE_PLAN
+        : picturePlan(
+            { ...current, server: { ...current.server, ...(server ?? {}), savedCopyId } },
+            blocks,
+          );
+    // The save that ran meanwhile may have left a picture that only its copy held.
+    if (sentPictures.missing.length > 0) {
+      update(draftKey, (d) => ({
+        ...d,
+        status: "editing",
+        banner: {
+          kind: "invalid",
+          messages: [`Nothing was sent. ${missingPicturesText(sentPictures.missing)}`],
+        },
+      }));
+      return;
+    }
+    let pictures: PictureInputWire[];
     try {
+      pictures = await pictureInputs(sentPictures.upload);
       attachments = await Promise.all(
         current.files.map(async (f) => ({
           filename: fileNameOf(f.file),
@@ -656,7 +972,7 @@ export function Composer({
         banner: {
           kind: "failed",
           message:
-            "An attached file could not be read. Remove it and attach it again. Nothing was sent.",
+            "An attached file or a picture could not be read. Remove it and add it again. Nothing was sent.",
         },
       }));
       return;
@@ -677,6 +993,7 @@ export function Composer({
       ...(forwarding && current.context && forwardedFiles.length > 0
         ? { forwardAttachments: forwardedFiles.map((f) => Number(f.id)) }
         : {}),
+      ...(pictures.length > 0 ? { pictures } : {}),
       // The saved draft, and the files only it holds (a draft opened from Drafts).
       ...(savedCopyId !== null
         ? {
@@ -684,6 +1001,7 @@ export function Composer({
               savedCopyId,
               server?.draftId ?? null,
               keptRemote.map((f) => f.index),
+              sentPictures.kept,
             ),
           }
         : {}),
@@ -697,7 +1015,11 @@ export function Composer({
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const mod = e.ctrlKey || e.metaKey;
-    if (e.key === "Enter" && mod) {
+    if (e.key === "Enter" && mod && e.shiftKey) {
+      // Ctrl+Shift+Enter opens Send Later (D28).
+      e.preventDefault();
+      if (laterStore) openSendLater("menu");
+    } else if (e.key === "Enter" && mod) {
       e.preventDefault();
       void trySend();
     } else if (mod && !e.shiftKey && !e.altKey && e.code === "KeyS") {
@@ -716,6 +1038,314 @@ export function Composer({
     }
   };
 
+  const laterStore = laterOffered ? laterClient : undefined;
+  /** Checks the recipients as Send does, then opens the menu or Choose Date And Time. */
+  const openSendLater = (what: "menu" | "dialog") => {
+    if (!recipientsReady()) return;
+    if (what === "menu") setLaterMenu(true);
+    else setLaterOpen(true);
+  };
+  /**
+   * As Send checks them: someone to send to, and no address that cannot be used. The
+   * committed lists, for a save in this same render (E3), or `null`.
+   */
+  const recipientsReady = (): Recipients | null => {
+    if (busy || quotePending || pics.working) return null;
+    const to = fields.to.current?.commit() ?? draft.to;
+    const cc = fields.cc.current?.commit() ?? draft.cc;
+    const bcc = fields.bcc.current?.commit() ?? draft.bcc;
+    if ([...to, ...cc, ...bcc].length === 0) {
+      setRequired(true);
+      fields.to.current?.focus();
+      return null;
+    }
+    const badField = (["to", "cc", "bcc"] as const).find((f) =>
+      (f === "to" ? to : f === "cc" ? cc : bcc).some((r) => r.bad),
+    );
+    if (badField) {
+      fields[badField].current?.focusBad();
+      return null;
+    }
+    update(draftKey, (d) => ({ ...d, to, cc, bcc }));
+    return { to, cc, bcc };
+  };
+  const closeLaterMenu = () => {
+    setLaterMenu(false);
+    setLaterError(null);
+    laterArrow.current?.focus();
+  };
+  /** Saves the draft with its time: it then waits in Scheduled (the draft stays in Drafts). */
+  const scheduleAt = async (at: Date, zone?: string, lists?: Recipients) => {
+    const store = laterClient;
+    if (!store) return;
+    const answer = await saveWithTime(store, at, zone, lists);
+    setLaterOpen(false);
+    const item = answer.item;
+    compose.scheduled(draftKey, whenText(item.sendAt), () => {
+      // Undo: it stays a draft and opens again in the composer.
+      store.keepAsDraft(item.id).then(
+        (kept) => {
+          void compose.openDraft(kept.messageId, answer.saved.folderId);
+        },
+        () => undefined,
+      );
+    });
+  };
+  /**
+   * Saves the draft as it is now with its time `at` (a scheduled one keeps its item);
+   * `lists`: the recipients just committed, which this render's draft does not have yet.
+   */
+  const saveWithTime = async (
+    store: NonNullable<typeof laterClient>,
+    at: Date,
+    zone?: string,
+    lists?: Recipients,
+  ) => {
+    const server = await compose.whenSaved(draftKey);
+    const current: Draft = {
+      ...draft,
+      ...(lists ?? {}),
+      server: { ...draft.server, ...(server ?? {}) },
+    };
+    const plan = await savePlan(current, account, new Date());
+    return store.schedule(draft.accountId, plan.request, unix(at), zone);
+  };
+  const failureText = (e: unknown) =>
+    e instanceof Error && e.message ? e.message : "That did not work. Try again.";
+  const laterFailed = (e: unknown) => {
+    setLaterError(failureText(e));
+  };
+  /** Keep Schedule (D6): saved, and back on its time; a time gone by asks first. */
+  const keepSchedule = () => {
+    if (!editing) return;
+    const lists = recipientsReady();
+    if (!lists) return;
+    if (editing.sendAt * 1000 <= nowMs() + 120_000) {
+      setTimePassed(true);
+      return;
+    }
+    setLaterError(null);
+    scheduleAt(new Date(editing.sendAt * 1000), editing.timeZone, lists).catch(laterFailed);
+  };
+  /**
+   * Send for a scheduled message being edited: its copy is saved as it is now, then sent
+   * at once through its schedule (so it is sent once, and leaves Drafts after its Sent copy).
+   */
+  const sendEditedNow = async () => {
+    if (!editing || !laterClient) return;
+    const lists = recipientsReady();
+    if (!lists) return;
+    const store = laterClient;
+    setLaterError(null);
+    // Saved with a time 10 minutes ahead, so the copy is the one sent; then sent at once.
+    const answer = await saveWithTime(store, new Date(nowMs() + 600_000), editing.timeZone, lists);
+    let r: Awaited<ReturnType<typeof store.sendNow>>;
+    try {
+      r = await store.sendNow(answer.item.id);
+    } catch (e) {
+      await pauseAgain(store, answer.item, failureText(e));
+      return;
+    }
+    if (r.outcome === "sent") compose.laterDone(draftKey, "Sent.");
+    // Not sent and back to waiting (to be tried again): paused, never sent later unseen.
+    else if (r.item.state === "waiting")
+      await pauseAgain(store, r.item, problemText(r.item.problem));
+    else {
+      setSched(r.item);
+      setLaterError(problemText(r.item.problem));
+    }
+  };
+  /**
+   * Send failed after the save put it on a time 10 minutes ahead (E1): it is paused again
+   * and the person is told, so it never goes out later without them knowing. When even the
+   * pause fails, they are told when it would go and how to stop it.
+   */
+  const pauseAgain = async (
+    store: NonNullable<typeof laterClient>,
+    item: ScheduledWire,
+    why: string,
+  ) => {
+    try {
+      setSched(await store.pause(item.id));
+      setLaterError(`${why} It was not sent, and it is paused: nothing goes out until you choose.`);
+    } catch {
+      setSched(item);
+      setLaterError(
+        `${why} It was not sent, and it could not be paused: it goes out ${whenText(item.sendAt)} unless you choose Keep As Draft or pause it in Scheduled.`,
+      );
+    }
+  };
+  /** Keep As Draft for a scheduled message being edited: off the schedule, kept in Drafts. */
+  const keepEditedAsDraft = async () => {
+    if (!editing || !laterClient) return;
+    setLaterError(null);
+    await compose.whenSaved(draftKey);
+    await laterClient.keepAsDraft(editing.id);
+    compose.laterDone(draftKey, "Kept as a draft. It stays in Drafts.");
+  };
+  const scheduledNote = editing && (
+    <div className="callout later-edit-note">
+      <Icon name="clock" />
+      <div>
+        <p>
+          <strong>Scheduled for {whenText(editing.sendAt)}.</strong>{" "}
+          {editing.state === "waiting"
+            ? "It is not paused: it goes out at that time. Keep Schedule saves your changes first."
+            : "It is not sent while you edit. Keep Schedule saves it and keeps the time."}
+        </p>
+        <div className="acts">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={busy}
+            onClick={keepSchedule}
+          >
+            Keep Schedule
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  const leavePausedDialog = leavePaused && editing && (
+    <ConfirmDialog
+      title="Keep It Scheduled?"
+      sheet={phone}
+      text={
+        <>
+          This message is <strong>paused</strong>: it is not sent at {whenText(editing.sendAt)}{" "}
+          unless you choose Keep Schedule.
+        </>
+      }
+      onCancel={() => {
+        setLeavePaused(false);
+      }}
+    >
+      <button
+        type="button"
+        className="btn btn-primary"
+        data-autofocus
+        onClick={() => {
+          setLeavePaused(false);
+          keepSchedule();
+        }}
+      >
+        Keep Schedule
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          setLeavePaused(false);
+          closeNow();
+        }}
+      >
+        Leave It Paused
+      </button>
+    </ConfirmDialog>
+  );
+  const timePassedDialog = timePassed && editing && (
+    <ConfirmDialog
+      title="Its Time Passed While You Edited"
+      sheet={phone}
+      text={
+        <>
+          This message was due {whenText(editing.sendAt)}, while you were editing it. It was{" "}
+          <strong>not sent</strong>. Your changes are saved in Drafts.
+        </>
+      }
+      onCancel={() => {
+        setTimePassed(false);
+      }}
+    >
+      <button
+        type="button"
+        className="btn btn-primary"
+        data-autofocus
+        onClick={() => {
+          setTimePassed(false);
+          sendEditedNow().catch(laterFailed);
+        }}
+      >
+        Send Now
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          setTimePassed(false);
+          setLaterOpen(true);
+        }}
+      >
+        Choose A New Time
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          setTimePassed(false);
+          keepEditedAsDraft().catch(laterFailed);
+        }}
+      >
+        Keep As Draft
+      </button>
+    </ConfirmDialog>
+  );
+  const laterBlocked = busy || quotePending || pics.working;
+  const sendLaterArrow = laterStore ? (
+    <>
+      <button
+        ref={laterArrow}
+        type="button"
+        className="btn btn-primary split-arrow"
+        aria-label="Send Later"
+        title="Send Later (Ctrl+Shift+Enter)"
+        aria-haspopup="menu"
+        aria-expanded={laterMenu}
+        aria-disabled={laterBlocked || undefined}
+        onClick={() => {
+          if (laterMenu) closeLaterMenu();
+          else openSendLater("menu");
+        }}
+      >
+        <Icon name="chevronDown" size="sm" />
+      </button>
+      {laterMenu && (
+        <SendLaterMenu
+          note={
+            isTauri()
+              ? "This computer has to be on, with WeMailIt running, at that time."
+              : undefined
+          }
+          onClose={closeLaterMenu}
+          onPick={(at) => {
+            setLaterMenu(false);
+            scheduleAt(at).catch((e: unknown) => {
+              setLaterError(
+                e instanceof Error && e.message ? e.message : "That did not work. Try again.",
+              );
+            });
+          }}
+          onCustom={() => {
+            setLaterMenu(false);
+            setLaterOpen(true);
+          }}
+        />
+      )}
+    </>
+  ) : null;
+  const sendLaterDialog = laterOpen ? (
+    <ChooseTimeDialog
+      title="Send Later"
+      action="Schedule"
+      minSeconds={120}
+      split={phone}
+      onChoose={scheduleAt}
+      onClose={() => {
+        setLaterOpen(false);
+      }}
+    />
+  ) : null;
+
   const recipientsText = `${String(total)} ${total === 1 ? "Recipient" : "Recipients"}`;
   const inline = layout === "inline";
   const classes = [
@@ -728,6 +1358,7 @@ export function Composer({
     .join(" ");
   const ctx = draft.context;
   const quoteName = ctx ? `${ctx.target.from.name}, ${clock(ctx.target.date)}` : "";
+  const chosenPicture = pics.inText.find((p) => p.id === pics.chosen) ?? null;
   /** Over-the-limit problems: shown with the attached files, or with the original's. */
   const attachErrorBlock = (
     <div className="att-error" id={`${id}-atterr`} ref={attachError} role="alert">
@@ -750,18 +1381,22 @@ export function Composer({
   const sendButton = (
     <button
       type="button"
-      className="btn btn-primary send"
+      className={laterStore && !phone ? "btn btn-primary send split-main" : "btn btn-primary send"}
       title={
         // On a phone a tap on a greyed Send shows why it waits (the title is the reason).
-        phone
-          ? quotePending
-            ? "Send is available once the original message has loaded for the quote."
-            : check && check.problems.length > 0
-              ? "Remove the attachments over the limit first."
-              : "Send"
-          : "Send (Ctrl+Enter)"
+        pics.working
+          ? "Send is available once the pictures being prepared are in the text."
+          : phone
+            ? quotePending
+              ? "Send is available once the original message has loaded for the quote."
+              : check && check.problems.length > 0
+                ? "Remove the attachments over the limit first."
+                : "Send"
+            : "Send (Ctrl+Enter)"
       }
-      aria-disabled={busy || quotePending || (check?.problems.length ?? 0) > 0 || undefined}
+      aria-disabled={
+        busy || quotePending || pics.working || (check?.problems.length ?? 0) > 0 || undefined
+      }
       {...(quotePending
         ? { "aria-describedby": `${id}-quotewait` }
         : check && check.problems.length > 0
@@ -819,6 +1454,20 @@ export function Composer({
         addFiles(Array.from(e.dataTransfer.files));
       }}
     >
+      {dragging > 0 && draft.format === "rich" && !busy && (
+        <DropTargets
+          onText={(files, at) => {
+            // Where it was dropped is where the pictures go (decision 8).
+            editor.current?.markDrop(at);
+            setDragging(0);
+            pics.addPictureFiles(files, true);
+          }}
+          onAttach={(files) => {
+            setDragging(0);
+            addFiles(files);
+          }}
+        />
+      )}
       {phone ? (
         <header className="appbar cmp-appbar">
           <button
@@ -1015,7 +1664,30 @@ export function Composer({
                 onTryAgain={tryAgain}
               />
             )}
-            {draft.server.note && (
+            {draft.server.note === "newer" &&
+            draft.server.otherCopyId !== null &&
+            compose.choosesCopies ? (
+              <ChangedElsewhereBanner
+                choosing={choosing}
+                error={compare === null ? choiceError : null}
+                compareRef={compareRef}
+                onKeepBoth={() => {
+                  setChoiceError(null);
+                  compose.keepBoth(draftKey);
+                  setRefocus((n) => n + 1);
+                }}
+                onKeepMine={() => {
+                  void chooseCopy("mine", undefined);
+                }}
+                onUseOther={() => {
+                  void chooseCopy("other", undefined);
+                }}
+                onCompare={() => {
+                  setChoiceError(null);
+                  void openCompare(false);
+                }}
+              />
+            ) : draft.server.note ? (
               <ElsewhereNote
                 note={draft.server.note}
                 onOpenOther={
@@ -1036,9 +1708,40 @@ export function Composer({
                   }));
                 }}
               />
-            )}
+            ) : null}
           </div>
         )}
+      {compare !== null && draft.server.otherCopyId !== null && (
+        <CompareCopiesDialog
+          draft={draft}
+          state={compare}
+          choosing={choosing}
+          error={choiceError}
+          sheet={phone}
+          focusTitle={compareFocus}
+          onKeepBoth={() => {
+            compareRead.current += 1;
+            setCompare(null);
+            setChoiceError(null);
+            compose.keepBoth(draftKey);
+            setRefocus((n) => n + 1);
+          }}
+          onKeepMine={() => {
+            void chooseCopy("mine", compare.status === "ready" ? compare.other : undefined);
+          }}
+          onUseOther={() => {
+            if (compare.status === "ready") void chooseCopy("other", compare.other);
+          }}
+          onCancel={() => {
+            if (choosing !== null) return;
+            compareRead.current += 1;
+            setCompare(null);
+            setChoiceError(null);
+            // Not Now: back to Compare Copies in the banner.
+            compareRef.current?.focus();
+          }}
+        />
+      )}
 
       <fieldset className="cmp-fields" disabled={busy}>
         <legend className="visually-hidden">Sender, Recipients And Subject</legend>
@@ -1272,14 +1975,92 @@ export function Composer({
             runCommand(command);
             change((d) => d);
           }}
+          onInsertPicture={() => {
+            pictureInput.current?.click();
+          }}
+          onPastePicture={() => {
+            void pics.pastePicture();
+          }}
+          extra={sigs.toolbarExtra}
         />
       )}
+      {sigs.noteBar}
 
       <div className="cmp-scroll">
         <span className="visually-hidden" id={`${id}-bodylbl`}>
           Message Body
         </span>
+        {pics.note && (
+          <PictureNoteBar
+            note={pics.note}
+            onUndo={pics.undoRemove}
+            onAttach={pics.attachOffered}
+            onRetry={pics.retryLoad}
+            onClose={() => {
+              pics.setNote(null);
+            }}
+          />
+        )}
+        {check?.overTotal && pics.inText.length > 0 && !busy && (
+          <div className="callout bad pic-note" role="alert">
+            <Icon name="alert" />
+            <div>
+              <strong>Message Over The Limit</strong>
+              <p>
+                The pictures in the text count towards the {sizeLabel(limits?.maxMessageBytes ?? 0)}{" "}
+                a message can be. Make them smaller, or remove some. Send is off until it fits.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={pics.working}
+              onClick={() => {
+                void pics.makeAllSmaller();
+              }}
+            >
+              {pics.working ? "Making Them Smaller…" : "Make All Pictures Smaller"}
+            </button>
+          </div>
+        )}
+        {draft.format === "rich" && !busy && (
+          <PictureList
+            pictures={pics.inText}
+            chosen={pics.chosen}
+            onChoose={(picture) => {
+              editor.current?.choosePicture(picture);
+            }}
+          />
+        )}
+        {chosenPicture && !busy && (
+          <PictureBar
+            picture={chosenPicture}
+            loaded={draft.pictures.some((p) => p.id === chosenPicture.id && p.blob !== null)}
+            keepDetails={pics.pictureOf(chosenPicture.id)?.keepDetails === true}
+            onKeepDetails={(keep) => {
+              pics.setKeepDetails(chosenPicture.id, keep);
+            }}
+            onSize={(size) => {
+              pics.setSize(chosenPicture.id, size);
+            }}
+            onDescribe={() => {
+              pics.setDescribing(chosenPicture);
+            }}
+            onAttach={() => {
+              pics.attachInstead(chosenPicture.id);
+            }}
+            onRemove={() => {
+              pics.remove(chosenPicture.id);
+            }}
+            onDone={() => {
+              editor.current?.choosePicture(null);
+              editor.current?.focus();
+            }}
+          />
+        )}
         <Editor
+          // A new draft in this composer (Use The Other Copy) starts a new editor.
+          key={draft.uid}
           ref={editor}
           id={`${id}-body`}
           labelId={`${id}-bodylbl`}
@@ -1294,7 +2075,15 @@ export function Composer({
             setDialog("link");
           }}
           onFiles={addFiles}
+          pictures={pics.editorPictures}
+          onPictureFiles={pics.addPictureFiles}
+          onLeftOut={(remote, other) => {
+            pics.setNote({ kind: "leftOut", remote, other });
+          }}
+          onPictureSelect={pics.setChosen}
+          onPictureRemoved={pics.removedByKey}
         />
+        {sigs.region}
 
         {draft.kind === "reply" && ctx && (
           <div className="quoted-wrap">
@@ -1474,7 +2263,7 @@ export function Composer({
                           ? `${id}-of${String(i)}-name ${id}-of${String(i)}-big`
                           : `${id}-of${String(i)}-name`
                       }
-                      checked={!draft.forwardLeftOut.includes(a.id)}
+                      checked={forwardIncluded(draft, a.id)}
                       onChange={() => {
                         toggleForwarded(a.id);
                       }}
@@ -1487,12 +2276,19 @@ export function Composer({
                     </label>
                     <span className="fsize">
                       {sizeLabel(a.sizeBytes)}
+                      {pictureIds.has(a.id) && " · Picture Shown In The Text"}
                       {over && <span id={`${id}-of${String(i)}-big`}> · Too Large</span>}
                     </span>
                   </div>
                 );
               })}
             </div>
+            {pictureIds.size > 0 && (
+              <p className="fwd-total">
+                The original&apos;s pictures are sent as files. Small pictures such as logos start
+                unticked.
+              </p>
+            )}
             <p className="fwd-total">
               {forwardedFiles.length} of {origAttachments.length} included
               {check
@@ -1520,6 +2316,12 @@ export function Composer({
             runCommand(command);
             change((d) => d);
           }}
+          onInsertPicture={() => {
+            pictureInput.current?.click();
+          }}
+          onPastePicture={() => {
+            void pics.pastePicture();
+          }}
         />
       )}
 
@@ -1535,8 +2337,116 @@ export function Composer({
           e.target.value = "";
         }}
       />
+      <input
+        ref={pictureInput}
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp"
+        multiple
+        hidden
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          pics.addPictureFiles(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }}
+      />
+      {pics.waiting.length > 0 && (
+        <LargePhotoDialog waiting={pics.waiting} onAnswer={pics.answerLarge} />
+      )}
+      {pics.describing && (
+        <DescriptionDialog
+          picture={pics.describing}
+          onSave={(alt) => {
+            const p = pics.describing;
+            pics.setDescribing(null);
+            if (p) pics.setDescription(p.id, alt);
+            backToDescribe();
+          }}
+          onCancel={() => {
+            pics.setDescribing(null);
+            backToDescribe();
+          }}
+        />
+      )}
+      {pics.plainAsked && (
+        <ConfirmDialog
+          title="Switch To Plain Text?"
+          sheet={phone}
+          text={`Plain text cannot show pictures. ${
+            pics.inText.length === 1
+              ? "The picture becomes an attachment"
+              : `The ${String(pics.inText.length)} pictures become attachments`
+          }, and ${pics.inText.length === 1 ? "its description stays" : "their descriptions stay"} in the text. Formatting is removed too.${
+            pics.plainKeepsDetails
+              ? ` Attachments are sent as they are: location and camera details are not removed from ${pics.inText.length === 1 ? "it" : "them"}.`
+              : ""
+          }`}
+          onCancel={() => {
+            pics.answerPlain(false);
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost"
+            data-autofocus
+            onClick={() => {
+              pics.answerPlain(false);
+            }}
+          >
+            Keep Formatting
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              pics.answerPlain(true);
+            }}
+          >
+            Switch To Plain Text
+          </button>
+        </ConfirmDialog>
+      )}
+      {pics.attachAsking && (
+        <ConfirmDialog
+          title="Attach As A File?"
+          sheet={phone}
+          text={`${pics.attachAsking.name} is taken out of the text and attached as a file. Attachments are sent as they are: its location and camera details are not removed.`}
+          onCancel={() => {
+            pics.answerAttach(false);
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost"
+            data-autofocus
+            onClick={() => {
+              pics.answerAttach(false);
+            }}
+          >
+            Keep It In The Text
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              pics.answerAttach(true);
+            }}
+          >
+            Attach As File
+          </button>
+        </ConfirmDialog>
+      )}
       {phone && quoteWait}
 
+      {scheduledNote}
+      {leavePausedDialog}
+      {timePassedDialog}
+      {phone && sendLaterDialog}
+      {phone && laterError !== null && (
+        <p className="later-problem" role="alert">
+          {laterError}
+        </p>
+      )}
       <footer className="cmp-actions">
         {draft.status === "maybe" ? (
           <>
@@ -1557,7 +2467,20 @@ export function Composer({
           </>
         ) : phone ? null : (
           <>
-            {sendButton}
+            {laterStore ? (
+              <span className="split">
+                {sendButton}
+                {sendLaterArrow}
+              </span>
+            ) : (
+              sendButton
+            )}
+            {sendLaterDialog}
+            {laterError !== null && (
+              <span className="later-problem" role="alert">
+                {laterError}
+              </span>
+            )}
             {quoteWait}
             <button
               type="button"
@@ -1576,6 +2499,15 @@ export function Composer({
           </>
         )}
         <span className="spacer" />
+        {pics.inText.length > 0 && draft.format === "rich" && limits && check && (
+          // Pictures count towards the message limit with the attachments (decision 13).
+          <span className={check.overTotal ? "size-line over" : "size-line"}>
+            {pics.inText.length === 1
+              ? "1 picture in the text"
+              : `${String(pics.inText.length)} pictures in the text`}{" "}
+            · Message {sizeLabel(check.totalBytes)} of {sizeLabel(limits.maxMessageBytes)}
+          </span>
+        )}
         {draft.status === "editing" && !phone && (
           <span className="hint" aria-hidden="true">
             <span className="kbd">Ctrl+Enter</span>Send{" "}
@@ -1641,6 +2573,18 @@ export function Composer({
             setSheet(null);
           }}
         >
+          {laterStore && (
+            // Send Later is the first item of More on a phone (D30).
+            <SheetItem
+              icon="clock"
+              label="Send Later"
+              disabled={laterBlocked}
+              onClick={() => {
+                setSheet(null);
+                openSendLater("dialog");
+              }}
+            />
+          )}
           <SheetItem
             icon="bold"
             label="Formatted"
@@ -1661,6 +2605,9 @@ export function Composer({
               setSheet(null);
             }}
           />
+          {sigs.moreItems(() => {
+            setSheet(null);
+          })}
           <div className="sheet-sep" role="separator" />
           {saves && (
             <SheetItem
@@ -1700,6 +2647,10 @@ export function Composer({
         </div>
       )}
 
+      {sigs.phoneSheets}
+      {sigs.dialogs}
+      {/* What Keep My Copy or Use The Other Copy came to, with Undo (round two). */}
+      <DraftToastView draftKey={draftKey} />
       {dialog === "subject" && (
         <ConfirmDialog
           sheet={phone}

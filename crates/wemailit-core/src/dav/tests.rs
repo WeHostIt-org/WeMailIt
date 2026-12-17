@@ -131,6 +131,16 @@ fn xml_keeps_item_data_byte_for_byte() {
         .starts_with(ical));
 }
 
+/// XML has no U+0000: a raw one becomes U+FFFD (the store cannot keep it,
+/// `crate::nul_text`), and `&#0;` is refused.
+#[test]
+fn xml_replaces_a_raw_nul_and_refuses_a_nul_reference() {
+    let root = xml::parse(b"<a x=\"1\0\">b\0c</a>").unwrap();
+    assert_eq!(root.text, "b\u{FFFD}c");
+    assert_eq!(root.attrs, [("x".to_owned(), "1\u{FFFD}".to_owned())]);
+    assert_eq!(xml::parse(b"<a>&#0;</a>"), Err(XmlProblem::Malformed));
+}
+
 #[test]
 fn request_bodies_escape_what_they_carry() {
     let body = String::from_utf8(xml::sync_collection("a<b>&\"c")).unwrap();
@@ -1315,7 +1325,7 @@ async fn re_pointing_the_account_drops_its_dav_data() {
     let found = crate::dav::discover::FoundCollection::for_tests(CALENDAR_HOME, &path);
     let replaced = db
         .call(move |s| {
-            s.replace_dav_collections(&o, account, DavKind::Calendar, "127.0.0.1", &[found])
+            s.replace_dav_collections(&o, account, DavKind::Calendar, "127.0.0.1", &[found], BIG)
         })
         .await
         .unwrap();
@@ -1574,7 +1584,8 @@ async fn running_totals_follow_every_change() {
     assert_totals(&db).await;
     env.dav.with(|s| s.expire_tokens = false);
 
-    // Rediscovery drops a collection with its items; then the account goes.
+    // Rediscovery marks a collection gone (kept with its items, 30 days);
+    // then the account goes, and everything with it.
     env.dav.with(|s| s.collections.retain(|c| c.path != home));
     env.discover(DavKind::Calendar).await;
     assert_totals(&db).await;
@@ -2027,28 +2038,55 @@ const JONAS_CARD: &[u8] =
     b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jonas Berg\r\nEMAIL:jonas@berg.example\r\nEND:VCARD\r\n";
 const LIST_CARD: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Team\r\nKIND:group\r\nEND:VCARD\r\n";
 
-/// Waits for the contacts sync of the account to end, and returns how.
+/// Waits for the contacts sync of the account to end (at most
+/// [`sync_wait`]), and returns how.
 async fn contacts_outcome(env: &Env) -> crate::contacts::ContactsOutcome {
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + sync_wait();
+    loop {
         let sync = env.handle.contacts_sync(env.account.id).await.unwrap();
         if let crate::contacts::ContactsSyncState::Finished { outcome, .. } = sync.state {
             return outcome;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the contacts sync did not end within {:?}: {:?}",
+            sync_wait(),
+            sync.state
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the contacts sync did not end");
+}
+
+/// How long the tests wait for a contacts or calendar sync to end: as long
+/// as the engine itself lets one run here (a discovery, then the sync of one
+/// collection, with the times of [`quick`]), and a margin. A shorter wait
+/// fails a sync the engine still allows: measured in the whole core suite,
+/// the sync of `recipients_of_many_lists_of_unknown_members_stop_at_the_work_bound`
+/// (500 lists of 1,000 members) took some 20 s on a 20-thread machine,
+/// against 4 s alone (reading the cards 0.4-0.65 s and storing them
+/// 1.4-1.9 s per batch of 50, against 0.17 s and 0.23 s alone), and the
+/// earlier 20 s wait failed it. Longer when the engine tests run on
+/// PostgreSQL: a fresh schema on a shared, loaded test disk can be slow. A
+/// sync that never ends still fails the test.
+fn sync_wait() -> Duration {
+    #[cfg(feature = "postgres")]
+    if crate::store::test_engines_on_postgres() {
+        return Duration::from_secs(120);
+    }
+    let times = quick();
+    times.discovery + times.sync + Duration::from_secs(10)
 }
 
 /// Syncs the account's contacts, waiting for the end, and returns how.
 async fn sync_contacts_now(env: &Env) -> crate::contacts::ContactsOutcome {
     let sync = env
         .handle
-        .sync_contacts(env.account.id, Duration::from_secs(20))
+        .sync_contacts(env.account.id, sync_wait())
         .await
         .unwrap();
     match sync.state {
         crate::contacts::ContactsSyncState::Finished { outcome, .. } => outcome,
-        other => panic!("not finished: {other:?}"),
+        other => panic!("not finished within {:?}: {other:?}", sync_wait()),
     }
 }
 
@@ -2458,28 +2496,35 @@ fn week() -> crate::calendar::EventQuery {
     }
 }
 
-/// Waits for the calendar sync of the account to end, and returns how.
+/// Waits for the calendar sync of the account to end (at most
+/// [`sync_wait`]), and returns how.
 async fn calendar_outcome(env: &Env) -> crate::calendar::CalendarOutcome {
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + sync_wait();
+    loop {
         let sync = env.handle.calendar_sync(env.account.id).await.unwrap();
         if let crate::calendar::CalendarSyncState::Finished { outcome, .. } = sync.state {
             return outcome;
         }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the calendar sync did not end within {:?}: {:?}",
+            sync_wait(),
+            sync.state
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the calendar sync did not end");
 }
 
 /// Syncs the account's calendars, waiting for the end, and returns how.
 async fn sync_calendars_now(env: &Env) -> crate::calendar::CalendarOutcome {
     let sync = env
         .handle
-        .sync_calendars(env.account.id, Duration::from_secs(20))
+        .sync_calendars(env.account.id, sync_wait())
         .await
         .unwrap();
     match sync.state {
         crate::calendar::CalendarSyncState::Finished { outcome, .. } => outcome,
-        other => panic!("not finished: {other:?}"),
+        other => panic!("not finished within {:?}: {other:?}", sync_wait()),
     }
 }
 
@@ -2628,6 +2673,76 @@ async fn a_calendar_sync_finds_stores_and_answers_ranges() {
     assert_eq!(range.occurrences.len(), 1, "{range:?}");
     let err = env.handle.calendar_event(series).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+/// U+0000 from the server (a calendar's name, an event's text and UID, a
+/// card's name and address) cannot be stored: it becomes U+FFFD, and the
+/// syncs still store everything (`crate::nul_text`).
+#[tokio::test]
+async fn nul_from_the_server_is_stored_as_a_replacement_character() {
+    use crate::calendar::CalendarOutcome;
+    use crate::contacts::ContactsOutcome;
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Wo\0rk");
+    env.dav.put_item(
+        &work,
+        "lunch.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:lu\0nch\r\n\
+          DTSTART:20250107T120000Z\r\nDTEND:20250107T130000Z\r\nSUMMARY:Lu\0nch\r\n\
+          LOCATION:Caf\0e\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let book = env
+        .dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    env.dav.put_item(
+        &book,
+        "nul.vcf",
+        b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:ca\0rd\r\nFN:Ma\0ria\r\n\
+          EMAIL:ma\0ria@example.org\r\nEND:VCARD\r\n",
+    );
+
+    assert_eq!(
+        sync_calendars_now(&env).await,
+        CalendarOutcome::Synced {
+            calendars: 1,
+            complete: true
+        }
+    );
+    let list = env.handle.calendars().await.unwrap();
+    assert_eq!(list.accounts[0].calendars[0].name, "Wo\u{FFFD}rk");
+    let range = env.handle.calendar_events(week()).await.unwrap();
+    assert_eq!(range.occurrences.len(), 1, "{range:?}");
+    assert_eq!(range.occurrences[0].summary, "Lu\u{FFFD}nch");
+    let details = env
+        .handle
+        .calendar_event(range.occurrences[0].event)
+        .await
+        .unwrap();
+    assert!(
+        format!("{details:?}").contains("Caf\u{FFFD}e"),
+        "{details:?}"
+    );
+
+    assert_eq!(
+        sync_contacts_now(&env).await,
+        ContactsOutcome::Synced {
+            books: 1,
+            complete: true
+        }
+    );
+    let page = env
+        .handle
+        .contacts(crate::contacts::ContactQuery {
+            limit: 10,
+            ..crate::contacts::ContactQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.items[0].name, "Ma\u{FFFD}ria");
+    // An address that is not one may be left out; it never holds U+0000.
+    let email = page.items[0].email.as_deref();
+    assert!(email.is_none_or(|e| !e.contains('\0')), "{email:?}");
 }
 
 #[tokio::test]
@@ -2954,7 +3069,8 @@ async fn a_calendar_removed_renamed_or_made_read_only_on_the_server() {
     assert_eq!(cals[0].name, "Work (renamed)");
     assert!(cals[0].read_only);
     assert!(cals[0].shown, "a calendar of one's own stays shown");
-    // Its events are still there, with their ids; the removed one's are not.
+    // Its events are still there, with their ids; the removed one's are not
+    // shown (kept hidden 30 days, `calendar_gone_tests`).
     let after = week_ids(&env).await;
     assert_eq!(after.len(), 5);
     assert!(after.iter().all(|o| o.0 != "Team Day"));
@@ -3116,5 +3232,26 @@ mod contacts_write;
 #[path = "contacts_lists_tests.rs"]
 mod contacts_lists;
 
+#[path = "contacts_lists_write_tests.rs"]
+mod contacts_lists_write;
+
+#[path = "contacts_merge_tests.rs"]
+mod contacts_merge;
+
 #[path = "calendar_write_tests.rs"]
 mod calendar_write;
+
+#[path = "calendar_search_tests.rs"]
+mod calendar_search;
+
+#[path = "calendar_freebusy_tests.rs"]
+mod calendar_freebusy;
+
+#[path = "calendar_export_tests.rs"]
+mod calendar_export;
+
+#[path = "contacts_gone_tests.rs"]
+mod contacts_gone;
+
+#[path = "calendar_gone_tests.rs"]
+mod calendar_gone;

@@ -216,6 +216,41 @@ describe("Calendar round two: repeating events and delete", () => {
     expect(put?.request).toMatchObject({ occurrence: expect.any(Number) as number });
   });
 
+  it("This One And All After It: the editor from this day; Save splits the series", async () => {
+    const { fake, client, now } = await signedIn();
+    show(client, now);
+    const pane = await openDetails("Swimming");
+    fireEvent.click(within(pane).getByRole("button", { name: "Edit" }));
+    const ask = await screen.findByRole("alertdialog", { name: "Change A Repeating Event" });
+    const order = within(ask)
+      .getAllByRole("radio")
+      .map(
+        (r) =>
+          /^(This Event Only|This One And All After It|All Events)/.exec(
+            r.closest("label")?.textContent ?? "",
+          )?.[1],
+      );
+    expect(order).toEqual(["This Event Only", "This One And All After It", "All Events"]);
+    fireEvent.click(within(ask).getByRole("radio", { name: /^This One And All After It/ }));
+    fireEvent.click(within(ask).getByRole("button", { name: "Continue" }));
+    const dlg = await editorDialog("Edit This One And All After It");
+    // It starts on this day, not on the series' first.
+    const start = within(dlg).getByLabelText<HTMLInputElement>("Starts").value;
+    expect(start).not.toBe((await fake.mail.eventEditor?.("e11"))?.fields?.startDate);
+    fireEvent.change(within(dlg).getByLabelText("Location"), { target: { value: "Lake" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Save" }));
+    await toastSays(/^Saved “Swimming”/);
+    const split = fake.exchanges.find((e) => e.method === "POST" && e.path.endsWith("/split"));
+    expect(split?.request).toMatchObject({
+      occurrence: expect.any(Number) as number,
+      base: { location: "Example Pool" },
+      fields: { location: "Lake", startDate: start },
+    });
+    // The series before this day is as it was, and ends before it.
+    expect(fake.calendar.eventOf(ME, "e11")?.location).toBe("Example Pool");
+    expect(fake.calendar.eventOf(ME, "e11")?.rule?.untilDate).toBeTruthy();
+  });
+
   it("deletes after a clear yes, keeps a copy, and puts it back from Recently Deleted", async () => {
     const { fake, client, now } = await signedIn();
     show(client, now);
@@ -239,6 +274,58 @@ describe("Calendar round two: repeating events and delete", () => {
     fireEvent.click(within(bin).getByRole("button", { name: "Put Back" }));
     await toastSays(/^Put back 1 event\./);
     expect(fake.calendar.eventOf(ME, "e7")).toBeDefined();
+  });
+
+  it("Put Back of a meeting asks first: yours invites its people again (Meetings D6)", async () => {
+    const { fake, client, now } = await signedIn();
+    for (const id of ["e5", "e6"]) {
+      const e = await fake.mail.event?.(id);
+      await fake.mail.deleteEvent?.(id, { series: true, revision: e?.revision ?? "", tell: false });
+    }
+    show(client, now);
+    await screen.findByRole("button", { name: /^Dentist,/ });
+    fireEvent.click(screen.getByRole("button", { name: "Recently Deleted Events" }));
+    let bin = await screen.findByRole("dialog", { name: "Recently Deleted Events" });
+    const restores = () => fake.exchanges.filter((e) => e.path.endsWith("/deleted/restore"));
+    // Your meeting: the question names the people invited again.
+    fireEvent.click(await within(bin).findByRole("checkbox", { name: /Budget Review/ }));
+    fireEvent.click(within(bin).getByRole("button", { name: "Put Back" }));
+    let ask = await screen.findByRole("dialog", { name: "Put Back “Budget Review”?" });
+    expect(ask).toHaveTextContent(/sends the invitation again to the \d+ (person|people) it had/);
+    expect(ask).toHaveTextContent(/Their earlier answers are not kept/);
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep In Recently Deleted" }));
+    bin = await screen.findByRole("dialog", { name: "Recently Deleted Events" });
+    expect(restores()).toEqual([]);
+    // Several at once ask once; Put Back And Invite Again says so in the request.
+    fireEvent.click(within(bin).getByRole("checkbox", { name: /Call With Supplier/ }));
+    fireEvent.click(within(bin).getByRole("button", { name: "Put Back 2 Events" }));
+    ask = await screen.findByRole("dialog", { name: "Put Back 2 Events?" });
+    expect(ask).toHaveTextContent(/1 of them is a meeting you organize: Budget Review/);
+    // Your calendar server answers for that invitation: no "nothing is sent" promise.
+    expect(ask).toHaveTextContent(/1 is a meeting you were invited to/);
+    expect(ask).not.toHaveTextContent(/nothing is sent/);
+    fireEvent.click(within(ask).getByRole("button", { name: "Put Back And Invite Again" }));
+    await toastSays(/^Put back 2 events\./);
+    expect(restores()[0]?.request).toMatchObject({ inviteAgain: true });
+    expect(fake.calendar.eventOf(ME, "e5")).toBeDefined();
+  });
+
+  it("Put Back of a meeting you were invited to keeps your answer", async () => {
+    const { fake, client, now } = await signedIn();
+    const e = await fake.mail.event?.("e6");
+    await fake.mail.deleteEvent?.("e6", { series: true, revision: e?.revision ?? "", tell: false });
+    show(client, now);
+    await screen.findByRole("button", { name: /^Dentist,/ });
+    fireEvent.click(screen.getByRole("button", { name: "Recently Deleted Events" }));
+    const bin = await screen.findByRole("dialog", { name: "Recently Deleted Events" });
+    fireEvent.click(await within(bin).findByRole("checkbox", { name: /Call With Supplier/ }));
+    fireEvent.click(within(bin).getByRole("button", { name: "Put Back" }));
+    const ask = await screen.findByRole("dialog", { name: "Put Back “Call With Supplier”?" });
+    expect(ask).toHaveTextContent(/comes back with your earlier answer \(Tentative\)/);
+    fireEvent.click(within(ask).getByRole("button", { name: "Put Back" }));
+    await toastSays(/^Put back 1 event\./);
+    const restore = fake.exchanges.find((x) => x.path.endsWith("/deleted/restore"));
+    expect(restore?.request).toEqual({ ids: [expect.any(String) as string] });
   });
 
   it("no copy kept means nothing deleted", async () => {

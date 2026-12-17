@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 
 import { useAuthClient } from "../api/clientsContext.ts";
-import type { PendingSignIn, SessionUser } from "../api/types.ts";
+import { signInFailureText, type PendingSignIn, type SessionUser } from "../api/types.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
+import { BusyStatus, GoLabel, SignInFrame, StepLine } from "./SignInFrame.tsx";
 import { throttleMessage } from "./signInText.ts";
 
 interface RecoveryPageProps {
@@ -81,8 +82,8 @@ export function RecoveryPage({ onSignedIn, onTwoStep }: RecoveryPageProps) {
           setFormError(throttleMessage(result.retryAfterSeconds));
           break;
       }
-    } catch {
-      setFormError("Cannot reach the server. Check your connection and try again.");
+    } catch (err: unknown) {
+      setFormError(signInFailureText(err));
     } finally {
       setBusy(false);
     }
@@ -95,13 +96,12 @@ export function RecoveryPage({ onSignedIn, onTwoStep }: RecoveryPageProps) {
   const shownPasswordError = attempted ? passwordError : undefined;
 
   return (
-    <main className="signin-page" id="main">
-      <section className="signin" aria-labelledby="recovery-title">
-        <div className="signin-brand">
-          <Icon name="logo" size="lg" />
-          <span>WeMailIt</span>
-        </div>
-        <h1 id="recovery-title">Administrator Recovery</h1>
+    <SignInFrame label="Administrator Recovery">
+      <section className="signin signin--live" aria-labelledby="recovery-title">
+        <StepLine warn>Administrator Recovery</StepLine>
+        <h1 className="signin-title" id="recovery-title">
+          Administrator Recovery
+        </h1>
         <p className="host">{window.location.host}</p>
         <form
           method="post"
@@ -111,10 +111,13 @@ export function RecoveryPage({ onSignedIn, onTwoStep }: RecoveryPageProps) {
             void submit(e);
           }}
         >
-          <p className="kind-hint">
-            For administrators when the usual sign-in does not work. Use the administrator's email
-            address and WeMailIt password. The session ends after 15 minutes without activity, and
-            every attempt is recorded.
+          <p className="signin-note">
+            <Icon name="info" size="sm" />
+            <span>
+              For administrators when the usual sign-in does not work. Use the administrator's email
+              address and WeMailIt password. The session ends after 15 minutes without activity, and
+              every attempt is recorded.
+            </span>
           </p>
           <div className="field">
             <label htmlFor="recovery-email">Email Address</label>
@@ -161,13 +164,15 @@ export function RecoveryPage({ onSignedIn, onTwoStep }: RecoveryPageProps) {
           )}
           <button
             type="submit"
-            className="btn btn-primary btn-block"
+            className="btn btn-primary btn-block signin-go"
             disabled={busy || blockedUntil !== null}
+            aria-busy={busy}
           >
-            {busy ? "Signing In…" : "Sign In"}
+            <GoLabel busy={busy} label="Sign In" busyLabel="Signing In…" />
           </button>
+          <BusyStatus busy={busy} text="Signing in. Checking the email address and password." />
         </form>
       </section>
-    </main>
+    </SignInFrame>
   );
 }

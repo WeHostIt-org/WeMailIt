@@ -274,6 +274,49 @@ describe("Calendar round three: your answer in the details", () => {
     });
   });
 
+  it("not named among the people: Answer As… first, then the answer as your address", async () => {
+    // Review M1 (security): the calendar's Your Answer asks as the card does.
+    const { fake, client, now } = await signedIn();
+    fake.calendar.leaveYouOut(ME, "e6");
+    show(client, now);
+    const pane = await openDetails("Call With Supplier");
+    const as = await within(pane).findByRole("button", { name: "Answer As…" });
+    expect(within(pane).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(within(pane).queryByText(/You Answer As/)).toBeNull();
+    fireEvent.click(as);
+    const menu = within(pane).getByRole("menu", { name: "Answer As" });
+    // A click outside closes it without choosing.
+    fireEvent.pointerDown(document.body);
+    expect(within(pane).queryByRole("menu")).toBeNull();
+    fireEvent.click(as);
+    expect(menu).toBeTruthy();
+    const item = within(pane).getByRole("menuitem");
+    expect(item).toHaveTextContent(ME);
+    fireEvent.click(item);
+    expect(within(pane).getByText(/You Answer As/)).toHaveTextContent(ME);
+    const accept = within(pane).getByRole("button", { name: "Accept" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(accept);
+    });
+    fireEvent.click(accept);
+    await toastSays(/^You accepted “Call With Supplier”/);
+    const post = fake.exchanges.find((e) => e.path.endsWith("/events/e6/answer"));
+    expect(post?.request).toMatchObject({ answer: "accepted", answerAsSelf: true });
+  });
+
+  it("an answer as your address is refused unless chosen (the fake mirrors the engine)", async () => {
+    const { fake } = await signedIn();
+    fake.calendar.leaveYouOut(ME, "e6");
+    const ev = fake.calendar.eventOf(ME, "e6");
+    if (!ev) throw new Error("the fake has e6");
+    const answer = (body: unknown) =>
+      fake.calendar.route("POST", ["calendars", "events", "e6", "answer"], "", body, ME, "a1");
+    const refused = answer({ answer: "accepted", revision: `"${String(ev.rev ?? 1)}"` });
+    expect(refused?.status).toBe(422);
+    expect(JSON.stringify(refused?.body)).toContain("answerAsSelf");
+    expect(fake.calendar.sent).toEqual([]);
+  });
+
   it("offline the buttons are off and say why", async () => {
     const { client, now } = await signedIn();
     show(client, now, { online: false });

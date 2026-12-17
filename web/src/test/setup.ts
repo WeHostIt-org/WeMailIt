@@ -7,6 +7,16 @@ import { afterEach } from "vitest";
 // still return as soon as what they wait for is there; only a failure takes longer.
 configure({ asyncUtilTimeout: 3000 });
 
+// jsdom has no canvas: its getContext logs "not implemented" and answers null. Answer null
+// quietly, as a browser without a 2D canvas would; the sign-in page's field of points
+// (signin/NetworkBackground.tsx) then keeps its still gradient. Its own tests install a
+// stand-in context.
+Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+  configurable: true,
+  writable: true,
+  value: () => null,
+});
+
 afterEach(() => {
   cleanup();
   // The tests of a file share one window: leave the address and storage as they were.

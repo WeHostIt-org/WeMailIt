@@ -38,20 +38,30 @@
 //!   panic while reading one makes only that item unreadable.
 //! - **Hidden calendars** are listed but never downloaded; hiding one drops
 //!   what was stored of it.
+//! - **Search** ([`search`]) reads the same index, matched in Rust, for the
+//!   shown calendars from two years back to two years ahead.
 
 pub mod edit;
 pub(crate) mod event;
+pub mod export;
+pub mod file;
+pub mod freebusy;
 pub(crate) mod ical;
 pub mod itip;
 pub mod meeting;
 pub(crate) mod rrule;
+pub mod search;
 pub(crate) mod sender;
+pub mod subscribe;
 pub(crate) mod time;
+pub mod transfer;
 pub(crate) mod tz;
 pub mod write;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfer_tests;
 
 use serde::Serialize;
 
@@ -199,6 +209,9 @@ pub struct Calendar {
     pub events: u32,
     /// When it was last brought up to date completely (Unix seconds).
     pub last_synced_at: Option<i64>,
+    /// A calendar subscribed by address (WeMailIt's own, read only, never
+    /// on the mail server); `None` for the mail server's calendars.
+    pub subscription: Option<subscribe::SubscriptionInfo>,
 }
 
 /// The calendars of one account, with its calendar sync.

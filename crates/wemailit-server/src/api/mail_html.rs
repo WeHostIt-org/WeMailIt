@@ -62,11 +62,13 @@
 
 use axum::{
     body::Body,
-    extract::Path,
+    extract::{Path, Query},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 use wemailit_core::frame_document::{document, notice_document, text_document, FRAME_HEADERS};
+use wemailit_core::pictures::FrameOptions;
 use wemailit_core::{ErrorCode as MailCode, HtmlOutcome, MessageId};
 
 // The document, its style sheet and its policy are shared with the desktop app.
@@ -104,7 +106,7 @@ fn respond(status: StatusCode, html: String) -> Response {
 
 /// An error shown inside the frame: its status, and its fixed message as text.
 fn error_document(err: AppError) -> Response {
-    match err {
+    match err.calm() {
         AppError::Api { status, body } => respond(status, notice_document(&body.message)),
         AppError::Internal(err) => {
             tracing::error!(error = %format!("{err:#}"), "request failed");
@@ -141,7 +143,7 @@ pub struct MessageDocument(String);
     path = "/mail/messages/{messageId}/html",
     tag = "mail",
     security(("session" = [])),
-    params(("messageId" = String, Path, description = "Message id")),
+    params(("messageId" = String, Path, description = "Message id"), FrameQuery),
     responses(
         (status = 200, description = "The document", content_type = "text/html", body = MessageDocument,
             headers(
@@ -168,8 +170,32 @@ pub async fn message_document(
     headers: HeaderMap,
     mail: MailAccess,
     Path(message): Path<String>,
+    Query(query): Query<FrameQuery>,
 ) -> Response {
-    serve(&method, &headers, &mail, &message, false).await
+    serve(&method, &headers, &mail, &message, query.options(false)).await
+}
+
+/// How the document is asked for (pictures in mail).
+#[derive(Debug, Clone, Copy, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct FrameQuery {
+    /// Show Large Pictures: the pictures sent inside the message up to
+    /// 15 MiB each and 40 MiB together (instead of 2 MiB and 5 MiB).
+    pub large: Option<bool>,
+    /// Show Pictures Sent Inside: in Junk, the pictures sent inside the
+    /// message are held back unless this is `true`. Remote images are never
+    /// loaded in Junk, whatever this says.
+    pub inside: Option<bool>,
+}
+
+impl FrameQuery {
+    fn options(self, with_images: bool) -> FrameOptions {
+        FrameOptions {
+            with_images,
+            large: self.large.unwrap_or(false),
+            inside: self.inside.unwrap_or(false),
+        }
+    }
 }
 
 /// The same document with the remote images that Load Images
@@ -183,7 +209,7 @@ pub async fn message_document(
     path = "/mail/messages/{messageId}/html/with-images",
     tag = "mail",
     security(("session" = [])),
-    params(("messageId" = String, Path, description = "Message id")),
+    params(("messageId" = String, Path, description = "Message id"), FrameQuery),
     responses(
         (status = 200, description = "The document", content_type = "text/html", body = MessageDocument,
             headers(
@@ -210,8 +236,9 @@ pub async fn message_document_with_images(
     headers: HeaderMap,
     mail: MailAccess,
     Path(message): Path<String>,
+    Query(query): Query<FrameQuery>,
 ) -> Response {
-    serve(&method, &headers, &mail, &message, true).await
+    serve(&method, &headers, &mail, &message, query.options(true)).await
 }
 
 async fn serve(
@@ -219,7 +246,7 @@ async fn serve(
     headers: &HeaderMap,
     mail: &MailAccess,
     message: &str,
-    with_images: bool,
+    options: FrameOptions,
 ) -> Response {
     if *method == Method::HEAD {
         let mut res = Response::new(Body::empty());
@@ -236,23 +263,23 @@ async fn serve(
         )
         .into_response();
     }
-    match build(mail, message, with_images).await {
+    match build(mail, message, options).await {
         Ok(html) => respond(StatusCode::OK, html),
         Err(err) => error_document(err),
     }
 }
 
-async fn build(mail: &MailAccess, message: &str, with_images: bool) -> Result<String, AppError> {
+async fn build(
+    mail: &MailAccess,
+    message: &str,
+    options: FrameOptions,
+) -> Result<String, AppError> {
     let id = MessageId(parse_id(message).map_err(|_| super::mail::not_found())?);
     // The single owner-scoped lookup; also tells which account a rejected
     // password belongs to.
     let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
     let rejected = |e: &wemailit_core::MailError| e.code == MailCode::AuthenticationFailed;
-    let rendered = if with_images {
-        mail.mail().render_html_with_images(id).await
-    } else {
-        mail.mail().render_html(id).await
-    };
+    let rendered = mail.mail().render_frame_html(id, options).await;
     let notice = match rendered {
         Ok(r) => match r.outcome {
             HtmlOutcome::Shown(safe) => return Ok(document(&safe.html)),

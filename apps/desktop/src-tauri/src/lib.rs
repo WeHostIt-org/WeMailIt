@@ -15,6 +15,8 @@
 //!   frame.
 //! - [`links`]: where the window may go, and links clicked in mail.
 //! - [`build_guard`]: builds that refuse to start as the app.
+//! - [`server_link`]: linking to a WeMailIt server (check-in, lock, Sign In
+//!   Again); the lock is enforced in the mail commands.
 
 pub mod build_guard;
 pub mod commands;
@@ -24,6 +26,7 @@ pub mod logging;
 pub mod mail_frame;
 pub mod paths;
 pub mod secrets;
+pub mod server_link;
 pub mod worker;
 
 use std::process::ExitCode;
@@ -42,6 +45,7 @@ extern "C" {}
 
 use crate::commands::accounts::NativeServerConfirm;
 use crate::commands::attachments::NativeSaveDialog;
+use crate::commands::pictures::NativeFolderDialog;
 use crate::commands::window::CloseGuard;
 use crate::commands::MailHost;
 use crate::engine_host::EngineState;
@@ -188,18 +192,39 @@ pub fn run() -> ExitCode {
             let handle = app.handle().clone();
             let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
             let mail = MailHost::new(state.engine().cloned());
-            // The background sync choice (Settings → Mail), read before
+            // The background sync choice (Settings â†’ Mail), read before
             // background sync starts.
             if let EngineState::Running(host) = &state {
                 mail.set_settings_file(host.paths().dir().join(commands::mail::SYNC_SETTINGS_FILE));
             }
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
+            mail.set_folder_dialog(Arc::new(NativeFolderDialog::new(app.handle().clone())));
             mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
+            // The link to a WeMailIt server: read before anything can call a
+            // mail command, so a locked app is locked from the first call.
+            let (tokens, link_file) = match &state {
+                EngineState::Running(host) => (
+                    host.device_tokens(),
+                    Some(host.paths().dir().join(server_link::saved::LINK_FILE)),
+                ),
+                EngineState::Failed(_) => (None, None),
+            };
+            let link = server_link::LinkHost::open(server_link::LinkConfig::app(
+                mail.clone(),
+                tokens,
+                link_file,
+                Arc::new(server_link::NativeLinkConfirm::new(app.handle().clone())),
+                Arc::new(server_link::WindowEvents::new(app.handle().clone())),
+            ));
+            tauri::async_runtime::spawn(link.clone().run());
+            app.manage(link);
             // Stopped before the app exits (see the exit hold below).
             mail.start_background_sync(
                 commands::mail::background_sync_config(),
                 tauri::async_runtime::handle().inner(),
             );
+            // Send Later and Snooze while the app runs (D9, D10).
+            commands::later::spawn_scheduler(mail.clone(), tauri::async_runtime::handle().inner());
             app.manage(mail);
             app.manage(state);
             open_main_window(app.handle())?;
@@ -251,33 +276,114 @@ pub fn run() -> ExitCode {
             commands::mail_contacts_deleted,
             commands::mail_contacts_restore,
             commands::mail_contacts_export,
+            commands::mail_list_create,
+            commands::mail_list_update,
+            commands::mail_list_copy,
+            commands::mail_list_undo,
+            commands::mail_contact_lists,
+            commands::mail_contact_duplicates,
+            commands::mail_hide_duplicates,
+            commands::mail_merge_preview,
+            commands::mail_merge_contacts,
+            commands::mail_merge_finish,
+            commands::mail_merge_undo,
             commands::mail_calendars,
             commands::mail_calendar_sync,
             commands::mail_calendar_sync_status,
             commands::mail_calendar_set_shown,
             commands::mail_calendar_events,
             commands::mail_calendar_event,
+            commands::mail_calendar_search,
             commands::mail_calendar_event_editor,
             commands::mail_calendar_event_create,
             commands::mail_calendar_event_update,
             commands::mail_calendar_event_delete,
+            commands::mail_calendar_event_transfer,
+            commands::mail_calendar_event_split,
+            commands::mail_calendar_transfers,
+            commands::mail_calendar_transfer_resolve,
             commands::mail_calendar_deleted,
             commands::mail_calendar_restore,
             commands::mail_calendar_settings,
             commands::mail_calendar_set_settings,
             commands::mail_calendar_reminders,
             commands::mail_calendar_reminder_state,
+            commands::mail_calendar_subscribe,
+            commands::mail_calendar_subscription_refresh,
+            commands::mail_calendar_subscription_update,
+            commands::mail_calendar_subscription_remove,
+            commands::mail_calendar_subscription_restore,
+            commands::mail_calendar_subscriptions_removed,
+            commands::mail_calendar_import_read,
+            commands::mail_calendar_import_preview,
+            commands::mail_calendar_import_events,
+            commands::mail_calendar_import_forget,
+            commands::mail_calendar_export,
             commands::mail_calendar_event_answer,
+            commands::mail_calendar_free_busy,
             commands::mail_message_invitation,
             commands::mail_message_invitation_answer,
             commands::mail_message_invitation_update,
             commands::mail_message_invitation_remove,
+            commands::mail_message_invitation_add,
             commands::mail_drafts_folder,
             commands::mail_set_drafts_folder,
             commands::mail_save_draft,
             commands::mail_open_draft,
+            commands::mail_choose_draft_copy,
+            commands::mail_save_draft_to_sent,
+            commands::mail_pictures,
+            commands::mail_trust_sender,
+            commands::mail_trusted_senders,
+            commands::mail_remove_trusted_sender,
+            commands::mail_tags,
+            commands::mail_tag_create,
+            commands::mail_tag_change,
+            commands::mail_tag_remove,
+            commands::mail_tag_restore,
+            commands::mail_tag_adopt,
+            commands::mail_tags_common,
+            commands::mail_tag_mail,
+            commands::mail_folder_tag_rules,
+            commands::mail_tag_conversations,
+            commands::mail_tag_places,
+            commands::mail_search_server,
+            commands::mail_search_server_open,
+            commands::mail_saved_searches,
+            commands::mail_saved_search_create,
+            commands::mail_saved_search_change,
+            commands::mail_saved_search_remove,
+            commands::mail_saved_search_restore,
+            commands::mail_signatures,
+            commands::mail_signature,
+            commands::mail_signature_create,
+            commands::mail_signature_save,
+            commands::mail_signature_remove,
+            commands::mail_signature_restore,
+            commands::mail_signature_defaults,
+            commands::mail_signature_settings,
+            commands::mail_templates,
+            commands::mail_template,
+            commands::mail_template_file,
+            commands::mail_template_create,
+            commands::mail_template_save,
+            commands::mail_template_remove,
+            commands::mail_template_restore,
+            commands::mail_scheduled,
+            commands::mail_schedule_send,
+            commands::mail_scheduled_pause,
+            commands::mail_scheduled_time,
+            commands::mail_scheduled_send_now,
+            commands::mail_scheduled_keep,
+            commands::mail_snoozed,
+            commands::mail_snooze,
+            commands::mail_snooze_time,
+            commands::mail_snooze_wake,
+            commands::mail_snoozed_folder,
+            commands::mail_set_snoozed_folder,
             commands::account_list,
             commands::account_detect,
+            commands::account_lookup,
             commands::account_add,
             commands::account_add_cancel,
             commands::account_change_password,
@@ -285,9 +391,24 @@ pub fn run() -> ExitCode {
             commands::account_update_servers,
             commands::account_set_filter_server,
             commands::mail_save_attachment,
+            commands::mail_picture_data,
+            commands::mail_save_picture,
+            commands::mail_save_pictures,
+            commands::mail_save_attachments,
+            commands::mail_save_attachments_progress,
+            commands::mail_save_attachments_stop,
             commands::window_close_guard,
             commands::window_close,
             commands::window_request_attention,
+            commands::link_state,
+            commands::link_check_address,
+            commands::link_start,
+            commands::link_wait,
+            commands::link_open_browser,
+            commands::link_cancel,
+            commands::link_sign_in_again,
+            commands::link_check_now,
+            commands::link_open_account_page,
         ])
         // Closing the main window while the page has a contact with changes
         // not saved: held, and the page asks "Discard Your Changes?"

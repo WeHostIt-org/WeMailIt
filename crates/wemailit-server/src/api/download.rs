@@ -1,5 +1,9 @@
 //! Downloading attachments:
-//! `GET /mail/messages/{messageId}/attachments/{index}`.
+//! `GET /mail/messages/{messageId}/attachments/{index}`, and Save All:
+//! `GET /mail/messages/{messageId}/attachment-archive` (the listed attachments
+//! in one stored ZIP, see [`attachment_archive`]; the same rules, limits and
+//! headers, and the ZIP's files together never more than one attachment may
+//! be, so the memory bound below holds for it too).
 //!
 //! The route has the mail access class
 //! ([`Access::Mail`](super::Access::Mail)) and the same rules as reading a message
@@ -133,7 +137,7 @@ pub fn send_time(base: Duration, rate: u64, length: usize) -> Duration {
 /// holds the slot until the last frame is taken or the deadline passes,
 /// whichever is first; at the deadline it is released even if nobody polls the
 /// body (a timer task).
-struct DeadlineBody {
+pub(super) struct DeadlineBody {
     data: Bytes,
     slot: Arc<Mutex<Option<DownloadSlot>>>,
     deadline: Pin<Box<tokio::time::Sleep>>,
@@ -141,7 +145,7 @@ struct DeadlineBody {
 }
 
 impl DeadlineBody {
-    fn new(data: Bytes, slot: Option<DownloadSlot>, at: tokio::time::Instant) -> Self {
+    pub(super) fn new(data: Bytes, slot: Option<DownloadSlot>, at: tokio::time::Instant) -> Self {
         let expiry = slot.is_some();
         let slot = Arc::new(Mutex::new(slot));
         let held = slot.clone();
@@ -253,10 +257,15 @@ pub fn content_disposition(name: &str) -> String {
 #[schema(value_type = String, format = Binary)]
 pub struct AttachmentFile(Vec<u8>);
 
-/// Parses the attachment index of the path: digits only. Anything else is "not
-/// found", like an index the message has no attachment at.
-fn parse_index(raw: &str) -> ApiResult<u32> {
-    if raw.is_empty() || raw.len() > 10 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+/// Parses the attachment index of the path: digits only, with no leading zero
+/// (one spelling per index). Anything else is "not found", like an index the
+/// message has no attachment at.
+pub fn parse_index(raw: &str) -> ApiResult<u32> {
+    if raw.is_empty()
+        || raw.len() > 10
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+        || (raw.len() > 1 && raw.starts_with('0'))
+    {
         return Err(not_found());
     }
     raw.parse::<u32>().map_err(|_| not_found())
@@ -307,11 +316,7 @@ pub async fn attachment(
     // `HEAD` would fetch and decode the whole attachment only to drop it: the
     // route answers `GET` only.
     if method == Method::HEAD {
-        let mut res = Response::new(Body::empty());
-        *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
-        res.headers_mut()
-            .insert(header::ALLOW, HeaderValue::from_static("GET"));
-        return Ok(res);
+        return Ok(head_refused());
     }
     let id = MessageId(parse_id(&message)?);
     let index = parse_index(&index)?;
@@ -333,11 +338,137 @@ pub async fn attachment(
         }
         Err(e) => return Err(mail_error(&e)),
     };
-    let disposition = HeaderValue::from_str(&content_disposition(&safe_filename(
-        content.filename.as_deref(),
-    )))
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("content disposition: {e}")))?;
-    let length = content.data.len();
+    send_file(
+        &mail,
+        deadline,
+        slot,
+        content.data,
+        &safe_filename(content.filename.as_deref()),
+        "application/octet-stream",
+    )
+}
+
+/// The header that names the attachments left out of a Save All ZIP because
+/// they could not be read: their indexes, comma-separated (`2,4`). Absent when
+/// none was left out.
+pub const LEFT_OUT_HEADER: &str = "x-attachments-left-out";
+
+/// Save All on the web: the message's listed attachments in one ZIP.
+///
+/// The same rules as one attachment (owner only, a download: 2 at once, 60 a
+/// minute, the sending deadline). The ZIP only **stores** the files (nothing is
+/// compressed or unpacked on the server), has no folders and no times, and its
+/// entry names are cleaned by the shared file-name rule (no path separators,
+/// `..`, control or direction characters, Windows device names; at most 120
+/// characters) and made unique ignoring case (`photo (2).jpg`). Every
+/// attachment the reading pane lists is in it, except a picture shown in the
+/// text. At most 100 files and the one-attachment limit (40 MiB by default)
+/// together. An attachment whose bytes do not fit is left out and named by
+/// `X-Attachments-Left-Out`. The message is not marked as read. `HEAD` answers
+/// `405`.
+#[utoipa::path(
+    get,
+    path = "/mail/messages/{messageId}/attachment-archive",
+    tag = "mail",
+    security(("session" = [])),
+    params(("messageId" = String, Path, description = "Message id")),
+    responses(
+        (status = 200, description = "The ZIP", content_type = "application/zip", body = AttachmentFile,
+            headers(
+                ("Content-Disposition" = String, description = "`attachment; filename=\"attachments.zip\"`"),
+                ("X-Attachments-Left-Out" = String, description = "Only when some were left out: the `index` of each attachment that could not be read, comma-separated"),
+                ("X-Content-Type-Options" = String, description = "`nosniff`"),
+                ("Cache-Control" = String, description = "`no-store`"),
+                ("Connection" = String, description = "`close`"),
+            )),
+        (status = 405, description = "`HEAD` is not supported; empty body, `Allow: GET`"),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = super::error::ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)", body = super::error::ApiError),
+        (status = 404, description = "`not_found`: no such message of yours, or it lists no attachment", body = super::error::ApiError),
+        (status = 413, description = "`message_too_large`: more than 100 attachments, or larger together than one attachment may be", body = super::error::ApiError),
+        (status = 422, description = "`mail_authentication_failed`", body = super::error::ApiError),
+        (status = 429, description = "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: more than 60 downloads of yours in a minute, or the mail connections are busy", body = super::error::ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = super::error::ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = super::error::ApiError),
+    )
+)]
+pub async fn attachment_archive(
+    method: Method,
+    mail: MailAccess,
+    deadline: Option<Extension<ResponseDeadline>>,
+    Path(message): Path<String>,
+) -> ApiResult<Response> {
+    if method == Method::HEAD {
+        return Ok(head_refused());
+    }
+    let id = MessageId(parse_id(&message)?);
+    // The single owner-scoped lookup; also tells which account a rejected password
+    // belongs to.
+    let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
+    // One download: the person's 60 a minute and one of the slots.
+    let slot = mail.begin_download()?;
+    let archive = match mail.mail().attachments_archive(id).await {
+        Ok(a) => a,
+        Err(e) if e.code == MailCode::AuthenticationFailed => {
+            return Err(mail.password_rejected(summary.account_id, &e).await);
+        }
+        Err(e) if e.code == MailCode::TooLarge => {
+            return Err(AppError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::MessageTooLarge,
+                "These attachments are larger together than this server hands out at once.",
+            ));
+        }
+        Err(e) => return Err(mail_error(&e)),
+    };
+    let left_out = archive
+        .left_out
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut res = send_file(
+        &mail,
+        deadline,
+        slot,
+        archive.data,
+        &archive.filename,
+        "application/zip",
+    )?;
+    if !left_out.is_empty() {
+        // Digits and commas only.
+        if let Ok(value) = HeaderValue::from_str(&left_out) {
+            res.headers_mut().insert(LEFT_OUT_HEADER, value);
+        }
+    }
+    Ok(res)
+}
+
+/// `HEAD` refused: `405` with `Allow: GET` (it would fetch and decode the
+/// whole file to send headers only).
+pub fn head_refused() -> Response {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("GET"));
+    res
+}
+
+/// Sends `data` as a download named `name` (already safe, see
+/// [`safe_filename`]) of type `content_type` (a fixed value chosen by the
+/// server, never the sender's), holding `slot` until the connection has
+/// ended, with the download headers (see the module docs).
+pub fn send_file(
+    mail: &MailAccess,
+    deadline: Option<Extension<ResponseDeadline>>,
+    slot: DownloadSlot,
+    data: Vec<u8>,
+    name: &str,
+    content_type: &'static str,
+) -> ApiResult<Response> {
+    let disposition = HeaderValue::from_str(&content_disposition(name))
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("content disposition: {e}")))?;
+    let length = data.len();
     // The slot counts until the connection has ended (everything flushed to the
     // client, or the connection closed), never past the sending deadline: then
     // the server drops the connection, with the slot and every queued byte of
@@ -353,14 +484,11 @@ pub async fn attachment(
         }
         None => Some(slot),
     };
-    let body = DeadlineBody::new(Bytes::from(content.data), slot, at);
+    let body = DeadlineBody::new(Bytes::from(data), slot, at);
     let mut res = Response::new(Body::new(body));
     let h = res.headers_mut();
     h.insert(header::CONNECTION, HeaderValue::from_static("close"));
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
-    );
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::CONTENT_DISPOSITION, disposition);
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     h.insert(
@@ -450,6 +578,8 @@ mod tests {
             "-1",
             "+1",
             "1.0",
+            "01",
+            "00",
             "a",
             "4294967296",
             "99999999999",

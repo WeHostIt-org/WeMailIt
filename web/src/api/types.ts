@@ -14,19 +14,45 @@
  * passed through these calls and never kept anywhere else than in component state.
  */
 
+import type { MailcowClient } from "./mailcow.ts";
+import type { PasskeysClient } from "./passkeyTypes.ts";
+import type { PasswordLinksClient } from "./passwordLinks.ts";
+import type { PeopleClient } from "./peopleTypes.ts";
+import type { SignatureStore } from "./signatures.ts";
+import type { LaterStore } from "./later.ts";
+
+/**
+ * `503`: the server is busy for a moment (`server_busy`, or a proxy's own 503). Said the
+ * same way everywhere, so the person knows to try again rather than that something broke.
+ */
+export const SERVER_BUSY = "The server is busy right now. Wait a moment and try again.";
+
 /** A request the server could not answer, or answered with an unexpected status. */
 export class ApiError extends Error {
   /** HTTP status, or 0 when the server could not be reached at all. */
   readonly status: number;
   /** Machine-readable code from the server's error body, when there is one. */
   readonly code: string | undefined;
+  /** A busy answer (429): how long to wait before asking again, when the server said. */
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/**
+ * What to say when a sign-in request failed without an answer to show: busy for a `503`,
+ * otherwise that the server could not be reached.
+ */
+export function signInFailureText(err: unknown): string {
+  return err instanceof ApiError && err.status === 503
+    ? SERVER_BUSY
+    : "Cannot reach the server. Check your connection and try again.";
 }
 
 /** One problem with one field of a request (wire: `FieldError`). */
@@ -115,6 +141,69 @@ export type DetectResult =
   /** The setup session ended: enter the Setup Code again. */
   | { kind: "sessionExpired" }
   /** Someone else finished setup in the meantime. */
+  | { kind: "alreadyComplete" };
+
+/** Where looked-up settings came from: `autoconfig.<domain>` or the domain's web site. */
+export type LookupSource = "autoconfig_host" | "well_known";
+
+/** Why a source gave no settings (wire: `LookupProblem` / the desktop's `problem`). */
+export type LookupProblem =
+  | "not_published"
+  | "unreachable"
+  | "timed_out"
+  | "refused"
+  | "too_large"
+  | "not_settings"
+  | "no_secure_settings"
+  | "redirected_elsewhere"
+  | "server_not_public"
+  /** Not asked now: the site had its share of requests, or asked WeMailIt to wait. */
+  | "busy";
+
+/** One server a lookup suggests (wire: `SuggestedServer`). */
+export interface SuggestedServer {
+  /** In ASCII (an international name in its `xn--` form). */
+  host: string;
+  port: number;
+  security: TransportSecurity;
+  /** In the address's domain (or a subdomain of it), or elsewhere. */
+  place: "in_domain" | "elsewhere";
+  /**
+   * What the host resolves to. `not_public` only on the desktop app (the server drops such
+   * suggestions); `not_found`: it does not resolve now.
+   */
+  addresses: "public" | "not_public" | "not_found";
+  /** A login name other than the email address, if the file names one. */
+  username: string | null;
+}
+
+/** Settings a lookup found (wire: `FoundMailSettings`). */
+export interface FoundMailSettings {
+  source: LookupSource;
+  /** The address that answered, without its query. */
+  sourceAddress: string;
+  imap: SuggestedServer;
+  smtp: SuggestedServer;
+  /** IMAP and SMTP entries of the file that were refused (unencrypted ones). */
+  refused: number;
+}
+
+/** What a lookup found (wire: `LookUpMailSettingsResponse`). */
+export interface MailSettingsLookup {
+  /** The domain asked, in ASCII. */
+  domain: string;
+  found: FoundMailSettings | null;
+  /** The sources that gave nothing, in order. */
+  tried: { source: LookupSource; problem: LookupProblem }[];
+}
+
+export type LookupResult =
+  | { kind: "done"; lookup: MailSettingsLookup }
+  /** The address was refused; `message` says what is wrong. */
+  | { kind: "invalid"; message: string }
+  /** A lookup or detection is running, or too many were run. */
+  | { kind: "throttled"; retryAfterSeconds: number; message: string }
+  | { kind: "sessionExpired" }
   | { kind: "alreadyComplete" };
 
 /** Answer of a check (test a provider) the server cannot do yet. */
@@ -250,6 +339,12 @@ export interface SetupClient {
     privateNetwork: boolean,
     signal?: AbortSignal,
   ): Promise<DetectResult>;
+  /**
+   * Looks up the settings an email address's domain publishes (`autoconfig.<domain>`, then
+   * the domain's web site), without credentials. Only for the administrator's setup step.
+   * `signal` aborts it like `detectMailServer`.
+   */
+  lookUpMailSettings(email: string, signal?: AbortSignal): Promise<LookupResult>;
   testSso(request: SsoTestRequest): Promise<CheckResult>;
   complete(request: SetupCompleteRequest): Promise<CompleteSetupResult>;
   /** The redirect URL to register at an identity provider for a provider slug. */
@@ -280,8 +375,12 @@ export interface SignInMethods {
 /** Wire: `SessionMethod`. How the first factor of a sign-in was done. */
 export type SessionMethod = "local_accounts" | "mailbox_login" | "single_sign_on" | "recovery";
 
-/** Wire: `SecondStep`. What the second step of a sign-in was. */
-export type SecondStep = "none" | "code" | "recovery_code" | "trusted_browser";
+/**
+ * Wire: `SecondStep`. What the second step of a sign-in was. `passkey`: a passkey sign-in
+ * (both steps at once, D7); `security_key`: a key after the first step.
+ */
+export type SecondStep =
+  "none" | "code" | "recovery_code" | "trusted_browser" | "passkey" | "security_key";
 
 export interface SessionUser {
   name: string;
@@ -315,6 +414,15 @@ export interface PendingSignIn {
   requiredFor: "administrators" | "everyone" | "you" | null;
   /** At stage `codes`: after enrolment, or the last recovery code was used. */
   codesReason: "set_up" | "none_left" | null;
+  /**
+   * Stage `code`: Use Your Security Key is offered first (a usable key, keys allowed as a
+   * second step). Stage `set_up`: adding one security key is offered beside the app (D30).
+   */
+  securityKeyOffered: boolean;
+  /** Stage `code`: two-step verification is on, so a recovery code passes (D9). */
+  codeOffered: boolean;
+  /** Stage `code`: the person has an authenticator app, so its code passes. */
+  appOffered: boolean;
   expiresAt: number;
 }
 
@@ -423,6 +531,8 @@ export interface SessionEntry {
   kind: "standard" | "recovery";
   method: SessionMethod;
   secondStep: SecondStep;
+  /** Signed in with a passkey (its method is the passkey's root, `local_accounts`). */
+  passkey: boolean;
   createdAt: number;
   lastSeenAt: number;
   clientIp: string | null;
@@ -450,7 +560,8 @@ export interface AccountSecurity {
   password: { kind: "wemailit" | "mailbox" | "single_sign_on"; changedAt: number | null };
   /** The current session first, then the newest. */
   sessions: SessionEntry[];
-  confirm: { kind: ConfirmKind; confirmedUntil: number | null };
+  /** `passkeyOffered`: a usable key can confirm too (keys allowed as a second step, D14). */
+  confirm: { kind: ConfirmKind; confirmedUntil: number | null; passkeyOffered: boolean };
 }
 
 export type ConfirmResult =
@@ -479,8 +590,11 @@ export interface AccountClient {
   startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>>;
   confirmSetup(code: string): Promise<AccountSetupConfirmResult>;
   newRecoveryCodes(): Promise<ProofResult<{ codes: string[] }>>;
-  /** `required`: the policy requires two-step verification for this person. */
-  disable(): Promise<ProofResult<object> | { kind: "required" }>;
+  /**
+   * `required`: the policy requires two-step verification for this person. Second-step-only
+   * keys go with it; passkeys that sign in stay unless `alsoRemovePasskeys` (D32).
+   */
+  disable(alsoRemovePasskeys?: boolean): Promise<ProofResult<object> | { kind: "required" }>;
   forgetTrustedBrowser(id: string): Promise<void>;
   /** How many were forgotten. */
   forgetTrustedBrowsers(): Promise<number>;
@@ -508,6 +622,8 @@ export interface TwoStepPerson {
   required: boolean;
   resetAt: number | null;
   resetBy: string | null;
+  /** Passkeys and security keys (not removed); a reset removes them all (D20). */
+  passkeys: number;
   you: boolean;
 }
 
@@ -674,7 +790,19 @@ export type RelinkAllResult =
   | { kind: "confirmRequired" }
   | { kind: "notFound" };
 
+/** Wire: `GeneralSettings` (`/admin/settings/general`). */
+export interface GeneralSettingsWire {
+  language: string;
+  theme: string;
+  /** Send And Wake Mail While People Are Signed Out (send-later-snooze.html D31). */
+  sendWhileAway: boolean;
+}
+
 export interface AdminClient {
+  /** Administration · General. */
+  general(): Promise<GeneralSettingsWire>;
+  /** Saves them; answers what is now in force. */
+  saveGeneral(settings: GeneralSettingsWire): Promise<GeneralSettingsWire>;
   twoStep(): Promise<TwoStepAdmin>;
   saveTwoStep(settings: TwoStepSettings): Promise<ProofResult<{ admin: TwoStepAdmin }>>;
   resetTwoStep(userId: string, reason: string | null): Promise<ResetTwoStepResult>;
@@ -759,6 +887,12 @@ export interface ConversationSummaryWire {
   hasAttachments: boolean;
   latestDate?: number | null;
   snippet?: string | null;
+  /**
+   * Tags: the IMAP keywords of its messages in this folder (tags, and other programs'
+   * marks), without system flags. The app shows those that are keywords of the person's
+   * tags (compared without case). Absent from older servers.
+   */
+  keywords?: string[];
   /** In a Drafts folder: the conversation's newest draft. Left out elsewhere. */
   draft?: DraftEntryWire | null;
 }
@@ -776,6 +910,30 @@ export interface SearchResultWire extends ConversationSummaryWire {
   accountId: string;
   /** Folder of the newest matching message. */
   folderId: string;
+  /** How many of its messages match (absent from older servers). */
+  matchedMessages?: number;
+  /** How many folders it is in (absent from older servers). */
+  folderCount?: number;
+}
+
+/** Wire: `SearchedAccountView`: how fresh one searched account's copy is. */
+export interface SearchedAccountWire {
+  accountId: string;
+  /** Folders searched. */
+  folders: number;
+  /** Of those, never synced (a first sync still running). */
+  unsyncedFolders: number;
+  /** The oldest last sync of the searched folders (Unix seconds). */
+  syncedUpTo?: number | null;
+  /** The newest last sync. */
+  lastSynced?: number | null;
+  /** The account's last sync outcome: `connected`, `password_needed`, `cannot_connect`. */
+  syncState?: string | null;
+  syncStateAt?: number | null;
+  /** Messages stored in the searched folders (absent from older servers). */
+  storedMessages?: number;
+  /** About how many the mail server holds in them; null while unknown (D20). */
+  serverMessages?: number | null;
 }
 
 /** Wire: `SearchPageView`, the newest matching conversation first. */
@@ -785,17 +943,163 @@ export interface SearchPageWire {
   total: number;
   offset: number;
   limit: number;
+  /** Each searched account's copy (absent from older servers; empty for a tag). */
+  accounts?: SearchedAccountWire[];
 }
 
-/** Wire: `SearchRequest`, the JSON body of `POST /mail/search`. */
+/** Wire: `SearchSortView`. */
+export type SearchSortWire = "newest" | "oldest";
+
+/**
+ * Wire: `SearchRequest`, the JSON body of `POST /mail/search`. Words, or at least one
+ * filter (design/mockups/search.html D7): filters run in the index over every match.
+ */
 export interface SearchParamsWire {
   /** Plain words, at most 200 characters and 10 words. */
-  q: string;
+  q?: string;
   accountId?: string;
   /** Only this folder; without one, every folder except Junk and Trash. */
   folderId?: string;
+  /** Junk and Trash too (D2). */
+  includeJunkAndTrash?: boolean;
+  /** A sender's name or address holds this text. */
+  from?: string;
+  /** A `To` or `Cc` recipient's name or address holds this text (D11). */
+  sentTo?: string;
+  /** The subject holds each of these words. */
+  subject?: string;
+  /** The message's date is at or after this time (Unix seconds). */
+  after?: number;
+  /** The message's date is before this time. */
+  before?: number;
+  hasAttachment?: boolean;
+  unread?: boolean;
+  flagged?: boolean;
+  /** Carries one of these keywords (tags), at most 100. */
+  keywords?: string[];
+  /** In one of these folders, at most 50. */
+  folderIds?: string[];
+  sort?: SearchSortWire;
+  /** Conversations to skip, below 1,000 (D17). */
   offset: number;
   limit: number;
+}
+
+/** Wire: `ServerSearchRequest`, the JSON body of `POST /mail/search/server` (D22). */
+export interface ServerSearchParamsWire {
+  accountId: string;
+  folderId?: string;
+  includeJunkAndTrash?: boolean;
+  q?: string;
+  from?: string;
+  sentTo?: string;
+  subject?: string;
+  /** Received on or after this day (`YYYY-MM-DD`). */
+  since?: string;
+  /** Received before this day. */
+  before?: string;
+  unread?: boolean;
+  flagged?: boolean;
+  /** 1 to 100. */
+  limit?: number;
+}
+
+/** Wire: `ServerSearchHitView`: one message the mail server found. */
+export interface ServerSearchHitWire {
+  accountId: string;
+  folderId: string;
+  /** The folder's UIDVALIDITY when searched (with `uid`, what Open fetches). */
+  uidvalidity: number;
+  uid: number;
+  /** The stored message, when it is downloaded already. */
+  messageId?: string | null;
+  conversationId?: string | null;
+  received?: number | null;
+  date?: number | null;
+  subject?: string | null;
+  from: MailAddressWire[];
+  to: MailAddressWire[];
+  unread: boolean;
+  flagged: boolean;
+  hasAttachments: boolean;
+  snippet?: string | null;
+}
+
+/** Wire: `OpenServerHitRequest`, the body of `POST /mail/search/server/open` (D22). */
+export interface OpenServerHitParamsWire {
+  folderId: string;
+  uidvalidity: number;
+  uid: number;
+}
+
+/** Wire: `OpenedServerHitView`: the stored message and its conversation. */
+export interface OpenedServerHitWire {
+  messageId: string;
+  conversationId: string;
+}
+
+/** Wire: `ServerSearchFolderView`. */
+export interface ServerSearchFolderWire {
+  folderId: string;
+  /** `searched`, `timed_out`, `refused`, `not_supported`, `failed`, `not_searched`. */
+  outcome: string;
+  matched?: number | null;
+}
+
+/** Wire: `ServerSearchView`. */
+export interface ServerSearchWire {
+  hits: ServerSearchHitWire[];
+  matched: number;
+  /** More matched than are listed. */
+  more: boolean;
+  /** Every folder was searched. */
+  complete: boolean;
+  folders: ServerSearchFolderWire[];
+}
+
+/** Wire: `SavedSearchScopeView`. */
+export type SavedSearchScopeWire = "allAccounts" | "account" | "folder";
+
+/** Wire: `SavedSearchQueryView`: words, filters and scope, never results (D24). */
+export interface SavedSearchQueryWire {
+  text?: string;
+  scope?: SavedSearchScopeWire;
+  accountId?: string | null;
+  folderId?: string | null;
+  includeJunkAndTrash?: boolean;
+  from?: string | null;
+  sentTo?: string | null;
+  subject?: string | null;
+  /** `last7Days`, `last30Days`, `last12Months`. */
+  datePreset?: string | null;
+  /** Between: first day (`YYYY-MM-DD`). */
+  after?: string | null;
+  /** Between: last day. */
+  before?: string | null;
+  hasAttachment?: boolean;
+  unread?: boolean;
+  flagged?: boolean;
+  /** Tag keywords. */
+  tags?: string[];
+  folders?: string[];
+}
+
+/** Wire: `SavedSearchView`. */
+export interface SavedSearchWire {
+  id: string;
+  name: string;
+  query: SavedSearchQueryWire;
+  createdAt: number;
+  updatedAt: number;
+  /** When it was removed (kept for Undo); null while listed. */
+  removedAt?: number | null;
+}
+
+/** Wire: `SavedSearchListView`. */
+export interface SavedSearchListWire {
+  items: SavedSearchWire[];
+  removed: SavedSearchWire[];
+  max: number;
 }
 
 /** Wire: `MailMessageView` (metadata only). */
@@ -807,8 +1111,18 @@ export interface MailMessageWire {
   from: MailAddressWire[];
   to: MailAddressWire[];
   cc: MailAddressWire[];
-  /** `answered`: replied to (`\Answered`); `forwarded`: the `$Forwarded` keyword. */
-  flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean; forwarded: boolean };
+  /**
+   * `answered`: replied to (`\Answered`); `forwarded`: the `$Forwarded` keyword; `keywords`:
+   * its IMAP keywords (tags), absent from older servers.
+   */
+  flags: {
+    seen: boolean;
+    answered: boolean;
+    flagged: boolean;
+    draft: boolean;
+    forwarded: boolean;
+    keywords?: string[];
+  };
   hasAttachments: boolean;
   /**
    * Round three: the message holds a calendar invitation (a `text/calendar` part, from the
@@ -837,10 +1151,12 @@ export interface MailAttachmentWire {
   size: number;
   inline: boolean;
   /**
-   * Can be sent along with a forward (`forwardAttachments`): every file except an inline
-   * part with a Content-ID (an image the HTML shows by `cid:`).
+   * Can be sent along with a forward (`forwardAttachments`). Every part is now, pictures
+   * in the text included (they go along as files, decision 17).
    */
   forwardable: boolean;
+  /** An inline part's Content-ID, without `<>` (a picture the HTML shows by `cid:`). */
+  contentId?: string | null;
 }
 
 /** Wire: `MessageHtmlView`: whether the HTML part can be shown, and what was left out. */
@@ -878,6 +1194,123 @@ export interface RemoteImagesWire {
   /** Whether any remote site was asked (the sender may know the message was opened). */
   asked: boolean;
 }
+
+/** Wire: `PictureKindView`: what a picture sent inside a message is, by its own bytes. */
+export type PictureKindWire = "png" | "jpeg" | "gif" | "webp" | "svg" | "other";
+
+/** Wire: `PictureStateView`: whether a picture is shown in the message, and if not why. */
+export type PictureStateWire =
+  "shown" | "large" | "too_large" | "too_big" | "not_picture" | "unreadable";
+
+/** Wire: `PictureView`: one picture sent inside a message. The name is already safe. */
+export interface PictureWire {
+  index: number;
+  filename: string;
+  kind: PictureKindWire;
+  /** The type's short name, e.g. `PNG`. */
+  label: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  /** The sender's description (`alt` text), cleaned: text, never markup. */
+  description: string | null;
+  state: PictureStateWire;
+}
+
+/** Wire: `SenderTrustView`: what Always Load From This Sender can do for a message. */
+export interface SenderTrustWire {
+  /** The exact address that would be trusted; only for a verified sender. */
+  address: string | null;
+  verified: boolean;
+  canAlwaysLoad: boolean;
+  alwaysLoad: boolean;
+  trustedId: string | null;
+}
+
+/** Wire: `PictureListView`: the pictures sent inside one message. */
+export interface PictureListWire {
+  messageId: string;
+  pictures: PictureWire[];
+  inJunk: boolean;
+  sender: SenderTrustWire;
+}
+
+/** Wire: `TrustedSenderView`: a sender whose remote images are always loaded. */
+export interface TrustedSenderWire {
+  id: string;
+  accountId: string;
+  address: string;
+  /** Unix seconds. */
+  addedAt: number;
+}
+
+/** How the frame document is asked for (pictures in mail). */
+export interface FrameOptions {
+  /** With the pictures Load Images fetched. */
+  withImages?: boolean;
+  /** Show Large Pictures. */
+  large?: boolean;
+  /** Show Pictures Sent Inside (Junk). */
+  inside?: boolean;
+}
+
+/** What Save All did on the desktop: the folder chosen, or nothing when cancelled. */
+export type SaveAllOutcome =
+  { outcome: "saved"; folder: string; saved: number } | { outcome: "cancelled" };
+
+/**
+ * Save All for attachments on the web: one `attachments.zip` from the server. `leftOut`:
+ * the attachments (by index, as `MailAttachmentWire.index`) that could not be read and are
+ * not in it.
+ */
+export interface AttachmentArchive {
+  file: Blob;
+  leftOut: number[];
+}
+
+/** One file of the desktop app's Save All for attachments (wire: `FileView`). */
+export interface SavedAttachmentWire {
+  index: number;
+  /** The name it is saved under in the folder when nothing is there already. */
+  name: string;
+  /** The name it was saved as: a ` (2)` name when the folder had one already. */
+  savedAs?: string;
+  /** Another attachment's name this one shares (it got a ` (2)` name). */
+  sameNameAs?: string;
+  size: number;
+  state: "waiting" | "saving" | "saved" | "failed";
+  /** `name`: written, but its name (and every numbered name) could not be used there. */
+  note?:
+    "already_there" | "same_name" | "too_large" | "unreadable" | "timed_out" | "name" | "folder";
+}
+
+/** Wire: the desktop app's `mail_save_attachments` answer. */
+export interface SaveAttachmentsWire {
+  status: "done" | "cancelled" | "stopped" | "folder_failed";
+  /** The folder's own name (never its full path). */
+  folder?: string;
+  files: SavedAttachmentWire[];
+  /** On Try Again: how many were tried this time. */
+  retried: number;
+  /**
+   * Every saved file is in `folder`; false once Choose Another Folder… was used while some
+   * files were already saved in the earlier folder.
+   */
+  allInFolder: boolean;
+}
+
+/** Wire: `mail_save_attachments_progress`. */
+export interface SaveAttachmentsProgressWire {
+  /** A Save All of the message runs (or its folder dialog is open: no `folder` yet). */
+  running: boolean;
+  folder?: string;
+  files: SavedAttachmentWire[];
+  /** When none runs: how the last Save All of the message ended, if the app remembers it. */
+  result?: SaveAttachmentsWire;
+}
+
+/** Try Again in the desktop app's Save All: into the same folder, or another one. */
+export type SaveAgain = "same_folder" | "other_folder";
 
 /**
  * Wire: `MessageBodyView`. The server never sends HTML here; `hasHtml` says there is
@@ -918,6 +1351,26 @@ export interface MailLimits {
   maxRequestBytes: number;
   /** Most messages one flag change or move may name (conversations counted as their messages). */
   maxActionMessages: number;
+  /** One picture in the text (decoded); counted in `maxMessageBytes` too. Older servers leave it out. */
+  maxPictureBytes?: number;
+  /** Pictures in the text of one message (not counted as attachments). */
+  maxPictures?: number;
+}
+
+/** Wire: `PictureInput`, a picture put in the text since the last save. */
+export interface PictureInputWire {
+  /** 32 random lowercase hex characters, then `@wemailit`; the HTML names it `cid:`. */
+  contentId: string;
+  filename: string;
+  contentBase64: string;
+  /** Keep its location and camera details (left out: they are removed). */
+  keepDetails?: boolean;
+}
+
+/** Wire: `KeptPictureInput`, a picture in the saved copy's text, by its `index` there. */
+export interface KeptPictureWire {
+  index: number;
+  keepDetails?: boolean;
 }
 
 /** Wire: `FlagsRequest`, the body of `POST /mail/folders/{folderId}/flags`. */
@@ -957,6 +1410,86 @@ export interface ActionResultWire {
   outcome: ActionOutcomeWire;
   /** After a move: the message's id in the target folder, when the server said it. */
   movedToMessageId?: string | null;
+  /** After a flag change: read before it (for Undo). Absent from older servers and moves. */
+  wasSeen?: boolean | null;
+  /** After a flag change: flagged before it (for Undo). Absent from older servers and moves. */
+  wasFlagged?: boolean | null;
+  /** After a tag change: whether it had the tag before it (for Undo). */
+  wasTagged?: boolean | null;
+}
+
+/** Wire: `TagColorView`, one of the six tag colours (D6). */
+export type TagColorWire = "cyan" | "green" | "blue" | "amber" | "pink" | "grey";
+
+/** Wire: `TagView`, one tag on the person's list. */
+export interface TagWire {
+  id: string;
+  name: string;
+  color: TagColorWire;
+  /** Its fixed IMAP keyword: messages whose `keywords` hold it (no case) carry the tag. */
+  keyword: string;
+  conversationCount: number;
+  messageCount: number;
+}
+
+/** Wire: `RemovedTagView`, removed in the last 30 days (D16). */
+export interface RemovedTagWire {
+  id: string;
+  name: string;
+  color: TagColorWire;
+  keyword: string;
+  removedAt: number;
+  restoreUntil: number;
+}
+
+/** Wire: `FoundKeywordView`, a keyword another program put on the mail (D4). */
+export interface FoundKeywordWire {
+  keyword: string;
+  name: string;
+  conversationCount: number;
+  messageCount: number;
+}
+
+/** Wire: `TagListView`. */
+export interface TagListWire {
+  tags: TagWire[];
+  recentlyRemoved: RemovedTagWire[];
+  found: FoundKeywordWire[];
+  maxTags: number;
+  maxNameLength: number;
+}
+
+/** Wire: `TagListChangeView`: the tag a change was about and the list after it. */
+export interface TagListChangeWire {
+  tagId?: string;
+  added: number;
+  list: TagListWire;
+}
+
+/** Wire: `TagMailRequest`, the body of `POST /mail/folders/{folderId}/tags`. */
+export interface TagMailRequestWire {
+  messageIds?: string[];
+  conversationIds?: string[];
+  /** The tag by id, never a keyword (D22). */
+  tagId: string;
+  add: boolean;
+}
+
+/** Wire: `FolderTagRulesView` (D8, Read-Only Folder). */
+export interface FolderTagRulesWire {
+  known: boolean;
+  /** The mail server opens the folder read-only: no tag can change there. */
+  readOnly: boolean;
+  anyNew: boolean;
+  notAcceptedTagIds: string[];
+}
+
+/** Wire: `TagPlacesView`, where a tag is (every folder except Trash). */
+export interface TagPlacesWire {
+  folders: { folderId: string; accountId: string; messageIds: string[] }[];
+  conversationCount: number;
+  messageCount: number;
+  more: boolean;
 }
 
 /** Wire: `ActionReportView`. */
@@ -1011,6 +1544,8 @@ export interface SendRequestWire {
    * towards the attachment limits.
    */
   forwardAttachments?: number[];
+  /** Pictures in the text, with their bytes (the HTML names each by `cid:`). */
+  pictures?: PictureInputWire[];
   /**
    * The saved draft this message is sent from. Once the copy in Sent is saved, the server
    * removes the draft from Drafts; without a Sent copy the draft stays.
@@ -1031,6 +1566,8 @@ export interface SentDraftWire {
   draftId: string | null;
   /** Files of the saved copy to send along, by their `index` in it. */
   keptAttachments: number[];
+  /** Pictures in the saved copy's text to send, by their `index` in it. */
+  keptPictures?: KeptPictureWire[];
 }
 
 // ------------------------------------------------- drafts saved on the server (round one)
@@ -1044,14 +1581,21 @@ export interface DraftEntryWire {
   to: MailAddressWire[];
   /**
    * Its message was sent: `kept_here` (the copy in Sent was not saved, so the draft stays
-   * as the copy: "Sent · Kept Here") or `removing` (not removed yet; the next sync tries
-   * again: "Sent · Removing"). null for a draft not sent.
+   * as the copy: "Sent · Kept Here"), `removing` (not removed yet; the next sync tries
+   * again: "Sent · Removing") or `in_sent` (Save To Sent put the message in Sent, but the
+   * draft stays because it changed elsewhere; never retried, no Save To Sent: "Sent · Now
+   * In Sent"). null for a draft not sent.
    */
   sent?: DraftSentWire | null;
+  /**
+   * With `kept_here`: the message as it was sent is kept, so Save To Sent can still put it
+   * in Sent (`POST /mail/messages/{messageId}/draft/save-to-sent`). false otherwise.
+   */
+  sentCopyMissing?: boolean;
 }
 
 /** Wire: `DraftSentView`. */
-export type DraftSentWire = "kept_here" | "removing";
+export type DraftSentWire = "kept_here" | "removing" | "in_sent";
 
 /** Wire: `DraftsFolderView`. */
 export interface DraftsFolderWire {
@@ -1080,6 +1624,10 @@ export interface SaveDraftRequestWire {
   savedCopyId?: string;
   /** Files of the saved copy to keep, by `index`. Only with `savedCopyId`. */
   keptAttachments: number[];
+  /** Pictures in the saved copy's text to keep, by `index`. Only with `savedCopyId`. */
+  keptPictures?: KeptPictureWire[];
+  /** Pictures put in the text since the last save, with their bytes. */
+  pictures?: PictureInputWire[];
   from?: AddressInputWire | null;
   to: AddressInputWire[];
   cc: AddressInputWire[];
@@ -1142,7 +1690,72 @@ export interface OpenedDraftWire {
   link?: { kind: "reply" | "forward"; messageId?: string | null } | null;
   /** false: an encrypted or signed draft WeMailIt cannot rebuild; it opens to read only. */
   editable: boolean;
+  /** When it was saved, as its date says (Unix seconds); null when it has none. */
+  savedAt?: number | null;
 }
+
+// ------------------------------------------------- drafts saved on the server (round two)
+
+/** Wire: `DraftKeepView`: Keep My Copy (`mine`) or Use The Other Copy (`other`). */
+export type DraftKeepWire = "mine" | "other";
+
+/** Wire: `ChooseDraftCopyRequest`, the body of `POST /mail/messages/{messageId}/draft/choose`. */
+export interface ChooseDraftCopyRequestWire {
+  /** This copy's draft id (the save that answered `newer_copy_elsewhere`). */
+  draftId: string;
+  /** The other copy, as compared (`otherCopyId` of that save). */
+  otherCopyId: string;
+  keep: DraftKeepWire;
+}
+
+/** Wire: `TrashedCopyView`. */
+export interface TrashedCopyWire {
+  /** The copy, as it was in Drafts. */
+  messageId: string;
+  /** The copy in Trash, when the server named it: move it back to Drafts for Undo. */
+  trashMessageId?: string | null;
+}
+
+/** Wire: `DraftChosenView`. */
+export interface DraftChosenWire {
+  /** `changed_again`: a copy changed (or is gone) while choosing; nothing was moved. */
+  outcome: "done" | "changed_again";
+  keptId?: string | null;
+  draftsFolderId: string;
+  trashFolderId?: string | null;
+  /** What went to Trash, the copy not kept first. */
+  trashed: TrashedCopyWire[];
+  /** With `changed_again`: the other draft's newest copy now; null: none is left. */
+  otherCopyId?: string | null;
+}
+
+/** Wire: `SavedToSentView`. */
+export interface SavedToSentWire {
+  sentFolderId: string;
+  sentMessageId?: string | null;
+  /** Sent held it already (an earlier try got there): nothing was added. */
+  alreadySaved: boolean;
+  /** What became of the draft. */
+  draft: "removed" | "removing" | "not_removed";
+  /** A repeat with the same key: this is the first answer. */
+  replayed: boolean;
+}
+
+/** What one Save To Sent came to. Never throws. */
+export type SaveToSentResult =
+  | { kind: "saved"; saved: SavedToSentWire }
+  /** `507 mailbox_full`: the draft stays. */
+  | { kind: "mailboxFull" }
+  /**
+   * `429`: try again in a moment (same key). `throttled`: `rate_limited` (too many draft
+   * requests of WeMailIt's own in a short time), else `mail_busy` (this draft is being saved
+   * or saved to Sent, or other changes are running).
+   */
+  | { kind: "busy"; retryAfterSeconds: number; throttled: boolean }
+  /** The server could not be reached: try again with the same key. */
+  | { kind: "network" }
+  /** Anything else (refused, not found…); `message` can be shown as it is. The draft stays. */
+  | { kind: "failed"; message: string; status: number };
 
 /** What one save of a draft came to. Never throws. */
 export type SaveDraftResult =
@@ -1175,6 +1788,16 @@ export interface DraftMethods {
   saveDraft?(accountId: string, request: SaveDraftRequestWire): Promise<SaveDraftResult>;
   /** Opens a saved draft. Throws an `ApiError` that can be shown (404 for no such draft). */
   openDraft?(messageId: string): Promise<OpenedDraftWire>;
+  /**
+   * Keeps one copy of a draft changed elsewhere; the other goes to Trash. Throws an
+   * `ApiError` that can be shown (nothing was moved).
+   */
+  chooseDraftCopy?(
+    messageId: string,
+    request: ChooseDraftCopyRequestWire,
+  ): Promise<DraftChosenWire>;
+  /** Save To Sent for a draft kept as the copy of a sent message. Never throws. */
+  saveDraftToSent?(messageId: string, idempotencyKey: string): Promise<SaveToSentResult>;
 }
 
 /** Wire: `SentCopyStatus`. */
@@ -1645,6 +2268,19 @@ export interface MailClient
    * (too many words, too broad, too many searches…).
    */
   search(params: SearchParamsWire): Promise<SearchPageWire>;
+  /** Search On The Mail Server (design/mockups/search.html D22). */
+  searchServer?(params: ServerSearchParamsWire): Promise<ServerSearchWire>;
+  /** Opens a mail-server hit that is not downloaded: fetched and stored (D22). */
+  openServerHit?(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire>;
+  /** Saved searches (D24). */
+  savedSearches?(): Promise<SavedSearchListWire>;
+  createSavedSearch?(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire>;
+  changeSavedSearch?(
+    savedSearchId: string,
+    change: { name?: string; query?: SavedSearchQueryWire },
+  ): Promise<SavedSearchWire>;
+  removeSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
+  restoreSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
   body(messageId: string): Promise<MessageBodyWire>;
   /**
    * The address of the message's frame document (sanitised HTML, or its text), to be used
@@ -1652,7 +2288,41 @@ export interface MailClient
    * pictures Load Images fetched (the same document when none were). null: this client cannot serve one (the
    * fake API), so the text is shown instead.
    */
-  htmlUrl(messageId: string, withImages?: boolean): string | null;
+  htmlUrl(messageId: string, withImages?: boolean, options?: FrameOptions): string | null;
+  /**
+   * The pictures sent inside a message (`GET /mail/messages/{id}/pictures`). Throws an
+   * `ApiError` whose message can be shown as it is. Clients without it show no pictures
+   * list.
+   */
+  pictures?(messageId: string): Promise<PictureListWire>;
+  /** One picture's bytes, as it came. Throws an `ApiError` like `attachment`. */
+  picture?(messageId: string, index: number): Promise<Blob>;
+  /** Save All on the web: a ZIP of every picture of the message. */
+  pictureArchive?(messageId: string): Promise<Blob>;
+  /** The desktop app: saves one picture with its own Save dialog. */
+  savePicture?(messageId: string, index: number): Promise<SaveOutcome>;
+  /** The desktop app: saves every picture into a folder the person chooses. */
+  savePictures?(messageId: string): Promise<SaveAllOutcome>;
+  /**
+   * Save All for attachments on the web: one ZIP of the listed attachments. Throws an
+   * `ApiError` whose message can be shown as it is (too large, busy, gone…).
+   */
+  attachmentArchive?(messageId: string): Promise<AttachmentArchive>;
+  /**
+   * The desktop app's Save All for attachments: asks for a folder (unless `again` is
+   * `same_folder`) and writes each attachment into it. Only the message travels.
+   */
+  saveAttachments?(messageId: string, again?: SaveAgain): Promise<SaveAttachmentsWire>;
+  /** How the desktop app's Save All of this message is going. */
+  saveAttachmentsProgress?(messageId: string): Promise<SaveAttachmentsProgressWire>;
+  /** Stop: the file being written is finished, no more are started. */
+  stopSavingAttachments?(messageId: string): Promise<boolean>;
+  /** Always Load From This Sender (the address is the message's own). */
+  trustSender?(messageId: string): Promise<TrustedSenderWire>;
+  /** The senders whose remote images always load. */
+  trustedSenders?(): Promise<TrustedSenderWire[]>;
+  /** Stops loading remote images by themselves from a sender. */
+  removeTrustedSender?(senderId: string): Promise<void>;
   /**
    * Load Images: the server fetches the remote pictures of this message (never in Junk)
    * and keeps the document with them for a while; then `htmlUrl(messageId, true)` shows
@@ -1684,6 +2354,49 @@ export interface MailClient
    * Archive folder, a read-only folder, a server that cannot move safely) too.
    */
   moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire>;
+  /**
+   * Tags (design/mockups/tags.html). The person's tag list with counts, Recently Removed
+   * and keywords found in the mail. Throws an `ApiError` whose message can be shown as it
+   * is. Clients without these have no tags. The desktop app keeps its list on the
+   * computer, not synced with a linked server (D5).
+   */
+  tags?(): Promise<TagListWire>;
+  /** Creates a tag (its keyword is made from the name). Throws a `FieldsError` for `422`. */
+  createTag?(name: string, color?: TagColorWire): Promise<TagListChangeWire>;
+  /** Renames a tag or changes its colour (the keyword stays). */
+  changeTag?(
+    tagId: string,
+    change: { name?: string; color?: TagColorWire },
+  ): Promise<TagListChangeWire>;
+  /** Removes a tag from the list (kept 30 days under Recently Removed). */
+  removeTag?(tagId: string): Promise<TagListChangeWire>;
+  /** Puts a recently removed tag back. */
+  restoreTag?(tagId: string): Promise<TagListChangeWire>;
+  /** Adds a keyword found in the mail to the list. */
+  adoptTag?(keyword: string, color?: TagColorWire): Promise<TagListChangeWire>;
+  /** Adds the five common tags (D3). */
+  addCommonTags?(): Promise<TagListChangeWire>;
+  /** Puts a tag on messages of one folder or takes it off. Throws like `setFlags`. */
+  tagMail?(folderId: string, request: TagMailRequestWire): Promise<ActionReportWire>;
+  /** What is known of whether a folder keeps new tags (D8). */
+  folderTagRules?(folderId: string): Promise<FolderTagRulesWire>;
+  /** A tag's own list: conversations in every folder but Junk and Trash, newest first. */
+  tagConversations?(
+    tagId: string,
+    page: { offset: number; limit: number },
+  ): Promise<SearchPageWire>;
+  /** Where a tag is on the mail (every folder except Trash), message by message. */
+  tagPlaces?(tagId: string): Promise<TagPlacesWire>;
+  /**
+   * Signatures and templates (design/mockups/signatures-templates.html). Clients without
+   * it have no Signatures or Templates pages and no Signature or Templates menus.
+   */
+  readonly signatureStore?: SignatureStore;
+  /**
+   * Send Later and Snooze (design/mockups/send-later-snooze.html). Clients without it
+   * offer neither.
+   */
+  readonly laterStore?: LaterStore;
   /**
    * How often mail syncs by itself, and what can be chosen. Throws an `ApiError` whose
    * message can be shown as it is. Clients without it have no Settings → Mail page.
@@ -1844,7 +2557,7 @@ export interface ContactSummaryWire {
   email?: string | null;
   company: string;
   readOnly: boolean;
-  /** A contact list (a vCard of kind `group`), not a person: read-only in this version. */
+  /** A contact list (a vCard group, an Apple group or a SOGo list), not a person. */
   list: boolean;
   /** A list's members (0 for a person). */
   members: number;
@@ -1917,7 +2630,8 @@ export interface ContactWire {
   /**
    * Why not: `read_only_book`, `unreadable`, `old_version`, `undecodable`, `no_version`,
    * `too_large` (more lines than WeMailIt changes safely) or `not_kept` (saved on the mail
-   * server, not kept here until the next sync) or `list` (lists are read-only in this version).
+   * server, not kept here until the next sync). A list that is `editable` is changed with
+   * `updateList`, never `updateContact`.
    */
   notEditable?: string | null;
   /**
@@ -1949,6 +2663,37 @@ export interface ListMemberWire {
   name: string;
   /** The address used; null: no email address (left out when sending). */
   address: string | null;
+  /** The member's key: name it in `remove` of `updateList` to take the member out. */
+  key?: string | null;
+}
+
+/** A member to add to a list: a contact of the list's own address book, or a plain address. */
+export type ListMemberRequestWire = { contactId: string } | { address: string; name?: string };
+
+/** A change to a list; each part optional. */
+export interface ListChangeWire {
+  /** The `revision` of the list as read; needed with a new `name`. */
+  revision?: string | null;
+  name?: string | null;
+  /** At most 500; one already in the list is skipped. */
+  add?: ListMemberRequestWire[];
+  /** Member keys to take out (at most 1,000). */
+  remove?: string[];
+}
+
+/** Wire: `ListSaveView`: what saving a list (new, changed, copied, or undone) ended with. */
+export type ListSaveWire =
+  /** `undoId`: a saved change, undone with `undoListChange` within two minutes. */
+  | { outcome: "saved"; contact: ContactWire; kept: boolean; undoId: string | null }
+  /** Changed on the server first: nothing written; `contact` is the newer version. */
+  | { outcome: "changed"; contact: ContactWire | null }
+  | { outcome: "gone" };
+
+/** Wire: `ContactListView`: a list of a contact's address book. */
+export interface ContactListEntryWire {
+  list: ContactSummaryWire;
+  /** The contact's member key in the list; null: not a member. */
+  memberKey: string | null;
 }
 
 /** Wire: `ListView`: the members, looked up in the list's own address book only. */
@@ -2047,6 +2792,143 @@ export interface DeletedContactWire {
   account: string;
   /** Unix seconds. */
   deletedAt: number;
+  /** A list (shown with a list mark); Restore puts it back with the same members. */
+  list?: boolean;
+  /** Part of a merge: Undo Merge with `undoMerge(mergeId)` (null: not part of one). */
+  mergeId?: string | null;
+  /**
+   * The kept contact as it was before the merge: offer Undo Merge only (Restore would find the
+   * contact there). False: a contact merged away (Restore, or Undo Merge for the whole merge).
+   */
+  mergeKept?: boolean;
+  /**
+   * A step of the merge is not done (it stopped, or its answer was lost): offer Try Again
+   * (`finishMerge(mergeId)`) beside Undo Merge.
+   */
+  mergeUnfinished?: boolean;
+}
+
+// Round five: duplicate contacts and merging.
+
+/** Wire: `DuplicateContactView`. */
+export interface DuplicateContactWire {
+  contact: ContactSummaryWire;
+  bookName: string;
+  /** The first phone number, as written. */
+  phone: string | null;
+  /** The last change (`YYYY-MM-DD`), when the card says. */
+  changed: string | null;
+}
+
+/** Wire: `DuplicateGroupView`: contacts that may be the same person. */
+export interface DuplicateGroupWire {
+  /** The same email address or phone number (likely) or full name (possible). */
+  reason: "email" | "phone" | "name";
+  likely: boolean;
+  /** The value they share, as written. */
+  value: string;
+  /** At most 20. */
+  contacts: DuplicateContactWire[];
+  /** Contacts past 20. */
+  more: number;
+  /** Marked Not The Same Person. */
+  hidden: boolean;
+}
+
+/** Wire: `DuplicatesView`: the possible duplicates of one account. */
+export interface DuplicatesWire {
+  groups: DuplicateGroupWire[];
+  /** Groups marked Not The Same Person ("Show N Hidden"). */
+  hidden: number;
+  compared: number;
+  /** People past 5,000, not compared. */
+  notCompared: number;
+  books: number;
+  /** Unix seconds of the account's last contacts sync. */
+  syncedAt: number | null;
+}
+
+/** Wire: `MergeSideView`: one contact of a merge. */
+export interface MergeSideWire {
+  contact: ContactWire;
+  /** The lists of its address book that name it. */
+  lists: ContactSummaryWire[];
+  /** In the account's own address book. */
+  personal: boolean;
+  changed: string | null;
+}
+
+/** Wire: `MergePreviewView`: what the merge dialog starts from. */
+export interface MergePreviewWire {
+  sides: MergeSideWire[];
+  /** The one kept unless the person picks another. */
+  keepId: string;
+  /** Why they cannot be merged (Copy Details Into instead). */
+  blocked: "accounts" | "read_only" | null;
+}
+
+/** Which contact each single field comes from (null: the kept contact's own). */
+export interface MergeChoicesWire {
+  nameId?: string | null;
+  nicknameId?: string | null;
+  /** Company and job title together. */
+  companyId?: string | null;
+  birthdayId?: string | null;
+  noteId?: string | null;
+  /** Both notes, one after the other. */
+  bothNotes?: boolean;
+  photoId?: string | null;
+}
+
+/** A merge (or, with `copyOnly`, Copy Details Into). */
+export interface MergeRequestWire {
+  keepId: string;
+  otherIds: string[];
+  /** Every contact's `revision` as shown. */
+  revisions: { contactId: string; revision: string }[];
+  choices?: MergeChoicesWire;
+  copyOnly?: boolean;
+}
+
+export type MergeStepKind = "copies" | "save" | "list" | "delete";
+
+/** Wire: `MergeStepView`. */
+export interface MergeStepWire {
+  kind: MergeStepKind;
+  /** The contact or list (empty for the copies). */
+  name: string;
+  state: "done" | "changed" | "gone" | "unavailable" | "not_tried" | "skipped";
+  /**
+   * Why a list was not changed (`skipped`): it still names the merged-away contact. `null` for
+   * every other step.
+   */
+  reason: MergeStepReason | null;
+}
+
+/** Why a merge left a list as it is. */
+export type MergeStepReason =
+  "read_only" | "no_version" | "too_large" | "not_editable" | "no_address";
+
+/** Wire: `MergeResultView`. */
+export type MergeResultWire =
+  | {
+      outcome: "merged";
+      mergeId: string;
+      /** The kept contact as stored now (null when it could not be read). */
+      contact: ContactWire | null;
+      steps: MergeStepWire[];
+      finished: boolean;
+      /** Fields WeMailIt cannot show that the kept contact gained. */
+      unknownAdded: number;
+    }
+  /** A contact changed on the server since it was shown: nothing merged. */
+  | { outcome: "changed"; changed: ContactWire[] };
+
+/** Wire: `UndoPartView`. */
+export interface MergeUndoPartWire {
+  kind: MergeStepKind;
+  name: string;
+  state: "restored" | "untouched" | "changed" | "gone" | "exists" | "unavailable";
 }
 
 /** What Export ended with: a file for the browser to download, or saved by the desktop app. */
@@ -2057,6 +2939,30 @@ export type ContactsExportWire =
 
 /** Export some contacts, or a whole address book. */
 export type ContactsExportTarget = { ids: string[] } | { bookId: string };
+
+/**
+ * What Export As Calendar File ended with: a file for the browser to download, or saved by
+ * the desktop app (`saved` false: the Save dialog was cancelled, or there was nothing to
+ * export). `fileName` ends in `.ics`. `count` 0: no events, nothing to save.
+ */
+export type CalendarExportWire =
+  | { kind: "file"; fileName: string; ics: string; count: number; skipped: number }
+  | {
+      kind: "saved";
+      saved: boolean;
+      fileName: string;
+      count: number;
+      skipped: number;
+      /** The name of the folder it was saved in (such as "Downloads"), when saved. */
+      folder: string | null;
+    };
+
+/**
+ * Wire: `CalendarExportRequest`. Every event (no fields), or only the events with a day
+ * between `from` and `to` (`YYYY-MM-DD`, in `timeZone`); a repeating event comes whole.
+ */
+export type CalendarExportRequestWire =
+  Record<string, never> | { from: string; to: string; timeZone: string };
 
 /** Wire: `CompletionContactView`. */
 export interface CompletionContactWire {
@@ -2135,6 +3041,122 @@ export interface CalendarWire {
   /** Events stored. */
   events: number;
   lastSyncedAt?: number | null;
+  /**
+   * A calendar subscribed by address: WeMailIt's own, read only, never on the mail server
+   * (null or missing for the mail server's calendars).
+   */
+  subscription?: SubscriptionWire | null;
+}
+
+/** How often a subscribed calendar is read again (never more often than every 6 hours). */
+export type SubscriptionRefresh = "six_hours" | "daily" | "weekly";
+
+/**
+ * Why a subscribed calendar could not be read (also why an address was refused). The
+ * server's `problemMessage` / `message` says it in words.
+ */
+export type FeedProblem =
+  | "not_https"
+  | "private_address"
+  | "not_allowed"
+  | "unreachable"
+  | "timed_out"
+  | "too_large"
+  | "not_found"
+  | "refused"
+  | "too_many_redirects"
+  | "not_calendar"
+  | "too_many_events"
+  | "emptied"
+  | "busy"
+  | "too_large_to_keep"
+  | "address_lost";
+
+/** Wire: `SubscriptionView`. The address is never sent back: its host only. */
+export interface SubscriptionWire {
+  host: string;
+  refresh: SubscriptionRefresh;
+  /** When its events were last read cleanly (Unix seconds); null: not yet. */
+  fetchedAt?: number | null;
+  /** Since when reading it fails; null: the last refresh worked. */
+  failingSince?: number | null;
+  problem?: FeedProblem | null;
+  /** A fixed sentence for `problem` (show as text only). */
+  problemMessage?: string | null;
+  /** Events of its address left out (too large for one event). */
+  leftOut: number;
+}
+
+/** Body of `subscribeCalendar` (`SubscribeRequest`). */
+export interface SubscribeRequestWire {
+  /** `https://…`, or `webcal://…` (read over https). */
+  address: string;
+  /** The name shown (else the calendar's own, else the host); at most 80 characters. */
+  name?: string | null;
+  refresh?: SubscriptionRefresh | null;
+}
+
+/** Wire: `SubscribeView`. A refused address keeps nothing. */
+export interface SubscribeWire {
+  outcome: "subscribed" | "refused";
+  calendar?: CalendarWire | null;
+  problem?: FeedProblem | null;
+  message?: string | null;
+}
+
+/** Wire: `RefreshView`. A failure keeps the events read before. */
+export interface SubscriptionRefreshWire {
+  calendar: CalendarWire;
+  problem?: FeedProblem | null;
+  message?: string | null;
+}
+
+/** Wire: `RemovedSubscriptionView` (kept under Recently Deleted for 30 days). */
+export interface RemovedSubscriptionWire {
+  id: string;
+  accountId: string;
+  name: string;
+  host: string;
+  events: number;
+  removedAt: number;
+}
+
+/** What an import does with one event of a file. */
+export type ImportState = "new" | "already_there" | "unreadable";
+
+/** Wire: `ImportEventView`. */
+export interface ImportEventWire {
+  uid: string;
+  summary: string;
+  location: string;
+  start: number;
+  /** Unix seconds; `start` when it has no length. */
+  end: number;
+  allDay: boolean;
+  startDate?: string | null;
+  repeats: boolean;
+  /** People named in it, left out when imported (nobody is sent anything). */
+  people: number;
+  state: ImportState;
+}
+
+/** Wire: `ImportPreviewView`: a file read for an import (kept 30 minutes). */
+export interface ImportPreviewWire {
+  token: string;
+  fileName: string;
+  calendarId: string;
+  events: ImportEventWire[];
+  leftOut: number;
+}
+
+/** What one import batch did with one event. */
+export type ImportResult = "added" | "already_there" | "unreadable" | "failed" | "not_tried";
+
+/** Wire: `ImportAddedView`. */
+export interface ImportAddedWire {
+  results: { uid: string; result: ImportResult }[];
+  /** Why the `failed` one failed; the batch stops there (the rest are `not_tried`). */
+  problem?: string | null;
 }
 
 /** Wire: `CalendarSyncView`: the calendar sync of one account. */
@@ -2239,6 +3261,51 @@ export interface EventRangeWire {
   truncated: boolean;
 }
 
+/** Wire: where a search result matched. */
+export type EventSearchField = "title" | "place" | "notes" | "people";
+
+/** Wire: `EventSearchHitView`: one event found by a search. */
+export interface EventSearchHitWire {
+  /**
+   * The occurrence shown: a repeating event's next one (with none ahead, its latest one); a
+   * day changed on its own, its own. Opened as an occurrence of a range.
+   */
+  occurrence: OccurrenceWire;
+  /** Not ended yet at `now`. */
+  upcoming: boolean;
+  /** Where the words were found, in the order title, place, notes, people. */
+  matched: EventSearchField[];
+  /** When the title did not match: a piece of the notes, or the person (text only). */
+  excerpt?: string | null;
+  /** How a repeating event repeats (shown in words); absent when it does not. */
+  rule?: EventRuleWire | null;
+}
+
+/** Wire: `EventSearchView`: what a search of events found. */
+export interface EventSearchWire {
+  /** The window searched: two years back to two years ahead (Unix seconds). */
+  from: number;
+  to: number;
+  /** When upcoming and past were told apart. */
+  now: number;
+  timeZone: string;
+  /** Upcoming ones first (soonest first), then past ones (newest first). */
+  results: EventSearchHitWire[];
+  /**
+   * Not everything could be searched or shown: the results may be incomplete, even when there
+   * are none. Never shown as complete.
+   */
+  truncated: boolean;
+}
+
+/** The body of `CalendarMethods.searchEvents` (POST, so the words are not in the URL). */
+export interface EventSearchRequest {
+  q: string;
+  timeZone: string;
+  /** Also the meetings you declined; sent only when true. */
+  showDeclined?: boolean;
+}
+
 /** Wire: an attendee's answer. */
 export type ParticipationStatus =
   "accepted" | "declined" | "tentative" | "needs_action" | "delegated";
@@ -2334,6 +3401,11 @@ export interface EventAnswerRequestWire {
   revision: string;
   /** False: the answer is saved and nobody is told. */
   sendReply: boolean;
+  /**
+   * Meetings D3: Answer As your own address, for an event that does not name your address
+   * (`myAnswer` null). Sent only after Answer As… was chosen; else `422` on `answerAsSelf`.
+   */
+  answerAsSelf?: boolean;
 }
 
 /**
@@ -2354,6 +3426,51 @@ export interface EventAnswerWire {
   /** An answer goes to the organizer (`reply` `sent` or `by_server`). */
   sent: boolean;
   eventId?: string | null;
+}
+
+/**
+ * The body of `CalendarMethods.freeBusy` (the Scheduling Assistant): the people of the
+ * meeting (at most 30; your own address is left out) and the time asked about (Unix
+ * seconds, at most two weeks).
+ */
+export interface FreeBusyRequestWire {
+  people: string[];
+  from: number;
+  to: number;
+}
+
+/**
+ * How the calendar service answered: `not_offered` ("Busy Times Are Not Available"),
+ * `sign_in_refused` (its saved password), `unavailable` (not reached or not in time).
+ */
+export type FreeBusyOutcome = "answered" | "not_offered" | "sign_in_refused" | "unavailable";
+
+/** One busy time: when and how busy, never what. */
+export interface BusyPeriodWire {
+  start: number;
+  end: number;
+  kind: "busy" | "tentative" | "away";
+}
+
+/**
+ * One person's row: `known` (the busy times are listed; none: free), `outside` (not on
+ * your mail server: never asked), `not_known` (asked, not answered).
+ */
+export interface PersonBusyWire {
+  address: string;
+  you: boolean;
+  state: "known" | "outside" | "not_known";
+  busy: BusyPeriodWire[];
+  /** More than 1,000 busy times: the rest are left out. */
+  truncated: boolean;
+}
+
+/** Wire: `FreeBusyView`. Your row first, then the people in the order asked. */
+export interface FreeBusyWire {
+  outcome: FreeBusyOutcome;
+  from: number;
+  to: number;
+  people: PersonBusyWire[];
 }
 
 /** The range of `CalendarMethods.events`. */
@@ -2379,6 +3496,11 @@ export interface CalendarMethods {
   events?(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire>;
   /** One event's details. */
   event?(eventId: string, options?: ReadOptions): Promise<EventWire>;
+  /**
+   * Searches the stored events of the shown calendars (two years either way). `signal`
+   * drops a search a newer one replaced; `byItself` for one run again without the person.
+   */
+  searchEvents?(request: EventSearchRequest, options?: ReadOptions): Promise<EventSearchWire>;
   // Round two: making and changing events on the mail server.
   /** The editor of an event (or of one occurrence of its series, by its key's number). */
   eventEditor?(eventId: string, occurrence?: number | null): Promise<EventEditorWire>;
@@ -2388,10 +3510,21 @@ export interface CalendarMethods {
   updateEvent?(eventId: string, change: EventChangeWire): Promise<EventSaveWire>;
   /** Deletes an event (`series`), or one occurrence of its series. */
   deleteEvent?(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire>;
+  /** Moves or copies a whole event to another calendar. */
+  transferEvent?(eventId: string, request: EventTransferRequestWire): Promise<EventTransferWire>;
+  /** "This One And All After It": splits a series at one occurrence (the new series first). */
+  splitSeries?(eventId: string, request: SeriesSplitRequestWire): Promise<SeriesSplitWire>;
+  /** Moves that ended half done, unknown, or stopped between their steps (both calendars read). */
+  openTransfers?(): Promise<OpenTransferWire[]>;
+  /** The person's choice for an open move. */
+  resolveTransfer?(transferId: string, choice: TransferChoice): Promise<TransferResolvedWire>;
   /** Events under Recently Deleted. */
   deletedEvents?(): Promise<DeletedEventWire[]>;
-  /** Puts deleted events back. */
-  restoreEvents?(ids: string[]): Promise<EventRestoreWire[]>;
+  /**
+   * Puts deleted events back. `inviteAgain`: Put Back And Invite Again, required when any is
+   * your meeting with people (`people` above 0), else 422 on `inviteAgain` (Meetings D6).
+   */
+  restoreEvents?(ids: string[], inviteAgain?: boolean): Promise<EventRestoreWire[]>;
   /** Settings → Calendar. */
   calendarSettings?(): Promise<CalendarSettingsWire>;
   /** Saves Settings → Calendar. */
@@ -2408,6 +3541,47 @@ export interface CalendarMethods {
   // Round three: meetings.
   /** Answers an invitation in the calendar (Accept, Tentative, Decline). */
   answerEvent?(eventId: string, request: EventAnswerRequestWire): Promise<EventAnswerWire>;
+  // Subscribed calendars and calendar files (calendar-next.html, view 5).
+  /** Subscribes an account to the calendar at an address (read now; refused: nothing kept). */
+  subscribeCalendar?(accountId: string, request: SubscribeRequestWire): Promise<SubscribeWire>;
+  /** Reads a subscribed calendar again now (Try Now). */
+  refreshSubscription?(calendarId: string): Promise<SubscriptionRefreshWire>;
+  /** Renames a subscribed calendar or changes how often it is read. */
+  updateSubscription?(
+    calendarId: string,
+    request: { name?: string | null; refresh?: SubscriptionRefresh | null },
+  ): Promise<CalendarWire>;
+  /** Removes a subscribed calendar (kept under Recently Deleted for 30 days). */
+  removeSubscription?(calendarId: string): Promise<void>;
+  /** Puts a removed subscription back with its events. */
+  restoreSubscription?(calendarId: string): Promise<CalendarWire>;
+  /** The subscriptions removed in the last 30 days. */
+  removedSubscriptions?(): Promise<RemovedSubscriptionWire[]>;
+  /** Reads a calendar file for an import into a calendar and previews it (nothing written). */
+  readCalendarFile?(calendarId: string, fileName: string, text: string): Promise<ImportPreviewWire>;
+  /** The preview of a file read, for another calendar (Add To). */
+  previewImport?(token: string, calendarId: string): Promise<ImportPreviewWire>;
+  /** Adds 1 to 50 events of a file read, as your own events without people. */
+  importEvents?(token: string, calendarId: string, uids: string[]): Promise<ImportAddedWire>;
+  /** Forgets a file read (the window closed). */
+  forgetImport?(token: string): Promise<void>;
+  /**
+   * Export As Calendar File (calendar-export-save-all.html): one `.ics` made from the stored
+   * copy, of your own calendar or one shared with you, never of a subscribed calendar.
+   */
+  exportCalendar?(
+    calendarId: string,
+    request: CalendarExportRequestWire,
+  ): Promise<CalendarExportWire>;
+  /**
+   * The Scheduling Assistant: the busy times of you and the people of a meeting, asked of
+   * the mail server of `calendarId`'s account (busy, tentative and away only, never what).
+   */
+  freeBusy?(
+    calendarId: string,
+    request: FreeBusyRequestWire,
+    options?: ReadOptions,
+  ): Promise<FreeBusyWire>;
 }
 
 /**
@@ -2436,6 +3610,14 @@ export interface InvitationMethods {
     messageId: string,
     request: InvitationChangeRequestWire,
   ): Promise<InvitationActionWire>;
+  /**
+   * Add To My Calendar Only (Meetings D3): an invitation not addressed to you, added as your
+   * own event without people. Nothing is sent, now or later.
+   */
+  addInvitation?(
+    messageId: string,
+    request: InvitationAddRequestWire,
+  ): Promise<InvitationActionWire>;
 }
 
 /** Wire: the organizer of an invitation. */
@@ -2462,7 +3644,10 @@ export interface InvitationWire {
   /** The organizer's zone, when it gave one. */
   timeZone?: string | null;
   repeats: boolean;
-  /** About one day of a series. */
+  /**
+   * About one day of a series. With the series in your calendar: `update` is Update This Day
+   * In My Calendar and `remove` is Remove This Day From My Calendar (Meetings D2).
+   */
   occurrence: boolean;
   organizer: InvitationPersonWire;
   senderAddress?: string | null;
@@ -2482,8 +3667,17 @@ export interface InvitationWire {
   /** The times are known (a reply or cancellation without them and no copy: 0). */
   timesKnown?: boolean;
   attendeeCount: number;
-  /** Set when you are not among the attendees by the address the mail went to. */
+  /**
+   * Set when your address is not among the people invited (a list, another address of
+   * yours): answering is only as this address, your account's, and only with
+   * `answerAsSelf`. WeMailIt knows no aliases (Meetings D3, D4).
+   */
   youAnswerAs?: string | null;
+  /**
+   * Not addressed to you: the list it most likely came through (an address of the mail's To
+   * or Cc among the people invited, else a group among them). Shown only; never answered as.
+   */
+  via?: string | null;
   addressedToYou: boolean;
   yourAnswer?: MyAnswer | null;
   event?: {
@@ -2527,7 +3721,8 @@ export interface InvitationWire {
   calendars: { id: string; name: string }[];
   /** Who sends your answer. */
   replyBy?: "server" | "wemailit" | null;
-  actions: { answer: boolean; update: boolean; remove: boolean };
+  /** `addOnly`: Add To My Calendar Only (missing from older servers: false). */
+  actions: { answer: boolean; update: boolean; remove: boolean; addOnly?: boolean };
   /** The engine's text when actions are off. */
   reason?: string | null;
 }
@@ -2547,6 +3742,14 @@ export interface InvitationAnswerRequestWire {
   calendarId: string | null;
   /** `event.revision` for `current`. */
   revision: string | null;
+  /** Answer As your own address: required when the card has `youAnswerAs`. */
+  answerAsSelf?: boolean;
+}
+
+/** Body of `addInvitation` (Add To My Calendar Only). */
+export interface InvitationAddRequestWire {
+  /** One of `calendars`. */
+  calendarId: string;
 }
 
 /** Body of `updateInvitation` and `removeInvitation`. */
@@ -2730,6 +3933,110 @@ export interface EventDeleteWire {
   current?: EventEditorWire | null;
 }
 
+/** The body of `transferEvent`: move or copy a whole event to another calendar. */
+export interface EventTransferRequestWire {
+  calendarId: string;
+  /** `move`: it leaves its calendar; `copy`: a new event without people, the original stays. */
+  mode: "move" | "copy";
+  /** `move`: the revision as read (required). */
+  revision?: string | null;
+}
+
+/** Why a move stopped half way, or why its outcome is not known. */
+export type EventHalfDone =
+  | "not_removed"
+  | "original_changed"
+  | "removal_unanswered"
+  | "not_checked"
+  | "copy_differs"
+  | "copy_unanswered"
+  | "move_unanswered"
+  | "interrupted"
+  | "original_gone";
+
+/** Where a half done move's event is, as read just now. */
+export type TransferPlace = "both" | "target_only" | "source_only" | "neither" | "unknown";
+
+/** Wire: `OpenTransferView`: a move that ended half done, unknown, or stopped between steps. */
+export interface OpenTransferWire {
+  id: string;
+  account: string;
+  fromCalendarId: string;
+  toCalendarId: string;
+  /** The server's text: show it as text. */
+  summary: string;
+  why: EventHalfDone;
+  place: TransferPlace;
+  originalEventId?: string | null;
+  eventId?: string | null;
+  /** Remove The Original is offered (copy compared and the original unchanged). */
+  canRemove: boolean;
+  /** The original's copy kept under Recently Deleted, if any. */
+  deletedId?: string | null;
+  startedAt: number;
+  /**
+   * A series split by "This One And All After It": the occurrence it was split at (frame
+   * seconds). Then the original is the series as it was ("source": it still has the days from
+   * the split on), the event is the new series ("target"), and `remove_original` ends the
+   * original before that day. `null`: a move.
+   */
+  splitAt?: number | null;
+}
+
+/** The body of `splitSeries`: "This One And All After It". */
+export interface SeriesSplitRequestWire {
+  /** The occurrence (its key's number); the series' first one changes the whole series. */
+  occurrence: number;
+  /** The series' revision as read. */
+  revision: string;
+  /** The series' fields as read (its editor without an occurrence). */
+  base: EventFieldsWire;
+  /** The new series' fields: from the occurrence on, with the change. */
+  fields: EventFieldsWire;
+}
+
+/** Wire: `SeriesSplitView`. */
+export interface SeriesSplitWire {
+  /**
+   * `split`: done (the first occurrence: the whole series changed); `half_done`: not finished,
+   * or not known whether it was (`transfer`); `changed`: changed elsewhere, nothing done;
+   * `copy_not_kept`: no copy could be kept under Recently Deleted, nothing done.
+   */
+  outcome: "split" | "half_done" | "changed" | "gone" | "copy_not_kept";
+  /** `split`: the new series (null until the next sync when not stored here). */
+  eventId?: string | null;
+  transfer?: OpenTransferWire | null;
+  current?: EventEditorWire | null;
+}
+
+/** Wire: `TransferResolvedView`. */
+export interface TransferResolvedWire {
+  /** `moved`: finished; `closed`: forgotten as it is; `open`: still open (`transfer`). */
+  outcome: "moved" | "closed" | "open";
+  transfer?: OpenTransferWire | null;
+}
+
+/** The person's choice for an open move. */
+export type TransferChoice = "check" | "remove_original" | "keep_both";
+
+/** Wire: `EventTransferView`. */
+export interface EventTransferWire {
+  /**
+   * `half_done`: not finished, or not known whether it was (`transfer` says what is known);
+   * `changed`: changed elsewhere, nothing done; `copy_not_kept`: no copy could be kept under
+   * Recently Deleted, nothing done.
+   */
+  outcome: "moved" | "copied" | "half_done" | "changed" | "gone" | "copy_not_kept";
+  /** The event in the new calendar (null until the next sync when not stored here). */
+  eventId?: string | null;
+  way?: "server_move" | "copy_then_remove" | null;
+  /** `copied`: the organizer and attendees were left out. */
+  withoutPeople: boolean;
+  /** `half_done`: the move as recorded. */
+  transfer?: OpenTransferWire | null;
+  current?: EventEditorWire | null;
+}
+
 /** Wire: `DeletedEventView`. */
 export interface DeletedEventWire {
   id: string;
@@ -2741,6 +4048,17 @@ export interface DeletedEventWire {
   calendarName: string;
   account: string;
   deletedAt: number;
+  /**
+   * Your meeting: how many people Put Back invites again (the calendar server sends them the
+   * invitation; ask first, Meetings D6). Missing from older servers: 0.
+   */
+  people?: number;
+  /** Someone else's meeting you were invited to. */
+  invited?: boolean;
+  /** `invited`: your answer in the copy. */
+  yourAnswer?: MyAnswer | null;
+  /** `invited`: WeMailIt answers for it, so putting it back sends nothing. */
+  answersByWemailit?: boolean;
 }
 
 /** Wire: `EventRestoreView`. */
@@ -2821,6 +4139,43 @@ export interface ContactsMethods {
   restoreContacts?(ids: string[]): Promise<ContactRestoreResultWire[]>;
   /** Exports cards as one vCard file. */
   exportContacts?(target: ContactsExportTarget): Promise<ContactsExportWire>;
+  // Round four: contact lists.
+  /** Makes a new list in a writable address book. */
+  createList?(
+    bookId: string,
+    name: string,
+    members: ListMemberRequestWire[],
+  ): Promise<ListSaveWire>;
+  /** Changes a list: a new name, members added and taken out. */
+  updateList?(listId: string, change: ListChangeWire): Promise<ListSaveWire>;
+  /** Undoes a list change (its `undoId`, within two minutes). */
+  undoListChange?(undoId: string): Promise<ListSaveWire>;
+  /** Copies a list into a writable address book, its members as plain addresses. */
+  copyList?(listId: string, bookId: string): Promise<ListSaveWire>;
+  /** The lists of a contact's address book, each with the contact's member key. */
+  contactLists?(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]>;
+  // Round five: duplicate contacts and merging.
+  /**
+   * The possible duplicates of one account (`hidden`: Not The Same Person groups too). With
+   * `contactId`, only that contact's groups: a cheap read for the card's Possible Duplicate line
+   * (the whole account has a small rate limit of its own).
+   */
+  contactDuplicates?(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<DuplicatesWire>;
+  /** Marks contacts Not The Same Person (`hide`), or shows them again; pairs changed. */
+  hideDuplicates?(contactIds: string[], hide: boolean): Promise<number>;
+  /** What merging 2 to 5 contacts starts from. */
+  mergePreview?(contactIds: string[]): Promise<MergePreviewWire>;
+  /** Merges contacts into the kept one (or, with `copyOnly`, copies details into it). */
+  mergeContacts?(request: MergeRequestWire): Promise<MergeResultWire>;
+  /** Tries the steps of a merge that did not finish again. */
+  finishMerge?(mergeId: string): Promise<MergeResultWire>;
+  /** Undoes a merge; each part and how it ended. */
+  undoMerge?(mergeId: string): Promise<MergeUndoPartWire[]>;
 }
 
 export interface ApiClients {
@@ -2830,4 +4185,12 @@ export interface ApiClients {
   twoStep: TwoStepClient;
   account: AccountClient;
   admin: AdminClient;
+  /** Administration · Mailcow and the public mailbox password page (`mailcow.ts`). */
+  mailcow: MailcowClient;
+  /** Administration · People and Devices, your own linked devices, linking a desktop app. */
+  people: PeopleClient;
+  /** Passkeys and security keys (passkeyTypes.ts). */
+  passkeys: PasskeysClient;
+  /** Reset WeMailIt Password, the person's set-password page and its notice (passwordLinks.ts). */
+  passwordLinks: PasswordLinksClient;
 }

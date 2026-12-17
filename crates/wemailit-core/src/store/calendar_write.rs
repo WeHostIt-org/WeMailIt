@@ -8,9 +8,11 @@
 //! scope does not see, and one left from an earlier host are "not found".
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
-use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
+use wemailit_sql::{params, params_from_iter, Conn, OptionalExt, Row, Value};
+
+use super::SqlResult;
 
 use super::contacts::visible_clause;
 use super::{DeletedCopy, KeptCopy, Store, Visible};
@@ -20,9 +22,14 @@ use crate::error::Result;
 use crate::model::{AccountId, CalendarEventId, DavCollectionId, DavItemId};
 use crate::owner::OwnerId;
 
-/// The SQL condition of an event calendar (as [`super::calendar`]'s).
-const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
-     OR (',' || c.components || ',') LIKE '%,VEVENT,%')";
+/// The SQL condition of an event calendar ([`super::calendar`]'s).
+use super::calendar::EVENT_CALENDAR;
+
+/// The SQL condition of a Recently Deleted copy `d` that is not the safety
+/// copy of a move still running (review H1: never listed, never put back
+/// while the move runs; a move that worked drops its copy).
+const NOT_MOVING: &str = "NOT EXISTS (SELECT 1 FROM calendar_transfers t \
+     WHERE t.deleted_copy = d.id AND t.account_id = d.account_id AND t.state = 'running')";
 
 /// How long a dismissed or snoozed reminder is remembered after its
 /// occurrence started.
@@ -76,6 +83,12 @@ pub(crate) struct DeletedEventRow {
     pub all_day: bool,
     pub start_date: Option<String>,
     pub deleted_at: i64,
+    /// Who Put Back would invite (Meetings D6), worked out when the copy
+    /// was kept (migration 30).
+    pub meeting: Option<DeletedMeeting>,
+    /// The copy itself, only for a copy kept before migration 30 (its
+    /// meeting facts are then read from it).
+    pub raw: Option<Vec<u8>>,
 }
 
 /// What a deleted event's copy says of itself (kept with it).
@@ -87,6 +100,61 @@ pub(crate) struct DeletedEventFacts {
     pub start_date: Option<String>,
 }
 
+/// Where a kept copy came from when it is one day of a series: the series'
+/// item href, the day's event key and its frame time (a day the rule makes).
+pub(crate) type CopyOrigin<'a> = Option<(&'a str, &'a str, Option<i64>)>;
+
+/// What a copy under Recently Deleted is as a meeting, worked out once when
+/// it is kept (review: never by reading every copy when the list opens).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DeletedMeeting {
+    /// How many people putting it back invites again: the account's own
+    /// meeting, not cancelled; else 0.
+    #[serde(rename = "p", default)]
+    pub people: u32,
+    /// Someone else's meeting the account was invited to.
+    #[serde(rename = "i", default)]
+    pub invited: bool,
+    /// The account's answer (`invited`), upper case.
+    #[serde(rename = "a", default)]
+    pub answer: Option<String>,
+    /// WeMailIt answered for it (`SCHEDULE-AGENT=CLIENT`).
+    #[serde(rename = "c", default)]
+    pub client: bool,
+}
+
+impl DeletedMeeting {
+    /// The facts of item `raw` for the account with the addresses `own`
+    /// ([`crate::calendar::edit::item_meeting`]); `None` when it cannot be
+    /// read.
+    pub(crate) fn of(raw: &[u8], own: &[String]) -> Option<Self> {
+        let m = crate::calendar::edit::item_meeting(raw, own)?;
+        Some(Self {
+            people: if m.organizer && !m.cancelled {
+                u32::try_from(m.attendees).unwrap_or(u32::MAX)
+            } else {
+                0
+            },
+            invited: m.invited,
+            answer: m.answer.filter(|_| m.invited),
+            client: m.invited && m.client_replies,
+        })
+    }
+}
+
+/// The addresses that are the account itself: its address, and its user
+/// name when that is an address too (no alias data is known, Meetings D4).
+pub(crate) fn account_addresses(config: &crate::config::AccountConfig) -> Vec<String> {
+    let mut out = vec![config.email.trim().to_lowercase()];
+    if let Some(user) = config.username.as_deref().map(|u| u.trim().to_lowercase()) {
+        if user.contains('@') && !out.contains(&user) {
+            out.push(user);
+        }
+    }
+    out.retain(|a| !a.is_empty());
+    out
+}
+
 /// A reminder dismissed or snoozed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReminderState {
@@ -94,7 +162,7 @@ pub(crate) struct ReminderState {
     pub snoozed_until: Option<i64>,
 }
 
-pub(super) fn calendar_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<WritableCalendar> {
+pub(super) fn calendar_of(r: &Row<'_>, at: usize) -> SqlResult<WritableCalendar> {
     let name: Option<String> = r.get(at + 4)?;
     let href: String = r.get(at + 3)?;
     Ok(WritableCalendar {
@@ -110,20 +178,18 @@ pub(super) fn calendar_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<
 
 /// Drops copies past the caps of `account` (as Recently Deleted of
 /// contacts), never those from `protect` on.
-fn purge_deleted_events(
-    tx: &Transaction<'_>,
-    account: AccountId,
-    now: i64,
-    protect: i64,
-) -> Result<()> {
+fn purge_deleted_events(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Result<()> {
     tx.execute(
         "DELETE FROM calendar_deleted WHERE account_id = ?1 AND deleted_at < ?2 AND id < ?3",
         params![account.0, now - DELETED_KEEP_SECS, protect],
     )?;
     tx.execute(
-        "DELETE FROM calendar_deleted WHERE id IN ( \
-             SELECT id FROM calendar_deleted WHERE account_id = ?1 \
-             ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC LIMIT -1 OFFSET ?2)",
+        &format!(
+            "DELETE FROM calendar_deleted WHERE id IN ( \
+                 SELECT id FROM calendar_deleted WHERE account_id = ?1 \
+                 ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC {} OFFSET ?2)",
+            super::sql::no_limit(tx)
+        ),
         params![account.0, MAX_DELETED_PER_ACCOUNT, protect],
     )?;
     tx.execute(
@@ -131,8 +197,8 @@ fn purge_deleted_events(
              SELECT id FROM ( \
                  SELECT id, SUM(size) OVER ( \
                      ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC) AS running \
-                 FROM calendar_deleted WHERE account_id = ?1) \
-             WHERE running > ?2)",
+                 FROM calendar_deleted WHERE account_id = ?1) totals \
+             WHERE running > CAST(?2 AS BIGINT))",
         params![account.0, MAX_DELETED_BYTES_PER_ACCOUNT, protect],
     )?;
     Ok(())
@@ -215,8 +281,9 @@ impl Store {
                 "SELECT e.id FROM calendar_events e \
                  JOIN dav_items d ON d.id = e.item_id \
                  JOIN accounts a ON a.id = d.account_id \
+                 JOIN dav_collections c ON c.id = d.collection_id \
                  WHERE d.collection_id = ?1 AND d.href_key = ?2 AND e.event_key = ?3 \
-                     AND a.owner = ?4",
+                     AND a.owner = ?4 AND c.gone_at IS NULL",
             )?
             .query_row(
                 params![calendar.0, href_key, event_key, owner.as_str()],
@@ -239,13 +306,15 @@ impl Store {
             "SELECT e.id, e.event_key, e.data FROM calendar_events e \
              JOIN dav_items d ON d.id = e.item_id \
              JOIN accounts a ON a.id = d.account_id \
+             JOIN dav_collections c ON c.id = d.collection_id \
              WHERE d.collection_id = ?1 AND d.href_key = ?2 AND a.owner = ?3 \
+                 AND c.gone_at IS NULL \
              ORDER BY e.id LIMIT 1000",
         )?;
         let rows = stmt.query_map(params![calendar.0, href_key, owner.as_str()], |r| {
             Ok((CalendarEventId(r.get(0)?), r.get(1)?, r.get(2)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// Keeps a copy of the item of event `e` under Recently Deleted at
@@ -270,19 +339,25 @@ impl Store {
     }
 
     /// Keeps `raw` under Recently Deleted of calendar `c` at `at`, to be put
-    /// back at `href` (an item's copy before it is deleted, or one changed
-    /// day of a series as an event of its own before that day is deleted;
-    /// then `origin` is the series' item href and the day's event key).
+    /// back at `href` (an item's copy before it is deleted, or one day of a
+    /// series as an event of its own before that day is deleted; then
+    /// `origin` is the series' item href and the day: its event key, and
+    /// its frame time when it is a day the series' rule makes). What the
+    /// copy is as a meeting is worked out now ([`DeletedMeeting`]).
     pub(crate) fn keep_deleted_event_copy(
         &mut self,
         owner: &OwnerId,
         c: &WritableCalendar,
-        (href, origin): (&str, Option<(&str, &str)>),
+        (href, origin): (&str, CopyOrigin<'_>),
         raw: &[u8],
         facts: &DeletedEventFacts,
         at: i64,
     ) -> Result<KeptCopy> {
-        let tx = self.conn.transaction()?;
+        let own = self
+            .account(owner, c.account)?
+            .map_or_else(Vec::new, |a| account_addresses(&a.config));
+        let meeting = DeletedMeeting::of(raw, &own).and_then(|m| serde_json::to_string(&m).ok());
+        let tx = super::sql::write_tx(&self.conn)?;
         if !super::dav::collection_is_current(&tx, owner, c.account, c.id, &c.host)? {
             return Ok(KeptCopy::NotHere);
         }
@@ -290,11 +365,12 @@ impl Store {
         if size > MAX_DELETED_BYTES_PER_ACCOUNT {
             return Ok(KeptCopy::NoRoom);
         }
-        tx.execute(
+        let copy: i64 = tx.query_row(
             "INSERT INTO calendar_deleted (account_id, host, collection_id, calendar_name, href, \
                  summary, start, all_day, start_date, raw, size, deleted_at, origin_href, \
-                 origin_key) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 origin_key, origin_frame, meeting) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+             RETURNING id",
             params![
                 c.account.0,
                 c.host,
@@ -309,10 +385,12 @@ impl Store {
                 size,
                 at,
                 origin.map(|o| o.0),
-                origin.map(|o| o.1)
+                origin.map(|o| o.1),
+                origin.and_then(|o| o.2),
+                meeting
             ],
+            |r| r.get(0),
         )?;
-        let copy = tx.last_insert_rowid();
         purge_deleted_events(&tx, c.account, at, copy)?;
         tx.commit()?;
         Ok(KeptCopy::Kept(copy))
@@ -329,26 +407,55 @@ impl Store {
         Ok(())
     }
 
-    /// The series item href and event key of copy `id` of account
-    /// `account` when it is one changed day of a series (`None` for a copy
-    /// of a whole item).
+    /// The series item href, the day's event key and (for a day the
+    /// series' rule makes) its frame time, of copy `id` of account
+    /// `account` when it is one day of a series (`None` for a copy of a
+    /// whole item).
     pub(crate) fn deleted_event_origin(
         &self,
         account: AccountId,
         id: i64,
-    ) -> Result<Option<(String, String)>> {
-        let origin: Option<(Option<String>, Option<String>)> = self
+    ) -> Result<Option<(String, String, Option<i64>)>> {
+        let origin: Option<(Option<String>, Option<String>, Option<i64>)> = self
             .conn
             .prepare_cached(
-                "SELECT origin_href, origin_key FROM calendar_deleted \
+                "SELECT origin_href, origin_key, origin_frame FROM calendar_deleted \
                  WHERE id = ?1 AND account_id = ?2",
             )?
-            .query_row(params![id, account.0], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(params![id, account.0], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?;
         Ok(match origin {
-            Some((Some(href), Some(key))) => Some((href, key)),
+            Some((Some(href), Some(key), frame)) => Some((href, key, frame)),
             _ => None,
         })
+    }
+
+    /// What copy `id` of account `account` is as a meeting, as worked out
+    /// when it was kept (`None`: kept before migration 30, or unreadable).
+    pub(crate) fn deleted_event_meeting(
+        &self,
+        account: AccountId,
+        id: i64,
+    ) -> Result<Option<DeletedMeeting>> {
+        let json: Option<Option<String>> = self
+            .conn
+            .prepare_cached(
+                "SELECT meeting FROM calendar_deleted WHERE id = ?1 AND account_id = ?2",
+            )?
+            .query_row(params![id, account.0], |r| r.get(0))
+            .optional()?;
+        Ok(json.flatten().and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    /// The item kept as copy `id` of account `account` (`None`: not kept).
+    pub(crate) fn deleted_event_raw(&self, account: AccountId, id: i64) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT raw FROM calendar_deleted WHERE id = ?1 AND account_id = ?2")?
+            .query_row(params![id, account.0], |r| r.get(0))
+            .optional()?)
     }
 
     /// Drops copy `id` of account `account` (the delete did not happen, or
@@ -378,9 +485,11 @@ impl Store {
         let clause = visible_clause("d", visible, &mut values);
         let sql = format!(
             "SELECT d.id, d.account_id, d.collection_id, d.calendar_name, d.summary, d.start, \
-                 d.all_day, d.start_date, d.deleted_at \
+                 d.all_day, d.start_date, d.deleted_at, d.meeting, \
+                 CASE WHEN d.meeting IS NULL THEN d.raw END \
              FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE a.owner = ? AND {clause} ORDER BY d.deleted_at DESC, d.id DESC"
+             WHERE a.owner = ? AND {clause} AND {NOT_MOVING} \
+             ORDER BY d.deleted_at DESC, d.id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
@@ -394,9 +503,13 @@ impl Store {
                 all_day: r.get(6)?,
                 start_date: r.get(7)?,
                 deleted_at: r.get(8)?,
+                meeting: r
+                    .get::<Option<String>>(9)?
+                    .and_then(|j| serde_json::from_str(&j).ok()),
+                raw: r.get(10)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// Copy `id` under Recently Deleted events of `owner` in the `visible`
@@ -417,7 +530,7 @@ impl Store {
         let sql = format!(
             "SELECT d.id, d.account_id, d.host, d.collection_id, d.href, d.raw \
              FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause}"
+             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause} AND {NOT_MOVING}"
         );
         Ok(self
             .conn
@@ -473,7 +586,7 @@ impl Store {
         state: ReminderState,
         now: i64,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         tx.execute(
             "INSERT INTO calendar_reminders (owner, event_id, occurrence, starts_at, dismissed, \
                  snoozed_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
@@ -493,10 +606,14 @@ impl Store {
             "DELETE FROM calendar_reminders WHERE owner = ?1 AND starts_at < ?2",
             params![owner.as_str(), now - REMINDER_STATE_KEEP_SECS],
         )?;
+        let row = super::sql::row_order(&tx);
         tx.execute(
-            "DELETE FROM calendar_reminders WHERE rowid IN ( \
-                 SELECT rowid FROM calendar_reminders WHERE owner = ?1 \
-                 ORDER BY starts_at DESC LIMIT -1 OFFSET ?2)",
+            &format!(
+                "DELETE FROM calendar_reminders WHERE {row} IN ( \
+                     SELECT {row} FROM calendar_reminders WHERE owner = ?1 \
+                     ORDER BY starts_at DESC {} OFFSET ?2)",
+                super::sql::no_limit(&tx)
+            ),
             params![owner.as_str(), MAX_REMINDER_STATES],
         )?;
         tx.commit()?;
@@ -515,14 +632,14 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![owner.as_str(), MAX_REMINDER_STATES], |r| {
             Ok((
-                (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?),
+                (r.get::<i64>(0)?, r.get::<i64>(1)?),
                 ReminderState {
                     dismissed: r.get(2)?,
                     snoozed_until: r.get(3)?,
                 },
             ))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The index rows reminders can come from: events of shown, writable
@@ -559,22 +676,22 @@ impl Store {
              JOIN dav_collections c ON c.id = e.collection_id \
              JOIN accounts a ON a.id = c.account_id \
              WHERE a.owner = ? AND e.span_end > ? AND e.span_start < ? \
-                 AND ((json_type(e.data, '$.al') IS NOT NULL AND e.span_end > ?) \
+                 AND (({has_alarms} AND e.span_end > ?) \
                       OR EXISTS (SELECT 1 FROM calendar_reminders r \
                                  WHERE r.owner = ? AND r.event_id = e.id \
                                      AND r.snoozed_until IS NOT NULL)) \
                  AND c.shown = 1 AND c.read_only = 0 AND {EVENT_CALENDAR} AND {clause} \
-             ORDER BY e.span_start DESC, e.id DESC LIMIT ?"
+             ORDER BY e.span_start DESC, e.id DESC LIMIT ?",
+            has_alarms = super::sql::json_has_key(&self.conn, "e.data", "al"),
         ))?;
-        let mut rows = stmt.query(params_from_iter(values))?;
         let mut out = Vec::new();
         let mut truncated = false;
         let mut used = 0usize;
-        while let Some(r) = rows.next()? {
+        stmt.query_until(params_from_iter(values), |r| {
             let data: String = r.get(4)?;
             if out.len() >= max_rows || used.saturating_add(data.len()) > max_bytes {
                 truncated = true;
-                break;
+                return Ok(ControlFlow::Break(()));
             }
             used += data.len();
             out.push(super::calendar::RangeRow {
@@ -584,7 +701,8 @@ impl Store {
                 read_only: r.get(3)?,
                 data,
             });
-        }
+            Ok(ControlFlow::Continue(()))
+        })?;
         Ok(super::RangeRows {
             rows: out,
             truncated,

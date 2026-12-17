@@ -12,10 +12,21 @@
 //! collection, and per account and per owner as sums over their
 //! collections (at most [`crate::dav::MAX_COLLECTIONS`] per account and
 //! kind), never by counting items.
+//!
+//! An address book or a calendar that discovery no longer lists is kept for
+//! 30 days, marked gone (`gone_at`, migration 32, [`crate::dav::GONE_KEEP_SECS`]):
+//! every read, sync, write and cap of this module and of the contacts and
+//! calendar stores leaves it out, as if it were not here, until it is listed
+//! again or forgotten. Calendars subscribed by address are never marked.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::ops::ControlFlow;
+
+use wemailit_sql::{params, Conn, OptionalExt, Row};
+
+use super::SqlResult;
 
 use super::{from_json, now, Store};
 use crate::config::AccountConfig;
@@ -153,6 +164,133 @@ impl Usage {
     }
 }
 
+/// Most keys one statement of [`stored_sizes`] looks up (one bound
+/// parameter each, far under SQLite's 32,766).
+const SIZE_KEYS: usize = 500;
+
+/// Most items one statement of [`write_items`] writes (8 bound parameters
+/// each).
+const ITEM_ROWS: usize = 100;
+
+/// The stored size of each of `items` already in collection `id`, by key
+/// (inside the caller's transaction).
+fn stored_sizes(
+    tx: &Conn,
+    id: DavCollectionId,
+    items: &[NewItem<'_>],
+) -> Result<HashMap<String, i64>> {
+    let mut keys: Vec<&str> = items.iter().map(|i| i.key).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut out = HashMap::with_capacity(keys.len());
+    for chunk in keys.chunks(SIZE_KEYS) {
+        let mut sql = String::from(
+            "SELECT href_key, size FROM dav_items WHERE collection_id = ? AND href_key IN (",
+        );
+        for n in 0..chunk.len() {
+            sql.push_str(if n == 0 { "?" } else { ", ?" });
+        }
+        sql.push(')');
+        let mut values: Vec<wemailit_sql::Value> = Vec::with_capacity(chunk.len() + 1);
+        values.push(wemailit_sql::Value::Integer(id.0));
+        values.extend(
+            chunk
+                .iter()
+                .map(|k| wemailit_sql::Value::Text((*k).to_owned())),
+        );
+        let rows: Vec<(String, i64)> = tx
+            .prepare(&sql)?
+            .query_map(wemailit_sql::params_from_iter(values.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<SqlResult<_>>()?;
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
+/// Writes (adds or replaces) the items `keep` (each with its counted size)
+/// in collection `id` of `account` at `at`, in order; returns their row
+/// ids, in the same order. Several items per statement when no key is
+/// named twice (PostgreSQL refuses a statement that changes one row twice),
+/// else one statement each, in order.
+fn write_items(
+    tx: &Conn,
+    id: DavCollectionId,
+    account: AccountId,
+    at: i64,
+    keep: &[(&NewItem<'_>, i64)],
+) -> Result<Vec<i64>> {
+    const UPSERT: &str = "ON CONFLICT (collection_id, href_key) DO UPDATE SET \
+         href = excluded.href, etag = excluded.etag, size = excluded.size, \
+         last_seen = excluded.last_seen, raw = excluded.raw";
+    let mut unique: Vec<&str> = keep.iter().map(|(i, _)| i.key).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.len() < keep.len() {
+        let mut ids = Vec::with_capacity(keep.len());
+        for (item, size) in keep {
+            let item_id: i64 = tx
+                .prepare_cached(&format!(
+                    "INSERT INTO dav_items (collection_id, account_id, href, href_key, etag, \
+                         size, last_seen, raw) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) {UPSERT} RETURNING id"
+                ))?
+                .query_row(
+                    params![id.0, account.0, item.href, item.key, item.etag, size, at, item.raw],
+                    |r| r.get(0),
+                )?;
+            ids.push(item_id);
+        }
+        return Ok(ids);
+    }
+    let mut by_key: HashMap<String, i64> = HashMap::with_capacity(keep.len());
+    for chunk in keep.chunks(ITEM_ROWS) {
+        let mut sql = String::from(
+            "INSERT INTO dav_items (collection_id, account_id, href, href_key, etag, size, \
+                 last_seen, raw) VALUES ",
+        );
+        let mut values: Vec<wemailit_sql::Value> = Vec::with_capacity(chunk.len() * 8);
+        for (n, (item, size)) in chunk.iter().enumerate() {
+            sql.push_str(if n == 0 {
+                "(?, ?, ?, ?, ?, ?, ?, ?)"
+            } else {
+                ", (?, ?, ?, ?, ?, ?, ?, ?)"
+            });
+            values.extend([
+                wemailit_sql::Value::Integer(id.0),
+                wemailit_sql::Value::Integer(account.0),
+                wemailit_sql::Value::Text(item.href.to_owned()),
+                wemailit_sql::Value::Text(item.key.to_owned()),
+                item.etag.map_or(wemailit_sql::Value::Null, |e| {
+                    wemailit_sql::Value::Text(e.to_owned())
+                }),
+                wemailit_sql::Value::Integer(*size),
+                wemailit_sql::Value::Integer(at),
+                wemailit_sql::Value::Blob(item.raw.to_vec()),
+            ]);
+        }
+        let _ = write!(sql, " {UPSERT} RETURNING href_key, id");
+        let rows: Vec<(String, i64)> = if chunk.len() == ITEM_ROWS {
+            tx.prepare_cached(&sql)?
+        } else {
+            tx.prepare(&sql)?
+        }
+        .query_map(wemailit_sql::params_from_iter(values.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<SqlResult<_>>()?;
+        by_key.extend(rows);
+    }
+    keep.iter()
+        .map(|(item, _)| {
+            by_key.get(item.key).copied().ok_or_else(|| {
+                crate::error::Error::Internal("a written item's id did not come back".into())
+            })
+        })
+        .collect()
+}
+
 /// What [`Store::store_dav_items`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ItemsStored {
@@ -193,14 +331,11 @@ const COLLECTION_COLUMNS: &str = "c.id, c.account_id, c.kind, c.href, c.display_
      c.components, c.read_only, c.shown, c.last_synced_at, c.host, c.home, c.ctag, \
      c.sync_token, c.sync_supported, c.sync_gen, c.full_pending";
 
-fn collection_row(r: &Row<'_>) -> rusqlite::Result<StoredCollection> {
+fn collection_row(r: &Row<'_>) -> SqlResult<StoredCollection> {
     let kind: String = r.get(2)?;
-    let kind = DavKind::parse(&kind).ok_or_else(|| {
-        rusqlite::Error::FromSqlConversionFailure(
-            2,
-            rusqlite::types::Type::Text,
-            "unknown DAV kind".into(),
-        )
+    let kind = DavKind::parse(&kind).ok_or_else(|| wemailit_sql::Error::Column {
+        index: 2,
+        reason: "unknown DAV kind".into(),
     })?;
     let components: String = r.get(6)?;
     Ok(StoredCollection {
@@ -232,11 +367,7 @@ fn collection_row(r: &Row<'_>) -> rusqlite::Result<StoredCollection> {
 
 /// The current mail host ([`host_key`]) of account `id` if it belongs to
 /// `owner`, read on `conn` (inside the caller's transaction).
-pub(super) fn account_host(
-    conn: &Connection,
-    owner: &OwnerId,
-    id: AccountId,
-) -> Result<Option<String>> {
+pub(super) fn account_host(conn: &Conn, owner: &OwnerId, id: AccountId) -> Result<Option<String>> {
     let json: Option<String> = conn
         .prepare_cached("SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2")?
         .query_row(params![id.0, owner.as_str()], |r| r.get(0))
@@ -252,7 +383,7 @@ pub(super) fn account_host(
 /// still belongs to account `account` of `owner` and was found on `host`,
 /// and the account still points at `host`.
 fn collection_current(
-    conn: &Connection,
+    conn: &Conn,
     owner: &OwnerId,
     account: AccountId,
     id: DavCollectionId,
@@ -261,9 +392,12 @@ fn collection_current(
     if account_host(conn, owner, account)?.as_deref() != Some(host) {
         return Ok(false);
     }
+    // A gone address book or calendar ([`crate::dav::GONE_KEEP_SECS`]) is
+    // never synced or written to: as if it were not here.
     Ok(conn
         .prepare_cached(
-            "SELECT 1 FROM dav_collections WHERE id = ?1 AND account_id = ?2 AND host = ?3",
+            "SELECT 1 FROM dav_collections WHERE id = ?1 AND account_id = ?2 AND host = ?3 \
+                 AND gone_at IS NULL",
         )?
         .query_row(params![id.0, account.0, host], |_| Ok(()))
         .optional()?
@@ -272,7 +406,7 @@ fn collection_current(
 
 /// [`collection_current`] for the other store modules.
 pub(super) fn collection_is_current(
-    conn: &Connection,
+    conn: &Conn,
     owner: &OwnerId,
     account: AccountId,
     id: DavCollectionId,
@@ -281,10 +415,99 @@ pub(super) fn collection_is_current(
     collection_current(conn, owner, account, id, host)
 }
 
+/// Deletes gone collection `id` (an address book or a calendar of the mail
+/// server, never a subscription: those are never marked gone) with its
+/// items, and so its contacts index or its events and their reminder
+/// states (`ON DELETE CASCADE`), inside the caller's transaction.
+fn drop_gone(tx: &Conn, id: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM dav_items WHERE collection_id = ?1 AND collection_id IN \
+             (SELECT id FROM dav_collections WHERE id = ?1 AND gone_at IS NOT NULL \
+                 AND subscribed = 0)",
+        [id],
+    )?;
+    tx.execute(
+        "DELETE FROM dav_collections WHERE id = ?1 AND gone_at IS NOT NULL AND subscribed = 0",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// Deletes the collections of `kind` of `owner` (of account `account` only,
+/// if given) gone **more than** [`crate::dav::GONE_KEEP_SECS`] before `at`,
+/// inside the caller's transaction ([`Store::forget_gone_collections`]).
+fn forget_gone(
+    tx: &Conn,
+    owner: &OwnerId,
+    kind: DavKind,
+    account: Option<AccountId>,
+    at: i64,
+) -> Result<u32> {
+    const OLD: &str = "SELECT c.id FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+         WHERE a.owner = ?1 AND c.kind = ?3 AND c.subscribed = 0 \
+             AND c.gone_at IS NOT NULL AND c.gone_at < ?2";
+    let cut = at - crate::dav::GONE_KEEP_SECS;
+    let old: Vec<i64> = match account {
+        Some(account) => tx
+            .prepare_cached(&format!("{OLD} AND c.account_id = ?4 ORDER BY c.id"))?
+            .query_map(
+                params![owner.as_str(), cut, kind.as_str(), account.0],
+                |r| r.get(0),
+            )?
+            .collect::<SqlResult<_>>()?,
+        None => tx
+            .prepare_cached(&format!("{OLD} ORDER BY c.id"))?
+            .query_map(params![owner.as_str(), cut, kind.as_str()], |r| r.get(0))?
+            .collect::<SqlResult<_>>()?,
+    };
+    for id in &old {
+        drop_gone(tx, *id)?;
+    }
+    Ok(u32::try_from(old.len()).unwrap_or(u32::MAX))
+}
+
+/// Keeps at most [`crate::dav::MAX_GONE_COLLECTIONS`] gone collections of
+/// `kind` of account `account`, holding at most `cap` together (items and
+/// bytes), the latest gone first; the others are deleted with their
+/// contacts or events before their 30 days (inside the caller's
+/// transaction). So a server that keeps listing new address books or
+/// calendars and dropping them cannot make WeMailIt's kept copies grow
+/// without end, while gone ones never count toward the caps of the ones
+/// still listed.
+fn bound_gone(tx: &Conn, account: AccountId, kind: DavKind, cap: Cap) -> Result<()> {
+    let gone: Vec<(i64, i64, i64)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id, item_count, item_bytes FROM dav_collections \
+             WHERE account_id = ?1 AND kind = ?2 AND subscribed = 0 \
+                 AND gone_at IS NOT NULL \
+             ORDER BY gone_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map(params![account.0, kind.as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect::<SqlResult<_>>()?
+    };
+    let mut kept = Usage::default();
+    let mut full = false;
+    for (n, (id, items, bytes)) in gone.into_iter().enumerate() {
+        let next = kept.plus(items, bytes);
+        if !full && n < crate::dav::MAX_GONE_COLLECTIONS && !next.over(cap) {
+            kept = next;
+            continue;
+        }
+        // From the first one that does not fit, the older ones go too: one
+        // is never kept in place of a later one.
+        full = true;
+        drop_gone(tx, id)?;
+    }
+    Ok(())
+}
+
 /// The use of collection `id`, of account `account`, and of all of
-/// `owner`'s accounts, from the running totals.
+/// `owner`'s accounts, from the running totals. Gone address books and
+/// calendars ([`crate::dav::GONE_KEEP_SECS`]) are not counted.
 fn usage(
-    conn: &Connection,
+    conn: &Conn,
     owner: &OwnerId,
     account: AccountId,
     id: DavCollectionId,
@@ -303,14 +526,14 @@ fn usage(
     let account = conn
         .prepare_cached(
             "SELECT COALESCE(SUM(item_count), 0), COALESCE(SUM(item_bytes), 0) \
-             FROM dav_collections WHERE account_id = ?1",
+             FROM dav_collections WHERE account_id = ?1 AND gone_at IS NULL",
         )?
         .query_row([account.0], row)?;
     let owner = conn
         .prepare_cached(
             "SELECT COALESCE(SUM(c.item_count), 0), COALESCE(SUM(c.item_bytes), 0) \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
-             WHERE a.owner = ?1",
+             WHERE a.owner = ?1 AND c.gone_at IS NULL",
         )?
         .query_row([owner.as_str()], row)?;
     Ok((collection, account, owner))
@@ -324,11 +547,23 @@ impl Store {
     }
 
     /// Replaces the stored collections of `kind` of account `id` of `owner`
-    /// with `found` (discovered on `host`): known ones (by `href_key`) keep
-    /// their id, shown/hidden choice, items and sync state; new ones are
-    /// shown and start without a token; ones no longer found are removed
-    /// with their items. `None` when the account is gone or now points at
-    /// another host (checked in the transaction).
+    /// with `found` (a whole discovery on `host`; a failed or partial one
+    /// never comes here): known ones (by `href_key`) keep their id,
+    /// shown/hidden choice, items and sync state; new ones are shown and
+    /// start without a token.
+    ///
+    /// Ones no longer found (address books and calendars alike) are marked
+    /// gone ([`crate::dav::GONE_KEEP_SECS`]) and keep their contacts or
+    /// events, hidden, for 30 days. A gone one found again comes back with
+    /// its id and items; its sync token, ctag and its items' `ETag`s are
+    /// dropped, so its next sync lists and fetches every item again rather
+    /// than trust what it had (one made again at the same path may reuse
+    /// old `ETag`s). Gone ones of `kind` past 30 days, or past
+    /// [`crate::dav::MAX_GONE_COLLECTIONS`] or `gone_cap` together (newest
+    /// kept first), are forgotten here. Calendars subscribed by address are
+    /// never on the mail server: never marked, kept or forgotten here.
+    /// `None` when the account is gone or now points at another host
+    /// (checked in the transaction).
     pub fn replace_dav_collections(
         &mut self,
         owner: &OwnerId,
@@ -336,12 +571,46 @@ impl Store {
         kind: DavKind,
         host: &str,
         found: &[FoundCollection],
+        gone_cap: Cap,
     ) -> Result<Option<Vec<DavCollection>>> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if account_host(&tx, owner, id)?.as_deref() != Some(host) {
             return Ok(None);
         }
         let at = now();
+        // Ones gone more than 30 days are forgotten first: listed again
+        // now, such a one comes back as a new one, without its old copy.
+        forget_gone(&tx, owner, kind, Some(id), at)?;
+        let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
+        // Mail-server collections of this kind stored now: id, key, whether
+        // marked gone. Calendars subscribed by address are never on the
+        // server, never touched here.
+        let stored: Vec<(i64, String, bool)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, href_key, gone_at IS NOT NULL FROM dav_collections \
+                 WHERE account_id = ?1 AND kind = ?2 AND subscribed = 0",
+            )?;
+            let rows = stmt.query_map(params![id.0, kind.as_str()], |r| {
+                Ok((r.get::<i64>(0)?, r.get::<String>(1)?, r.get::<bool>(2)?))
+            })?;
+            rows.collect::<SqlResult<_>>()?
+        };
+        // Gone ones listed again: back, to be fetched afresh.
+        for (back, _, _) in stored
+            .iter()
+            .filter(|(_, key, gone)| *gone && keys.contains(&key.as_str()))
+        {
+            tx.execute(
+                "UPDATE dav_collections SET gone_at = NULL, sync_token = NULL, ctag = NULL, \
+                     full_pending = 0 \
+                 WHERE id = ?1",
+                [back],
+            )?;
+            tx.execute(
+                "UPDATE dav_items SET etag = NULL WHERE collection_id = ?1",
+                [back],
+            )?;
+        }
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO dav_collections (account_id, kind, host, href, href_key, home, \
@@ -377,30 +646,50 @@ impl Store {
                 ])?;
             }
         }
-        // Gone from the server: dropped with their items.
-        let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
-        let stale: Vec<i64> = {
-            let mut stmt = tx.prepare_cached(
-                "SELECT id, href_key FROM dav_collections WHERE account_id = ?1 AND kind = ?2",
-            )?;
-            let rows = stmt.query_map(params![id.0, kind.as_str()], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })?;
-            rows.filter_map(std::result::Result::ok)
-                .filter(|(_, key)| !keys.contains(&key.as_str()))
-                .map(|(id, _)| id)
-                .collect()
-        };
+        // No longer listed (and not gone already: a gone one keeps the time
+        // it went): kept, hidden, with their contacts or events.
+        let stale: Vec<i64> = stored
+            .iter()
+            .filter(|(_, key, gone)| !*gone && !keys.contains(&key.as_str()))
+            .map(|(stale, _, _)| *stale)
+            .collect();
         for stale_id in stale {
-            tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [stale_id])?;
-            tx.execute("DELETE FROM dav_collections WHERE id = ?1", [stale_id])?;
+            tx.execute(
+                "UPDATE dav_collections SET gone_at = ?2 WHERE id = ?1 AND subscribed = 0",
+                params![stale_id, at],
+            )?;
         }
+        bound_gone(&tx, id, kind, gone_cap)?;
         tx.commit()?;
         Ok(Some(self.dav_collections(owner, id, kind)?))
     }
 
+    /// **The one place gone address books and calendars are forgotten by
+    /// age** ([`crate::dav::GONE_KEEP_SECS`], the owner's decisions): the
+    /// collections of `kind` of `owner` gone **more than** 30 days before
+    /// `at` are deleted with their contacts or events (WeMailIt's copy only;
+    /// nothing is deleted on the mail server). One gone exactly 30 days ago
+    /// is still kept. Run by each contacts or calendar sync of the owner
+    /// (also when discovery fails) and by every discovery of that kind,
+    /// never by a read. Subscriptions are never touched (their own rule,
+    /// [`Store::forget_expired_removed_subscriptions`]). Returns how many
+    /// went.
+    pub(crate) fn forget_gone_collections(
+        &mut self,
+        owner: &OwnerId,
+        kind: DavKind,
+        at: i64,
+    ) -> Result<u32> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        let n = forget_gone(&tx, owner, kind, None, at)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// The stored collections of `kind` of account `id` of `owner` (on the
-    /// account's current host), in the order found.
+    /// account's current host), in the order found: the mail server's only
+    /// (what a sync goes through; a calendar subscribed by address is never
+    /// asked of the mail server), never a gone one.
     pub fn dav_collections(
         &self,
         owner: &OwnerId,
@@ -414,6 +703,7 @@ impl Store {
             "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
              JOIN accounts a ON a.id = c.account_id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = ?3 AND c.host = ?4 \
+                 AND c.subscribed = 0 AND c.gone_at IS NULL \
              ORDER BY c.id"
         ))?;
         let rows = stmt.query_map(
@@ -422,10 +712,13 @@ impl Store {
         )?;
         Ok(rows
             .map(|r| r.map(|c| c.public))
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<SqlResult<_>>()?)
     }
 
-    /// Collection `id` if it belongs to an account of `owner`.
+    /// Collection `id` if it belongs to an account of `owner` and is the
+    /// mail server's (a calendar subscribed by address is not: it is never
+    /// synced with, nor read through, the mail server's DAV routes) and is
+    /// not gone (as if it were not here).
     pub fn dav_collection(
         &self,
         owner: &OwnerId,
@@ -436,7 +729,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
                  JOIN accounts a ON a.id = c.account_id \
-                 WHERE c.id = ?1 AND a.owner = ?2"
+                 WHERE c.id = ?1 AND a.owner = ?2 AND c.subscribed = 0 AND c.gone_at IS NULL"
             ))?
             .query_row(params![id.0, owner.as_str()], collection_row)
             .optional()?)
@@ -450,8 +743,8 @@ impl Store {
         shown: bool,
     ) -> Result<bool> {
         let n = self.conn.execute(
-            "UPDATE dav_collections SET shown = ?3 WHERE id = ?1 AND account_id IN \
-             (SELECT id FROM accounts WHERE owner = ?2)",
+            "UPDATE dav_collections SET shown = ?3 WHERE id = ?1 AND subscribed = 0 \
+             AND gone_at IS NULL AND account_id IN (SELECT id FROM accounts WHERE owner = ?2)",
             params![id.0, owner.as_str(), shown],
         )?;
         Ok(n > 0)
@@ -466,12 +759,13 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT i.href_key, i.etag FROM dav_items i \
              JOIN accounts a ON a.id = i.account_id \
-             WHERE i.collection_id = ?1 AND a.owner = ?2",
+             JOIN dav_collections c ON c.id = i.collection_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2 AND c.gone_at IS NULL",
         )?;
         let rows = stmt.query_map(params![id.0, owner.as_str()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            Ok((r.get::<String>(0)?, r.get::<Option<String>>(1)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The cap already used up for collection `id` of account `account` of
@@ -510,7 +804,7 @@ impl Store {
         items: &[NewItem<'_>],
         caps: DavCaps,
     ) -> Result<Option<ItemsStored>> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -521,9 +815,16 @@ impl Store {
         // their events index.
         let kind = tx
             .prepare_cached("SELECT kind FROM dav_collections WHERE id = ?1")?
-            .query_row([id.0], |r| r.get::<_, String>(0))?;
+            .query_row([id.0], |r| r.get::<String>(0))?;
         let kind = DavKind::parse(&kind)
             .ok_or_else(|| crate::error::Error::Internal("unknown DAV kind".into()))?;
+        // The stored sizes of the items already here, a few statements for
+        // the whole batch (on PostgreSQL every statement is a round trip);
+        // kept up to date below, so an item named twice is seen as replaced
+        // the second time, as when each was looked up in turn.
+        let mut sizes = stored_sizes(&tx, id, items)?;
+        // The items to write, in order, with their counted size.
+        let mut keep: Vec<(&NewItem<'_>, i64)> = Vec::with_capacity(items.len());
         for item in items {
             // The index was read before the store was asked; it must be the
             // collection's kind.
@@ -543,12 +844,7 @@ impl Store {
             // cannot be read is kept (byte for byte) without index rows.
             let accounted = item.raw.len() + item.index.stored_bytes_at(item.key);
             let size = i64::try_from(accounted).unwrap_or(i64::MAX);
-            let old: Option<i64> = tx
-                .prepare_cached(
-                    "SELECT size FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
-                )?
-                .query_row(params![id.0, item.key], |r| r.get(0))
-                .optional()?;
+            let old: Option<i64> = sizes.get(item.key).copied();
             let (items_delta, bytes_delta) = match old {
                 Some(old) => (0, size - old),
                 None => (1, size),
@@ -571,33 +867,31 @@ impl Store {
                 done.limit.get_or_insert(limit);
                 continue;
             }
-            tx.prepare_cached(
-                "INSERT INTO dav_items (collection_id, account_id, href, href_key, etag, size, \
-                     last_seen, raw) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-                 ON CONFLICT (collection_id, href_key) DO UPDATE SET \
-                     href = excluded.href, etag = excluded.etag, size = excluded.size, \
-                     last_seen = excluded.last_seen, raw = excluded.raw",
-            )?
-            .execute(params![
-                id.0, account.0, item.href, item.key, item.etag, size, at, item.raw
-            ])?;
-            let item_id: i64 = tx
-                .prepare_cached(
-                    "SELECT id FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
-                )?
-                .query_row(params![id.0, item.key], |r| r.get(0))?;
-            match item.index {
-                ItemIndex::Contact(row) => {
-                    super::contacts::index_item(&tx, item_id, id.0, account.0, item.key, row)?;
-                }
-                ItemIndex::Events(rows) => {
-                    super::calendar::index_item(&tx, item_id, id.0, account.0, rows)?;
-                }
-            }
+            sizes.insert(item.key.to_owned(), size);
+            keep.push((item, size));
             (in_collection, in_account, in_owner) = next;
             done.stored += 1;
         }
+        // The rows' ids come back with the writes.
+        let ids = write_items(&tx, id, account, at, &keep)?;
+        // The index of each written item. Cards: all of them together, a few
+        // statements for the batch (the same rows as one card at a time).
+        let mut cards = Vec::new();
+        for ((item, _), item_id) in keep.iter().zip(&ids) {
+            match item.index {
+                ItemIndex::Contact(row) => cards.push(super::contacts::CardIndex {
+                    item: *item_id,
+                    collection: id.0,
+                    account: account.0,
+                    href_key: item.key,
+                    row,
+                }),
+                ItemIndex::Events(rows) => {
+                    super::calendar::index_item(&tx, *item_id, id.0, account.0, rows)?;
+                }
+            }
+        }
+        super::contacts::index_items(&tx, &cards)?;
         tx.commit()?;
         Ok(Some(done))
     }
@@ -612,7 +906,7 @@ impl Store {
         id: DavCollectionId,
         host: &str,
     ) -> Result<Option<i64>> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -645,7 +939,7 @@ impl Store {
         host: &str,
         end: &SyncEnd<'_>,
     ) -> Result<Option<u32>> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -705,28 +999,54 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT i.id, i.collection_id, i.href, i.etag, i.last_seen, i.raw FROM dav_items i \
              JOIN accounts a ON a.id = i.account_id \
-             WHERE i.collection_id = ?1 AND a.owner = ?2 \
+             JOIN dav_collections c ON c.id = i.collection_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2 AND c.gone_at IS NULL \
              ORDER BY i.id LIMIT ?3 OFFSET ?4",
         )?;
-        let mut rows = stmt.query(params![id.0, owner.as_str(), paging.limit, paging.offset])?;
         let mut items = Vec::new();
         let mut bytes = 0usize;
-        while let Some(r) = rows.next()? {
-            if !items.is_empty() && bytes >= MAX_PAGE_BYTES {
-                break;
-            }
-            let item = DavItem {
-                id: DavItemId(r.get(0)?),
-                collection: DavCollectionId(r.get(1)?),
-                href: r.get(2)?,
-                etag: r.get(3)?,
-                last_seen: r.get(4)?,
-                raw: r.get(5)?,
-            };
-            bytes = bytes.saturating_add(item.raw.len());
-            items.push(item);
-        }
+        stmt.query_until(
+            params![id.0, owner.as_str(), paging.limit, paging.offset],
+            |r| {
+                if !items.is_empty() && bytes >= MAX_PAGE_BYTES {
+                    return Ok(ControlFlow::Break(()));
+                }
+                let item = DavItem {
+                    id: DavItemId(r.get(0)?),
+                    collection: DavCollectionId(r.get(1)?),
+                    href: r.get(2)?,
+                    etag: r.get(3)?,
+                    last_seen: r.get(4)?,
+                    raw: r.get(5)?,
+                };
+                bytes = bytes.saturating_add(item.raw.len());
+                items.push(item);
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
         Ok(items)
+    }
+
+    /// Makes gone collection `id` gone since `at` (tests: its 30 days run
+    /// out without waiting).
+    #[cfg(test)]
+    pub(crate) fn set_gone_at(&mut self, id: DavCollectionId, at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE dav_collections SET gone_at = ?2 WHERE id = ?1 AND gone_at IS NOT NULL",
+            params![id.0, at],
+        )?;
+        Ok(())
+    }
+
+    /// When collection `id` went, if it is gone; `None` when it is listed;
+    /// `Err` when there is no such row (tests).
+    #[cfg(test)]
+    pub(crate) fn gone_at(&self, id: DavCollectionId) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT gone_at FROM dav_collections WHERE id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?)
     }
 
     /// Rows in the DAV tables for account `id` (tests check the clean-up).
@@ -759,7 +1079,7 @@ impl Store {
         let rows = stmt.query_map([], |r| {
             Ok((r.get(0)?, (r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?)))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 }
 
@@ -771,13 +1091,34 @@ pub type CollectionTotals = (i64, (i64, i64), (i64, i64));
 /// with its contacts index and its Recently Written To (which belong to the
 /// mail host too): the account is removed, or now points at another mail
 /// host.
-pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) -> Result<()> {
+///
+/// Calendars subscribed by address are WeMailIt's own, not the mail host's:
+/// when the account only points at another host (`moved_to`), they stay,
+/// with their events, and move to it; they go only with the account.
+pub(super) fn delete_account_dav(tx: &Conn, id: AccountId, moved_to: Option<&str>) -> Result<()> {
+    if let Some(host) = moved_to {
+        tx.execute(
+            "UPDATE dav_collections SET host = ?2 WHERE account_id = ?1 AND subscribed <> 0",
+            params![id.0, host],
+        )?;
+    }
+    // Every collection of the account but the subscriptions kept.
+    let dropped = if moved_to.is_some() {
+        "(SELECT id FROM dav_collections WHERE account_id = ?1 AND subscribed = 0)"
+    } else {
+        "(SELECT id FROM dav_collections WHERE account_id = ?1)"
+    };
     tx.execute(
-        "DELETE FROM calendar_reminders WHERE event_id IN \
-             (SELECT id FROM calendar_events WHERE account_id = ?1)",
+        &format!(
+            "DELETE FROM calendar_reminders WHERE event_id IN \
+                 (SELECT id FROM calendar_events WHERE collection_id IN {dropped})"
+        ),
         [id.0],
     )?;
-    tx.execute("DELETE FROM calendar_events WHERE account_id = ?1", [id.0])?;
+    tx.execute(
+        &format!("DELETE FROM calendar_events WHERE collection_id IN {dropped}"),
+        [id.0],
+    )?;
     tx.execute("DELETE FROM calendar_deleted WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM contact_emails WHERE account_id = ?1", [id.0])?;
     tx.execute(
@@ -786,12 +1127,26 @@ pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) 
         [id.0],
     )?;
     tx.execute("DELETE FROM contact_index WHERE account_id = ?1", [id.0])?;
-    tx.execute("DELETE FROM dav_items WHERE account_id = ?1", [id.0])?;
-    tx.execute("DELETE FROM dav_collections WHERE account_id = ?1", [id.0])?;
+    tx.execute(
+        &format!("DELETE FROM dav_items WHERE collection_id IN {dropped}"),
+        [id.0],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM calendar_subscriptions WHERE collection_id IN {dropped}"),
+        [id.0],
+    )?;
+    tx.execute(
+        &format!("DELETE FROM dav_collections WHERE id IN {dropped}"),
+        [id.0],
+    )?;
     tx.execute(
         "DELETE FROM recent_recipients WHERE account_id = ?1",
         [id.0],
     )?;
     tx.execute("DELETE FROM contact_deleted WHERE account_id = ?1", [id.0])?;
+    tx.execute(
+        "DELETE FROM contact_list_undo WHERE account_id = ?1",
+        [id.0],
+    )?;
     Ok(())
 }

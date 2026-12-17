@@ -25,9 +25,13 @@
 //!   is listed among the contacts and offered by completion; its members
 //!   (`contact_members`, at most [`vcard::MAX_MEMBERS`]) are looked up by
 //!   `UID` ([`vcard::uid_key`]) in the list's own address book only, never
-//!   another; a `mailto:` member is a plain address. Lists are never
-//!   changed, copied or deleted ([`edit::NotEditable::List`]). The sender
-//!   check and the look-alike check use people only.
+//!   another; a `mailto:` member is a plain address. The sender check and
+//!   the look-alike check use people only.
+//! - **Writing lists** (round four, [`lists`]; `engine/contacts_lists.rs`):
+//!   new lists, renamed, members added and removed line by line, Undo of a
+//!   change for a short while (store migration 23), Copy List To My
+//!   Contacts, and Delete List to Recently Deleted like a contact. The
+//!   contact editor still never changes a list ([`edit::NotEditable::List`]).
 //! - **Folding** ([`fold`]): NFKC (full-width and compatibility forms
 //!   become plain ones), lower case, NFD with every combining mark,
 //!   format character and hidden character dropped (so accents go in every
@@ -44,10 +48,14 @@
 //!   [`CONTACTS_BACKGROUND_RETRY`] after a failure).
 
 pub mod edit;
+pub mod lists;
+pub mod merge;
 pub mod vcard;
 
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod tests;
 
@@ -319,6 +327,30 @@ pub struct ListMember {
     /// The first email address; `None` when the contact has none (left out
     /// when sending).
     pub address: Option<String>,
+    /// The member's key in the list's card ([`vcard::CardMember::key`]): a
+    /// change of the list names a member to remove by it.
+    pub key: Option<String>,
+}
+
+/// A list of a contact's address book, and whether the contact is in it
+/// ([`crate::OwnerHandle::contact_lists`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListMembership {
+    /// The list.
+    pub list: ContactSummary,
+    /// The contact's member key in it, when the contact is a member.
+    pub key: Option<String>,
+}
+
+/// What saving a list (new, changed, copied, or a change undone) ended
+/// with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListSave {
+    /// As for a contact.
+    pub write: ContactWrite,
+    /// A saved change that can be undone for a short while
+    /// ([`lists::LIST_UNDO_SECS`]): [`crate::OwnerHandle::undo_list_change`].
+    pub undo: Option<i64>,
 }
 
 /// The members of a list, looked up in the list's own address book only.
@@ -484,6 +516,8 @@ pub struct DeleteResult {
     pub account: AccountId,
     /// How it ended.
     pub outcome: DeleteOutcome,
+    /// A list (its members were not deleted).
+    pub list: bool,
 }
 
 /// How restoring one deleted contact ended.
@@ -534,6 +568,24 @@ pub struct DeletedContact {
     pub account: AccountId,
     /// When it was deleted (Unix seconds).
     pub deleted_at: i64,
+    /// A list, not a person.
+    pub list: bool,
+    /// Part of a merge ([`crate::OwnerHandle::undo_merge`]).
+    pub merge: Option<MergeMark>,
+}
+
+/// How a copy under Recently Deleted belongs to a merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeMark {
+    /// The merge.
+    pub merge: i64,
+    /// The kept contact as it was before the merge (offered as Undo Merge
+    /// only: the contact itself is still there); otherwise a contact merged
+    /// away (Restore or Undo Merge).
+    pub kept: bool,
+    /// A step of the merge is not done (it stopped, or its answer was
+    /// lost): Try Again is offered beside Undo Merge (review L1).
+    pub unfinished: bool,
 }
 
 /// What to export.
@@ -760,9 +812,13 @@ pub fn fold(text: &str) -> String {
     out
 }
 
-/// The key two names are compared by: [`fold`] without any space.
+/// The key two names are compared by: [`fold`] without any space, cut to the
+/// longest indexed text the store keeps (2000 bytes, at a character boundary),
+/// so PostgreSQL can always index it. Both the saved side and the compared
+/// side are cut alike.
 pub fn name_key(text: &str) -> String {
-    fold(text).chars().filter(|c| *c != ' ').collect()
+    let key: String = fold(text).chars().filter(|c| *c != ' ').collect();
+    crate::search::cut_at(&key, crate::store::MAX_INDEXED_TEXT_BYTES).to_string()
 }
 
 /// The key two addresses are compared by: trimmed, ASCII letters made lower
@@ -910,6 +966,10 @@ pub(crate) struct IndexRow {
     /// Whether the card could be read (a SOGo list member whose card cannot
     /// be read falls back to the address the list saved).
     pub readable: bool,
+    /// What Find Duplicates compares beside the addresses
+    /// ([`merge::DupIndex`]); `None` for a list or a card that cannot be
+    /// read.
+    pub dup: Option<merge::DupIndex>,
 }
 
 /// Bytes counted for each member row of a list beside its texts: the row
@@ -962,7 +1022,10 @@ impl IndexRow {
                     + 32
             })
             .sum();
-        texts + emails + 64
+        let dup = self.dup.as_ref().map_or(0, |d| {
+            d.name.len() + d.phones.len() + d.changed.as_ref().map_or(0, String::len)
+        });
+        texts + emails + dup + 64
     }
 }
 
@@ -1005,6 +1068,7 @@ fn unreadable_row() -> IndexRow {
         members: Vec::new(),
         member_count: 0,
         readable: false,
+        dup: None,
     }
 }
 
@@ -1071,6 +1135,7 @@ pub(crate) fn index_row(raw: &[u8]) -> IndexRow {
     }
     let is_group = card.kind == CardKind::Group;
     IndexRow {
+        dup: (!is_group).then(|| merge::dup_index(&card, raw)),
         is_group,
         uid_key: card.uid_key.clone(),
         member_count: if is_group { card.member_count } else { 0 },

@@ -54,12 +54,18 @@ open = { version = "5", features = ["shellexecute-on-windows"] }
 # renamed into place; the temporary file is removed on any failure
 # (src/commands/attachments.rs).
 tempfile = "3"
+# The keyed check (HMAC-SHA256) of `server-link.json` and its random key
+# (src/server_link/saved.rs). Already used by wemailit-core and the server.
+ring = "0.17"
 
 # The account passwords: Windows Credential Manager through `keyring`'s native
 # Windows backend only (no Secret Service, no Keychain, no default features).
 # Other targets get the stub in src/secrets.rs until their stores are built.
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+# The Windows version a linked app reports to its server ("Windows 11"; the
+# major version only), without `unsafe` here. Already in the build through Tauri.
+windows-version = "0.1"
 
 # - `cap`: the HTML mail worker's memory limit where the operating system gives
 #   none (everything but Linux): a capped global allocator, as in
@@ -81,7 +87,7 @@ rfd = { version = "0.15", default-features = false, features = ["common-controls
 rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "test-util"] }
 # The fake IMAP and SMTP servers for the mail command tests. A dev-dependency
 # only: the app itself never links the test support (`build_guard` refuses it).
 wemailit-core = { workspace = true, features = ["test-support"] }

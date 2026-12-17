@@ -21,6 +21,7 @@ export function ContactsWindow({
   onBookChosen,
   show,
   create,
+  searchFor,
   online,
   visible,
   recentlyUsed,
@@ -35,6 +36,7 @@ export function ContactsWindow({
   onBookChosen?: () => void;
   show?: { contactId: string; n: number } | null | undefined;
   create?: { prefill: ContactPrefill; n: number } | null | undefined;
+  searchFor?: { text: string; n: number } | null | undefined;
   online: boolean;
   visible: boolean;
   recentlyUsed: () => boolean;
@@ -78,6 +80,7 @@ export function ContactsWindow({
       onBookChosen={onBookChosen}
       show={show}
       create={create}
+      searchFor={searchFor}
       visible={visible}
       recentlyUsed={recentlyUsed}
       canMail={available}

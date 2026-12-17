@@ -33,8 +33,11 @@ pub struct Policy {
     pub send_recipients: WindowLimit,
     /// Searches. Server: 120 per minute.
     pub searches: WindowLimit,
-    /// Flag changes and moves, counted before anything is looked at. Server: 120
-    /// per minute.
+    /// Searches on the mail server (`mail_search_server`). Server: 20 per
+    /// 10 minutes.
+    pub server_searches: WindowLimit,
+    /// Flag changes, moves, tags put on or taken off mail and changes of the
+    /// tag list, counted before anything is looked at. Server: 120 per minute.
     pub actions: WindowLimit,
     /// Account checks: adding an account, changing its password, detecting
     /// settings. Each signs in to (or connects to) a mail server. Server: a
@@ -47,7 +50,8 @@ pub struct Policy {
     pub check_timeout: Duration,
     /// Searches running at once. Server: 2 per person.
     pub searches_at_once: usize,
-    /// Flag changes and moves running at once. Server: 2 per person.
+    /// Flag changes, moves and tag changes on mail running at once. Server: 2
+    /// per person.
     pub actions_at_once: usize,
     /// How long a sync command waits before answering "still running" (the sync
     /// goes on). Server: 20 seconds.
@@ -73,6 +77,11 @@ pub struct Policy {
     /// Load Images requests (`mail_load_images`), counted before anything is
     /// looked at. Server: 30 per minute (`mail_images`).
     pub image_loads: WindowLimit,
+    /// Pictures in mail (`mail_pictures`, `mail_picture_data`,
+    /// `mail_save_picture`, `mail_save_pictures`, `mail_trust_sender`,
+    /// `mail_trusted_senders`, `mail_remove_trusted_sender`), counted before
+    /// anything is looked at. Server: 300 per minute (`mail_pictures`).
+    pub pictures: WindowLimit,
     /// Filter requests and vacation reply saves (`mail_filters`,
     /// `mail_save_filters`, `mail_save_vacation`), counted before anything is
     /// looked at; each connects to the account's filter service. Server: 30
@@ -97,6 +106,11 @@ pub struct Policy {
     /// members), counted before anything is looked at. Server: 60 per
     /// minute (`mail_contacts_recipients`).
     pub contacts_recipients: WindowLimit,
+    /// Find Duplicates over a whole account (`mail_contact_duplicates`
+    /// without `contactId`; each compares up to 5,000 people), counted
+    /// before anything is looked at. Server: 20 per 5 minutes
+    /// (`mail_contacts_duplicates`).
+    pub contacts_duplicates: WindowLimit,
     /// Address completions (`mail_contacts_complete`). Server: 300 per
     /// minute (`mail_contacts_complete`).
     pub contacts_complete: WindowLimit,
@@ -110,21 +124,32 @@ pub struct Policy {
     pub contacts_write: WindowLimit,
     /// Calendar reads and show/hide (`mail_calendars`,
     /// `mail_calendar_sync_status`, `mail_calendar_set_shown`,
-    /// `mail_calendar_events`, `mail_calendar_event`,
-    /// `mail_message_invitation`), counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
+    /// `mail_calendar_events`, `mail_calendar_event`, `mail_calendar_search`,
+    /// `mail_message_invitation`, `mail_calendar_subscriptions_removed`,
+    /// `mail_calendar_import_preview`, `mail_calendar_import_forget`),
+    /// counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
     pub calendar: WindowLimit,
     /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5
     /// minutes (`mail_calendar_sync`).
     pub calendar_sync: WindowLimit,
     /// Calendar changes (`mail_calendar_event_create`, `_update`, `_delete`,
-    /// `mail_calendar_restore`, `mail_calendar_set_settings`,
+    /// `_transfer`, `mail_calendar_restore`, `mail_calendar_set_settings`,
     /// `mail_calendar_reminder_state`, `mail_calendar_event_answer`,
-    /// `mail_message_invitation_answer`, `_update`, `_remove`), counted
+    /// `mail_message_invitation_answer`, `_update`, `_remove`,
+    /// `mail_calendar_subscribe`, `mail_calendar_subscription_refresh`,
+    /// `_update`, `_remove`, `_restore`, `mail_calendar_import_read`,
+    /// `mail_calendar_import_events`, `mail_calendar_export`, which also
+    /// counts as a download), counted
     /// before anything is looked at. Server: 60 per minute
     /// (`mail_calendar_write`). The answers (and a delete that sends a
     /// decline) also check `sends` and `send_recipients` first and count one
     /// send when an answer went out.
     pub calendar_write: WindowLimit,
+    /// Busy-time questions of the Scheduling Assistant
+    /// (`mail_calendar_free_busy`: each asks the mail server), counted before
+    /// anything is looked at. Server: 30 per minute
+    /// (`mail_calendar_free_busy`).
+    pub calendar_free_busy: WindowLimit,
     /// Draft saves and Drafts folder changes (`mail_save_draft`,
     /// `mail_set_drafts_folder`), counted before anything is looked at.
     /// Server: 120 in 10 minutes (`mail_drafts`).
@@ -138,6 +163,7 @@ pub struct Policy {
 impl Policy {
     /// The server's per-person numbers (one sync and one send at a time are not
     /// listed: they are always one).
+    #[allow(clippy::too_many_lines)] // one entry per limit
     pub fn desktop() -> Self {
         Self {
             syncs: WindowLimit {
@@ -155,6 +181,10 @@ impl Policy {
             searches: WindowLimit {
                 max: 120,
                 window: Duration::from_secs(60),
+            },
+            server_searches: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(10),
             },
             actions: WindowLimit {
                 max: 120,
@@ -181,6 +211,10 @@ impl Policy {
                 max: 30,
                 window: Duration::from_secs(60),
             },
+            pictures: WindowLimit {
+                max: 300,
+                window: Duration::from_secs(60),
+            },
             filters: WindowLimit {
                 max: 30,
                 window: Duration::from_secs(60),
@@ -200,6 +234,10 @@ impl Policy {
             contacts_recipients: WindowLimit {
                 max: 60,
                 window: Duration::from_secs(60),
+            },
+            contacts_duplicates: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(5),
             },
             contacts_complete: WindowLimit {
                 max: 300,
@@ -223,6 +261,10 @@ impl Policy {
             },
             calendar_write: WindowLimit {
                 max: 60,
+                window: Duration::from_secs(60),
+            },
+            calendar_free_busy: WindowLimit {
+                max: 30,
                 window: Duration::from_secs(60),
             },
             drafts: WindowLimit {

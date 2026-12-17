@@ -1,10 +1,17 @@
 //! The mail engine inside the server.
 //!
-//! - **Store**: the engine keeps its own SQLite file, `<data dir>/mail.db`
-//!   ([`MAIL_DB_FILE_NAME`]), separate from `server.db`. It holds accounts, folders,
-//!   message metadata and cached bodies, never passwords.
+//! - **Store**: the engine keeps its store in a PostgreSQL schema of its own
+//!   (`mail` by default, `WEMAILIT_DATABASE_MAIL_SCHEMA`), in the same database,
+//!   as the same role and with the same TLS and password settings as the server's
+//!   own schema, over connections of its own. The two schemas are never the same
+//!   ([`check_mail_schema`]). It holds accounts, folders, message metadata and
+//!   cached bodies, never passwords. The old SQLite file `<data dir>/mail.db`
+//!   ([`MAIL_DB_FILE_NAME`]) is imported into an empty mail schema at start
+//!   ([`crate::import::mail`], from a copy: the file itself is only read, then
+//!   renamed); beside a mail schema in use it is only noted.
 //! - **Passwords**: [`MailSecrets`], the engine's [`SecretStore`], keeps them in the
-//!   `mail_secrets` table of `server.db`, sealed with the master key (AES-256-GCM).
+//!   `mail_secrets` table of the server's schema, sealed with the master key
+//!   (AES-256-GCM).
 //!   The associated data is [`secret_name`], which names the owner, account and
 //!   kind, so a ciphertext moved to another row does not open. Rows carry the key
 //!   id and are re-encrypted at start like every other stored secret.
@@ -34,8 +41,49 @@ use crate::settings::{
 };
 use crate::store::{self, Db, MailSecretRow};
 
-/// File name of the engine's mail store inside the data directory.
+/// File name of the engine's old SQLite mail store inside the data directory
+/// (before the mail store moved to PostgreSQL). Never opened by SQLite here:
+/// the import ([`crate::import::mail`]) reads a byte-for-byte copy.
 pub const MAIL_DB_FILE_NAME: &str = "mail.db";
+
+/// Checks the mail store's schema name (`WEMAILIT_DATABASE_MAIL_SCHEMA`): the
+/// rules of the server's schema ([`store::check_schema_name`]), and never the
+/// server's own schema `server_schema`. Each store keeps a `schema_version`
+/// table, so one schema for both would make each read the other's version (the
+/// stores also refuse each other's tables when they open).
+///
+/// # Errors
+///
+/// When the name cannot be the mail store's schema.
+pub fn check_mail_schema(mail_schema: &str, server_schema: &str) -> Result<()> {
+    wemailit_sql::validate_schema_name(mail_schema)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| {
+            anyhow::ensure!(
+                !matches!(mail_schema, "public" | "information_schema"),
+                "the mail store cannot go into the shared schema \"{mail_schema}\""
+            );
+            Ok(())
+        })
+        .with_context(|| {
+            format!(
+                "{} must be a plain lower-case name such as {}, not public, \
+                 information_schema or pg_...",
+                crate::config::MAIL_SCHEMA_VAR,
+                wemailit_core::DEFAULT_MAIL_SCHEMA
+            )
+        })?;
+    anyhow::ensure!(
+        mail_schema != server_schema,
+        "the mail store and the server's own data are both set to the database schema \
+         \"{mail_schema}\"; they must be different schemas (WEMAILIT_DATABASE_SCHEMA, default \
+         {}, and {}, default {})",
+        store::DEFAULT_SCHEMA,
+        crate::config::MAIL_SCHEMA_VAR,
+        wemailit_core::DEFAULT_MAIL_SCHEMA
+    );
+    Ok(())
+}
 
 /// Attachment downloads one person may have running at once.
 pub const DOWNLOADS_PER_PERSON: usize = 2;
@@ -43,6 +91,14 @@ pub const DOWNLOADS_PER_PERSON: usize = 2;
 /// The slowest rate an attachment download's body is sent at before its deadline
 /// ends it (see [`MailOptions::download_send_time`]): 64 KiB per second.
 pub const DOWNLOAD_MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
+
+/// Picture lists (`GET /mail/messages/{id}/pictures`) one person may have
+/// being worked out at once: each holds the whole message and decodes its
+/// pictures.
+pub const PICTURE_LISTS_PER_PERSON: usize = 2;
+
+/// Picture lists that may be worked out at once on the whole server.
+pub const PICTURE_LISTS_SERVER_WIDE: usize = 4;
 
 /// Mail searches one person may have running at once.
 pub const SEARCHES_PER_PERSON: usize = 2;
@@ -178,7 +234,7 @@ fn store_error(what: &str) -> impl FnOnce(anyhow::Error) -> wemailit_core::Error
 }
 
 /// The engine's [`SecretStore`]: mail account passwords sealed with the master key
-/// in `server.db` (see the module docs).
+/// in the server's database schema (see the module docs).
 ///
 /// A password can only be stored for an owner that is an enabled user of this
 /// server; for anyone else `set` fails and nothing is written.
@@ -228,9 +284,33 @@ impl SecretStore for MailSecrets {
             .seal(&key_name(key), secret.expose().as_bytes())
             .map_err(store_error("sealing a mail password"))?;
         let now = self.clock.now();
-        let version = crate::crypto::random_bytes::<8>()
-            .map(i64::from_le_bytes)
-            .map_err(store_error("making a mail password version"))?;
+        // The same password saved again (every Mailbox Login sign-in does)
+        // keeps its version: only a password that changed gets a new one,
+        // which holds the person's scheduled messages for a check (Send
+        // Later M5, `crate::later`).
+        let unchanged = self
+            .db
+            .call_sync(|c| {
+                let Some(sealed) = store::get_mail_secret(c, &row)? else {
+                    return Ok(None);
+                };
+                let same = self
+                    .keys
+                    .open(&key_name(key), &sealed)
+                    .is_ok_and(|old| crate::crypto::ct_eq(&old, secret.expose().as_bytes()));
+                if same {
+                    store::mail_secret_version(c, &row)
+                } else {
+                    Ok(None)
+                }
+            })
+            .map_err(store_error("reading a mail password"))?;
+        let version = match unchanged {
+            Some(v) => v,
+            None => crate::crypto::random_bytes::<8>()
+                .map(i64::from_le_bytes)
+                .map_err(store_error("making a mail password version"))?,
+        };
         let stored = self
             .db
             .call_sync(|c| {
@@ -279,7 +359,7 @@ fn key_name(key: &SecretKey) -> String {
 /// # Errors
 ///
 /// An unknown key id, or database and crypto failures.
-pub fn rotate_mail_secrets(conn: &rusqlite::Connection, keys: &Keyring, now: i64) -> Result<usize> {
+pub fn rotate_mail_secrets(conn: &wemailit_sql::Conn, keys: &Keyring, now: i64) -> Result<usize> {
     let all = store::mail_secret_key_ids(conn)?;
     let unknown: Vec<&str> = all
         .iter()
@@ -357,6 +437,9 @@ pub fn account_config(server: &MailServer, email: &str, display_name: &str) -> A
         imap,
         smtp,
         filters: mail_filter_server(server),
+        // The administrator set the Mail Server up as Mailcow: its receiving
+        // server adds its own verdict on top of every message (Always Load).
+        made_for_mailcow: matches!(server, MailServer::Mailcow { .. }),
     }
 }
 
@@ -430,7 +513,7 @@ pub fn connect_policy(
 /// # Errors
 ///
 /// Database errors, or see [`connect_policy`].
-pub fn stored_connect_policy(conn: &rusqlite::Connection) -> Result<ConnectPolicy> {
+pub fn stored_connect_policy(conn: &wemailit_sql::Conn) -> Result<ConnectPolicy> {
     let server = store::mail_server(conn)?;
     let sign_in = store::sign_in(conn)?;
     let private_network = store::mail_server_private_network(conn)?;

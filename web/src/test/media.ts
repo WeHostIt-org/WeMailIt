@@ -1,7 +1,8 @@
 /**
  * A window width and pointer for tests: installs `window.matchMedia` answering the
- * width and pointer queries the layout asks (`(max-width: …px)`, `(min-width: …px)`,
- * `(pointer: coarse)`), and changes them live like a resized window.
+ * width, height and pointer queries the layout asks (`(max-width: …px)`, `(min-width: …px)`,
+ * `(max-height: …px)`, `(pointer: coarse)`, comma lists), and changes them live like a
+ * resized window.
  */
 import { act } from "@testing-library/react";
 
@@ -12,22 +13,28 @@ interface FakeList {
 }
 
 let width = 1280;
+let height = 800;
 let coarse = false;
 let lists: FakeList[] = [];
 
+/** One query: `and`-joined parts. A comma list matches when any of its queries does. */
 function evaluate(query: string): boolean {
-  return query
-    .split(/\s+and\s+/)
-    .map((part) => part.trim())
-    .every((part) => {
-      const max = /\(max-width:\s*([\d.]+)px\)/.exec(part);
-      if (max) return width <= Number(max[1]);
-      const min = /\(min-width:\s*([\d.]+)px\)/.exec(part);
-      if (min) return width >= Number(min[1]);
-      if (/\(pointer:\s*coarse\)/.test(part)) return coarse;
-      if (/\(pointer:\s*fine\)/.test(part)) return !coarse;
-      return false;
-    });
+  return query.split(",").some((one) =>
+    one
+      .split(/\s+and\s+/)
+      .map((part) => part.trim())
+      .every((part) => {
+        const max = /\(max-width:\s*([\d.]+)px\)/.exec(part);
+        if (max) return width <= Number(max[1]);
+        const min = /\(min-width:\s*([\d.]+)px\)/.exec(part);
+        if (min) return width >= Number(min[1]);
+        const maxH = /\(max-height:\s*([\d.]+)px\)/.exec(part);
+        if (maxH) return height <= Number(maxH[1]);
+        if (/\(pointer:\s*coarse\)/.test(part)) return coarse;
+        if (/\(pointer:\s*fine\)/.test(part)) return !coarse;
+        return false;
+      }),
+  );
 }
 
 function matchMedia(query: string): MediaQueryList {
@@ -68,9 +75,10 @@ function notify() {
   }
 }
 
-/** Gives the window a width (and a finger as the pointer), with `matchMedia`. */
-export function fakeWindow(options: { width: number; coarse?: boolean }): void {
+/** Gives the window a width (and a height, and a finger as the pointer), with `matchMedia`. */
+export function fakeWindow(options: { width: number; height?: number; coarse?: boolean }): void {
   width = options.width;
+  height = options.height ?? 800;
   coarse = options.coarse ?? false;
   lists = [];
   Object.defineProperty(window, "matchMedia", {
@@ -94,6 +102,7 @@ export function resizeWindow(next: number): void {
 /** Back to the tests' usual document: no `matchMedia`, so the desktop layout. */
 export function restoreWindow(): void {
   lists = [];
+  height = 800;
   Reflect.deleteProperty(window, "matchMedia");
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
 }

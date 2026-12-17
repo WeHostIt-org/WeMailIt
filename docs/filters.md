@@ -302,7 +302,8 @@ Two more states have their own pages:
   **Change Password** opens the same Change Password dialog as Settings → Accounts, and the
   filters are read again once the new password is saved.
 - **Filters Need Your Mail Account.** Filters use your mail account's password. A
-  recovery sign-in or a single sign-on session cannot open mail yet, so it cannot read
+  recovery sign-in, or a single sign-on session of someone who has not linked a mailbox
+  (Settings → Mail Accounts), cannot open mail, so it cannot read
   or change filters either. Sign in with your mail account (Mailbox Login) instead.
 
 Other messages you may see when saving: **The Mail Server Cannot Run This Rule** (it

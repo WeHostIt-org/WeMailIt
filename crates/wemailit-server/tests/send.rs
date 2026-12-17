@@ -38,8 +38,7 @@ async fn signed_in<'a>(s: &'a TestServer, email: &str, password: &str) -> Client
 }
 
 async fn account_of(c: &mut Client<'_>) -> String {
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    accounts[0]["id"].as_str().unwrap().to_owned()
+    c.first_account().await
 }
 
 /// The person's newest INBOX message id.
@@ -176,6 +175,28 @@ async fn sends_once_reports_the_sent_copy_and_replays_the_same_key() {
         assert!(!entry.contains("Lunch On Friday"), "{entry}");
         assert!(!entry.contains("menu.pdf"), "{entry}");
     }
+}
+
+#[tokio::test]
+async fn a_sent_message_never_carries_the_signature_marker_or_its_name() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let mut body = draft("sig-1", &[BEA]);
+    // Any client, or an older draft, may still put the name in the marker.
+    body["html"] = json!(format!(
+        "<p>Hi {HTML_MARKER}</p><div data-wemailit-signature=\"Private Sig Name\">\
+         <div><b>Ada</b></div></div>"
+    ));
+    let r = send(&mut a, &account, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let sent = fakes.smtp.messages();
+    assert_eq!(sent.len(), 1);
+    let data = String::from_utf8_lossy(&sent[0].data);
+    assert!(data.contains(HTML_MARKER), "{data}");
+    assert!(data.contains("<div><div><b>Ada</b></div></div>"), "{data}");
+    assert!(!data.contains("wemailit-signature"), "{data}");
+    assert!(!data.contains("Private Sig Name"), "{data}");
 }
 
 #[tokio::test]
@@ -420,6 +441,8 @@ async fn the_limits_come_from_the_engine() {
             "maxRecipients": l.max_recipients,
             "maxRequestBytes": 2 * l.max_draft_size + 1024 * 1024,
             "maxActionMessages": l.max_action_messages,
+            "maxPictureBytes": wemailit_core::MAX_PICTURE_BYTES,
+            "maxPictures": wemailit_core::MAX_PICTURES_IN_TEXT,
         })
     );
 }

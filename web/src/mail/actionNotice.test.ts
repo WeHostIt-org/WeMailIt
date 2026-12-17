@@ -160,13 +160,43 @@ describe("outcomeOf", () => {
         "unknown",
       ] as const
     ).map((o, i) => ({ messageId: `m${String(i)}`, outcome: o }));
-    expect(outcomeOf(report({ done: 2, failed: 3, unknown: 1, results }))).toEqual({
+    const counted = outcomeOf(report({ done: 2, failed: 3, unknown: 1, results }));
+    expect(counted).toMatchObject({
       done: 2,
       failed: 1,
       copiedNotRemoved: 1,
       copiedMarkedDeleted: 1,
       unknown: 1,
     });
+    // Per message too, for Undo: only `done` ones count as changed.
+    expect(counted.results?.map((r) => r.done)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("keeps where each message went and what it was before, for Undo", () => {
+    const counted = outcomeOf(
+      report({
+        done: 2,
+        results: [
+          { messageId: "m1", outcome: "done", movedToMessageId: "t1" },
+          { messageId: "m2", outcome: "done", wasSeen: false, wasFlagged: true },
+          // An older server: the fields are null or left out.
+          { messageId: "m3", outcome: "done", movedToMessageId: null, wasSeen: null },
+        ],
+      }),
+    );
+    expect(counted.results).toEqual([
+      { messageId: "m1", done: true, movedTo: "t1" },
+      { messageId: "m2", done: true, wasSeen: false, wasFlagged: true },
+      { messageId: "m3", done: true },
+    ]);
   });
 
   it("falls back to the totals without per-message results", () => {

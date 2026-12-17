@@ -8,8 +8,8 @@ the sign-in page, see [Signing In](signing-in.md).
 > **What works today.** Local accounts with passwords, Mailbox Login, Single Sign-On
 > (OpenID Connect), sessions, the sign-in page, the recovery sign-in page, reading and
 > sending your own mail ([Sending Mail](sending.md)) and the administrator settings
-> API. There are no settings pages in the web UI yet, and people who sign in with
-> Single Sign-On cannot open mail yet; see [Not Available Yet](#not-available-yet).
+> API. People who sign in with Single Sign-On open mail once they have linked their
+> mailbox; see [Not Available Yet](#not-available-yet) for what is still missing.
 
 ## Sign-In Methods
 
@@ -20,7 +20,7 @@ one method must stay on.
 |---|---|---|
 | **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in and [two-step verification](#two-step-verification) work. Self-registration is not available yet. |
 | **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Works; see [Mailbox Login](#mailbox-login). Available only when the IMAP server it checks with is configured. |
-| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. People signed in this way cannot open mail yet. |
+| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. People signed in this way open mail only once they have linked a mailbox (see [Whose Mail a Session Opens](#whose-mail-a-session-opens)). |
 
 For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
 fixed), the client id and client secret, the scopes (default `openid email profile`),
@@ -162,10 +162,22 @@ its password:
   same answer as for a message that does not exist).
 - A session started with a WeMailIt password sees, and sends from, all of that
   person's accounts.
-- A single sign-on session cannot open or send mail yet (`403` on every mail route,
-  the sending limits included). A recovery session cannot either. When SSO gets mail, its
-  sessions will get the accounts the person adds themselves, like WeMailIt password
-  sessions.
+- A single sign-on session opens mail only while the person has a linked (not hidden)
+  mailbox at the Mail Server's IMAP server with a saved password (see
+  [Linking Your Own Mailbox](#linking-your-own-mailbox)); a saved password for any other
+  account does not count. It then sees, and sends from, the accounts at the Mail
+  Server's IMAP server, like a Mailbox Login session checked by that server. Without
+  such a mailbox (none linked, unlinked, or its password removed after the mail server
+  refused it) every mail route answers `403`, the sending limits included. A recovery
+  session cannot open mail at all.
+- Such a session, and a Mailbox Login session checked by the Mail Server, reaches
+  **every** mailbox the person linked at the Mail Server, not only the one whose
+  password it used. With one mailbox per person this is the same thing; when more
+  mailboxes come, a shared mailbox someone linked will be opened by their Mailbox Login
+  too. The Mail Server's operator controls both mailboxes anyway (security review L9;
+  to revisit with **Add Another Mailbox**).
+- A mailbox the person unlinked is hidden from every session (its ids answer `404`) and
+  left out of background sync until it is linked again.
 - **When the checking server changes** (Mailbox Login set to a custom IMAP server or
   back, the custom server changed, or the Mail Server changed while Mailbox Login uses
   it), in the same transaction as the change: every Mailbox Login session ends, and
@@ -175,15 +187,97 @@ its password:
   stop syncing and sending (no password, and the connection policy no longer allows
   the server; a send answers `422 mail_authentication_failed` without contacting any
   server);
-  their cached mail stays in `mail.db` but is not shown to sessions checked elsewhere.
+  their cached mail stays in the mail store (the schema `mail`) but is not shown to
+  sessions checked elsewhere.
   An automatically added mailbox at the new server is a new account; the old one is
   left untouched.
 
 A recovery session cannot change any of this (see [Recovery Sign-In](#recovery-sign-in)).
 
+### Linking Your Own Mailbox
+
+**Settings → Mail Accounts** (Account Security, then Mail Accounts in the side
+navigation) links the person's own mailbox at the administrator's Mail Server
+(`GET`/`POST /api/v1/account/mailbox`). The rules, all on the server:
+
+- Only a session signed in with the **WeMailIt password** links or replaces a password
+  (`403` otherwise). A Mailbox Login, single sign-on or recovery session cannot, so a
+  mailbox password or a provider alone never adds a mailbox to an account.
+- Linking needs a fresh **"Confirm It Is You"** (`403 confirm_required`, nothing is
+  checked or saved; the page asks and then sends the same request again), as does
+  Unlink. Replace Password does not: the mail server checking the new password is the
+  proof, and it changes nothing else.
+- Only one link, unlink or replace runs at a time per person (`409`: "being changed in
+  another window"); what is already linked is read after that is settled.
+- The Mail Server's IMAP server checks the password **first**; nothing is looked up or
+  stored before it accepts it. A wrong password answers `422
+  mail_authentication_failed`, an unreachable server `502 mail_server_unavailable`; both
+  store nothing. Wrong passwords are counted per person **and mailbox address** (five
+  free, then a wait from 30 seconds doubling up to 15 minutes; `429` with
+  `Retry-After`); linking a mailbox clears only that address's count, so linking your
+  own mailbox again never resets guesses made at another. Each check also takes from
+  the address's own verification budget (the one Mailbox Login and sign-ins from new
+  places use: 20, one more every 3 minutes) and counts in the server-wide ceiling on
+  password checks that Mailbox Login shares. Refused passwords are recorded as
+  `mail.mailbox_link_refused` (reason `wrong_password` and the address, repeats
+  merged; never the password). The requests themselves are limited per person (20 in
+  15 minutes). Every refused check is also a failed IMAP sign-in at the Mail Server
+  from WeMailIt's address: on Mailcow, add WeMailIt's address to the netfilter
+  allow-list so that guesses cannot get it banned.
+- Only after the password was accepted is the address compared with other people's
+  WeMailIt addresses: another person's address is refused (`409`, audited as
+  `mail.mailbox_link_refused`). So the answer never tells someone without the password
+  whose address it is.
+- **Administrators** link only the mailbox with their own WeMailIt address (`422
+  not_own_address`). Linking does not let a mailbox password sign in an administrator:
+  Mailbox Login still refuses administrators.
+- When Mailbox Login limits its domains, only those domains can be linked (`422
+  domain_not_allowed`), also while Mailbox Login itself is off. One mailbox for now;
+  **Add Another Mailbox** comes later. A shared mailbox that is nobody's WeMailIt
+  address can be linked by anyone who has its password: the mail server's password is
+  the proof.
+- The password is stored encrypted as described below and never answered again.
+  **Replace Password** (`PUT /api/v1/account/mailbox/{accountId}/password`) checks the
+  new one with the mail server first, under the same rules, and moves the account to
+  the current Sieve Host. If the administrator changed the Mail Server since the
+  mailbox was linked, it is refused (`409`: unlink the mailbox and link it again).
+- If saving the link fails after the mail engine stored the account (a database
+  error), the engine step is undone and the answer says nothing was saved (`500`); if
+  even the undo failed, it says the mailbox may be linked and to reload the page. A
+  retry is never refused as "already linked" because of the failed attempt.
+- **Unlink** (`POST /api/v1/account/mailbox/{accountId}/unlink`, any normal session of
+  the person, after a fresh "Confirm It Is You") removes the stored passwords, then
+  the link. It reaches only a mailbox the session itself opens at the Mail Server: a
+  Mailbox Login session checked by another server, or a single sign-on session, cannot
+  unlink the person's other accounts (`404`, as for an id that does not exist). If
+  removing a password fails, the answer is an error and the mailbox stays shown,
+  without a saved password; Unlink again finishes it (removing is idempotent). The
+  passwords go first so that a failure never leaves a hidden account with a usable
+  password, and are removed once more after the mark, in case a Mailbox Login sign-in
+  stored one in between. A restore of a kept account that fails at its filter server
+  also removes the password it stored. WeMailIt deletes nothing on the mail server and nothing in its own copy:
+  the account and its cached mail are hidden, not deleted, and shown again when the
+  same address at the same IMAP host is linked again ("shown again"), also after the
+  administrator changed the Mail Server's ports or SMTP side (the kept account is moved
+  to the new settings, never replaced). A single sign-on session has no "Confirm It Is
+  You" without two-step verification (see [Confirm It Is You](#confirm-it-is-you)), so
+  from such a session Unlink cannot be confirmed; the person unlinks from another
+  session.
+- **Mailbox Login links an unlinked mailbox again.** Signing in with the mailbox
+  password is the same proof Link Mailbox asks for, so a Mailbox Login sign-in shows
+  the kept account again, with the new password, and marks it linked. This is
+  deliberate: otherwise a person who unlinked would sign in with their mailbox and see
+  no mail at all. A Mailbox Login sign-in never deletes a hidden account; it only
+  replaces an automatically added, shown account whose settings no longer match. It
+  does not wait for a link or unlink running in another window; if the two meet, the
+  mailbox can end up shown without a saved password, which Replace Password (or the
+  next Mailbox Login) mends.
+- Audited: `mail.mailbox_linked`, `mail.password_replaced`, `mail.mailbox_unlinked`,
+  `mail.mailbox_link_refused`.
+
 ### Stored Mailbox Passwords
 
-Mailbox passwords are stored in the `mail_secrets` table of `server.db`, one row per
+Mailbox passwords are stored in the `mail_secrets` table of the server's database, one row per
 person, mail account and kind of password:
 
 - Encrypted with the master key (AES-256-GCM). The associated data names the owner,
@@ -205,7 +299,8 @@ person, mail account and kind of password:
 - Each row also records the IMAP server it was checked against and a version number.
 
 The mail itself (accounts, folders, messages, cached message text) is in a separate
-file, `mail.db`, which never contains passwords. See [Data and Backups](#data-and-backups).
+schema of the same database, `mail`, which never contains passwords. See
+[Data and Backups](#data-and-backups).
 
 ### Mail Servers and the Connection Policy
 
@@ -322,8 +417,9 @@ administrator is refused unless **Allow Administrators** is on
 **Second step.** After the provider, two-step verification applies as set in **Ask
 after single sign-on** (off by default; see [Two-Step Verification](#two-step-verification)).
 
-**Mail.** A single sign-on session cannot open or send mail yet (`403` on every mail
-route).
+**Mail.** A single sign-on session opens mail only once the person has linked a mailbox
+with a saved password (see [Whose Mail a Session Opens](#whose-mail-a-session-opens));
+otherwise every mail route answers `403`.
 
 ### Changing a Provider
 
@@ -481,6 +577,61 @@ sign-ins in progress through that provider end now. Nobody is deleted. Recorded 
   alone does not, so a permission that is cancelled or expires unused leaves the
   identity refused. Removing the provider forgets it. A person deleted takes it with them.
 
+### Linking Single Sign-On Yourself
+
+**Settings → Sign-In Methods** shows the person's WeMailIt password, linked mailbox and
+one card per provider (`GET /api/v1/account/sign-in-methods`). **Link** connects an
+existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
+
+- Only from a session signed in with the **WeMailIt password**, and only with
+  "Confirm It Is You" in the request itself: the WeMailIt password, and the
+  authenticator or recovery code too when two-step verification is on (`422
+  validation_failed` on `password` or `code`; the same lockouts as signing in). An
+  earlier confirmation does not count. The answer is the provider's address; the
+  browser goes there with a single-use,
+  short-lived sign-in in progress bound to this session and this browser.
+- When the provider sends the browser back, the link is made only if, at that moment,
+  the same session is still signed in in the same browser, the provider and single
+  sign-on are still on, the provider's `email` is verified (`email_verified` exactly
+  `true`) and equals the person's WeMailIt address, and the identity is not linked to,
+  or was removed from, anyone else. Anything else links nothing and returns to
+  `/settings/sign-in-methods?sso=link_failed&why=…` with only a reason class
+  (`mismatch`, `taken`, `administrator`, `removed`, `not_added`, `failed`), never the
+  provider's address. A return in another browser or after the session ended is
+  recorded too (`sso.self_link_refused`, reason `session_changed`). So a
+  provider account can never take over another WeMailIt account, and a WeMailIt account
+  cannot claim a provider account without both proofs.
+- **Administrators** link only while **Allow Administrators** is on (`403` at the start,
+  refused again at the return), as for their sign-ins.
+- A provider set to **"Only People An Administrator Has Added"** refuses self-links
+  (`403`; it is not offered on the page unless already linked): only an administrator
+  adds people to it.
+- **After an administrator's Remove Link** (or a provider change that removed links),
+  the person cannot link that provider again themselves unless an administrator
+  allowed a re-link that has not expired (`403`, `why=removed`). For this, the
+  provider's page lists everyone with a WeMailIt password whose link an administrator
+  removed, and **Allow Re-Link** can be given to them (whatever their origin or other
+  links), but never by an administrator to themself (`409`, as for Remove Link; Allow
+  Re-Link For All leaves the administrator asking out too); signing in with the
+  provider still does not re-link them. **Allow Re-Link
+  For All** still covers only the people it always did. A person's own Unlink does not count as a removal: they may link again, and the
+  provider's page does not show them as "Link removed". The link history records who
+  removed it.
+- **Unlink** (`POST /api/v1/account/sso/{providerId}/unlink`) needs a fresh "Confirm It
+  Is You" and ends that provider's sessions. It is refused (`409`) while it is the
+  person's only way in. Only ways that work now count: the WeMailIt password (password
+  sign-in on and a password set); another linked provider that is usable (single
+  sign-on on, its client secret present, and administrators allowed if the person is
+  one); or Mailbox Login (on, the person is not an administrator, single sign-on did
+  not create them, no other provider link is left, and they have a linked main mailbox
+  at the Mail Server: only then would Mailbox Login sign them in).
+- **Linking a provider turns off Mailbox Login for that person** (security review L4):
+  Mailbox Login refuses anyone with a provider identity, so a person who signed in with
+  their mailbox password, set a WeMailIt password and then linked single sign-on gets
+  the usual `401` from Mailbox Login. It fails closed; the page does not say so yet.
+- Starting a link is limited per person (`429`). Audited: `sso.self_linked`,
+  `sso.self_link_refused` (with the reason), `sso.self_unlinked`.
+
 ### Adding People
 
 For a provider set to "Only People An Administrator Has Added", **Add Person** asks
@@ -531,8 +682,9 @@ For a provider set to "Only People An Administrator Has Added", **Add Person** a
 After an issuer or client id change, the people whose link was removed are **Not
 Linked**. An administrator can choose **Allow Re-Link** for one person, or **Allow
 Re-Link For All Not Linked** for everyone it can apply to. Both ask "Confirm It Is
-You" first, then a dialog that says exactly what will happen. Neither works from the
-recovery sign-in (`403 forbidden`).
+You" first, then a dialog that says exactly what will happen. From the recovery
+sign-in, Allow Re-Link For All is refused (`403 forbidden`) and Allow Re-Link works
+only for a person who is not an administrator (`409 conflict`).
 
 What it does: the **next time** that person signs in through the provider, and the
 provider says their email address is **verified** and it matches the email address of
@@ -661,6 +813,78 @@ recorded.
 - Changing your password signs out all your other sessions, ends pending sign-ins and
   forgets trusted browsers.
 
+### Resetting Someone's WeMailIt Password
+
+When someone forgot their WeMailIt password, an administrator makes a **one-time
+password link** for them, and they choose the new password themselves. Nobody else
+sees it, the administrator and WeMailIt included. WeMailIt cannot send mail itself, so
+the administrator passes the link on (by a channel they trust, not to the person's
+WeMailIt mailbox, which they cannot open).
+
+Where: **Reset WeMailIt Password** in the person's panel on **Administration · People**
+(the WeMailIt Password item), or in their row on **Administration · Two-Step
+Verification** (next to **Reset Two-Step**). API: `POST
+/api/v1/admin/people/{userId}/password-link` with `stopCurrentPassword` (default
+`true`) and an optional `reason`.
+
+- It needs a fresh "Confirm It Is You" (5 minutes).
+- Only for people **with a WeMailIt password who are not blocked**. People who sign in
+  with their mailbox password or single sign-on have no WeMailIt password to reset.
+  Never for your own account (change it in Account Security); another administrator is
+  allowed.
+- The link is `https://<server>/set-password#<link>`. It works **once, for 24 hours**.
+  The part after `#` is never sent to the server in the address or a Referer; the page
+  reads it, removes it from the address bar and sends it in the request body. The server
+  keeps only a SHA-256 fingerprint of it, and the link is shown **once**: it cannot be
+  shown again (make a new one instead).
+- One open link per person: making a new one stops the old one. **Withdraw Link**
+  stops it at once (no "Confirm It Is You" in a normal session: it only takes access
+  away; a recovery session must confirm). **Block Person**
+  and the person changing their own password in Account Security stop it too.
+- **Stop The Current Password Now** (on by default): the current password stops working
+  at once, and the person is signed out of every browser (sessions, pending sign-ins and
+  trusted browsers end). Off: the current password keeps working until the new one is
+  set.
+- Setting the new password on the page signs the person out everywhere again and
+  forgets their trusted browsers. **It does not sign them in**: they sign in with the new
+  password, then their second step.
+- **Linked desktop apps stay linked.** Lock one on People if it may be in the wrong
+  hands. **Two-step verification, passkeys and security keys are unchanged**: someone
+  who lost their second step too needs [Reset Two-Step](#resetting-someones-two-step-verification)
+  first. **The Mailcow mailbox password is a separate password** and does not change
+  (Reset Password on Administration · Mailcow does that).
+- Limits: 10 links per administrator per hour, 3 per person per day (`429
+  rate_limited` with `retryAfterSeconds`). The page's two requests (`POST
+  /api/v1/set-password/check` and `/set`) use the sign-in limits per client address; a
+  link that does not work counts as a failed sign-in, and every reason (used, expired,
+  withdrawn, never existed, the person blocked meanwhile) gives the same `404`.
+- At the person's next sign-in, a one-time notice says who made the link, when, and
+  when and from where the password was set, with "Was this not you? Tell your
+  administrator now." If they have passkeys, it says how many and offers **Review My
+  Passkeys**.
+- Audit log: `account.password_link_made` (who, whom, the reason or "No reason given",
+  whether the password was stopped, and how many sessions ended),
+  `account.password_link_withdrawn` (with why: withdrawn, a new link, blocked, or their
+  own password change), `account.password_set_by_link` (the person, with the client
+  address) and `account.password_link_refused` (anonymous, a link that did not work).
+  Entries made from the recovery sign-in have `fromRecoverySignIn: true`. The link and
+  the password are never recorded or logged.
+
+It works from the [recovery sign-in](#recovery-sign-in) too, but there only for people
+who are not administrators, and Withdraw Link then needs a fresh "Confirm It Is You"
+(the button is greyed with "Not from the recovery sign-in." for an administrator). A
+normal session may make a link for another administrator. If the only administrator
+forgot their own password, run on the server (it works on the database while the
+server is running):
+
+```sh
+docker compose exec wemailit wemailit-server make-password-link dana@example.com --reason "forgot password"
+```
+
+It prints the link once (with `WEMAILIT_PUBLIC_URL` in front when it is set), with the
+actor `server command` in the audit log and no rate limit. `--keep-current-password`
+leaves the current password working until the new one is set.
+
 ## Sessions
 
 Signing in sets a session cookie (`__Host-wemailit_session`; `HttpOnly`, `Secure`,
@@ -680,6 +904,28 @@ others; the list never contains tokens.
 Requests that change something must come from the WeMailIt page itself: the server
 checks the `Origin` and `Sec-Fetch-Site` headers and a per-session `X-CSRF-Token`
 header.
+
+### Opening Mail Accounts Or Sign-In Methods From Their Address
+
+`https://<server>/settings/mail-accounts` and `https://<server>/settings/sign-in-methods`
+open that settings page. Signed out, the sign-in page comes first; once signed in (with
+the password, with two-step verification, or with single sign-on) the page asked for
+opens instead of Mail, once. The desktop app's **Open In Your Browser** buttons use these
+two addresses ([Linking The Desktop App](desktop-server-link.md#your-wemailit-account-settings)).
+
+Only these two exact paths count. The page remembers a page name, never an address, so
+nothing in an address can send the browser elsewhere: other paths and other spellings
+(a trailing slash, capitals, encoded characters, `//host`, full addresses) open Mail as
+before. Only the path is read: a query or a `#…` after one of the two paths is ignored
+(the page opens and the address becomes `/`), and what the browser itself tidies before
+the page sees it (`/settings/./mail-accounts`, `\` for `/`) is the page as well.
+
+The page name belongs to the sign-in it was asked for. For single sign-on, which leaves
+for the provider and comes back to `/`, it is kept in this browser tab; in the tab and in
+the page's memory it lasts 30 minutes and is removed once used. Signing out, being signed
+out, or starting the sign-in again (for example **Sign Out** on the two-step page) forgets
+it, so whoever signs in next in that tab gets Mail. The server itself is unchanged: it
+sends nobody to a return address.
 
 ## Wrong Passwords and Lockouts
 
@@ -783,20 +1029,95 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
 - **It cannot change whose mail can be read.** From a recovery session the server
   refuses (`403 forbidden`) changing the Mail Server (including removing it) and
   changing Mailbox Login, except turning Mailbox Login off. It can still repair Local
-  Accounts and Single Sign-On, which is what it is for. To change the Mail Server or
-  Mailbox Login, sign in normally afterwards. Why refuse rather than ask for the
+  Accounts, which is what it is for. To change the Mail Server or Mailbox Login, sign in
+  normally afterwards.
+- **It cannot change who signs in as whom through single sign-on.** From a recovery
+  session the server refuses (`403 forbidden`) every change to single sign-on: turning
+  it on or off, adding, changing or removing a provider (issuer, client id, client
+  secret, scopes, email claim, administrators group, who gets in, verified email,
+  private network, button name), "Allow Administrators", Remove Link for a person,
+  Allow Re-Link For All Not Linked and Add Person. Reading the page, the provider check
+  (a dry run that saves nothing) and Cancel Re-Link or Cancel of an added person (both
+  only take access away) still work. A recovery session that could point the provider
+  somewhere else, or let administrators in by single sign-on, could make itself a way
+  in as any person. Why refuse rather than ask for the
   password again: the recovery session was opened with that same password moments
   ago, so asking again would prove nothing; a stolen administrator password would
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
+- **It can recover another person's account.** An administrator can always do this.
+  From a recovery session these eight actions work for **another person**, each with a
+  fresh "Confirm It Is You" (asked every time, even where a normal session would not
+  ask), never on yourself (`409 conflict`), and each recorded in the audit log with
+  `fromRecoverySignIn: true`. The server checks again, inside the change, that you are
+  still an administrator.
+  - [Reset Two-Step](#resetting-someones-two-step-verification) of their two-step
+    verification (`POST /admin/two-step/people/{userId}/reset`, audit `two_step.reset`);
+  - [Reset WeMailIt Password](#resetting-someones-wemailit-password) of a person who is
+    **not an administrator** (`POST /admin/people/{userId}/password-link`, audit
+    `account.password_link_made`; `409 conflict` for an administrator). The panel shows
+    only how many desktop apps they have linked, not their names. A link made from a
+    recovery session stops working if the person becomes an administrator before it is
+    used;
+  - **Withdraw Link** of such a person's password link
+    (`POST /admin/people/{userId}/password-link/withdraw`, audit
+    `account.password_link_withdrawn`), on the same terms: a fresh "Confirm It Is You"
+    and never for an administrator;
+  - **Remove** one of their passkeys or security keys on Administration → People
+    (`POST /admin/people/{userId}/passkeys/{keyId}/remove`, audit
+    `passkey.removed_by_administrator`);
+  - **Unblock** them on Administration → People (`POST /admin/people/{userId}/unblock`,
+    audit `person.unblocked`);
+  - **Reset Password** for their mailbox on Administration → Mailcow
+    (`POST /admin/mailcow/mailboxes/{address}/password-link`, audit
+    `mailcow.mailbox.password_link`, and `mailcow.mailbox.sign_in_blocked` when it
+    blocks sign-in). Every other Mailcow check still applies (a saved read-write key,
+    Allow Changes From WeMailIt on). Only for the mailbox of a WeMailIt person who is
+    **not an administrator** (`409 conflict` for another administrator's mailbox, a
+    shared mailbox, or a mailbox with no WeMailIt person). Never your own mailbox: your
+    own address, any mail account linked to you, and any mail account you have added,
+    compared in every form of the domain (`xn--` and non-ASCII are the same mailbox);
+  - **Withdraw Link** for such a mailbox
+    (`POST /admin/mailcow/mailboxes/{address}/password-link/withdraw`, audit
+    `mailcow.mailbox.password_link_withdrawn`), on the same terms as Reset Password. It
+    never contacts Mailcow, so it does not need the key or Allow Changes From WeMailIt;
+  - **Allow Re-Link** of one person who is **not an administrator** to a single sign-on
+    provider
+    (`POST /admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink`,
+    audit `sso.relink_allowed`; `409 conflict` for an administrator, even with "Allow
+    Administrators" on). **Allow All** stays refused.
+
+  To find the person and the key, a recovery session can also read People, a person's
+  panel and a person's keys (`GET /admin/people`, `GET /admin/people/{userId}`,
+  `GET /admin/people/{userId}/passkeys`). Everything else about people stays refused:
+  Add Person, Block Person, the Mailcow block and allow on People, Devices (reading and
+  changing), every other Mailcow change, and your own keys, second
+  step and settings as described elsewhere on this page.
+
+  For another administrator, a recovery session cannot make or withdraw a WeMailIt
+  password link: sign in normally, or use `wemailit-server make-password-link` on the
+  server. Otherwise a recovery session could reset an administrator's second step, set
+  their password with a link and sign in as them with none of the recovery limits.
+
+  Know what that proof is worth: when the administrator has no second step, "Confirm It
+  Is You" on a recovery session asks for the same WeMailIt password that opened the
+  session, so **the administrator's password alone is enough to recover other
+  people**. With a second step, it takes the password and two separate second-step
+  answers (one to sign in, one to confirm). One "Confirm It Is You" lasts **5 minutes**,
+  for as many actions as are done in that time. And note that **Reset Password makes a
+  link that sets a new mailbox password**: whoever holds the link can then sign in to
+  that mailbox and read its mail. So the recovery sign-in is no longer only a way back
+  in for the administrator; it is a way to recover everyone. Turn two-step verification
+  on for every administrator to make this path need more than a password.
 
 ## Two-Step Verification
 
 People can add a second step to their sign-in: a 6-digit code from an authenticator
 app (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, the codes of the step before and
 after are accepted too), or one of ten single-use recovery codes. There are no text
-message or email codes. Passkeys and security keys are not available yet. How it looks
-for people: [Signing In](signing-in.md#two-step-verification).
+message or email codes. A passkey or security key can also be the second step: see
+[Passkeys And Security Keys](#passkeys-and-security-keys). How it looks for people:
+[Signing In](signing-in.md#two-step-verification).
 
 ### Policy And Settings
 
@@ -823,12 +1144,16 @@ required, and the last reset.
 ### Resetting Someone's Two-Step Verification
 
 When someone lost both their phone and their recovery codes, any administrator can
-reset them, including another administrator, but not themselves. **Reset** (or `POST
+reset them, including another administrator, but not themselves. **Reset Two-Step** (or `POST
 /api/v1/admin/two-step/people/{userId}/reset` with an optional `reason`) turns it off,
 deletes their authenticator secret, recovery codes and trusted browsers, and signs
 them out everywhere. If the policy requires it, they set it up again at their next
 sign-in. It needs a fresh "Confirm It Is You" and is recorded in the audit log
-(`two_step.reset`: who, whom, the reason).
+(`two_step.reset`: who, whom, the reason, and `fromRecoverySignIn`).
+
+An administrator can always recover another person's account, so Reset Two-Step also works
+from the [recovery sign-in](#recovery-sign-in). The audit entry then has
+`fromRecoverySignIn: true`.
 
 If the only administrator is locked out, run on the server (it works on the data
 directory while the server is running):
@@ -880,8 +1205,9 @@ used" codes count as wrong. Locks are recorded in the audit log (`two_step.locke
 
 ### Confirm It Is You
 
-Setting up or replacing the app, new recovery codes, turning it off, and the
-administrator's two-step settings, policy and resets need a proof made in the same
+Setting up or replacing the app, new recovery codes, turning it off, the
+administrator's two-step settings, policy and resets, and linking or unlinking your
+own mailbox and unlinking a single sign-on provider need a proof made in the same
 session within the last 5 minutes (`POST /api/v1/account/confirm`), otherwise `403
 confirm_required`. What confirms depends on the person and the session:
 
@@ -893,8 +1219,10 @@ confirm_required`. What confirms depends on the person and the session:
 | Off; Mail Account session, no WeMailIt password | The mailbox password (checked by the mail server that checked it at sign-in) |
 | Off; single sign-on session | Cannot confirm (`409 conflict`) |
 
-The web client's dialog takes the 6-digit code; a recovery code is accepted by the API
-only for now.
+The web client's dialog takes the 6-digit code, a recovery code (it says how many are
+left), or one of the person's passkeys or security keys. Linking a single sign-on provider does not use this proof: its request
+carries the WeMailIt password, and the code when two-step verification is on (see
+[Linking Single Sign-On Yourself](#linking-single-sign-on-yourself)).
 
 A Mail Account session of someone who also has a WeMailIt password proves only the
 mailbox password, so signing out other sessions from it (Account Security) also needs
@@ -909,11 +1237,169 @@ step. When the mail server rejects a stored mailbox password ("password rejected
 the person's Mail Account sessions from before it end as before; their pending
 sign-ins end with them, and two-step verification itself is not changed.
 
+## Passkeys And Security Keys
+
+Available in the **web client**. The desktop app shows nothing about passkeys; it links
+and signs in again through the server's sign-in page in the browser, where a passkey
+works like anywhere else.
+
+A **passkey** lets someone sign in with their phone, this computer's Windows Hello or
+Touch ID, a password manager, or a USB key, by fingerprint, face or PIN, instead of a
+password. A **security key** is the same kind of key used only as the **second step**
+after a password, a mailbox password or single sign-on. Both are checked by the
+browser's own window; WeMailIt never draws a fake prompt.
+
+### What It Needs
+
+- WeMailIt reached at an **https** address, set in `WEMAILIT_PUBLIC_URL`. Passkeys
+  belong to that address: a key made for one address does not work at another. Without
+  an https address nobody can add or use keys, and the administrator's page says so.
+- A browser with passkeys (current Edge, Chrome, Firefox or Safari). In a browser
+  without them, the sign-in page simply does not show the button, and Sign-In Methods
+  says why keys cannot be added there.
+
+### Who Gets What
+
+| How the person signs in | What they can add | What it does |
+|---|---|---|
+| WeMailIt password (signed in with it, or with one of their passkeys) | **Add A Passkey** or **Add A Security Key** | Signs them in by itself, and works as their second step |
+| WeMailIt password, but signed in with a mailbox password or single sign-on this time | **Add A Second-Step Key** | Second step only: a key added from another sign-in must not outlast that access |
+| Mailbox password only (Mail Account) | **Add A Security Key** | Second step only. It never signs in by itself, so changing the mailbox password always closes every way in |
+| Single sign-on only | **Add A Security Key** | Second step only, once WeMailIt asks for a second step after single sign-on. If the provider offers passkeys, they work through **Sign In With** the provider |
+
+Keys are added, renamed and removed on **Settings → Sign-In Methods**, in the
+**Passkeys And Security Keys** card (Account Security points there). Each key shows its
+name, **Passkey** or **Security Key**, **Signs In** or **Second Step Only**, when it was
+added and last used, and whether it is synced to the person's other devices. A key
+used only as a second step is never called a passkey. Up to 10 keys per person; a name
+has at most 64 characters. No key's id or public key is ever shown.
+
+### Signing In With A Passkey
+
+The sign-in page shows **Sign In With A Passkey** when the server offers passkeys and
+the browser has them. No address is asked first: the passkey says whose account it is.
+Where the browser offers it, passkeys also appear in the email field's suggestions.
+
+- A passkey sign-in counts as **both steps**, because the key itself checked the
+  fingerprint, face or PIN. If two-step verification is required and was not on yet,
+  it is turned on and the person saves new recovery codes before mail opens.
+- Every refusal reads the same: "This passkey cannot sign you in to WeMailIt. Sign in
+  another way, or ask your administrator." (unknown, removed or paused key, a key of a
+  person who is blocked or has no WeMailIt password, a second-step-only key). Refusals
+  share the sign-in throttle for the browser's address.
+- Closing the browser's window says "No passkey was used"; waiting too long (5 minutes)
+  says "That took too long". Neither counts as a failed sign-in.
+- Opening WeMailIt at another address than the one passkeys belong to says which
+  address to use.
+
+### A Key As The Second Step
+
+After the first step, a person with a usable key is offered **Use Security Key** first,
+with **Use A Code Instead** (when they have an authenticator app) and **Use A Recovery
+Code**. The page remembers which one the person used last in this browser. A key that is
+not on their account is refused and counts with wrong codes (the same lock). The
+recovery sign-in (`/recovery`) accepts a key as the second step too.
+
+- **First key at sign-in:** when two-step verification must be set up, the person can
+  choose **Use A Security Key Or Passkey** instead of an authenticator app. That key is
+  a second step only. Then they save their recovery codes.
+- **No usable key:** if none of their keys can be used (made for an old address, paused,
+  or security keys turned off by the administrator) and they have no authenticator
+  app, the page asks for a recovery code and says why. Two-step verification stays on.
+
+### Adding, Removing And Replacing
+
+- **Confirm It Is You first, for each key.** Adding a key adds a way into the account,
+  so every key needs its own confirmation: the code from the app, one of the person's
+  other keys, a recovery code (the dialog says how many are left), or the password when
+  two-step verification is off.
+- **The first key** of someone without two-step verification turns it on: they save
+  ten new recovery codes, and their other sessions are signed out.
+- **Remove** ends every session the key signed in, or where it was the second step. If
+  the key is the person's only second step, the dialog says only a recovery code will
+  pass the second step afterwards, and how many are left. With no recovery codes left,
+  removing it is refused; **Replace With A New Key** adds the new key and removes the old
+  one when the new one is saved.
+- **Rename** needs no confirmation.
+- **Turn Off Two-Step Verification** removes keys that only work as a second step. Keys
+  that sign in are kept unless **Also Remove My Passkeys** is ticked.
+- **After a password change**, the person's keys are listed right away: someone who knew
+  the old password could have added one. They keep the ones they recognise and remove
+  the rest (once, within 15 minutes of the change, from the session the change opened).
+
+### Lost Keys
+
+- With other keys: sign in with another one and remove the lost key on Sign-In Methods.
+- WeMailIt password person: sign in with the password, then the second step (an app code
+  or a recovery code), and remove the lost key.
+- Keys are the only second step and the recovery codes are gone too: an administrator
+  can remove the key for them, or reset their two-step verification.
+
+Someone who finds a device cannot use its key without the fingerprint, face or PIN:
+WeMailIt requires that check for every key.
+
+### For Administrators
+
+**Administration → Two-Step Verification** has a **Passkeys And Security Keys** card:
+
+- The address keys belong to and how many people have how many keys.
+- **Sign In With A Passkey** (On/Off): off ends the sessions passkeys opened and keeps
+  every key.
+- **Security Keys As A Second Step** (On/Off): off never turns anyone's two-step
+  verification off. When some people have only keys as their second step, a dialog
+  says how many, and how many of them have no recovery codes left (they would need a
+  reset), and asks for a tick before turning it off.
+- A notice when WeMailIt's address changed and some keys were made for the old one, and
+  a notice when there is no https address.
+- Changes ask Confirm It Is You and are recorded in the audit log. Passkeys that sign in
+  belong to the WeMailIt password: turning **Local Accounts** off on Single Sign-On stops
+  them too and ends their sessions.
+- The recovery sign-in can read this card but not change it. From it, these are refused
+  with `403 forbidden`, before anything else is checked: adding, renaming or removing
+  your own keys; the review after a password change; and **Also Remove My Passkeys**
+  when turning two-step verification off. The web hides the review and the tick box
+  there.
+- **Reset** of another person's two-step verification, reading another person's keys
+  and **Remove** of one of them are allowed from the recovery sign-in: an administrator
+  can always recover another person's account. They still need an administrator, Reset
+  and Remove a fresh Confirm It Is You, and they never work on yourself (`409
+  conflict`). The audit entry has `fromRecoverySignIn`. On People, the recovery sign-in
+  does not offer Remove on your own keys.
+- What the recovery sign-in can still do: change your password (no review is offered;
+  your keys stay and can be checked after a normal sign-in), set up a second step, and
+  turn your own two-step verification off where the policy allows it. Turning it off removes your second-step-only
+  keys there too, as it always does (passkeys that sign you in stay).
+
+**Administration → People** shows a **Passkey** tag in the sign-in column, and a
+person's panel lists their keys, including removed ones with when, by whom and why (in
+plain words when the person removed or replaced it, or it went with a password change, a
+reset or turning two-step verification off).
+**Remove** (per key, after Confirm It Is You, with an optional reason of up to 200
+characters) ends every session where the key was the first or second step. A blank
+reason is recorded as "No reason given". **Reset** on the Two-Step Verification page now
+also removes all of the person's passkeys and security keys and lists them first; so
+does `wemailit-server reset-two-step`. Reset works on the recovery sign-in too (see
+above); the command line is unchanged.
+
+The API: `/api/v1/auth/passkey/begin` and `/finish` (sign-in),
+`/api/v1/auth/two-step/security-key/begin` and `/finish` (second step),
+`/api/v1/account/passkeys` (list, register, rename, remove, the review after a password
+change), `/api/v1/account/confirm/passkey/begin` and `/finish`, and
+`/api/v1/admin/passkeys` (settings; `PUT` takes only the switch that changes, and one
+left out keeps its value), and `/api/v1/admin/people/{userId}/passkeys` (a person's keys,
+and `/{keyId}/remove` with the reason).
+
 ## Administrator Settings and Audit Log
 
 Administrators can read and change the general settings, the sign-in methods and the
 mail server under `/api/v1/admin/settings/...`, and read the audit log at
 `/api/v1/admin/audit-log`. Changes are checked with the same rules as setup.
+Administration → General has one of the general settings so far: **Send And Wake Mail
+While People Are Signed Out** (see [Send Later And Snooze](send-later-snooze.md#the-administrators-switch));
+saving the general settings without it keeps its value. A changed or reset WeMailIt
+password, a recovery sign-in, a password link or two-step reset made by an administrator,
+Sign Out Everywhere and a replaced mailbox password hold the person's scheduled messages
+**For Their Check** (see [Send Later And Snooze](send-later-snooze.md#send-later)).
 
 The single sign-on people and re-link permissions are under
 `/api/v1/admin/single-sign-on` (administrators only): `GET` lists each provider
@@ -961,11 +1447,12 @@ recovery sessions, and the session of the administrator making the change, excep
 removing a provider ends the administrator's own session from that provider. The
 number of sessions ended is in the audit entry (`sessionsRevoked`).
 
-**Recovery sessions may change providers.** A recovery session can change and remove
-providers (with "Confirm It Is You", as any session): the recovery sign-in is meant for
-when the single sign-on provider is down or misconfigured, and repairing or removing
-that provider is what it is for. It still cannot add people, allow re-links or change
-Mailbox Login (except turning it off).
+**Recovery sessions cannot change providers.** A recovery session cannot add, change
+or remove a provider, turn single sign-on on or off, change "Allow Administrators",
+remove a link, add people or allow everyone to re-link (`403 forbidden`); it can allow
+one person who is not an administrator to re-link. Sign in normally (with Local
+Accounts, or with a provider that still works) to repair a provider. See
+[Recovery Sign-In](#recovery-sign-in).
 
 The audit log records: setup code accepted or replaced, setup completed, sign-ins,
 recovery sign-ins and failures, lockouts, account budget refusals, password changes,
@@ -1032,7 +1519,7 @@ with `WEMAILIT_INSECURE_DEV_COOKIES`); the scheme, host and port must all match.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WEMAILIT_DATA_DIR` | `data` (`/var/lib/wemailit` in the image) | Server database and generated master key |
+| `WEMAILIT_DATA_DIR` | `data` (`/var/lib/wemailit` in the image) | Generated master key, and the old `server.db` and `mail.db` of an earlier version until they are imported (the data itself is in PostgreSQL, see [Install: Database](install.md#database)) |
 | `WEMAILIT_SECRET_KEY` | unset | Master key: base64 of 32 random bytes |
 | `WEMAILIT_SECRET_KEY_FILE` | unset | File containing the master key (e.g. a Docker secret). Set this or `WEMAILIT_SECRET_KEY`, not both. |
 | `WEMAILIT_SECRET_KEY_PREVIOUS` | unset | Older master keys, comma-separated, used only to decrypt during a key change |
@@ -1073,36 +1560,32 @@ set up again.
 
 ## Data and Backups
 
+The server's own data is in PostgreSQL (schema `server`): setup state, users, password
+hashes, session hashes, single sign-on identity links (provider, issuer, client id,
+subject), settings, encrypted secrets (including mailbox passwords) and the audit log.
+The mail engine's data (each person's mail accounts, folders, message headers, cached
+message text, contacts and calendars; no passwords) is in the same database, in the
+schema `mail`. See [Install: Database](install.md#database).
+
 The data directory contains:
 
 | File | Contents |
 |---|---|
-| `server.db` (plus `server.db-journal` while writing) | SQLite database: setup state, users, password hashes, session hashes, single sign-on identity links (provider, issuer, client id, subject), settings, encrypted secrets (including mailbox passwords), audit log |
-| `mail.db` (plus its `-wal` and `-shm` files while running) | The mail engine's database: each person's mail accounts, folders, message headers and cached message text. No passwords. |
 | `secret.key` | The generated master key, if you did not configure one |
+| `server.db`, `mail.db` | Only after an upgrade from a version without PostgreSQL, until the server has imported them at its next start (see [Install: Upgrading To PostgreSQL](install.md#upgrading-to-postgresql)) |
+| `*.imported-<time>` | The old `server.db` and `mail.db`, renamed once imported. Never deleted by WeMailIt; they still hold password hashes, encrypted secrets and cached mail, so delete them yourself once satisfied. |
 | `.gitignore` | Created with a new data directory so it is never committed by accident |
 
 **Back up the database and the key together.** The database alone is useless for the
 encrypted secrets, and anyone with both can decrypt them, so keep backups as private
-as the server. If you configure the key through `WEMAILIT_SECRET_KEY[_FILE]`, back up
-that key separately.
+as the server. The database also holds people's mail, so protect its backups like the
+mail server's. If you configure the key through `WEMAILIT_SECRET_KEY[_FILE]`, back up
+that key separately. The commands (`pg_dump` of the database, a copy of the data
+volume) are in [Install: Data And Backups](install.md#data-and-backups).
 
-To back up, either stop the server and copy the directory, or copy a consistent
-snapshot while it runs:
-
-```sh
-sqlite3 /var/lib/wemailit/server.db ".backup '/backup/server.db'"
-sqlite3 /var/lib/wemailit/mail.db ".backup '/backup/mail.db'"
-```
-
-`mail.db` holds people's mail, so protect its backups like the mail server's. It can
-be left out of a backup: after a restore without it, people press Sync to fetch their
-mail again, but mailboxes added automatically are then missing until each person signs
-in with their Mail Account again. Restore `server.db` and `mail.db` from the same time
-when you can.
-
-With Docker Compose the data lives in the named volume `wemailit-data`. The container's
-filesystem is otherwise read-only.
+With Docker Compose the database lives in the named volume `wemailit-db` and the data
+directory in `wemailit-data`. The WeMailIt container's filesystem is otherwise
+read-only.
 
 ## Known Limitations
 
@@ -1135,7 +1618,7 @@ filesystem is otherwise read-only.
   then those closest to expiring.
 - **Someone who can write to the database can roll back a secret.** Secrets are
   encrypted and tied to their name, but not to a version. Someone with write access to
-  `server.db` but without the key can replace a secret with an older encrypted value
+  the server's database but without the key can replace a secret with an older encrypted value
   of the same secret (for example from a backup). The server cannot tell. Protect the
   database as carefully as the key.
 - **A key passed as an environment variable stays in the process environment.** With
@@ -1144,33 +1627,44 @@ filesystem is otherwise read-only.
   `docker inspect`). Prefer `WEMAILIT_SECRET_KEY_FILE` with a Docker secret or a file
   readable only by the server's user.
 
-- **A deleted or disabled person's mail stays in `mail.db`.** Their stored mailbox
+- **A deleted or disabled person's mail stays in the mail store.** Their stored mailbox
   passwords are deleted at once, so nothing more is fetched, but the mail already
-  synced is not purged from `mail.db` yet.
-- **Mail from an earlier Mail Server stays in `mail.db`.** After the Mail Server (or
+  synced is not purged from the schema `mail` yet.
+- **Mail from an earlier Mail Server stays in the mail store.** After the Mail Server (or
   the server that checks Mailbox Login passwords) changes, accounts at the old server
   stop syncing and are hidden from Mailbox Login sessions checked elsewhere, but their
   synced mail is not purged yet.
 
 ## Not Available Yet
 
-- Settings pages in the web UI other than Two-Step Verification, Single Sign-On and
-  Account Security (use the administrator settings API).
+- Pages in the web UI for the language and theme defaults, the sign-in methods, the mail server
+  and the audit log (use the administrator settings API). Administration has pages for
+  People, Devices, Two-Step Verification, Single Sign-On and Mailcow; Settings has
+  Account Security, Mail Accounts and Sign-In Methods.
 - On the Single Sign-On page: **Add Another Provider** (a second provider is added
   through the administrator settings API), **Test Connection** for a provider, and the
   **Administrators Group** setting. None of them is shown yet.
-- Mail for people signed in with Single Sign-On (their sessions get `403` on mail).
-- Linking an existing person to a single sign-on identity by hand (only re-linking
-  people whose link was removed, see [Re-Linking People](#re-linking-people)). Adding
+- Mail for people signed in with Single Sign-On who have not linked a mailbox (their
+  sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
+- More than one linked mailbox per person (**Add Another Mailbox** is shown, not yet
+  usable).
+- An administrator linking another person to a single sign-on identity by hand (people
+  link themselves, see [Linking Single Sign-On Yourself](#linking-single-sign-on-yourself);
+  administrators can re-link people whose link was removed, see
+  [Re-Linking People](#re-linking-people)). Adding
   someone new in advance works for providers set to "Only People An Administrator Has
   Added" (see [Adding People](#adding-people)).
 - Using the administrator group from the provider (the setting is stored only).
 - "Confirm It Is You" by signing in with the provider again: a single sign-on session
   without two-step verification cannot confirm yet.
-- Adding or removing mail accounts yourself.
-- Detecting mail server settings and testing an SSO provider during setup (the server
-  answers `501 not_available_yet`). A provider is first contacted when someone presses
-  its button.
-- Passkeys and security keys for two-step verification.
+- Adding mail accounts yourself other than your own mailbox at the Mail Server (see
+  [Linking Your Own Mailbox](#linking-your-own-mailbox)).
+- Testing an SSO provider during setup (the server answers `501 not_available_yet`). A
+  provider is first contacted when someone presses its button. Detecting the Mail
+  Server's settings works (see
+  [First Time Setup: Detect Settings](first-time-setup.md#detect-settings)).
+- Passkeys and security keys in the desktop app. They work in the web client (see
+  [Passkeys And Security Keys](#passkeys-and-security-keys)); the desktop app links and
+  signs in again through the server's page in the browser, where a passkey works.
 - Self-registration, and adding more users through the web
   (people who use Mailbox Login are created when they first sign in).

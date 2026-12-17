@@ -7,7 +7,9 @@
 //! - Replies get `In-Reply-To` and `References`; forwards get `References`, so both
 //!   join the original conversation.
 //! - Body structure: a single `text/plain` part; `multipart/alternative` when there is
-//!   an HTML body; wrapped in `multipart/mixed` when there are attachments.
+//!   an HTML body; the HTML wrapped in `multipart/related` with its pictures
+//!   when it shows pictures by `cid:` ([`pictures`]); wrapped in
+//!   `multipart/mixed` when there are attachments.
 //! - Non-ASCII subjects and display names become RFC 2047 encoded words; non-ASCII or
 //!   long file names become RFC 2231 parameters. Header lines are folded at 78
 //!   characters where possible.
@@ -22,6 +24,8 @@
 //!   characters, so a draft cannot inject headers.
 
 pub(crate) mod encode;
+pub(crate) mod picture_details;
+pub mod pictures;
 
 use std::fmt::Write as _;
 
@@ -107,6 +111,17 @@ pub struct Draft {
     /// they count towards the attachment limits like [`Self::attachments`].
     #[serde(default)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures put in the text, new in this request (with their bytes): the
+    /// HTML shows each by `cid:` and its Content-ID ([`pictures`]). They do
+    /// not count as attachments, but towards the message size.
+    #[serde(default)]
+    pub pictures: Vec<pictures::OutgoingPicture>,
+    /// Pictures in the text of [`Self::saved_copy`] to keep, by their
+    /// [`Attachment::index`](crate::model::Attachment::index) in it, with
+    /// their own Content-ID. The engine takes them from the stored (or
+    /// downloaded) copy, never from the caller.
+    #[serde(default)]
+    pub kept_pictures: Vec<pictures::KeptPicture>,
 }
 
 /// A file attached to a [`Draft`].
@@ -152,9 +167,13 @@ impl DraftLink {
 }
 
 /// Whether an attachment of a message can be forwarded as a file: every part
-/// except an inline one with a `Content-ID` (an image the HTML shows by `cid:`).
+/// can. A picture sent inside the original (an inline part with a
+/// `Content-ID` its HTML shows by `cid:`) goes along as an ordinary file
+/// (Pictures In Mail, decision 17: the forward quotes the original as plain
+/// text, so its pictures are offered as files).
 pub fn forwardable(attachment: &Attachment) -> bool {
-    !(attachment.inline && attachment.content_id.is_some())
+    let _ = attachment;
+    true
 }
 
 /// What is wrong with one entry of [`Draft::forward_attachments`].
@@ -577,6 +596,54 @@ fn attachment_leaf(attachment: &OutgoingAttachment) -> Result<Node> {
     })
 }
 
+/// A picture shown in the text: its type from its bytes, `inline`, and its
+/// Content-ID. The engine checked and cleaned it before
+/// ([`pictures::prepare_pictures`]); the checks here only keep a header from
+/// being broken.
+fn picture_leaf(picture: &pictures::OutgoingPicture) -> Result<Node> {
+    let Some(content_type) = crate::html::raster_type(&picture.data) else {
+        return Err(Error::Internal("a picture that is not a picture".into()));
+    };
+    if !pictures::kept_content_id_ok(&picture.content_id) {
+        return Err(Error::Internal(
+            "a picture with an unusable Content-ID".into(),
+        ));
+    }
+    let filename: String = picture
+        .filename
+        .chars()
+        .filter(|c| !c.is_control() && !crate::file_name::is_invisible(*c))
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .take(MAX_FILENAME)
+        .collect();
+    let filename = if filename.trim().is_empty() {
+        "picture".to_owned()
+    } else {
+        filename.trim().to_owned()
+    };
+    let mut headers = String::new();
+    fold(
+        &mut headers,
+        "Content-Type",
+        &with_params(content_type, &[parameter("name", &filename)]),
+    );
+    fold(
+        &mut headers,
+        "Content-Disposition",
+        &with_params("inline", &[parameter("filename", &filename)]),
+    );
+    fold(
+        &mut headers,
+        "Content-ID",
+        &[format!("<{}>", picture.content_id)],
+    );
+    headers.push_str("Content-Transfer-Encoding: base64\r\n");
+    Ok(Node::Leaf {
+        headers,
+        body: base64_lines(&picture.data),
+    })
+}
+
 /// Writes a node's headers to `head` and its body to `body`.
 fn render(node: &Node, unique: &str, counter: &mut u32, head: &mut String, body: &mut String) {
     match node {
@@ -759,6 +826,10 @@ pub(crate) struct DraftHeaders {
     pub revision: u32,
     /// The forwarded original's `Message-ID`, without angle brackets.
     pub forwarded: Option<String>,
+    /// For a scheduled draft (Send Later, D4): when it is sent, Unix seconds
+    /// ([`crate::later::SEND_AT_HEADER`]). Only a mark for other devices and
+    /// for the person: what is sent and when is decided by the store's record.
+    pub send_at: Option<i64>,
 }
 
 /// Builds a draft to save in the Drafts folder: the same message writer as
@@ -815,12 +886,39 @@ fn build(
                 ],
             }
         }
-        (Some(html), None) => Node::Multi {
-            subtype: "alternative",
-            parts: vec![text_leaf("plain", &draft.text), text_leaf("html", html)],
-        },
+        (Some(html), None) => {
+            // A sent message never carries the signature's marker (D7); a
+            // saved draft keeps it, so it can be opened again in one piece.
+            let html = if draft_headers.is_none() {
+                crate::signatures::without_signature_marker(html)
+            } else {
+                std::borrow::Cow::Borrowed(html.as_str())
+            };
+            let mut html_node = text_leaf("html", &html);
+            if !draft.pictures.is_empty() {
+                let mut parts = vec![html_node];
+                for p in &draft.pictures {
+                    parts.push(picture_leaf(p)?);
+                }
+                // RFC 2387: the type of the root part (the HTML, first).
+                html_node = Node::Multi {
+                    subtype: "related;\r\n type=\"text/html\"",
+                    parts,
+                };
+            }
+            Node::Multi {
+                subtype: "alternative",
+                parts: vec![text_leaf("plain", &draft.text), html_node],
+            }
+        }
         (None, None) => text_leaf("plain", &draft.text),
     };
+    if draft.html.is_none() && !draft.pictures.is_empty() {
+        return Err(Error::InvalidDraft {
+            field: "pictures",
+            reason: "pictures in the text need the formatted version of the message".into(),
+        });
+    }
     if !draft.attachments.is_empty() {
         let mut parts = vec![body_node];
         for a in &draft.attachments {
@@ -880,6 +978,10 @@ fn build(
             "X-WeMailIt-Draft-Id: {}\r\nX-WeMailIt-Draft-Rev: {}\r\n",
             h.draft_id, h.revision
         );
+        if let Some(at) = h.send_at {
+            // A number: nothing here can break a header line.
+            let _ = write!(after_bcc, "{}: {at}\r\n", crate::later::SEND_AT_HEADER);
+        }
         if let Some(original) = h.forwarded.as_deref().filter(|i| usable_msg_id(i)) {
             fold(
                 &mut after_bcc,
@@ -924,3 +1026,6 @@ fn build(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod pictures_tests;

@@ -14,43 +14,81 @@
 //!   `mail_save_vacation`) in [`vacation`]; the Contacts commands (`mail_address_books`,
 //!   `mail_contacts_*`, `mail_contact`) in [`contacts`], their changes
 //!   (`mail_contact_create`, `_update`, `_copy`, `mail_contacts_delete`,
-//!   `_deleted`, `_restore`, `_export`) in [`contacts_write`]; the Calendar
+//!   `_deleted`, `_restore`, `_export`) in [`contacts_write`], the list
+//!   commands (`mail_list_create`, `_update`, `_copy`, `_undo`,
+//!   `mail_contact_lists`) in [`contacts_lists`], finding and merging
+//!   duplicates (`mail_contact_duplicates`, `mail_hide_duplicates`,
+//!   `mail_merge_preview`, `_contacts`, `_finish`, `_undo`) in
+//!   [`contacts_merge`]; the Calendar
 //!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`], their
-//!   changes, Settings → Calendar and reminders (`mail_calendar_event_editor`,
-//!   `_create`, `_update`, `_delete`, `mail_calendar_deleted`, `_restore`,
+//!   changes, Settings â†’ Calendar and reminders (`mail_calendar_event_editor`,
+//!   `_create`, `_update`, `_delete`, `_transfer`, `mail_calendar_deleted`,
+//!   `_restore`,
 //!   `_settings`, `_set_settings`, `_reminders`, `_reminder_state`) in
 //!   [`calendar_write`], and meetings (`mail_calendar_event_answer`,
 //!   `mail_message_invitation`, `_answer`, `_update`, `_remove`) in
-//!   [`calendar_meeting`]; drafts saved on the server (`mail_drafts_folder`,
-//!   `mail_set_drafts_folder`, `mail_save_draft`, `mail_open_draft`) in
-//!   [`drafts`].
+//!   [`calendar_meeting`]; the Scheduling Assistant's busy times
+//!   (`mail_calendar_free_busy`) in [`calendar_freebusy`]; drafts saved on
+//!   the server (`mail_drafts_folder`, `mail_set_drafts_folder`,
+//!   `mail_save_draft`, `mail_open_draft`, `mail_choose_draft_copy`, `mail_save_draft_to_sent`) in
+//!   [`drafts`]; pictures in mail (`mail_pictures`, `mail_trust_sender`,
+//!   `mail_trusted_senders`, `mail_remove_trusted_sender`) in [`pictures`];
+//!   tags on mail and the tag list kept on this computer (`mail_tags`,
+//!   `mail_tag_create`, `_change`, `_remove`, `_restore`, `_adopt`,
+//!   `mail_tags_common`, `mail_tag_mail`, `mail_folder_tag_rules`,
+//!   `mail_tag_conversations`, `mail_tag_places`) in [`tags`]; signatures
+//!   and templates kept on this computer (`mail_signatures`,
+//!   `mail_signature*`, `mail_templates`, `mail_template*`) in
+//!   [`signatures`]; Send Later and Snooze (`mail_schedule*`,
+//!   `mail_scheduled*`, `mail_snooze*`) in [`later`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
-//! - The attachment command ([`attachments::ATTACHMENT_COMMANDS`]):
+//! - The attachment commands ([`attachments::ATTACHMENT_COMMANDS`]):
 //!   `mail_save_attachment`, which asks where to save with the native Save
-//!   dialog and writes the file from Rust, see [`attachments`]. Same argument and
-//!   error rules; it takes no path or file name.
+//!   dialog and writes the file from Rust, see [`attachments`]; and the
+//!   pictures' `mail_picture_data`, `mail_save_picture` and
+//!   `mail_save_pictures` (a folder chosen with the native dialog), see
+//!   [`pictures`]; and Save All for attachments (`mail_save_attachments`,
+//!   with its progress and Stop), see [`save_all`]. Same argument and error
+//!   rules; they take no path or file name.
 //! - The window commands ([`window::WINDOW_COMMANDS`]): `window_close_guard`
 //!   and `window_close`, so closing the main window asks "Discard Your
 //!   Changes?" while a contact has changes not saved; and
 //!   `window_request_attention`, which flashes the taskbar button when a
 //!   reminder is due while the window is not in front; see [`window`].
+//! - The WeMailIt server commands ([`link::LINK_COMMANDS`]): linking to a
+//!   WeMailIt server, its state, Sign In Again; see [`link`] and
+//!   `crate::server_link`. They answer while the app is locked; every mail,
+//!   account and attachment command refuses then (`403 forbidden`,
+//!   [`MailHost::check_unlocked`]).
 
 pub mod accounts;
 pub mod attachments;
 pub mod calendar;
+pub mod calendar_export;
+pub mod calendar_freebusy;
 pub mod calendar_meeting;
+pub mod calendar_subscribe;
 pub mod calendar_write;
 pub mod contacts;
+pub mod contacts_lists;
+pub mod contacts_merge;
 pub mod contacts_write;
 pub mod drafts;
 pub mod error;
 pub mod filters;
+pub mod later;
 pub mod limits;
+pub mod link;
 pub mod mail;
+pub mod pictures;
+pub mod save_all;
+pub mod search;
 pub mod send;
 pub mod sent_copies;
+pub mod signatures;
+pub mod tags;
 pub mod vacation;
 pub mod window;
 pub mod wire;
@@ -108,33 +146,114 @@ pub const COMMANDS: &[&str] = &[
     "mail_contacts_deleted",
     "mail_contacts_restore",
     "mail_contacts_export",
+    "mail_list_create",
+    "mail_list_update",
+    "mail_list_copy",
+    "mail_list_undo",
+    "mail_contact_lists",
+    "mail_contact_duplicates",
+    "mail_hide_duplicates",
+    "mail_merge_preview",
+    "mail_merge_contacts",
+    "mail_merge_finish",
+    "mail_merge_undo",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
     "mail_calendar_set_shown",
     "mail_calendar_events",
     "mail_calendar_event",
+    "mail_calendar_search",
     "mail_calendar_event_editor",
     "mail_calendar_event_create",
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
+    "mail_calendar_event_transfer",
+    "mail_calendar_event_split",
+    "mail_calendar_transfers",
+    "mail_calendar_transfer_resolve",
     "mail_calendar_deleted",
     "mail_calendar_restore",
     "mail_calendar_settings",
     "mail_calendar_set_settings",
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
+    "mail_calendar_subscribe",
+    "mail_calendar_subscription_refresh",
+    "mail_calendar_subscription_update",
+    "mail_calendar_subscription_remove",
+    "mail_calendar_subscription_restore",
+    "mail_calendar_subscriptions_removed",
+    "mail_calendar_import_read",
+    "mail_calendar_import_preview",
+    "mail_calendar_import_events",
+    "mail_calendar_import_forget",
+    "mail_calendar_export",
     "mail_calendar_event_answer",
+    "mail_calendar_free_busy",
     "mail_message_invitation",
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
     "mail_message_invitation_remove",
+    "mail_message_invitation_add",
     "mail_drafts_folder",
     "mail_set_drafts_folder",
     "mail_save_draft",
     "mail_open_draft",
+    "mail_choose_draft_copy",
+    "mail_save_draft_to_sent",
+    "mail_pictures",
+    "mail_trust_sender",
+    "mail_trusted_senders",
+    "mail_remove_trusted_sender",
+    "mail_tags",
+    "mail_tag_create",
+    "mail_tag_change",
+    "mail_tag_remove",
+    "mail_tag_restore",
+    "mail_tag_adopt",
+    "mail_tags_common",
+    "mail_tag_mail",
+    "mail_folder_tag_rules",
+    "mail_tag_conversations",
+    "mail_tag_places",
+    "mail_search_server",
+    "mail_search_server_open",
+    "mail_saved_searches",
+    "mail_saved_search_create",
+    "mail_saved_search_change",
+    "mail_saved_search_remove",
+    "mail_saved_search_restore",
+    "mail_signatures",
+    "mail_signature",
+    "mail_signature_create",
+    "mail_signature_save",
+    "mail_signature_remove",
+    "mail_signature_restore",
+    "mail_signature_defaults",
+    "mail_signature_settings",
+    "mail_templates",
+    "mail_template",
+    "mail_template_file",
+    "mail_template_create",
+    "mail_template_save",
+    "mail_template_remove",
+    "mail_template_restore",
+    "mail_scheduled",
+    "mail_schedule_send",
+    "mail_scheduled_pause",
+    "mail_scheduled_time",
+    "mail_scheduled_send_now",
+    "mail_scheduled_keep",
+    "mail_snoozed",
+    "mail_snooze",
+    "mail_snooze_time",
+    "mail_snooze_wake",
+    "mail_snoozed_folder",
+    "mail_set_snoozed_folder",
     "account_list",
     "account_detect",
+    "account_lookup",
     "account_add",
     "account_add_cancel",
     "account_change_password",
@@ -142,9 +261,24 @@ pub const COMMANDS: &[&str] = &[
     "account_update_servers",
     "account_set_filter_server",
     "mail_save_attachment",
+    "mail_picture_data",
+    "mail_save_picture",
+    "mail_save_pictures",
+    "mail_save_attachments",
+    "mail_save_attachments_progress",
+    "mail_save_attachments_stop",
     "window_close_guard",
     "window_close",
     "window_request_attention",
+    "link_state",
+    "link_check_address",
+    "link_start",
+    "link_wait",
+    "link_open_browser",
+    "link_cancel",
+    "link_sign_in_again",
+    "link_check_now",
+    "link_open_account_page",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -160,8 +294,8 @@ pub fn engine_info(state: State<'_, EngineState>) -> EngineInfo {
     )
 }
 
-/// Whether the engine started: `{"status":"ok","dataDir":…}` or
-/// `{"status":"error","kind":…,"message":…,"dataDir":…}` (fixed text, no detail,
+/// Whether the engine started: `{"status":"ok","dataDir":â€¦}` or
+/// `{"status":"error","kind":â€¦,"message":â€¦,"dataDir":â€¦}` (fixed text, no detail,
 /// never a secret).
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value.
@@ -248,31 +382,111 @@ mail_commands!(
     mail_contacts_deleted,
     mail_contacts_restore,
     mail_contacts_export,
+    mail_list_create,
+    mail_list_update,
+    mail_list_copy,
+    mail_list_undo,
+    mail_contact_lists,
+    mail_contact_duplicates,
+    mail_hide_duplicates,
+    mail_merge_preview,
+    mail_merge_contacts,
+    mail_merge_finish,
+    mail_merge_undo,
     mail_calendars,
     mail_calendar_sync,
     mail_calendar_sync_status,
     mail_calendar_set_shown,
     mail_calendar_events,
     mail_calendar_event,
+    mail_calendar_search,
     mail_calendar_event_editor,
     mail_calendar_event_create,
     mail_calendar_event_update,
     mail_calendar_event_delete,
+    mail_calendar_event_transfer,
+    mail_calendar_event_split,
+    mail_calendar_transfers,
+    mail_calendar_transfer_resolve,
     mail_calendar_deleted,
     mail_calendar_restore,
     mail_calendar_settings,
     mail_calendar_set_settings,
     mail_calendar_reminders,
     mail_calendar_reminder_state,
+    mail_calendar_subscribe,
+    mail_calendar_subscription_refresh,
+    mail_calendar_subscription_update,
+    mail_calendar_subscription_remove,
+    mail_calendar_subscription_restore,
+    mail_calendar_subscriptions_removed,
+    mail_calendar_import_read,
+    mail_calendar_import_preview,
+    mail_calendar_import_events,
+    mail_calendar_import_forget,
+    mail_calendar_export,
     mail_calendar_event_answer,
+    mail_calendar_free_busy,
     mail_message_invitation,
     mail_message_invitation_answer,
     mail_message_invitation_update,
     mail_message_invitation_remove,
+    mail_message_invitation_add,
     mail_drafts_folder,
     mail_set_drafts_folder,
     mail_save_draft,
     mail_open_draft,
+    mail_choose_draft_copy,
+    mail_save_draft_to_sent,
+    mail_pictures,
+    mail_trust_sender,
+    mail_trusted_senders,
+    mail_remove_trusted_sender,
+    mail_tags,
+    mail_tag_create,
+    mail_tag_change,
+    mail_tag_remove,
+    mail_tag_restore,
+    mail_tag_adopt,
+    mail_tags_common,
+    mail_tag_mail,
+    mail_folder_tag_rules,
+    mail_tag_conversations,
+    mail_tag_places,
+    mail_search_server,
+    mail_search_server_open,
+    mail_saved_searches,
+    mail_saved_search_create,
+    mail_saved_search_change,
+    mail_saved_search_remove,
+    mail_saved_search_restore,
+    mail_signatures,
+    mail_signature,
+    mail_signature_create,
+    mail_signature_save,
+    mail_signature_remove,
+    mail_signature_restore,
+    mail_signature_defaults,
+    mail_signature_settings,
+    mail_templates,
+    mail_template,
+    mail_template_file,
+    mail_template_create,
+    mail_template_save,
+    mail_template_remove,
+    mail_template_restore,
+    mail_scheduled,
+    mail_schedule_send,
+    mail_scheduled_pause,
+    mail_scheduled_time,
+    mail_scheduled_send_now,
+    mail_scheduled_keep,
+    mail_snoozed,
+    mail_snooze,
+    mail_snooze_time,
+    mail_snooze_wake,
+    mail_snoozed_folder,
+    mail_set_snoozed_folder,
 );
 
 /// One Tauri command per account command, each a thin wrapper over
@@ -301,6 +515,7 @@ macro_rules! account_commands {
 account_commands!(
     account_list,
     account_detect,
+    account_lookup,
     account_add,
     account_add_cancel,
     account_change_password,
@@ -309,20 +524,74 @@ account_commands!(
     account_set_filter_server,
 );
 
-/// The `mail_save_attachment` command (see [`attachments`]).
-///
-/// # Errors
-///
-/// The command's error, in the server's error shape.
-#[tauri::command]
-pub async fn mail_save_attachment(
-    host: State<'_, MailHost>,
-    request: Request<'_>,
-) -> Result<Value, CommandError> {
-    let args = arguments(&request)?;
-    let host = host.inner().clone();
-    attachments::dispatch(&host, "mail_save_attachment", args).await
+/// One Tauri command per attachment command (`mail_save_attachment` and the
+/// pictures' file commands), each a thin wrapper over
+/// [`attachments::dispatch`].
+macro_rules! attachment_commands {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("The `", stringify!($name), "` command (see [`attachments`] and [`pictures`]).")]
+            #[doc = ""]
+            #[doc = "# Errors"]
+            #[doc = ""]
+            #[doc = "The command's error, in the server's error shape."]
+            #[tauri::command]
+            pub async fn $name(
+                host: State<'_, MailHost>,
+                request: Request<'_>,
+            ) -> Result<Value, CommandError> {
+                let args = arguments(&request)?;
+                let host = host.inner().clone();
+                attachments::dispatch(&host, stringify!($name), args).await
+            }
+        )*
+    };
 }
+
+attachment_commands!(
+    mail_save_attachment,
+    mail_picture_data,
+    mail_save_picture,
+    mail_save_pictures,
+    mail_save_attachments,
+    mail_save_attachments_progress,
+    mail_save_attachments_stop,
+);
+
+/// One Tauri command per link command, each a thin wrapper over
+/// [`link::dispatch`].
+macro_rules! link_commands {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("The `", stringify!($name), "` command (see [`link`]).")]
+            #[doc = ""]
+            #[doc = "# Errors"]
+            #[doc = ""]
+            #[doc = "The command's error, in the server's error shape."]
+            #[tauri::command]
+            pub async fn $name(
+                host: State<'_, crate::server_link::LinkHost>,
+                request: Request<'_>,
+            ) -> Result<Value, CommandError> {
+                let args = arguments(&request)?;
+                let host = host.inner().clone();
+                link::dispatch(&host, stringify!($name), args).await
+            }
+        )*
+    };
+}
+
+link_commands!(
+    link_state,
+    link_check_address,
+    link_start,
+    link_wait,
+    link_open_browser,
+    link_cancel,
+    link_sign_in_again,
+    link_check_now,
+    link_open_account_page,
+);
 
 /// The `window_close_guard` command (see [`window`]): while `guarded`,
 /// closing the main window is held and the page told through
@@ -380,8 +649,8 @@ pub fn window_request_attention(window: tauri::Window) {
 #[cfg(test)]
 mod tests {
     use super::{
-        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, mail::MAIL_COMMANDS,
-        window::WINDOW_COMMANDS, COMMANDS,
+        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, link::LINK_COMMANDS,
+        mail::MAIL_COMMANDS, window::WINDOW_COMMANDS, COMMANDS,
     };
 
     #[test]
@@ -427,7 +696,9 @@ mod tests {
             &COMMANDS[accounts_end..attachments_end],
             ATTACHMENT_COMMANDS
         );
-        assert_eq!(&COMMANDS[attachments_end..], WINDOW_COMMANDS);
+        let window_end = attachments_end + WINDOW_COMMANDS.len();
+        assert_eq!(&COMMANDS[attachments_end..window_end], WINDOW_COMMANDS);
+        assert_eq!(&COMMANDS[window_end..], LINK_COMMANDS);
     }
 
     /// The window may call the app's own commands and nothing else: no

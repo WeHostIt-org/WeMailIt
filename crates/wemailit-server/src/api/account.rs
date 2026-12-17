@@ -41,9 +41,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wemailit_sql::Conn as Connection;
 
 use super::auth::{verify_own_password, CurrentSession, SessionMethod};
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
@@ -63,7 +63,7 @@ use crate::AppState;
 
 /// `403 confirm_required` unless this session confirmed it is you within the
 /// last few minutes.
-pub(super) fn require_proof(current: &CurrentSession, now: i64) -> ApiResult<()> {
+pub(crate) fn require_proof(current: &CurrentSession, now: i64) -> ApiResult<()> {
     if current.session.confirmed_until > now {
         Ok(())
     } else {
@@ -287,6 +287,9 @@ pub struct SessionView {
     pub method: SessionMethod,
     /// Its second step.
     pub second_step: SecondStep,
+    /// Signed in with a passkey (its method is `local_accounts`, the passkey's
+    /// root; passkeys.html, D7).
+    pub passkey: bool,
     /// Sign-in time.
     pub created_at: i64,
     /// Last activity (recorded at most once a minute).
@@ -303,6 +306,10 @@ pub struct ConfirmView {
     pub kind: ConfirmKind,
     /// Until when the current proof lasts, `null` when there is none.
     pub confirmed_until: Option<i64>,
+    /// A passkey or security key can confirm too (`POST
+    /// /account/confirm/passkey/begin`): the person has a usable key and the
+    /// administrator allows keys as the second step (passkeys.html, D14).
+    pub passkey_offered: bool,
 }
 
 /// Everything on Account Security.
@@ -345,11 +352,14 @@ pub async fn security(
     let this_browser = cookie(&headers, trusted_cookie(&state).name).map(|t| hash_token(&t));
     let user = current.session.user.clone();
     let uid = user.id;
-    let (policy, settings, cred, left, browsers, sessions, facts, first) = state
+    let rp_id = super::passkeys::relying_party(&state).map(|rp| rp.id);
+    let (policy, settings, cred, left, browsers, sessions, facts, first, key_confirms) = state
         .db()
         .call(move |c| {
             let (policy, settings) = policy_and_settings(c)?;
             let facts = store::password_facts(c, uid)?;
+            let key_confirms = store::passkeys::settings(c)?.second_step
+                && store::passkeys::has_usable_key(c, uid, rp_id.as_deref())?;
             Ok((
                 policy,
                 settings,
@@ -359,10 +369,12 @@ pub async fn security(
                 store::user_sessions(c, uid, now)?,
                 facts.clone(),
                 ts::usual_first_step(facts.0.is_some(), facts.1.as_deref()),
+                key_confirms,
             ))
         })
         .await?;
-    let enabled = cred.is_some();
+    // The stored fact (D9): on with keys only, or with recovery codes only.
+    let enabled = user.two_step_enabled;
     let session_first = FirstStep::of_method(&current.session.method);
     let mut sessions: Vec<SessionView> = sessions
         .into_iter()
@@ -373,6 +385,7 @@ pub async fn security(
             kind: s.kind,
             method: SessionMethod::of(&s.method),
             second_step: s.second_step,
+            passkey: s.first_step == store::passkeys::first_step::PASSKEY,
             created_at: s.created_at,
             last_seen_at: s.last_seen_at,
             client_ip: s.client_ip,
@@ -426,6 +439,7 @@ pub async fn security(
             kind: confirm_kind(&current.session.method, enabled, facts.0.is_some()),
             confirmed_until: (current.session.confirmed_until > now)
                 .then_some(current.session.confirmed_until),
+            passkey_offered: key_confirms,
         },
     }))
 }
@@ -524,60 +538,7 @@ pub async fn confirm(
         }
         ConfirmKind::Code => {
             let code = body.code.ok_or_else(|| missing_field("code"))?;
-            let attempt = reserve_code_attempt(&state, user.id, now)?;
-            let st = state.clone();
-            let u = user.clone();
-            let ip_for_tx = ip_text.clone();
-            // A recovery code (`XXXXX-XXXXX`) confirms too, and is used up.
-            let recovery = ts::normalize_recovery_code(code.expose()).is_some();
-            let outcome = state
-                .db()
-                .call(move |c| {
-                    let tx = store::write_tx(c)?;
-                    let o = if recovery {
-                        if use_recovery_code_in(&tx, st.keys(), &u, code.expose(), now)? {
-                            let left = store::recovery_codes_left(&tx, u.id)?;
-                            audit_self(
-                                &tx,
-                                &u,
-                                &ip_for_tx,
-                                "two_step.recovery_code_used",
-                                serde_json::json!({ "recoveryCodesLeft": left, "signIn": false }),
-                                now,
-                            )?;
-                            CodeOutcome::Accepted
-                        } else if store::two_step_credential(&tx, u.id)?.is_none() {
-                            CodeOutcome::NotEnabled
-                        } else {
-                            CodeOutcome::Wrong
-                        }
-                    } else {
-                        verify_code_in(&tx, st.keys(), &u, code.expose(), now)?
-                    };
-                    tx.commit()?;
-                    Ok(o)
-                })
-                .await?;
-            match outcome {
-                CodeOutcome::Accepted => code_accepted(&state, &attempt, now),
-                CodeOutcome::NotEnabled => {
-                    code_not_checked(&state, &attempt, now);
-                    return Err(AppError::wrong_step());
-                }
-                CodeOutcome::AlreadyUsed => {
-                    code_refused(&state, attempt, &user, &ip_text, now).await?;
-                    return Err(AppError::code_already_used());
-                }
-                CodeOutcome::Wrong => {
-                    code_refused(&state, attempt, &user, &ip_text, now).await?;
-                    return Err(AppError::invalid_code());
-                }
-            }
-            if recovery {
-                "recovery_code"
-            } else {
-                "code"
-            }
+            check_own_code(&state, &user, &ip_text, code, now).await?
         }
     };
     let until = now + ts::CONFIRM_SECONDS;
@@ -602,6 +563,70 @@ pub async fn confirm(
     Ok(Json(ConfirmResponse {
         confirmed_until: until,
     }))
+}
+
+/// Checks the person's own two-step code, or a recovery code (`XXXXX-XXXXX`,
+/// used up), counted against the person's code lock as Confirm It Is You
+/// counts it. Returns what confirmed: `code` or `recovery_code`.
+pub(super) async fn check_own_code(
+    state: &AppState,
+    user: &User,
+    ip_text: &str,
+    code: SecretString,
+    now: i64,
+) -> ApiResult<&'static str> {
+    let attempt = reserve_code_attempt(state, user.id, now)?;
+    let st = state.clone();
+    let u = user.clone();
+    let ip_for_tx = ip_text.to_owned();
+    let recovery = ts::normalize_recovery_code(code.expose()).is_some();
+    let outcome = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let o = if recovery {
+                if use_recovery_code_in(&tx, st.keys(), &u, code.expose(), now)? {
+                    let left = store::recovery_codes_left(&tx, u.id)?;
+                    audit_self(
+                        &tx,
+                        &u,
+                        &ip_for_tx,
+                        "two_step.recovery_code_used",
+                        serde_json::json!({ "recoveryCodesLeft": left, "signIn": false }),
+                        now,
+                    )?;
+                    CodeOutcome::Accepted
+                } else if !store::two_step_on(&tx, u.id)? {
+                    // The stored fact (D9): a person whose second step is
+                    // keys only still has recovery codes, and a wrong one
+                    // counts against the lock (L3).
+                    CodeOutcome::NotEnabled
+                } else {
+                    CodeOutcome::Wrong
+                }
+            } else {
+                verify_code_in(&tx, st.keys(), &u, code.expose(), now)?
+            };
+            tx.commit()?;
+            Ok(o)
+        })
+        .await?;
+    match outcome {
+        CodeOutcome::Accepted => code_accepted(state, &attempt, now),
+        CodeOutcome::NotEnabled => {
+            code_not_checked(state, &attempt, now);
+            return Err(AppError::wrong_step());
+        }
+        CodeOutcome::AlreadyUsed => {
+            code_refused(state, attempt, user, ip_text, now).await?;
+            return Err(AppError::code_already_used());
+        }
+        CodeOutcome::Wrong => {
+            code_refused(state, attempt, user, ip_text, now).await?;
+            return Err(AppError::invalid_code());
+        }
+    }
+    Ok(if recovery { "recovery_code" } else { "code" })
 }
 
 /// "Confirm It Is You" with the mailbox password: checked by the mail server that
@@ -768,7 +793,8 @@ pub async fn confirm_setup(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let was_enabled = store::two_step_credential(&tx, u.id)?.is_some();
+            let was_enabled = store::two_step_on(&tx, u.id)?;
+            let had_app = store::two_step_credential(&tx, u.id)?.is_some();
             let out = confirm_set_up_in(&tx, st.keys(), &u, &hash, body.code.expose(), false, now)?;
             if let SetUpOutcome::Confirmed(_) = &out {
                 // Turning it on or replacing the app ends every other session and
@@ -780,8 +806,10 @@ pub async fn confirm_setup(
                     &tx,
                     &u,
                     &ip_for_tx,
-                    if was_enabled {
+                    if had_app {
                         "two_step.app_replaced"
+                    } else if was_enabled {
+                        "two_step.app_added"
                     } else {
                         "two_step.turned_on"
                     },
@@ -845,7 +873,7 @@ pub async fn new_recovery_codes(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            if store::two_step_credential(&tx, user.id)?.is_none() {
+            if !store::two_step_on(&tx, user.id)? {
                 return Ok(None);
             }
             let codes = ts::replace_recovery_codes(&tx, st.keys(), &user, now)?;
@@ -867,20 +895,34 @@ pub async fn new_recovery_codes(
     }))
 }
 
+/// Turning two-step verification off.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TurnOffRequest {
+    /// Also remove the person's passkeys that sign in (default `false`: they
+    /// stay, and a passkey sign-in still counts as both steps). Second-step-only
+    /// keys are always removed with two-step verification.
+    #[serde(default)]
+    pub also_remove_passkeys: bool,
+}
+
 /// Turn two-step verification off.
 ///
-/// Deletes the app's secret, the recovery codes and every trusted browser.
-/// Refused when the policy requires it for this person.
+/// Deletes the app's secret, the recovery codes and every trusted browser, and
+/// clears the stored "on" fact. Second-step-only keys are removed (marked,
+/// kept) and the sessions where one of them was a step end; passkeys that sign
+/// in stay unless `alsoRemovePasskeys` (passkeys.html, D32). No other session
+/// ends. Refused when the policy requires it for this person.
 #[utoipa::path(
     post,
     path = "/account/two-step/disable",
     tag = "account",
     security(("session" = [], "csrf" = [])),
-    request_body = EmptyRequest,
+    request_body = TurnOffRequest,
     responses(
         (status = 204, description = "Off"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`csrf_rejected`, `confirm_required`, or `two_step_required` (the policy requires it)", body = ApiError),
+        (status = 403, description = "`csrf_rejected`, `confirm_required`, `two_step_required` (the policy requires it), or `forbidden`: `alsoRemovePasskeys` from the recovery sign-in", body = ApiError),
         (status = 409, description = "`wrong_step`: it is already off", body = ApiError),
     )
 )]
@@ -888,8 +930,17 @@ pub async fn disable(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     current: CurrentSession,
-    ApiJson(_empty): ApiJson<EmptyRequest>,
+    ApiJson(body): ApiJson<TurnOffRequest>,
 ) -> ApiResult<StatusCode> {
+    // The recovery sign-in cannot remove passkeys that sign in
+    // (passkeysweb-sec-recheck B). Turning two-step off itself stays as it was.
+    if body.also_remove_passkeys && current.session.kind == SessionKind::Recovery {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            "The recovery sign-in cannot remove passkeys. Sign in normally to do this.",
+        ));
+    }
     let now = state.clock().now();
     require_proof(&current, now)?;
     let user = current.session.user;
@@ -911,12 +962,28 @@ pub async fn disable(
             if !store::delete_two_step(&tx, user.id)? {
                 return Ok(Err(AppError::wrong_step()));
             }
+            // D32: second-step-only keys go with it (they would be useless);
+            // sign-in keys stay unless asked. Sessions where a removed key was
+            // a step end (D15); no other session ends.
+            let removed = store::passkeys::mark_all_removed(
+                &tx,
+                user.id,
+                !body.also_remove_passkeys,
+                &user.email,
+                "two_step_turned_off",
+                now,
+            )?;
+            let ended = store::passkeys::end_sessions_of(&tx, &removed)?;
             audit_self(
                 &tx,
                 &user,
                 &ip_text,
                 "two_step.turned_off",
-                serde_json::json!({ "trustedBrowsersForgotten": forgotten }),
+                serde_json::json!({
+                    "trustedBrowsersForgotten": forgotten,
+                    "passkeysRemoved": removed.len(),
+                    "sessionsEnded": ended,
+                }),
                 now,
             )?;
             tx.commit()?;
@@ -1132,5 +1199,8 @@ pub async fn sign_out_other_sessions(
         .await?;
     // The person's pending sign-ins ended: so do the mailboxes waiting for them.
     state.deferred_mailboxes().forget_user(uid, None);
+    // Sign Out Everywhere holds their scheduled messages for a check
+    // (Send Later M5).
+    crate::later::hold_for_check(&state, uid).await;
     Ok(Json(SignedOutResponse { signed_out }).into_response())
 }

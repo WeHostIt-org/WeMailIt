@@ -33,8 +33,190 @@ class Rejection {
 }
 const reject = (error: unknown) => new Rejection(error);
 
+describe("Export As Calendar File in the desktop app", () => {
+  it("asks the app, which saves the file itself and works offline", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_export: {
+        saved: true,
+        fileName: "Work.ics",
+        count: 3,
+        skipped: 1,
+        folder: "Downloads",
+      },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.exportCalendar("7", { from: "2026-01-01", to: "2026-12-31", timeZone: "UTC" }),
+    ).toEqual({
+      kind: "saved",
+      saved: true,
+      fileName: "Work.ics",
+      count: 3,
+      skipped: 1,
+      folder: "Downloads",
+    });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_export",
+        args: {
+          calendarId: 7,
+          request: { from: "2026-01-01", to: "2026-12-31", timeZone: "UTC" },
+        },
+      },
+    ]);
+    // Too large: the app's 413 reads as the server's.
+    const large = fakeInvoke({
+      mail_calendar_export: reject(commandError(413, "payload_too_large")),
+    });
+    await expect(new TauriMailClient(large.invoke).exportCalendar("7", {})).rejects.toMatchObject({
+      status: 413,
+    });
+  });
+});
+
 const page = { items: [], total: 0, offset: 0, limit: 50 };
 const report = { folderId: "3", done: 1, failed: 0, unknown: 0, results: [] };
+
+describe("tags in the desktop app (D5)", () => {
+  const list = {
+    tags: [
+      {
+        id: "4",
+        name: "Finance",
+        color: "blue",
+        keyword: "finance",
+        conversationCount: 2,
+        messageCount: 3,
+      },
+    ],
+    recentlyRemoved: [],
+    found: [
+      { keyword: "Project_Board", name: "Project Board", conversationCount: 1, messageCount: 1 },
+    ],
+    maxTags: 20,
+    maxNameLength: 40,
+  };
+  const change = { tagId: "4", added: 1, list };
+
+  it("asks the app for the list kept on this computer, with integer ids", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_tags: list,
+      mail_tag_create: change,
+      mail_tag_change: change,
+      mail_tag_remove: change,
+      mail_tag_restore: change,
+      mail_tag_adopt: change,
+      mail_tags_common: { added: 5, list },
+      mail_tag_mail: report,
+      mail_folder_tag_rules: {
+        known: true,
+        readOnly: false,
+        anyNew: false,
+        notAcceptedTagIds: ["4"],
+      },
+      mail_tag_places: { folders: [], conversationCount: 0, messageCount: 0, more: false },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect((await mail.tags()).tags[0]?.name).toBe("Finance");
+    expect((await mail.createTag("Finance", "blue")).tagId).toBe("4");
+    await mail.changeTag("4", { name: "Money" });
+    await mail.removeTag("4");
+    await mail.restoreTag("4");
+    await mail.adoptTag("Project_Board");
+    expect((await mail.addCommonTags()).added).toBe(5);
+    await mail.tagMail("3", { conversationIds: ["21"], tagId: "4", add: true });
+    expect((await mail.folderTagRules("3")).notAcceptedTagIds).toEqual(["4"]);
+    expect((await mail.tagPlaces("4")).more).toBe(false);
+    expect(calls).toEqual([
+      { command: "mail_tags", args: {} },
+      { command: "mail_tag_create", args: { request: { name: "Finance", color: "blue" } } },
+      { command: "mail_tag_change", args: { tagId: 4, request: { name: "Money" } } },
+      { command: "mail_tag_remove", args: { tagId: 4 } },
+      { command: "mail_tag_restore", args: { tagId: 4 } },
+      { command: "mail_tag_adopt", args: { request: { keyword: "Project_Board" } } },
+      { command: "mail_tags_common", args: {} },
+      {
+        command: "mail_tag_mail",
+        args: {
+          folderId: 3,
+          request: { messageIds: [], conversationIds: [21], tagId: 4, add: true },
+        },
+      },
+      { command: "mail_folder_tag_rules", args: { folderId: 3 } },
+      { command: "mail_tag_places", args: { tagId: 4 } },
+    ]);
+  });
+
+  it("asks for a tag's own list with the page as top-level arguments", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_tag_conversations: { ...page, offset: 50, limit: 25 },
+    });
+    const mail = new TauriMailClient(invoke);
+    const own = await mail.tagConversations("4", { offset: 50, limit: 25 });
+    expect(own).toMatchObject({ items: [], offset: 50, limit: 25 });
+    expect(calls).toEqual([
+      { command: "mail_tag_conversations", args: { tagId: 4, offset: 50, limit: 25 } },
+    ]);
+    // A tag the app does not know (removed long ago, or another's) is not found.
+    const gone = fakeInvoke({ mail_tag_conversations: reject(commandError(404, "not_found")) });
+    await expect(
+      new TauriMailClient(gone.invoke).tagConversations("4", { offset: 0, limit: 50 }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("answers ids that are no whole numbers as not found, without asking the app", async () => {
+    const { invoke, calls } = fakeInvoke({});
+    const mail = new TauriMailClient(invoke);
+    await expect(mail.removeTag("tag-unknown")).rejects.toMatchObject({ status: 404 });
+    await expect(
+      mail.tagMail("3", { messageIds: ["x"], tagId: "4", add: true }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(mail.tagPlaces("0")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toEqual([]);
+  });
+
+  it("reads the desktop's Read-Only Folder state and refusal like the server's", async () => {
+    const { invoke } = fakeInvoke({
+      mail_folder_tag_rules: {
+        known: true,
+        readOnly: true,
+        anyNew: true,
+        notAcceptedTagIds: [],
+      },
+      mail_tag_mail: reject(commandError(422, "folder_read_only")),
+    });
+    const mail = new TauriMailClient(invoke);
+    expect((await mail.folderTagRules("3")).readOnly).toBe(true);
+    await expect(
+      mail.tagMail("3", { conversationIds: ["21"], tagId: "4", add: true }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "folder_read_only",
+      message: "This folder is read-only, so tags cannot be changed here.",
+    });
+  });
+
+  it("shows the app's refusal of a name like the server's", async () => {
+    const { invoke } = fakeInvoke({
+      mail_tag_create: reject(
+        commandError(422, "validation_failed", {
+          fields: [
+            {
+              field: "name",
+              code: "taken",
+              message: "You already have a tag called Finance (upper and lower case do not count).",
+            },
+          ],
+        }),
+      ),
+    });
+    await expect(new TauriMailClient(invoke).createTag("finance")).rejects.toMatchObject({
+      name: "FieldsError",
+      status: 422,
+      fields: [{ field: "name", code: "taken" }],
+    });
+  });
+});
 const sendRequest: SendRequestWire = {
   idempotencyKey: "press-1",
   to: [{ address: "bea@example.net" }],
@@ -109,6 +291,111 @@ describe("TauriMailClient", () => {
     ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
   });
 
+  it("contacts round four: list commands with integer ids, members under request", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_list_create: { outcome: "gone" },
+      mail_list_update: { outcome: "gone" },
+      mail_list_undo: { outcome: "gone" },
+      mail_list_copy: { outcome: "gone" },
+      mail_contact_lists: { lists: [] },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.createList("3", "Crew", [{ contactId: "5" }, { address: "a@example.test" }]),
+    ).toEqual({ outcome: "gone" });
+    await mail.updateList("7", { revision: '"e1"', add: [{ address: "b@x.test", name: "B" }] });
+    await mail.updateList("7", { remove: ["c:ada-1"] });
+    await mail.undoListChange("12");
+    await mail.copyList("7", "3");
+    expect(await mail.contactLists("5")).toEqual([]);
+    expect(calls).toEqual([
+      {
+        command: "mail_list_create",
+        args: {
+          bookId: 3,
+          request: { name: "Crew", members: [{ contactId: 5 }, { address: "a@example.test" }] },
+        },
+      },
+      {
+        command: "mail_list_update",
+        args: {
+          listId: 7,
+          request: { revision: '"e1"', add: [{ address: "b@x.test", name: "B" }] },
+        },
+      },
+      { command: "mail_list_update", args: { listId: 7, request: { remove: ["c:ada-1"] } } },
+      { command: "mail_list_undo", args: { changeId: 12 } },
+      { command: "mail_list_copy", args: { listId: 7, request: { bookId: 3 } } },
+      { command: "mail_contact_lists", args: { contactId: 5 } },
+    ]);
+    // A list id that is not a number never reaches the app.
+    await expect(mail.updateList("x", {})).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("contacts round five: merge commands with integer ids, bodies under request", async () => {
+    const run = {
+      outcome: "merged",
+      mergeId: "4",
+      contact: null,
+      steps: [{ kind: "copies", name: "", state: "done", reason: null }],
+      finished: true,
+      unknownAdded: 0,
+      changed: [],
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_contact_duplicates: {
+        groups: [],
+        hidden: 0,
+        compared: 0,
+        notCompared: 0,
+        books: 1,
+        syncedAt: null,
+      },
+      mail_hide_duplicates: { changed: 1 },
+      mail_merge_contacts: run,
+      mail_merge_finish: run,
+      mail_merge_undo: { parts: [{ kind: "save", name: "Ben", state: "restored" }] },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.contactDuplicates("2", true)).toMatchObject({ groups: [], books: 1 });
+    expect(await mail.hideDuplicates(["5", "6"], true)).toBe(1);
+    const merged = await mail.mergeContacts({
+      keepId: "5",
+      otherIds: ["6"],
+      revisions: [
+        { contactId: "5", revision: '"e1"' },
+        { contactId: "6", revision: '"e2"' },
+      ],
+      choices: { noteId: "6", nameId: null, bothNotes: false },
+    });
+    expect(merged).toMatchObject({ outcome: "merged", mergeId: "4", finished: true });
+    await mail.finishMerge("4");
+    expect(await mail.undoMerge("4")).toEqual([{ kind: "save", name: "Ben", state: "restored" }]);
+    expect(calls).toEqual([
+      { command: "mail_contact_duplicates", args: { accountId: 2, hidden: true } },
+      { command: "mail_hide_duplicates", args: { request: { contactIds: [5, 6], hide: true } } },
+      {
+        command: "mail_merge_contacts",
+        args: {
+          request: {
+            keepId: 5,
+            otherIds: [6],
+            revisions: [
+              { contactId: 5, revision: '"e1"' },
+              { contactId: 6, revision: '"e2"' },
+            ],
+            choices: { noteId: 6 },
+            copyOnly: false,
+          },
+        },
+      },
+      { command: "mail_merge_finish", args: { mergeId: 4 } },
+      { command: "mail_merge_undo", args: { mergeId: 4 } },
+    ]);
+    // An id that is not a number never reaches the app.
+    await expect(mail.mergePreview(["5", "x"])).rejects.toMatchObject({ status: 404 });
+  });
+
   it("calendar round three: answers and invitations with integer ids, bodies under request", async () => {
     const invitation = {
       messageId: "20",
@@ -147,6 +434,7 @@ describe("TauriMailClient", () => {
       mail_message_invitation_answer: action,
       mail_message_invitation_update: action,
       mail_message_invitation_remove: { ...action, outcome: "deleted", sent: false },
+      mail_message_invitation_add: { ...action, sent: false, added: true },
     });
     const mail = new TauriMailClient(invoke);
     expect(
@@ -157,6 +445,13 @@ describe("TauriMailClient", () => {
       replyError: null,
       sent: true,
       eventId: "12",
+    });
+    // Answer As in the calendar (review M1): carried only when chosen.
+    await mail.answerEvent("12", {
+      answer: "accepted",
+      revision: '"e"',
+      sendReply: true,
+      answerAsSelf: true,
     });
     await mail.deleteEvent("12", { series: true, revision: '"e"', tell: false });
     expect(await mail.messageInvitation("20")).toMatchObject({
@@ -181,10 +476,31 @@ describe("TauriMailClient", () => {
       outcome: "deleted",
       sent: false,
     });
+    // Meetings D3: Answer As is sent only when chosen; Add To My Calendar Only.
+    await mail.answerInvitation("20", {
+      answer: "declined",
+      sendReply: true,
+      comment: "",
+      calendarId: null,
+      revision: null,
+      answerAsSelf: true,
+    });
+    expect(await mail.addInvitation("20", { calendarId: "3" })).toMatchObject({
+      outcome: "saved",
+      added: true,
+      sent: false,
+    });
     expect(calls).toEqual([
       {
         command: "mail_calendar_event_answer",
         args: { eventId: 12, request: { answer: "tentative", revision: '"e"', sendReply: false } },
+      },
+      {
+        command: "mail_calendar_event_answer",
+        args: {
+          eventId: 12,
+          request: { answer: "accepted", revision: '"e"', sendReply: true, answerAsSelf: true },
+        },
       },
       {
         command: "mail_calendar_event_delete",
@@ -216,10 +532,177 @@ describe("TauriMailClient", () => {
         command: "mail_message_invitation_remove",
         args: { messageId: 20, request: { revision: '"e"' } },
       },
+      {
+        command: "mail_message_invitation_answer",
+        args: {
+          messageId: 20,
+          request: {
+            answer: "declined",
+            sendReply: true,
+            comment: "",
+            calendarId: null,
+            revision: null,
+            answerAsSelf: true,
+          },
+        },
+      },
+      {
+        command: "mail_message_invitation_add",
+        args: { messageId: 20, request: { calendarId: 3 } },
+      },
     ]);
     // A message id that is not one is a 404 without a call.
     await expect(mail.messageInvitation("not-a-number")).rejects.toMatchObject({ status: 404 });
-    expect(calls).toHaveLength(7);
+    expect(calls).toHaveLength(10);
+  });
+  it("asks for busy times with an integer calendar id, keeping only when and how busy", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_free_busy: {
+        outcome: "answered",
+        from: 0,
+        to: 86_400,
+        people: [
+          {
+            address: "ada@example.org",
+            you: true,
+            state: "known",
+            // Anything more a server might send is dropped.
+            busy: [{ start: 3600, end: 7200, kind: "busy", summary: "Secret" }],
+            truncated: false,
+            title: "Secret",
+          },
+        ],
+      },
+    });
+    const mail = new TauriMailClient(invoke);
+    const found = await mail.freeBusy("3", { people: ["lee@example.org"], from: 0, to: 86_400 });
+    expect(found).toEqual({
+      outcome: "answered",
+      from: 0,
+      to: 86_400,
+      people: [
+        {
+          address: "ada@example.org",
+          you: true,
+          state: "known",
+          busy: [{ start: 3600, end: 7200, kind: "busy" }],
+          truncated: false,
+        },
+      ],
+    });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_free_busy",
+        args: { calendarId: 3, request: { people: ["lee@example.org"], from: 0, to: 86_400 } },
+      },
+    ]);
+    // A calendar id that is not one is a 404 without a call.
+    await expect(mail.freeBusy("x", { people: [], from: 0, to: 1 })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(calls).toHaveLength(1);
+  });
+  it("moves and copies events with integer ids, the revision only when given", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_event_transfer: {
+        outcome: "moved",
+        eventId: "13",
+        way: "server_move",
+        withoutPeople: false,
+      },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.transferEvent("12", { calendarId: "5", mode: "move", revision: '"e"' }),
+    ).toMatchObject({ outcome: "moved", eventId: "13", way: "server_move" });
+    await mail.transferEvent("12", { calendarId: "5", mode: "copy" });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_event_transfer",
+        args: { eventId: 12, request: { calendarId: 5, mode: "move", revision: '"e"' } },
+      },
+      {
+        command: "mail_calendar_event_transfer",
+        args: { eventId: 12, request: { calendarId: 5, mode: "copy" } },
+      },
+    ]);
+    await expect(mail.transferEvent("12", { calendarId: "x", mode: "copy" })).rejects.toMatchObject(
+      { status: 404 },
+    );
+    expect(calls).toHaveLength(2);
+  });
+  it("splits a series with an integer id, the fields as they are", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_event_split: { outcome: "split", eventId: "14" },
+    });
+    const mail = new TauriMailClient(invoke);
+    const fields = {
+      summary: "Stand-up",
+      location: "",
+      description: "",
+      allDay: false,
+      startDate: "2026-12-07",
+      startTime: "10:00",
+      endDate: "2026-12-07",
+      endTime: "10:15",
+      startZone: null,
+      endZone: null,
+      repeat: { kind: "none" as const },
+      reminder: null,
+      free: false,
+      attendees: [],
+    };
+    expect(
+      await mail.splitSeries("12", {
+        occurrence: 1_800_000_000,
+        revision: '"e"',
+        base: fields,
+        fields,
+      }),
+    ).toMatchObject({ outcome: "split", eventId: "14" });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_event_split",
+        args: {
+          eventId: 12,
+          request: { occurrence: 1_800_000_000, revision: '"e"', base: fields, fields },
+        },
+      },
+    ]);
+    await expect(
+      mail.splitSeries("x", { occurrence: 1, revision: '"e"', base: fields, fields }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(1);
+  });
+  it("lists and resolves open moves with integer ids", async () => {
+    const open = {
+      id: "7",
+      account: "1",
+      fromCalendarId: "4",
+      toCalendarId: "5",
+      summary: "Stand-up",
+      why: "removal_unanswered",
+      place: "both",
+      originalEventId: "12",
+      eventId: "13",
+      canRemove: true,
+      deletedId: null,
+      startedAt: 1_700_000_000,
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_transfers: { transfers: [open] },
+      mail_calendar_transfer_resolve: { outcome: "open", transfer: open },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.openTransfers()).toMatchObject([{ id: "7", place: "both", canRemove: true }]);
+    expect(await mail.resolveTransfer("7", "check")).toMatchObject({ outcome: "open" });
+    expect(calls).toEqual([
+      { command: "mail_calendar_transfers", args: {} },
+      {
+        command: "mail_calendar_transfer_resolve",
+        args: { transferId: 7, request: { choice: "check" } },
+      },
+    ]);
   });
   it("calls one command per method, with integer ids", async () => {
     const { invoke, calls } = fakeInvoke({
@@ -749,6 +1232,83 @@ describe("TauriMailClient", () => {
     ]);
   });
 
+  it("drafts round two: choosing a copy and Save To Sent, integer ids, bodies under request", async () => {
+    const chosen = {
+      outcome: "done",
+      keptId: "41",
+      draftsFolderId: "4",
+      trashFolderId: "6",
+      trashed: [{ messageId: "40", trashMessageId: "70" }],
+      otherCopyId: null,
+    };
+    const toSent = {
+      sentFolderId: "5",
+      sentMessageId: "80",
+      alreadySaved: false,
+      draft: "removed",
+      replayed: false,
+    };
+    const answers: Record<string, unknown> = {
+      mail_choose_draft_copy: chosen,
+      mail_save_draft_to_sent: toSent,
+    };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.chooseDraftCopy("41", {
+        draftId: saved.draftId,
+        otherCopyId: "40",
+        keep: "mine",
+      }),
+    ).toEqual(chosen);
+    expect(
+      await mail.chooseDraftCopy("41", { draftId: "x", otherCopyId: "?", keep: "other" }),
+    ).toMatchObject({ outcome: "done" });
+    expect(await mail.saveDraftToSent("41", "sts-1")).toEqual({ kind: "saved", saved: toSent });
+    expect(calls).toEqual([
+      {
+        command: "mail_choose_draft_copy",
+        args: { messageId: 41, request: { draftId: saved.draftId, otherCopyId: 40, keep: "mine" } },
+      },
+      {
+        command: "mail_choose_draft_copy",
+        args: { messageId: 41, request: { draftId: "x", otherCopyId: 0, keep: "other" } },
+      },
+      {
+        command: "mail_save_draft_to_sent",
+        args: { messageId: 41, request: { idempotencyKey: "sts-1" } },
+      },
+    ]);
+    // Failures: the draft stays, each told apart.
+    const cases: [unknown, unknown][] = [
+      [commandError(507, "mailbox_full"), { kind: "mailboxFull" }],
+      [commandError(429, "mail_busy"), { kind: "busy", throttled: false }],
+      [commandError(429, "rate_limited"), { kind: "busy", throttled: true }],
+      [commandError(422, "mail_action_refused"), { kind: "failed", status: 422 }],
+      ["the app is closing", { kind: "network" }],
+    ];
+    for (const [error, expected] of cases) {
+      answers.mail_save_draft_to_sent = reject(error);
+      expect(await mail.saveDraftToSent("41", "sts-1")).toMatchObject(expected as object);
+    }
+    answers.mail_choose_draft_copy = reject(commandError(404, "not_found"));
+    await expect(
+      mail.chooseDraftCopy("41", { draftId: "x", otherCopyId: "40", keep: "mine" }),
+    ).rejects.toThrow(/Both copies were kept/);
+    // Busy and too many are told apart; a Drafts folder gone answers as a save's.
+    const choiceCases: [unknown, RegExp][] = [
+      [commandError(429, "mail_busy"), /being saved/],
+      [commandError(429, "rate_limited"), /Too many/],
+      [commandError(409, "drafts_folder_missing"), /no longer has a Drafts folder/],
+    ];
+    for (const [error, text] of choiceCases) {
+      answers.mail_choose_draft_copy = reject(error);
+      await expect(
+        mail.chooseDraftCopy("41", { draftId: "x", otherCopyId: "40", keep: "mine" }),
+      ).rejects.toThrow(text);
+    }
+  });
+
   it("drafts: an unreadable id is sent as 0 (the engine's not found), or answered 404", async () => {
     const answers: Record<string, unknown> = {
       mail_save_draft: reject(commandError(422, "validation_failed")),
@@ -970,5 +1530,53 @@ describe("createDesktopHost", () => {
     expect(ok.calls).toEqual([{ command: "window_request_attention", args: {} }]);
     const silent = fakeInvoke({ window_request_attention: reject(new Error("no ipc")) });
     await expect(createDesktopHost(silent.invoke).requestAttention?.()).resolves.toBeUndefined();
+  });
+});
+
+describe("signatures and templates in the desktop app (D25)", () => {
+  const list = {
+    signatures: [],
+    defaults: [{ accountId: "1", newMessages: null, replies: null }],
+    dashLine: true,
+    maxSignatures: 50,
+    maxNameLength: 60,
+    maxCharacters: 10000,
+    maxPictures: 3,
+    maxPictureBytes: 524288,
+  };
+  const templates = {
+    templates: [],
+    fileBytes: 0,
+    maxTemplates: 200,
+    maxNameLength: 80,
+    maxCharacters: 50000,
+    maxFiles: 5,
+    maxBytes: 10485760,
+    maxStorageBytes: 104857600,
+  };
+
+  it("asks the app for what is kept on this computer, with integer ids", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_signatures: list,
+      mail_signature_remove: reject(commandError(404, "not_found")),
+      mail_signature_settings: { dashLine: false },
+      mail_templates: templates,
+      mail_template_file: { contentType: "application/pdf", contentBase64: "JVBERg==" },
+    });
+    const store = new TauriMailClient(invoke).signatureStore;
+    if (!store) throw new Error("the desktop client keeps signatures");
+    expect(store.keptOn).toBe("computer");
+    expect((await store.list()).dashLine).toBe(true);
+    await expect(store.remove("9")).rejects.toMatchObject({ status: 404 });
+    await store.setDashLine(false);
+    expect((await store.templates()).maxFiles).toBe(5);
+    expect((await store.templateFile("3", "8")).contentType).toBe("application/pdf");
+    expect(calls).toEqual([
+      { command: "mail_signatures", args: {} },
+      { command: "mail_signature_remove", args: { signatureId: 9 } },
+      { command: "mail_signature_settings", args: { request: { dashLine: false } } },
+      { command: "mail_templates", args: {} },
+      { command: "mail_template_file", args: { templateId: 3, fileId: 8 } },
+    ]);
   });
 });

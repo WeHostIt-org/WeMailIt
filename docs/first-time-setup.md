@@ -7,9 +7,9 @@ The web client and the desktop app ask different questions:
   everyone: the first administrator, the mail server, and how people sign in.
 - **Desktop app**: you add your own mail account and pick how the app looks.
 
-> **Early development.** Server setup works end to end, but of the sign-in methods only
-> Local Accounts can sign people in today, and the mail window still shows sample mail.
-> The desktop app adds your mail account and shows its mail after you press Sync. See
+> **Early development.** Server setup works end to end, and Local Accounts, Mailbox Login
+> and Single Sign-On can sign people in; the web client then shows each person's own
+> mail. The desktop app adds your mail account and shows its mail once it has synced. See
 > [What Works Today](#what-works-today).
 
 ## Web Client: Setting Up The Server
@@ -60,10 +60,16 @@ Setup says so: go back to Welcome and enter the code again; your other answers a
 
 ### The Wizard
 
-The wizard has five steps, listed on the left. A step you have not reached yet is
-locked; finished steps show a check mark and can be revisited. **Back** and
-**Continue** are at the bottom, and Continue first checks the current step: if something
-is missing, the first problem gets the focus and each field says what to fix.
+The wizard has five steps. The first one, Welcome, looks like the server's sign-in page:
+a dark panel about WeMailIt on the left (with a slowly turning field of points; it stays
+still if your system asks for reduced motion, and is left out on a phone or in a short
+window) and the step on the right: its fields, what setup will do, then **Continue**.
+If you come back to Welcome from a later step, **Continue Where You Left Off** below
+Continue takes you straight back to the furthest step you reached. From step 2 on, the steps are listed on
+the left: a step you have not reached yet is locked; finished steps show a check mark and
+can be revisited. **Back** and **Continue** are at the bottom. Continue first checks the
+current step: if something is missing, the first problem gets the focus and each field
+says what to fix.
 
 Nothing is saved until you choose **Finish Setup** on the last step. If you close the
 browser before that, you start again.
@@ -96,7 +102,8 @@ recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone 
   Whatever it finds, the host name is saved as you entered it.
 - **Use A Different Mail Server**: the IMAP host (993 with TLS or 143 with STARTTLS) and
   the SMTP host (465 with TLS or 587 with STARTTLS). A Sieve host and a calendar and
-  contacts (CalDAV/CardDAV) address are optional.
+  contacts (CalDAV/CardDAV) address are optional. **Find The Settings From An Email
+  Address** can fill in IMAP and SMTP for you (see [Look Up](#look-up)).
 - **This Mail Server Is On A Private Network** (off by default): tick it when the mail
   server is on the same private network as WeMailIt, for example a Mailcow on a `10.x`
   or `192.168.x` address reached by its host name. WeMailIt refuses private addresses
@@ -107,6 +114,49 @@ recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone 
 
 Saving does not connect to the mail server; only **Detect Settings** does, when you
 press it. Otherwise WeMailIt first connects when someone signs in with Mailbox Login.
+
+##### Look Up
+
+Under **Use A Different Mail Server**, type an address on your mail server (for
+example your own) in **Find The Settings From An Email Address** and press **Look Up**.
+The WeMailIt server asks that address's domain for the mail settings it publishes:
+first `https://autoconfig.<domain>/` (what Mailcow serves), then, only if nothing is
+there, the domain's web site. The address is sent to that domain only; no password is
+needed or sent. **Stop**, or changing the address, ends it on the server too, and the
+focus goes back to **Look Up**.
+
+- **Settings Found** shows both servers' names in full, exactly as they will be used,
+  and where they came from. Nothing is filled in yet: tick **I Have Checked Both Server
+  Names**, then press **Use These Settings**. Mailbox Login will send people's passwords
+  to these servers, so check that they are your mail provider's.
+- Servers outside the address's domain need a second tick, **Use Servers Outside
+  &lt;domain&gt;**, whose text names those servers in full. The warning is stronger when
+  the settings came from the domain's web site, which anyone running that site can
+  change.
+- A new address, or Look Up again, clears the servers an earlier **Use These Settings**
+  filled in (what you typed yourself stays). Changing a filled-in server or its port
+  and security afterwards replaces the found box with **Settings changed by you**: the
+  servers are then your own settings.
+- Use These Settings turns **This Mail Server Is On A Private Network** off: a
+  looked-up server is never given the private-network allowance by itself. Tick it again
+  yourself if the server really is on your private network; ticking it after Use These
+  Settings counts as a change, so the step shows **Settings changed by you** and no
+  longer says the looked-up servers are public. The WeMailIt server never
+  suggests a server on a private address; it says **Settings Not Used** instead.
+- Only encrypted settings are used (IMAP 993 or 143, SMTP 465 or 587; TLS preferred).
+  When the domain publishes none, or nothing at all, the step says so and lists **What
+  WeMailIt Tried**; enter the servers yourself.
+- Look Up shares Detect Settings' turn (one at a time: **Try Again Shortly**) and has its
+  own limits (10 per setup session and per address in 15 minutes, and 10 in 10 minutes
+  for the whole server during setup: **Too Many Lookups**); each one is written to the
+  audit log with the domain and the outcome, never the address.
+- When `autoconfig.<domain>` was asked often in the last minutes, or asked WeMailIt to
+  wait, the step says **Try Again Shortly** and does not ask the web site instead.
+- On a phone, Look Up goes under the address at full width, and the security of each
+  server is written under its address.
+
+Look Up exists only here. People linking their mailbox later (Settings → Mail
+Accounts) always use the mail server you set, never one taken from their address.
 
 ##### Detect Settings
 
@@ -187,8 +237,9 @@ See [Sign-In](sign-in.md) for what each setting means.
 
 #### 5. Review
 
-Every choice, grouped by step, with an **Edit** link back to that step, and a preview
-of the sign-in page people will see. If anything is missing, **Things Need Attention**
+Every choice, grouped by step, with an **Edit** link back to that step, and a small
+picture of the sign-in page people will see (the whole page, with its dark panel, drawn
+still). If anything is missing, **Things Need Attention**
 lists it with a **Fix** button that jumps to the right step, and **Finish Setup** stays
 disabled until the list is empty.
 
@@ -197,7 +248,8 @@ checks are a convenience, not a safeguard). If it does not accept a value, the w
 lists each problem with a **Fix** button, opens the first step that needs a change and
 puts the focus on the field. Otherwise the server saves everything in one database
 transaction, creates the administrator, turns the Setup Code off, and signs you in as
-the administrator. **Open WeMailIt** then opens the mail window.
+the administrator. **Setup Is Complete** then appears in the same look as the sign-in
+page, with no steps left to go back to; **Open WeMailIt** opens the mail window.
 
 Finishing works exactly once: if two people finish at the same time, one wins and the
 other is told setup is already done. After setup, every setup request is refused. There
@@ -263,7 +315,24 @@ The first time the desktop app starts it shows five steps:
 
 1. **Welcome**: what the app will do, and the language.
 2. **Add Mail Account**: your name, email address and mailbox password (or an app
-   password). **Detect Settings** looks for a Mailcow server at `mail.<your domain>`
+   password). **Detect Settings** first asks your mail domain for the settings it
+   publishes (`autoconfig.<your domain>`, then its web site; your address is sent to
+   that domain only, never your password). When it finds some, it shows both servers
+   in full and where they came from; nothing is filled in or signed in to until you
+   tick **I Have Checked Both Server Names** and press **Use These Settings**. Servers
+   outside your domain, or on a private network, each need their own tick. A login name
+   the settings name goes into **Login Name** under Server Settings (it is kept with the
+   account, but cannot be seen or changed later: remove and add the account again to
+   change it). Changing a used server, port, security or the Login Name shows
+   **Settings changed by you** instead of the found settings. A new address, or Detect
+   Settings again, clears what an earlier run filled in. **Stop** ends a lookup and the
+   Mailcow check alike. When a used server's name points to a private network by the
+   time you add the account, and the private-network tick did not name that server,
+   nothing is connected to; this still holds after you type a Login Name or change a
+   port, for every used server name you left as it was. Only
+   when your domain publishes nothing (or the lookup cannot take your address) does
+   Detect Settings look for a
+   Mailcow server at `mail.<your domain>`
    (IMAP on port 993 with TLS, SMTP on port 587 with STARTTLS), with the same checks
    as the web setup's [Detect Settings](#detect-settings): one lookup, the addresses
    vetted first, at most two of them contacted, nothing sent without encryption. As
@@ -278,8 +347,24 @@ The first time the desktop app starts it shows five steps:
    says what to fix. If reading mail works but the outgoing server refuses the password,
    an **Outgoing Password** field appears: enter the separate sending password there if
    your mail server uses one.
-3. **WeMailIt Server (Optional)**: connect to your organisation's WeMailIt server, or
-   skip to work on this computer only.
+3. **Link To A WeMailIt Server (Optional)**: choose **Use On This Computer Only** (or
+   **Skip This Step**), or **Link To A WeMailIt Server** if your organisation runs one and
+   asks you to link this app. Linking here is the same as in Settings → WeMailIt Server
+   (see [Linking The Desktop App To A WeMailIt Server](desktop-server-link.md)): type the
+   **Server Address** and press **Check Server** (or Enter), read **Linking Cannot Be
+   Undone From This Computer** and tick the box, press **Link And Sign In**, confirm the
+   server in the separate WeMailIt window, then sign in in your browser and type the code
+   the app shows. The step then shows **Linked**, and the choice is not offered again:
+   only your administrator can unlink the app. **Cancel** on the warning or under the
+   code goes back to the address; nothing is linked. Choosing **Use On This Computer
+   Only** or **Skip This Step** while the code is shown cancels the request the same way
+   (finishing in the browser afterwards links nothing); while WeMailIt is still starting
+   the link (its confirmation window may be open) both wait until it answers. Leaving the
+   step with **Back** keeps the request: coming back shows the same code. Pressing
+   **Continue** after choosing to link but before the link is done says so and stays on
+   the step. The mail account
+   from step 2 stays on this computer either way, and its mail still goes directly
+   between the app and your mail server.
 4. **Appearance**: theme (Match System, Light, Dark) and density (Comfortable,
    Compact). These are saved on this computer and can be changed later in the mail
    window's top bar or in Settings → Appearance.
@@ -288,14 +373,14 @@ The first time the desktop app starts it shows five steps:
 The app remembers that the first run is finished and goes straight to the mail window
 next time.
 
-After setup the mail window shows the account's mail once you press **Sync**: mail is
-downloaded only when you press Sync, there is no background sync. You can add more
+After setup the mail window shows the account's mail once you press **Sync**, or after
+its first sync in the background, which follows within a minute and then every few
+minutes (see [Background Sync](mail-sync.md#background-sync)). You can add more
 accounts, change a password or remove an account later in **Settings → Accounts** (see
 [Desktop App: Accounts](#desktop-app-accounts)).
 
-Still not available in the desktop app: connecting to a WeMailIt server (**Check
-Server**), calendars and contacts, and the notification and start-up options (shown
-off; they cannot be changed yet).
+Still not available in the desktop app's first run: calendars and contacts, and the
+notification and start-up options (shown off; they cannot be changed yet).
 
 ## Desktop App: Accounts
 
@@ -367,15 +452,17 @@ WeMailIt never shows a saved password.
 | Local Accounts sign-in, sign-out, Recovery Sign-In | Works |
 | Two-step verification (authenticator app, recovery codes) | Works; asked at the end of setup when chosen |
 | Mailbox Login | Works (see [Sign-In](sign-in.md#mailbox-login)) |
-| Single Sign-On | Works (see [Sign-In](sign-in.md#single-sign-on)); its sessions cannot open mail yet |
+| Single Sign-On | Works (see [Sign-In](sign-in.md#single-sign-on)); its sessions open mail once the person has linked a mailbox (see [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox)) |
 | Self-registration | Saved during setup; not available yet |
 | Mailcow Detect Settings (web setup) | Works: checks IMAP, SMTP, Sieve and CalDAV/CardDAV on the Mailcow host without signing in |
+| Look Up from an email address (web setup, desktop Detect Settings) | Works against the test site; not yet tried against a real Mailcow's `autoconfig.<domain>` |
 | Single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
-| Connecting to the mail server | Not available yet; the mail window shows sample mail |
-| Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync |
+| Connecting to the mail server | Works: the server syncs and sends each person's own mail (see [Mail Sync](mail-sync.md)) |
+| Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync and in the background |
 | Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |
 | Desktop Detect Settings | Works (looks for the Mailcow layout; shows IMAP and SMTP only, Sieve and CalDAV/CardDAV are not shown yet) |
-| Desktop Check Server (WeMailIt server) | Not available yet |
+| Desktop first run: Link To A WeMailIt Server (step 3) | Works, the same link as Settings → WeMailIt Server |
+| Desktop app: Mail Accounts and Sign-In Methods of a linked person | On the WeMailIt server's own pages; Settings → WeMailIt Server → Your WeMailIt Account opens them in the browser |
 
 Developers can try the screens without a server against a built-in fake, see
 [Development](development.md#trying-setup-and-sign-in-without-a-server).

@@ -77,6 +77,7 @@
 
 pub(crate) mod client;
 pub(crate) mod discover;
+pub(crate) mod freebusy;
 pub(crate) mod sync;
 pub(crate) mod xml;
 
@@ -122,6 +123,26 @@ pub const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Most collections kept per account and kind.
 pub const MAX_COLLECTIONS: usize = 200;
 
+/// How long WeMailIt keeps its copy of an address book or a calendar that
+/// discovery no longer lists (gone from the server, or past
+/// [`MAX_COLLECTIONS`], [`MAX_HOMES`] or outside its home): 30 days after it
+/// went (the owner's decisions of 2026-12-05, address books first, then
+/// calendars). While it is kept it is hidden everywhere, never
+/// synced or written to, and not counted toward any limit; listed again
+/// within that time, it comes back with the same id and its contacts or
+/// events. One gone **more than** 30 days is forgotten with them
+/// (`Store::forget_gone_collections`). A calendar subscribed by address is
+/// never on the mail server, so never gone: its own rule (forgotten 30 days
+/// after the subscription is removed) is apart from this one.
+pub const GONE_KEEP_SECS: i64 = 30 * 86_400;
+
+/// Most gone collections kept per account and kind (newest first): a server
+/// that keeps listing new address books or calendars and dropping them
+/// cannot make the kept copies grow without end. The items and bytes of the
+/// gone ones of a kind together are also kept within the account's storage
+/// caps (`Store::replace_dav_collections`).
+pub const MAX_GONE_COLLECTIONS: usize = MAX_COLLECTIONS;
+
 /// Largest answer to a `PROPFIND` or `sync-collection` (listings): room for
 /// a listing of [`MAX_ITEMS_PER_COLLECTION`] members at about 640 bytes each
 /// (a long `SOGo` item path with its `ETag` and status takes about 300).
@@ -161,8 +182,13 @@ pub const MAX_SYNC_ROUNDS: usize = 50;
 /// Most homes read from one `*-home-set`.
 pub const MAX_HOMES: usize = 4;
 
-/// Longest `href` used, in bytes.
-pub const MAX_HREF_BYTES: usize = 4096;
+/// Longest `href` used, in bytes, as the server sent it and once resolved
+/// (the path the store keeps): 2,000 (the store's limit on a whole index
+/// key, `MAX_INDEXED_TEXT_BYTES`), so
+/// its key fits one PostgreSQL index entry (with the room a file name the
+/// engine adds for a new item needs) on both back ends. Items and
+/// collections with longer ones are left out.
+pub const MAX_HREF_BYTES: usize = crate::store::MAX_INDEXED_TEXT_BYTES;
 /// Longest `ETag` kept.
 pub const MAX_ETAG_BYTES: usize = 512;
 /// Longest ctag or sync-token kept.

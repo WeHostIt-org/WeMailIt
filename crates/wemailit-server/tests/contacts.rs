@@ -85,8 +85,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let id = c.first_account().await;
     (c, id)
 }
 
@@ -98,14 +97,7 @@ fn sync_path(account: &str) -> String {
 async fn sync(c: &mut Client<'_>, account: &str) -> Value {
     let r = c.send(Method::POST, &sync_path(account), None, &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    for _ in 0..200 {
-        let state = c.get(&sync_path(account)).await.json();
-        if state["state"] == "finished" {
-            return state;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("the contacts sync did not end");
+    c.sync_finished(&sync_path(account)).await
 }
 
 #[tokio::test]

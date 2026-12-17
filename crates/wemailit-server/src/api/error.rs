@@ -62,8 +62,9 @@ pub enum ErrorCode {
     /// A sync started by this person is still running; wait for it (409).
     SyncInProgress,
     /// The mail server no longer accepts the stored mailbox password (it was
-    /// probably changed). The stored password has been deleted; sign in with the
-    /// Mail Account again to store the new one (422; `401 unauthenticated` instead
+    /// probably changed). The stored password has been deleted; replace it in
+    /// Settings → Mail Accounts from a WeMailIt-password session, or sign in with
+    /// the new mailbox password (422; `401 unauthenticated` instead
     /// when the session itself came from Mailbox Login and was ended). Sending
     /// answers it, before anything is read or contacted, when no mailbox password
     /// is stored for the account (deleted earlier, or because the administrator
@@ -96,6 +97,11 @@ pub enum ErrorCode {
     /// messages safely (it supports neither `MOVE` nor `UIDPLUS`). Nothing was
     /// changed; retrying does not help (422).
     MailActionRefused,
+    /// Tags: the mail server opened the folder read-only, so no tag can be put
+    /// on or taken off there (422). Nothing was changed; retrying does not
+    /// help. `GET /mail/folders/{folderId}/tag-rules` says `readOnly` from
+    /// then on (the tag menu's Read-Only Folder state).
+    FolderReadOnly,
     /// Sending: the connection to the mail server broke after the whole message
     /// was handed over, so it **may have been sent** (502). Do not send it again:
     /// repeating the request with the same idempotency key returns this answer
@@ -146,6 +152,52 @@ pub enum ErrorCode {
     /// Drafts: the mail server refused to store the draft because the mailbox
     /// is full (507). Nothing was saved there; keep the text on the device.
     MailboxFull,
+    /// Mailcow control: no Mailcow connection is saved (409). Set one up under
+    /// Administration · Mailcow · Connection.
+    MailcowNotSetUp,
+    /// Mailcow control: Allow Changes From WeMailIt is off, so nothing was sent
+    /// to Mailcow (409).
+    MailcowChangesOff,
+    /// Mailcow control: the saved key is read-only; Mailcow refuses changes
+    /// with it (409). Nothing was changed.
+    MailcowReadOnlyKey,
+    /// Mailcow control: Mailcow refused the API key (wrong key, or one that
+    /// does not allow WeMailIt's address). Nothing is sent with the saved key
+    /// again until an administrator tests it or saves another (409). `message`
+    /// says which.
+    MailcowKeyRefused,
+    /// Mailcow control: Mailcow refused recent keys several times, so WeMailIt
+    /// sends nothing to Mailcow for a while to stay far from Mailcow's ban of
+    /// its address (429, with `retryAfterSeconds`).
+    MailcowPaused,
+    /// Mailcow control: Mailcow could not be reached, its certificate could not
+    /// be verified, it answered with a redirect, too much, or something that is
+    /// not Mailcow's API (502), or did not answer in time (504). For a change:
+    /// nothing was sent. `message` says which in WeMailIt's words.
+    MailcowUnreachable,
+    /// Mailcow control: Mailcow answered and refused the change (422). Nothing
+    /// was changed. `message` is Mailcow's reason in WeMailIt's words.
+    MailcowRefused,
+    /// Mailcow control: the connection broke after the change was sent, so it
+    /// **may have been made** (502). Read the item again before trying again.
+    MailcowOutcomeUnknown,
+    /// Passkeys: the challenge is gone (expired after 5 minutes, used, replaced
+    /// by a newer one, or the server restarted). Fetch a new one and try again
+    /// without telling the person; this never counts as a failed sign-in (409).
+    ChallengeExpired,
+    /// Passkeys: passkeys and security keys cannot be used here: the public
+    /// address is not `https`, or the administrator turned this use off (409).
+    PasskeysUnavailable,
+    /// Passkeys: the key's answer could not be checked or the key cannot be
+    /// used for this (422). One answer for every reason; the reason is only in
+    /// the audit log.
+    KeyRefused,
+    /// The server is busy or its database cannot be reached for a moment (503,
+    /// on any route, without being listed there, like `internal`). Wait
+    /// `retryAfterSeconds` (also the `Retry-After` header) and try again. As
+    /// with `internal`, a change may have been partly made: read the item again
+    /// before repeating it. Details are only in the server log.
+    ServerBusy,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }
@@ -161,7 +213,8 @@ pub struct ApiError {
     /// Field-level problems (`validation_failed`, sometimes `invalid_body`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<FieldError>>,
-    /// Seconds to wait before retrying (`rate_limited`).
+    /// Seconds to wait before retrying (`rate_limited`, `server_busy` and the
+    /// other answers that say so).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_seconds: Option<i64>,
 }
@@ -292,6 +345,33 @@ impl AppError {
         )
     }
 
+    /// 409 `challenge_expired`.
+    pub fn challenge_expired() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::ChallengeExpired,
+            "That took too long. Try again.",
+        )
+    }
+
+    /// 409 `passkeys_unavailable`.
+    pub fn passkeys_unavailable() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::PasskeysUnavailable,
+            "Passkeys and security keys cannot be used here.",
+        )
+    }
+
+    /// 422 `key_refused`, identical for every reason.
+    pub fn key_refused() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::KeyRefused,
+            "That key could not be checked.",
+        )
+    }
+
     /// 409 `setup_required`.
     pub fn setup_required() -> Self {
         Self::new(
@@ -300,6 +380,46 @@ impl AppError {
             "This server has not been set up yet.",
         )
     }
+
+    /// 503 `server_busy` with [`SERVER_BUSY_RETRY_AFTER`]: the same answer for a
+    /// busy and an unreachable database, so nothing about the cause shows.
+    pub fn server_busy() -> Self {
+        Self::Api {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiError {
+                code: ErrorCode::ServerBusy,
+                message: "The server is busy right now. Wait a moment and try again.".to_owned(),
+                fields: None,
+                retry_after_seconds: Some(SERVER_BUSY_RETRY_AFTER),
+            },
+        }
+    }
+
+    /// An [`AppError::Internal`] whose cause is a busy or unreachable server
+    /// database becomes [`AppError::server_busy`] (logged as a warning);
+    /// everything else is returned as it is.
+    #[must_use]
+    pub fn calm(self) -> Self {
+        match self {
+            Self::Internal(err) if database_unavailable(&err) => {
+                tracing::warn!(error = %format!("{err:#}"), "request refused: database busy or unreachable");
+                Self::server_busy()
+            }
+            other => other,
+        }
+    }
+}
+
+/// Seconds a `503 server_busy` asks the client to wait. A call has already
+/// waited up to [`crate::store::CALL_WAIT`] for the connection, and an
+/// unreachable database is tried again after [`crate::store::CONNECT_BACKOFF`].
+pub const SERVER_BUSY_RETRY_AFTER: i64 = 5;
+
+/// Whether `err` (or anything it wraps) is a
+/// [`crate::store::DatabaseUnavailable`].
+pub fn database_unavailable(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(<dyn std::error::Error>::is::<crate::store::DatabaseUnavailable>)
 }
 
 impl From<crate::password::HashError> for AppError {
@@ -321,13 +441,15 @@ impl From<crate::password::HashError> for AppError {
 
 impl From<anyhow::Error> for AppError {
     fn from(err: anyhow::Error) -> Self {
+        // Answered `503 server_busy` (see [`AppError::calm`]) when the response
+        // is made, so an `Internal` built any other way is answered alike.
         Self::Internal(err)
     }
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        match self {
+        match self.calm() {
             Self::Api { status, body } => {
                 let retry = body.retry_after_seconds;
                 let mut res = (status, Json(body)).into_response();
@@ -358,3 +480,92 @@ impl IntoResponse for AppError {
 
 /// Handler result.
 pub type ApiResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::DatabaseUnavailable;
+    use anyhow::Context as _;
+    use http_body_util::BodyExt as _;
+
+    async fn answer(err: AppError) -> (StatusCode, Option<String>, serde_json::Value) {
+        let res = err.into_response();
+        let status = res.status();
+        let retry = res
+            .headers()
+            .get(header::RETRY_AFTER)
+            .map(|v| v.to_str().unwrap().to_owned());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, retry, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_busy_or_unreachable_database_answers_503_server_busy() {
+        let causes = [
+            anyhow::Error::from(DatabaseUnavailable::Busy),
+            anyhow::Error::from(DatabaseUnavailable::Unreachable),
+            // Wrapped in context by a store function, or by a handler.
+            Err::<(), _>(DatabaseUnavailable::Busy)
+                .context("could not read the session")
+                .unwrap_err(),
+            Err::<(), _>(anyhow::Error::from(DatabaseUnavailable::Unreachable))
+                .context("loading settings")
+                .context("GET /settings")
+                .unwrap_err(),
+        ];
+        let mut bodies = Vec::new();
+        for cause in causes {
+            let shown = format!("{cause:#}");
+            let (status, retry, body) = answer(AppError::from(cause)).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{shown}");
+            assert_eq!(retry.as_deref(), Some("5"), "{shown}");
+            assert_eq!(body["code"], "server_busy", "{shown}");
+            assert_eq!(body["retryAfterSeconds"], SERVER_BUSY_RETRY_AFTER);
+            let text = body.to_string().to_lowercase();
+            // Nothing of the cause shows: not the database, not the context.
+            for hidden in ["database", "session", "settings", "unreachable", "postgres"] {
+                assert!(!text.contains(hidden), "{hidden} in {text}");
+            }
+            bodies.push(body);
+        }
+        // Busy and unreachable read exactly alike.
+        assert!(bodies.windows(2).all(|w| w[0] == w[1]), "{bodies:?}");
+        assert_eq!(
+            bodies[0]["message"],
+            "The server is busy right now. Wait a moment and try again."
+        );
+    }
+
+    #[tokio::test]
+    async fn every_other_failure_still_answers_500_internal() {
+        for cause in [
+            anyhow::anyhow!("a broken query"),
+            // Only the type counts, not words that look like it.
+            anyhow::anyhow!("the server database is busy; try again in a moment"),
+        ] {
+            let (status, retry, body) = answer(AppError::from(cause)).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(retry, None);
+            assert_eq!(body["code"], "internal");
+            assert!(body.get("retryAfterSeconds").is_none());
+        }
+    }
+
+    #[test]
+    fn calm_leaves_answers_that_are_not_internal_alone() {
+        let AppError::Api { status, body } = AppError::setup_required().calm() else {
+            panic!("an Api error stays one");
+        };
+        assert_eq!(
+            (status, body.code),
+            (StatusCode::CONFLICT, ErrorCode::SetupRequired)
+        );
+        assert!(matches!(
+            AppError::Internal(anyhow::anyhow!("x")).calm(),
+            AppError::Internal(_)
+        ));
+        assert!(database_unavailable(&anyhow::Error::from(
+            DatabaseUnavailable::Busy
+        )));
+    }
+}

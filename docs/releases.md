@@ -48,8 +48,11 @@ The build and test jobs then run. **desktop:windows** builds the desktop app wit
 planned version. After every test has passed, the **release** job:
 
 1. builds the server image with that version and starts it the way `compose.yaml` does
-   (`scripts/smoke-image.sh`): read-only filesystem, no capabilities, the data volume.
-   It must report the version and pass its health check;
+   (`scripts/smoke-image.sh`): read-only filesystem, no capabilities, the data volume,
+   and a `postgres:18-alpine` database beside it on an internal network, set up by
+   `scripts/postgres-init/10-wemailit.sh` with random passwords in files. It must report
+   the version, pass its health check and create its schema in the database as an
+   ordinary (not superuser) role;
 2. pushes the image to the container registry and tags it;
 3. pulls every tag back from the registry and checks the version it reports, so a
    registry that accepted the push but cannot serve it fails the release;
@@ -119,9 +122,13 @@ docker compose pull && docker compose up -d
 
 If the project is private, run `docker login <registry address>` first, with a personal
 access or deploy token that has `read_registry`. To stay on a version, use its tag
-(`:1.4.2`, or `:1` for the newest 1.x). Upgrading is pulling a newer tag and recreating
-the container; the server updates its database when it starts. Back up the data volume
-first (see [Sign-In Administration](sign-in.md)).
+(`:1.4.2`, or `:1` for the newest 1.x). Keep the `db` service and the two password files
+(see [Install](install.md#web-client-docker)). Upgrading is pulling a newer tag and
+recreating the container; the server updates its database when it starts. Back up the
+database and the data volume first (see
+[Install: Data And Backups](install.md#data-and-backups)). Coming from a version
+without PostgreSQL, follow
+[Upgrading A Docker Install To PostgreSQL](install.md#upgrading-a-docker-install-to-postgresql).
 
 Desktop app: download the zip from the release, unzip it anywhere and run
 `wemailit-desktop.exe`. Keep `WebView2Loader.dll` beside it. To upgrade, close the app

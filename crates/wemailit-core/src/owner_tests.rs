@@ -118,10 +118,24 @@ struct Ids {
     contact: crate::model::DavItemId,
     /// A stored event (in `dav_collection`).
     event: crate::model::CalendarEventId,
+    /// A subscribed calendar (shown).
+    subscription: DavCollectionId,
+    /// A subscribed calendar removed (under Recently Deleted).
+    removed_subscription: DavCollectionId,
     /// A copy under Recently Deleted.
     deleted: i64,
     /// A copy under Recently Deleted events.
     deleted_event: i64,
+    /// A list change kept for Undo.
+    list_undo: i64,
+}
+
+/// An hour from now (Unix seconds).
+fn in_an_hour() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    i64::try_from(now).unwrap_or(0) + 3600
 }
 
 /// Fields of a valid new contact.
@@ -149,17 +163,234 @@ async fn attempt(
         // No id: covered by checking the listings below.
         Operation::Accounts
         | Operation::AddAccount
+        | Operation::LookupMailSettings
         | Operation::AddressBooks
         | Operation::Calendars
         | Operation::CalendarEvents
+        | Operation::SearchCalendarEvents
         | Operation::CompleteAddresses
         | Operation::CheckSenders
         | Operation::DeletedContacts
         | Operation::DeletedCalendarEvents
+        | Operation::OpenCalendarTransfers
+        | Operation::RemovedCalendarSubscriptions
+        | Operation::RefreshDueSubscriptions
+        | Operation::ForgetCalendarImport
         | Operation::CalendarSettings
         | Operation::SetCalendarSettings
         | Operation::CalendarReminders
-        | Operation::ForgetRecent => Vec::new(),
+        | Operation::ForgetRecent
+        | Operation::KeywordCounts
+        | Operation::KeywordCountsOf
+        | Operation::KeywordConversations
+        | Operation::KeywordPlacesOf
+        | Operation::TrustedSenders
+        // The tag list is the owner's, not an account's (D19), so a handle
+        // restricted to some accounts still has it; another owner's tags are
+        // covered in `another_owners_tags_are_refused_like_missing_ones`.
+        | Operation::TagList
+        | Operation::TagOf
+        | Operation::CreateTag
+        | Operation::AdoptTag
+        | Operation::AddCommonTags
+        | Operation::ChangeTag
+        | Operation::RemoveTag
+        | Operation::RestoreTag
+        // Saved searches are the owner's own rows (another owner's are
+        // covered in `store::saved_search_tests`); the account and folders a
+        // saved search names are checked under `CreateSavedSearch`.
+        | Operation::SavedSearches
+        | Operation::ChangeSavedSearch
+        | Operation::RemoveSavedSearch
+        | Operation::RestoreSavedSearch
+        // Signatures and templates are the owner's too (D19); another
+        // owner's are covered in `another_owners_signatures_and_templates_
+        // are_refused_like_missing_ones`, accounts in the defaults by it too.
+        | Operation::SignatureList
+        | Operation::SignatureOf
+        | Operation::CreateSignature
+        | Operation::SaveSignature
+        | Operation::RemoveSignature
+        | Operation::RestoreSignature
+        | Operation::SetSignatureDefaults
+        | Operation::SetSignatureDashLine
+        | Operation::TemplateList
+        | Operation::TemplateOf
+        | Operation::TemplateFileOf
+        | Operation::CreateTemplate
+        | Operation::SaveTemplate
+        | Operation::RemoveTemplate
+        | Operation::RestoreTemplate
+        // The owner's own lists (filtered by the accounts the handle sees).
+        | Operation::ScheduledSends
+        | Operation::SnoozedItems
+        | Operation::WakeForReplies
+        // Only the owner's own rows are changed (every statement names the
+        // owner); covered in `later_tests`.
+        | Operation::HoldScheduledForCheck
+        | Operation::ResumeHeldScheduled
+        // The worker's: an id that is not this owner's is never claimed (the
+        // claim names the owner) and reads as "not due"; covered in
+        // `later_tests`.
+        | Operation::RunScheduledSend
+        | Operation::RunSnoozeWake => Vec::new(),
+        Operation::ScheduleSend => {
+            let draft = Draft {
+                to: vec![EmailAddress {
+                    name: None,
+                    address: "x@example.com".into(),
+                }],
+                text: "hi".into(),
+                ..Draft::default()
+            };
+            let at = in_an_hour();
+            vec![
+                handle
+                    .schedule_send(
+                        ids.account,
+                        None,
+                        draft,
+                        at,
+                        "UTC".into(),
+                        String::new(),
+                        false,
+                    )
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::PauseScheduled => vec![handle.pause_scheduled(ids.deleted).await.map(drop)],
+        Operation::RescheduleSend => {
+            let at = in_an_hour();
+            vec![
+                handle
+                    .reschedule_send(ids.deleted, at, "UTC".into(), String::new(), true)
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::KeepScheduledAsDraft => {
+            vec![handle.keep_scheduled_as_draft(ids.deleted).await.map(drop)]
+        }
+        Operation::SendScheduledNow => {
+            vec![
+                handle
+                    .send_scheduled_now(ids.deleted, true, None)
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::ReleaseStaleSend => {
+            vec![handle.release_stale_send(ids.deleted).await.map(drop)]
+        }
+        Operation::SnoozedFolderOf => vec![handle.snoozed_folder(ids.account).await.map(drop)],
+        Operation::SetSnoozedFolder => vec![
+            handle
+                .set_snoozed_folder(ids.account, crate::later::SnoozedFolderChoice::Create)
+                .await
+                .map(drop),
+            handle
+                .set_snoozed_folder(own, crate::later::SnoozedFolderChoice::Choose(ids.folder))
+                .await
+                .map(drop),
+        ],
+        Operation::SnoozeMessages => {
+            let at = in_an_hour();
+            vec![
+                handle
+                    .snooze_messages(
+                        ActionSelection {
+                            folder: ids.folder,
+                            messages: vec![ids.message],
+                            conversations: Vec::new(),
+                        },
+                        at,
+                        "UTC".into(),
+                        String::new(),
+                    )
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::ChangeSnoozeTime => {
+            let at = in_an_hour();
+            vec![
+                handle
+                    .change_snooze_time(ids.deleted, at, "UTC".into())
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::WakeSnoozed => vec![handle.wake_snoozed(ids.deleted).await.map(drop)],
+        Operation::CreateSavedSearch => {
+            let account = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                scope: crate::model::SavedSearchScope::Account,
+                account_id: Some(ids.account.0),
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let folder = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                scope: crate::model::SavedSearchScope::Folder,
+                folder_id: Some(ids.folder.0),
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let filter = crate::model::SavedSearchQuery {
+                text: "plan".into(),
+                folders: vec![ids.folder.0],
+                ..crate::model::SavedSearchQuery::default()
+            };
+            let mut out = Vec::new();
+            for query in [account, folder, filter] {
+                out.push(
+                    handle
+                        .create_saved_search("Plans".into(), query)
+                        .await
+                        .map(drop),
+                );
+            }
+            out
+        }
+        // No owner's sender has this id; a foreign sender is covered in
+        // `pictures_tests` (engine).
+        Operation::RemoveTrustedSender => {
+            vec![handle.remove_trusted_sender(ids.message.0).await]
+        }
+        Operation::RenderFrameHtml => {
+            let all = crate::pictures::FrameOptions {
+                with_images: true,
+                large: true,
+                inside: true,
+            };
+            vec![
+                handle.render_frame_html(ids.cached, all).await.map(drop),
+                handle.render_frame_html(ids.message, all).await.map(drop),
+                handle
+                    .render_frame_html(ids.cached, crate::pictures::FrameOptions::default())
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::MessagePictures => vec![
+            handle.message_pictures(ids.cached).await.map(drop),
+            handle.message_pictures(ids.message).await.map(drop),
+        ],
+        Operation::FetchPicture => vec![
+            handle.fetch_picture(ids.cached, 0).await.map(drop),
+            handle.fetch_picture(ids.message, 0).await.map(drop),
+        ],
+        Operation::PicturesArchive => vec![
+            handle.pictures_archive(ids.cached).await.map(drop),
+            handle.pictures_archive(ids.message).await.map(drop),
+        ],
+        Operation::PictureFiles => vec![
+            handle.picture_files(ids.cached).await.map(drop),
+            handle.picture_files(ids.message).await.map(drop),
+        ],
+        Operation::AllowSenderImages => vec![
+            handle.allow_sender_images(ids.cached).await.map(drop),
+            handle.allow_sender_images(ids.message).await.map(drop),
+        ],
         Operation::RemoveAccount => vec![handle.remove_account(ids.account).await],
         Operation::SetPassword => vec![
             handle
@@ -234,7 +465,45 @@ async fn attempt(
                 })
                 .await
                 .map(drop),
+            // Another owner's folder in the folder filter (with or without
+            // words).
+            handle
+                .search(SearchQuery {
+                    filters: crate::model::SearchFilters {
+                        folders: vec![ids.folder],
+                        ..crate::model::SearchFilters::default()
+                    },
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            handle
+                .search(SearchQuery {
+                    filters: crate::model::SearchFilters {
+                        folders: vec![ids.folder],
+                        ..crate::model::SearchFilters::default()
+                    },
+                    ..SearchQuery::new("")
+                })
+                .await
+                .map(drop),
         ],
+        Operation::SearchServer => vec![
+            handle
+                .search_server(crate::model::ServerSearch::new(ids.account, "Plan"))
+                .await
+                .map(drop),
+            // Another owner's folder (or none) on the caller's own account.
+            handle
+                .search_server(crate::model::ServerSearch {
+                    folder: Some(ids.folder),
+                    ..crate::model::ServerSearch::new(own, "Plan")
+                })
+                .await
+                .map(drop),
+        ],
+        // Another owner's folder: not found before anything is contacted.
+        Operation::OpenServerHit => vec![handle.open_server_hit(ids.folder, 1, 1).await.map(drop)],
         Operation::Conversation => vec![handle.conversation(ids.conversation).await.map(drop)],
         Operation::Message => vec![
             handle.message(ids.message).await.map(drop),
@@ -249,6 +518,10 @@ async fn attempt(
             // From the cached body (store only) and from one that would be downloaded.
             handle.fetch_attachment(ids.cached, 0).await.map(drop),
             handle.fetch_attachment(ids.message, 0).await.map(drop),
+        ],
+        Operation::AttachmentsArchive => vec![
+            handle.attachments_archive(ids.cached).await.map(drop),
+            handle.attachments_archive(ids.message).await.map(drop),
         ],
         Operation::HtmlStatus => vec![
             handle.html_status(ids.cached).await.map(drop),
@@ -440,6 +713,81 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        Operation::CreateList => vec![
+            handle
+                .create_list(ids.address_book, "Team".to_owned(), Vec::new())
+                .await
+                .map(drop),
+            // Another owner's contact as a member of one's own list.
+            handle
+                .create_list(
+                    ids.dav_collection,
+                    "Team".to_owned(),
+                    vec![crate::contacts::lists::NewMember::Contact(ids.contact)],
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::UpdateList => vec![handle
+            .update_list(
+                ids.contact,
+                Some("\"any\"".to_owned()),
+                Some("Team".to_owned()),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .map(drop)],
+        Operation::UndoListChange => {
+            vec![handle.undo_list_change(ids.list_undo).await.map(drop)]
+        }
+        Operation::CopyList => vec![handle
+            .copy_list(ids.contact, ids.address_book)
+            .await
+            .map(drop)],
+        Operation::ContactLists => vec![handle.contact_lists(ids.contact).await.map(drop)],
+        Operation::ContactDuplicates => vec![
+            handle
+                .contact_duplicates(ids.account, false, None)
+                .await
+                .map(drop),
+            handle
+                .contact_duplicates(ids.account, true, Some(ids.contact))
+                .await
+                .map(drop),
+        ],
+        Operation::HideDuplicates => {
+            let other = crate::model::DavItemId(ids.contact.0 + 100_000);
+            vec![
+                handle
+                    .hide_duplicates(vec![ids.contact, other], true)
+                    .await
+                    .map(drop),
+                handle
+                    .hide_duplicates(vec![ids.contact, other], false)
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::MergePreview => vec![handle
+            .merge_preview(vec![
+                ids.contact,
+                crate::model::DavItemId(ids.contact.0 + 100_000),
+            ])
+            .await
+            .map(drop)],
+        Operation::MergeContacts => vec![handle
+            .merge_contacts(crate::contacts::merge::MergeRequest {
+                keep: ids.contact,
+                others: vec![crate::model::DavItemId(ids.contact.0 + 100_000)],
+                revisions: Vec::new(),
+                choices: crate::contacts::merge::MergeChoices::default(),
+                copy_only: false,
+            })
+            .await
+            .map(drop)],
+        Operation::FinishMerge => vec![handle.finish_merge(ids.deleted).await.map(drop)],
+        Operation::UndoMerge => vec![handle.undo_merge(ids.deleted).await.map(drop)],
         Operation::SyncCalendars => vec![handle
             .sync_calendars(ids.account, Duration::from_millis(10))
             .await
@@ -455,6 +803,15 @@ async fn attempt(
             .map(drop)],
         Operation::CalendarEvent => vec![handle.calendar_event(ids.event).await.map(drop)],
         Operation::CheckCalendar => vec![handle.check_calendar(ids.dav_collection).await.map(drop)],
+        Operation::CalendarFreeBusy => vec![handle
+            .calendar_free_busy(crate::calendar::freebusy::FreeBusyQuery {
+                calendar: ids.dav_collection,
+                people: vec!["lee@example.com".into()],
+                from: 0,
+                to: 3_600,
+            })
+            .await
+            .map(drop)],
         Operation::CheckCalendarEvent => {
             vec![handle.check_calendar_event(ids.event).await.map(drop)]
         }
@@ -498,6 +855,37 @@ async fn attempt(
             )
             .await
             .map(drop)],
+        Operation::TransferCalendarEvent => vec![
+            handle
+                .transfer_calendar_event(
+                    ids.event,
+                    ids.dav_collection,
+                    crate::calendar::transfer::TransferMode::Move,
+                    Some("\"any\"".to_owned()),
+                )
+                .await
+                .map(drop),
+            handle
+                .transfer_calendar_event(
+                    ids.event,
+                    ids.dav_collection,
+                    crate::calendar::transfer::TransferMode::Copy,
+                    None,
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::SplitCalendarSeries => vec![handle
+            .split_calendar_series(
+                ids.event,
+                0,
+                "\"any\"".to_owned(),
+                event_fields(),
+                event_fields(),
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
         Operation::DeleteCalendarEvent => vec![
             handle
                 .delete_calendar_event(
@@ -528,6 +916,7 @@ async fn attempt(
                 crate::calendar::PartStat::Accepted,
                 "\"any\"".to_owned(),
                 true,
+                false,
                 crate::calendar::meeting::SendGate::unlimited(),
             )
             .await
@@ -544,11 +933,30 @@ async fn attempt(
                     comment: String::new(),
                     calendar: Some(ids.dav_collection),
                     revision: None,
+                    answer_as_self: true,
                 },
                 crate::calendar::meeting::SendGate::unlimited(),
             )
             .await
             .map(drop)],
+        // The other owner's message, then the other owner's calendar with
+        // this owner's message: neither is found.
+        Operation::AddInvitationToCalendar => {
+            let mut out = vec![handle
+                .add_invitation_to_calendar(ids.message, ids.dav_collection)
+                .await
+                .map(drop)];
+            // Where the caller has a message of its own (the cross-owner test).
+            if let Some(mine) = own_message(handle, own).await {
+                out.push(
+                    handle
+                        .add_invitation_to_calendar(mine, ids.dav_collection)
+                        .await
+                        .map(drop),
+                );
+            }
+            out
+        }
         Operation::UpdateFromInvitation => vec![handle
             .update_from_invitation(ids.message, "\"any\"".to_owned(), true)
             .await
@@ -557,9 +965,105 @@ async fn attempt(
             .remove_from_invitation(ids.message, "\"any\"".to_owned(), true)
             .await
             .map(drop)],
+        // Another owner's move id (any id not the owner's): not found.
+        Operation::SubscribeCalendar => vec![handle
+            .subscribe_calendar(
+                ids.account,
+                "https://calendar.example.org/a.ics".to_owned(),
+                None,
+                crate::calendar::subscribe::Refresh::Daily,
+            )
+            .await
+            .map(drop)],
+        // A real subscription of the other owner (and a calendar of theirs
+        // that is not one), never a made-up id only.
+        Operation::RefreshCalendarSubscription => vec![
+            handle
+                .refresh_calendar_subscription(ids.subscription)
+                .await
+                .map(drop),
+            handle
+                .refresh_calendar_subscription(ids.dav_collection)
+                .await
+                .map(drop),
+        ],
+        Operation::UpdateCalendarSubscription => vec![
+            handle
+                .update_calendar_subscription(ids.subscription, Some("Mine".to_owned()), None)
+                .await
+                .map(drop),
+            handle
+                .update_calendar_subscription(ids.removed_subscription, None, None)
+                .await
+                .map(drop),
+        ],
+        Operation::RemoveCalendarSubscription => vec![
+            handle.remove_calendar_subscription(ids.subscription).await,
+            handle
+                .remove_calendar_subscription(ids.dav_collection)
+                .await,
+        ],
+        Operation::RestoreCalendarSubscription => vec![
+            handle
+                .restore_calendar_subscription(ids.removed_subscription)
+                .await
+                .map(drop),
+            handle
+                .restore_calendar_subscription(ids.subscription)
+                .await
+                .map(drop),
+        ],
+        Operation::ReadCalendarFile => vec![handle
+            .read_calendar_file(
+                "a.ics".to_owned(),
+                b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260101T100000Z\r\n\
+                  END:VEVENT\r\nEND:VCALENDAR\r\n"
+                    .to_vec(),
+                ids.dav_collection,
+            )
+            .await
+            .map(drop)],
+        Operation::ExportCalendar => vec![
+            handle
+                .export_calendar(ids.dav_collection, None)
+                .await
+                .map(drop),
+            // Another person's subscription is not found, never "refused".
+            handle
+                .export_calendar(ids.subscription, None)
+                .await
+                .map(drop),
+            handle
+                .export_calendar(
+                    ids.dav_collection,
+                    Some(crate::calendar::export::ExportDates {
+                        from: "2026-01-01".into(),
+                        to: "2026-12-31".into(),
+                        time_zone: "UTC".into(),
+                    }),
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::PreviewCalendarImport => vec![handle
+            .preview_calendar_import("token".to_owned(), ids.dav_collection)
+            .await
+            .map(drop)],
+        Operation::ImportCalendarEvents => vec![handle
+            .import_calendar_events("token".to_owned(), ids.dav_collection, vec!["x".to_owned()])
+            .await
+            .map(drop)],
+        Operation::ResolveCalendarTransfer => vec![handle
+            .resolve_calendar_transfer(
+                ids.deleted_event,
+                crate::calendar::transfer::TransferChoice::KeepBoth,
+            )
+            .await
+            .map(drop)],
         Operation::RestoreCalendarEvents => vec![handle
             .restore_calendar_events(
                 vec![ids.deleted_event],
+                true,
                 crate::calendar::meeting::SendGate::unlimited(),
             )
             .await
@@ -722,6 +1226,34 @@ async fn attempt(
             handle.open_draft(ids.message).await.map(drop),
             handle.open_draft(ids.cached).await.map(drop),
         ],
+        Operation::ChooseDraftCopy => {
+            let choice = |mine, other, keep| crate::DraftChoice {
+                mine,
+                draft_id: "0123456789abcdef0123456789abcdef".into(),
+                other,
+                keep,
+            };
+            vec![
+                handle
+                    .choose_draft_copy(choice(ids.message, ids.cached, crate::DraftKeep::Mine))
+                    .await
+                    .map(drop),
+                handle
+                    .choose_draft_copy(choice(ids.cached, ids.message, crate::DraftKeep::Other))
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::SaveDraftToSent => vec![
+            handle
+                .save_draft_to_sent(ids.message, IdempotencyKey::new("probe-2").unwrap())
+                .await
+                .map(drop),
+            handle
+                .save_draft_to_sent(ids.cached, IdempotencyKey::new("probe-3").unwrap())
+                .await
+                .map(drop),
+        ],
         Operation::SendKeyRecorded => vec![handle
             .send_key_recorded(ids.account, IdempotencyKey::new("probe-1").unwrap())
             .await
@@ -733,6 +1265,25 @@ async fn attempt(
             }
             out
         }
+        Operation::SetKeyword => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                for add in [true, false] {
+                    let change = crate::tags::KeywordChange {
+                        keyword: crate::tags::Keyword::new("finance").unwrap(),
+                        add,
+                    };
+                    out.push(
+                        handle
+                            .set_keyword(selection.clone(), change)
+                            .await
+                            .map(drop),
+                    );
+                }
+            }
+            out
+        }
+        Operation::KeywordRulesOf => vec![handle.keyword_rules(ids.folder).await.map(drop)],
         Operation::MarkReadOnOpen => vec![
             handle
                 .mark_read_on_open(ids.folder, ids.conversation)
@@ -798,6 +1349,42 @@ const SECRET_EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n
 
 /// Stores one calendar for `account` of `owner` with one event (the Secret
 /// Board Meeting, 6 January 2025 10:00 UTC), returning their ids.
+/// A subscribed calendar of `account` of `owner`, and one removed (made in
+/// the store: nothing is fetched).
+async fn seed_subscriptions(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+) -> (DavCollectionId, DavCollectionId) {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let mut made = Vec::new();
+            for token in ["seeded-shown", "seeded-removed"] {
+                let id = s
+                    .create_subscription(
+                        &owner,
+                        &crate::store::NewSubscription {
+                            account,
+                            host: "127.0.0.1",
+                            name: "Feed",
+                            address: "v1.sealed",
+                            feed_host: "feed.example.org",
+                            refresh: crate::calendar::subscribe::Refresh::Daily,
+                            token,
+                        },
+                    )?
+                    .unwrap();
+                made.push(id);
+            }
+            assert!(s.remove_subscription(&owner, made[1])?);
+            Ok((made[0], made[1]))
+        })
+        .await
+        .unwrap()
+}
+
 async fn seed_calendar_event(
     engine: &Engine,
     owner: &OwnerId,
@@ -818,6 +1405,10 @@ async fn seed_calendar_event(
                     crate::dav::DavKind::Calendar,
                     "127.0.0.1",
                     &[found],
+                    crate::store::Cap {
+                        items: u64::MAX,
+                        bytes: u64::MAX,
+                    },
                 )?
                 .unwrap()[0]
                 .id;
@@ -888,6 +1479,10 @@ async fn seed_contact(
                     crate::dav::DavKind::Contacts,
                     "127.0.0.1",
                     &[found],
+                    crate::store::Cap {
+                        items: u64::MAX,
+                        bytes: u64::MAX,
+                    },
                 )?
                 .unwrap()[0]
                 .id;
@@ -1035,6 +1630,39 @@ async fn seed_deleted(
         .unwrap()
 }
 
+/// A list change of `owner` kept for Undo (a real row: another owner asking
+/// for it must be refused for being someone else's, not for being missing).
+async fn seed_list_undo(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+    contact: crate::model::DavItemId,
+) -> i64 {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let visible = [crate::store::Visible {
+                account,
+                host: "127.0.0.1".to_owned(),
+            }];
+            let writable = s.writable_contact(&owner, &visible, contact)?.unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let now = i64::try_from(now).unwrap();
+            let id = s
+                .keep_list_undo(&owner, &writable, "\"made-1\"", now)?
+                .unwrap();
+            // Its owner can read it back.
+            assert!(s.list_undo(&owner, &visible, id, now)?.is_some());
+            Ok(id)
+        })
+        .await
+        .unwrap()
+}
+
 fn read() -> FlagChange {
     FlagChange {
         seen: Some(true),
@@ -1052,6 +1680,26 @@ async fn own_inbox(handle: &OwnerHandle, own: AccountId) -> FolderId {
         .find(|f| f.role == Some(FolderRole::Inbox))
         .unwrap()
         .id
+}
+
+/// A message of the caller's own Inbox, when it has one.
+async fn own_message(handle: &OwnerHandle, own: AccountId) -> Option<MessageId> {
+    let inbox = own_inbox(handle, own).await;
+    let page = handle
+        .list_conversations(inbox, Paging::first(10))
+        .await
+        .unwrap();
+    let first = page.items.first()?.id;
+    Some(
+        handle
+            .conversation(first)
+            .await
+            .unwrap()
+            .messages
+            .first()
+            .unwrap()
+            .id,
+    )
 }
 
 /// Selections naming `ids`: in their own folder, and messages or conversations
@@ -1094,6 +1742,10 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         .imap
         .add("INBOX", &Spec::new("a2@example.org", "Other"));
     alice.handle.sync_account(alice.account.id).await.unwrap();
+    // A message of Bob's own: used with Alice's ids (own message, another
+    // owner's calendar).
+    bob.imap.add("INBOX", &Spec::new("b1@example.org", "Bob's"));
+    bob.handle.sync_account(bob.account.id).await.unwrap();
     let inbox = alice
         .handle
         .list_folders(alice.account.id)
@@ -1130,9 +1782,15 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     let (calendar, event) = seed_calendar_event(&engine, &alice_id(), alice.account.id).await;
     let deleted = seed_deleted(&engine, &alice_id(), alice.account.id, address_book).await;
     let deleted_event = seed_deleted_event(&engine, &alice_id(), alice.account.id, event).await;
+    let list_undo = seed_list_undo(&engine, &alice_id(), alice.account.id, contact).await;
+    let (subscription, removed_subscription) =
+        seed_subscriptions(&engine, &alice_id(), alice.account.id).await;
     let foreign = Ids {
+        subscription,
+        removed_subscription,
         deleted,
         deleted_event,
+        list_undo,
         account: alice.account.id,
         folder: inbox.id,
         conversation,
@@ -1153,8 +1811,11 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         address_book: DavCollectionId(9_001),
         contact: crate::model::DavItemId(9_000),
         event: crate::model::CalendarEventId(9_000),
+        subscription: DavCollectionId(9_002),
+        removed_subscription: DavCollectionId(9_003),
         deleted: 9_000,
         deleted_event: 9_000,
+        list_undo: 9_000,
     };
 
     let snapshot = |u: &User| {
@@ -1279,6 +1940,14 @@ async fn cross_owner_access_is_refused_for_every_operation() {
             .len(),
         0
     );
+    // Searching finds none of Alice's events either.
+    let search = crate::calendar::search::EventSearch {
+        text: "secret board".to_owned(),
+        time_zone: "UTC".to_owned(),
+        show_declined: true,
+    };
+    let bob_found = bob.handle.search_calendar_events(search).await.unwrap();
+    assert_eq!(bob_found.hits.len(), 0, "{:?}", bob_found.hits);
     let alice_range = alice.handle.calendar_events(range("UTC")).await.unwrap();
     assert_eq!(alice_range.occurrences.len(), 1);
     assert_eq!(alice_range.occurrences[0].summary, "Secret Board Meeting");
@@ -1347,6 +2016,220 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     alice.handle.fetch_body(messages[1]).await.unwrap();
 }
 
+/// The desktop app's tag list (D5) is per owner: another owner's tag id is
+/// refused exactly like a missing one, nothing of it is changed, and a
+/// keyword only on another owner's mail cannot be adopted.
+#[tokio::test]
+async fn another_owners_tags_are_refused_like_missing_ones() {
+    use crate::tags::{Keyword, TagColor, TagRefusal};
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = user(&engine, bob_id(), "bob@example.org").await;
+    alice
+        .imap
+        .add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    alice.handle.sync_account(alice.account.id).await.unwrap();
+    let inbox = own_inbox(&alice.handle, alice.account.id).await;
+    let plan = own_message(&alice.handle, alice.account.id).await.unwrap();
+    alice
+        .handle
+        .set_keyword(
+            ActionSelection {
+                folder: inbox,
+                messages: vec![plan],
+                conversations: Vec::new(),
+            },
+            crate::tags::KeywordChange {
+                keyword: Keyword::new("project_harbor").unwrap(),
+                add: true,
+            },
+        )
+        .await
+        .unwrap();
+
+    let hers = alice
+        .handle
+        .create_tag("Secret".into(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hers.keyword, "secret");
+    assert_eq!(alice.handle.tag_list().await.unwrap(), vec![hers.clone()]);
+
+    let other = &bob.handle;
+    assert_eq!(other.tag_list().await.unwrap(), Vec::new());
+    for id in [hers.id, 9_000] {
+        assert_eq!(other.tag(id).await.unwrap(), None);
+        assert_eq!(
+            other
+                .change_tag(id, Some("Mine".into()), Some(TagColor::Pink))
+                .await
+                .unwrap(),
+            Err(TagRefusal::NotFound)
+        );
+        assert_eq!(
+            other.remove_tag(id).await.unwrap(),
+            Err(TagRefusal::NotFound)
+        );
+        assert_eq!(
+            other.restore_tag(id).await.unwrap(),
+            Err(TagRefusal::NotFound)
+        );
+    }
+    // Alice's mail carries `project_harbor`; Bob cannot adopt it, she can.
+    let harbor = Keyword::new("project_harbor").unwrap();
+    assert_eq!(
+        other.adopt_tag(harbor.clone(), None).await.unwrap(),
+        Err(TagRefusal::NotOnMail)
+    );
+    let adopted = alice.handle.adopt_tag(harbor, None).await.unwrap().unwrap();
+    assert_eq!(adopted.name, "project harbor");
+    // Hers is unchanged.
+    assert_eq!(alice.handle.tag(hers.id).await.unwrap(), Some(hers));
+    // A name that cannot be a tag name is refused before the store.
+    let bad = other.create_tag("a\nb".into(), None).await.unwrap_err();
+    assert_eq!(bad.code, ErrorCode::InvalidInput);
+}
+
+/// Another owner's signatures, templates, their files and accounts are
+/// answered as missing ones; nothing of them is changed or seen.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn another_owners_signatures_and_templates_are_refused_like_missing_ones() {
+    use crate::signatures::{
+        FileUpload, ItemRefusal, SaveProblem, SignatureFormat, SignatureInput, TemplateInput,
+    };
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = user(&engine, bob_id(), "bob@example.org").await;
+    let input = |name: &str| SignatureInput {
+        name: name.into(),
+        format: SignatureFormat::Rich,
+        body: "<p>Alice</p><script>x()</script>".into(),
+        pictures: Vec::new(),
+    };
+    let saved = alice
+        .handle
+        .create_signature(input("Mine"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.item.body, "<p>Alice</p>");
+    assert!(saved.cleaned.other);
+    let sig = saved.item;
+    alice
+        .handle
+        .set_signature_defaults(alice.account.id, Some(sig.id), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let template = TemplateInput {
+        name: "Mine".into(),
+        account: Some(alice.account.id),
+        subject: String::new(),
+        html: "<p>Hi</p>".into(),
+        kept_files: Vec::new(),
+        files: vec![FileUpload {
+            filename: "a.pdf".into(),
+            content_type: "application/pdf".into(),
+            content_id: None,
+            data: vec![1, 2],
+        }],
+    };
+    let tpl = alice
+        .handle
+        .create_template(template.clone())
+        .await
+        .unwrap()
+        .unwrap()
+        .item;
+    let file = tpl.files[0].id;
+
+    let other = &bob.handle;
+    let list = other.signature_list().await.unwrap();
+    assert_eq!(list.signatures.len(), 0);
+    assert_eq!(list.defaults.len(), 1);
+    assert_eq!(list.defaults[0].account, bob.account.id);
+    assert_eq!(other.signature(sig.id).await.unwrap(), None);
+    assert_eq!(
+        other.save_signature(sig.id, input("X")).await.unwrap(),
+        Err(SaveProblem::Refused(ItemRefusal::NotFound))
+    );
+    assert_eq!(
+        other.remove_signature(sig.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    assert_eq!(
+        other.restore_signature(sig.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    // Alice's account, or Bob's default naming Alice's signature.
+    assert_eq!(
+        other
+            .set_signature_defaults(alice.account.id, None, None)
+            .await
+            .unwrap(),
+        Err(ItemRefusal::AccountNotFound)
+    );
+    assert_eq!(
+        other
+            .set_signature_defaults(bob.account.id, Some(sig.id), None)
+            .await
+            .unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    assert_eq!(other.template_list().await.unwrap().templates.len(), 0);
+    assert_eq!(other.template(tpl.id).await.unwrap(), None);
+    assert!(other.template_file(tpl.id, file).await.unwrap().is_none());
+    let mut keep = template.clone();
+    keep.files.clear();
+    keep.kept_files = vec![file];
+    keep.account = None;
+    assert_eq!(
+        other.save_template(tpl.id, keep.clone()).await.unwrap(),
+        Err(SaveProblem::Refused(ItemRefusal::NotFound))
+    );
+    // Bob cannot make a template for Alice's account.
+    assert_eq!(
+        other.create_template(template).await.unwrap(),
+        Err(SaveProblem::Refused(ItemRefusal::AccountNotFound))
+    );
+    assert_eq!(
+        other.remove_template(tpl.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+    assert_eq!(
+        other.restore_template(tpl.id).await.unwrap(),
+        Err(ItemRefusal::NotFound)
+    );
+
+    // Alice's are unchanged, and her own save keeps the file.
+    assert_eq!(
+        alice.handle.signature(sig.id).await.unwrap(),
+        Some(sig.clone())
+    );
+    let again = alice
+        .handle
+        .save_template(tpl.id, keep)
+        .await
+        .unwrap()
+        .unwrap()
+        .item;
+    assert_eq!(again.files, tpl.files);
+    assert_eq!(
+        alice
+            .handle
+            .template_file(tpl.id, file)
+            .await
+            .unwrap()
+            .unwrap()
+            .data,
+        vec![1, 2]
+    );
+    let list = alice.handle.signature_list().await.unwrap();
+    assert_eq!(list.defaults[0].new_messages, Some(sig.id));
+}
+
 /// A handle restricted to one IMAP server sees nothing of the owner's accounts at
 /// other servers — not even cached bodies — exactly as if they did not exist, and
 /// cannot add an account at another server.
@@ -1387,9 +2270,15 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
     let (calendar, event) = seed_calendar_event(&engine, &alice_id(), other.account.id).await;
     let deleted = seed_deleted(&engine, &alice_id(), other.account.id, address_book).await;
     let deleted_event = seed_deleted_event(&engine, &alice_id(), other.account.id, event).await;
+    let list_undo = seed_list_undo(&engine, &alice_id(), other.account.id, contact).await;
+    let (subscription, removed_subscription) =
+        seed_subscriptions(&engine, &alice_id(), other.account.id).await;
     let hidden = Ids {
+        subscription,
+        removed_subscription,
         deleted,
         deleted_event,
+        list_undo,
         account: other.account.id,
         folder: inbox.id,
         conversation: page.items[0].id,
@@ -1410,8 +2299,11 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         address_book: DavCollectionId(9_001),
         contact: crate::model::DavItemId(9_000),
         event: crate::model::CalendarEventId(9_000),
+        subscription: DavCollectionId(9_002),
+        removed_subscription: DavCollectionId(9_003),
         deleted: 9_000,
         deleted_event: 9_000,
+        list_undo: 9_000,
     };
 
     let restricted = engine
@@ -1470,6 +2362,46 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         2
     );
     restricted.list_folders(checked.account.id).await.unwrap();
+
+    // An account hidden by id (an unlinked mailbox) behaves the same way for
+    // every operation, and nothing of it is removed.
+    let without = engine
+        .for_owner(alice_id())
+        .without_accounts(&[other.account.id]);
+    let logins = other.imap.with(|s| s.logins);
+    for &op in Operation::ALL {
+        let from_hidden = attempt(&without, checked.account.id, op, hidden).await;
+        let from_missing = attempt(&without, checked.account.id, op, missing).await;
+        for (i, (h, m)) in from_hidden.iter().zip(&from_missing).enumerate() {
+            let h = h.as_ref().expect_err("a hidden account's id was accepted");
+            assert_eq!(h.code, ErrorCode::NotFound, "{}[{i}]: {h:?}", op.name());
+            assert_eq!(Some(h), m.as_ref().err(), "{}[{i}]", op.name());
+        }
+    }
+    assert_eq!(other.imap.with(|s| s.logins), logins, "hidden account used");
+    assert_eq!(
+        without
+            .search(SearchQuery::new("Plan"))
+            .await
+            .unwrap()
+            .items,
+        []
+    );
+    assert_eq!(
+        without.accounts().await.unwrap(),
+        std::slice::from_ref(&checked.account)
+    );
+    // An empty list hides nothing; the handle without it sees both.
+    assert_eq!(
+        engine
+            .for_owner(alice_id())
+            .without_accounts(&[])
+            .accounts()
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 /// The same holds for ids passed to the internal scope directly, and the error

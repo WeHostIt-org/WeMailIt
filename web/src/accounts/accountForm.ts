@@ -1,5 +1,5 @@
 /**
- * The account form shared by Add Account (Settings → Accounts) and the Add Mail Account
+ * The account form shared by Add Account (Settings â†’ Accounts) and the Add Mail Account
  * step of the desktop First Time Setup: its state, its checks, the request it sends and
  * how a command's error is shown on it.
  *
@@ -7,7 +7,9 @@
  * clear them (`withoutPassword`).
  */
 
+import type { LookupConfirm } from "../api/lookup.ts";
 import { AccountError, type AddAccountRequest, type Endpoint } from "../api/tauriAccounts.ts";
+import type { FoundMailSettings, MailSettingsLookup } from "../api/types.ts";
 import {
   isEmail,
   normaliseHost,
@@ -33,6 +35,122 @@ export interface AccountDraft {
   imapSecurity: ImapSecurity;
   smtpHost: string;
   smtpSecurity: SmtpSecurity;
+  /** Login Name (Server Settings); empty: the email address. */
+  username: string;
+  /**
+   * The server settings in use came from a lookup (Use These Settings was pressed) and are
+   * unchanged, or null. While set, the server settings are sent even with Server Settings
+   * closed, and the desktop app is told which hosts were looked up (sec L2).
+   */
+  lookedUp: LookedUpServers | null;
+  /**
+   * Which server hosts came from a lookup (Use These Settings), kept per host (sec N1): an
+   * edit drops only the host field it changed, so a looked-up host that stays is still held
+   * to public addresses at Add Account, even after the Login Name or a port changed.
+   */
+  lookedUpHosts: LookedUpHosts | null;
+  /**
+   * The values a lookup or Detect Settings put into the server settings, or null. A new
+   * address or a new Detect Settings clears the fields that still hold them (sec L1): one
+   * address's servers are never used for another.
+   */
+  filled: Partial<FilledServers> | null;
+}
+
+/** Server settings used from a lookup, unchanged. */
+export interface LookedUpServers {
+  /** The host that published them (D12). */
+  from: string;
+}
+
+/** The looked-up IMAP and SMTP hosts still in the fields, and the private-network tick. */
+export interface LookedUpHosts {
+  /** The looked-up IMAP host, or null once the IMAP host field was changed. */
+  imap: string | null;
+  /** The looked-up SMTP host, or null once the SMTP host field was changed. */
+  smtp: string | null;
+  /**
+   * The hosts Use A Server On A Private Network named and that tick freed (sec N5): only
+   * the hosts shown as on a private network, and only when it was ticked.
+   */
+  privateHosts: string[];
+}
+
+/** `marks` after `patch`: a host field that changed loses its looked-up mark (sec N1). */
+export function keptLookedUpHosts(
+  d: AccountDraft,
+  patch: Partial<AccountDraft>,
+): LookedUpHosts | null {
+  const marks = d.lookedUpHosts;
+  if (marks === null) return null;
+  const imap = patch.imapHost !== undefined && patch.imapHost !== d.imapHost ? null : marks.imap;
+  const smtp = patch.smtpHost !== undefined && patch.smtpHost !== d.smtpHost ? null : marks.smtp;
+  if (imap === null && smtp === null) return null;
+  return { imap, smtp, privateHosts: marks.privateHosts };
+}
+
+/** The looked-up hosts still used by `d`, and those the private-network tick freed. */
+export function lookedUpRequest(
+  d: AccountDraft,
+): { hosts: string[]; privateHosts: string[] } | null {
+  const marks = d.lookedUpHosts;
+  if (marks === null) return null;
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const hosts: string[] = [];
+  if (marks.imap !== null && same(marks.imap, d.imapHost)) hosts.push(marks.imap);
+  if (
+    marks.smtp !== null &&
+    same(marks.smtp, d.smtpHost) &&
+    !hosts.some((h) => same(h, marks.smtp ?? ""))
+  )
+    hosts.push(marks.smtp);
+  if (hosts.length === 0) return null;
+  const privateHosts = marks.privateHosts.filter((p) => hosts.some((h) => same(h, p)));
+  return { hosts, privateHosts };
+}
+
+/** The server settings fields a lookup or detection fills in. */
+export type FilledServers = Pick<
+  AccountDraft,
+  "imapHost" | "imapSecurity" | "smtpHost" | "smtpSecurity" | "username"
+>;
+
+const SERVER_FIELDS = ["imapHost", "imapSecurity", "smtpHost", "smtpSecurity", "username"] as const;
+
+/** Whether `patch` changes any server setting of `d`. */
+export function changesServers(d: AccountDraft, patch: Partial<AccountDraft>): boolean {
+  return SERVER_FIELDS.some((k) => patch[k] !== undefined && patch[k] !== d[k]);
+}
+
+/**
+ * `d` without what an earlier lookup or detection filled in: each field still holding
+ * the filled value goes back to empty (or the Mailcow layout's ports); anything the person
+ * typed stays. The looked-up mark goes too.
+ */
+export function withoutFilled(d: AccountDraft): AccountDraft {
+  const f = d.filled;
+  if (f === null)
+    return d.lookedUp === null && d.lookedUpHosts === null
+      ? d
+      : { ...d, lookedUp: null, lookedUpHosts: null };
+  const empty = emptyDraft();
+  const out: AccountDraft = { ...d, lookedUp: null, lookedUpHosts: null, filled: null };
+  if (d.imapHost === f.imapHost) out.imapHost = empty.imapHost;
+  if (d.imapSecurity === f.imapSecurity) out.imapSecurity = empty.imapSecurity;
+  if (d.smtpHost === f.smtpHost) out.smtpHost = empty.smtpHost;
+  if (d.smtpSecurity === f.smtpSecurity) out.smtpSecurity = empty.smtpSecurity;
+  if (f.username !== undefined && d.username === f.username) out.username = empty.username;
+  return out;
+}
+
+function filledFrom(d: AccountDraft): FilledServers {
+  return {
+    imapHost: d.imapHost,
+    imapSecurity: d.imapSecurity,
+    smtpHost: d.smtpHost,
+    smtpSecurity: d.smtpSecurity,
+    username: d.username,
+  };
 }
 
 /** The Mailcow layout: IMAP 993 with TLS, SMTP 587 with STARTTLS. */
@@ -48,20 +166,50 @@ export function emptyDraft(): AccountDraft {
     imapSecurity: "993-tls",
     smtpHost: "",
     smtpSecurity: "587-starttls",
+    username: "",
+    lookedUp: null,
+    lookedUpHosts: null,
+    filled: null,
   };
+}
+
+/** The server settings fields are what is sent (typed, or used from a lookup). */
+export function sendsServers(d: AccountDraft): boolean {
+  return d.manual || d.lookedUp !== null;
 }
 
 export function withoutPassword(d: AccountDraft): AccountDraft {
   return { ...d, password: "", smtpPassword: "" };
 }
 
-/** Detect Settings. */
+/**
+ * Detect Settings: the published settings first (`lookup`), then the Mailcow layout
+ * (`layout`) when the domain publishes none (D1).
+ */
 export type DetectState =
   | { kind: "idle" }
-  | { kind: "busy"; email: string }
-  | { kind: "found"; host: string }
-  | { kind: "notFound"; domain: string }
-  | { kind: "failed"; message: string };
+  | { kind: "busy"; email: string; domain: string; step: "lookup" | "layout" }
+  /**
+   * The domain published settings: shown in full, used only once confirmed (`used`).
+   */
+  | {
+      kind: "lookedUp";
+      lookup: MailSettingsLookup & { found: FoundMailSettings };
+      confirm: LookupConfirm;
+      used: boolean;
+    }
+  /** Nothing published (`lookup`, when asked), and the Mailcow layout answered. */
+  | { kind: "found"; host: string; lookup: MailSettingsLookup | null }
+  /** Neither published settings nor the Mailcow layout. */
+  | { kind: "notFound"; domain: string; lookup: MailSettingsLookup | null }
+  /** Published settings WeMailIt does not use (unencrypted only, redirected away, private). */
+  | { kind: "notUsable"; lookup: MailSettingsLookup }
+  /**
+   * D5: after Use These Settings the person changed a server setting. The found box (its
+   * ticks and its "published by") is gone; `from` is where the settings were found.
+   */
+  | { kind: "changed"; from: string }
+  | { kind: "failed"; title: string; message: string };
 
 /** What is wrong, and where it is shown. */
 export interface FormProblems {
@@ -72,6 +220,10 @@ export interface FormProblems {
   smtpPassword?: string | undefined;
   imapHost?: string | undefined;
   smtpHost?: string | undefined;
+  /** Login Name. */
+  username?: string | undefined;
+  /** Detect Settings found settings that were not confirmed (Use These Settings). */
+  lookup?: string | undefined;
   /** A connection problem, under the incoming or the outgoing server. */
   server?: { where: "imap" | "smtp"; text: ServerProblemText } | undefined;
   /** The mail server asked to wait. */
@@ -89,9 +241,13 @@ export function validateDraft(d: AccountDraft): FormProblems {
   if (!d.name.trim()) p.name = "Enter your name.";
   if (!isEmail(d.email)) p.email = EMAIL_MESSAGE;
   if (!d.password) p.password = PASSWORD_MESSAGE;
-  if (d.manual) {
+  if (sendsServers(d)) {
     if (!normaliseHost(d.imapHost)) p.imapHost = "Enter the IMAP host name.";
     if (!normaliseHost(d.smtpHost)) p.smtpHost = "Enter the SMTP host name.";
+    // The Login Name is only sent with the server settings, so only checked then.
+    const login = d.username.trim();
+    if (login.length > 256 || /[^\x21-\x7e]/.test(login))
+      p.username = "Use at most 256 letters, digits or symbols, without spaces.";
   }
   return p;
 }
@@ -122,29 +278,58 @@ export function mailcowHost(email: string): string {
 
 /** The server the check signs in to first. */
 export function incomingHost(d: AccountDraft): string {
-  return d.manual ? d.imapHost.trim() : mailcowHost(d.email);
+  return sendsServers(d) ? d.imapHost.trim() : mailcowHost(d.email);
 }
 
-/** `account_add`: the manual settings when they are open, else the Mailcow layout. */
+/**
+ * `account_add`: the server settings when they are open or were used from a lookup, else
+ * the Mailcow layout. The Login Name only with server settings.
+ */
 export function addRequest(d: AccountDraft): AddAccountRequest {
+  const servers = sendsServers(d);
+  const username = d.username.trim();
+  const lookedUp = servers ? lookedUpRequest(d) : null;
   return {
     displayName: d.name.trim(),
     email: d.email.trim(),
     password: d.password,
     smtpPassword: d.outgoing && d.smtpPassword ? d.smtpPassword : null,
-    ...(d.manual ? { servers: { imap: imapEndpoint(d), smtp: smtpEndpoint(d) } } : {}),
+    ...(servers ? { servers: { imap: imapEndpoint(d), smtp: smtpEndpoint(d) } } : {}),
+    ...(servers && username ? { username } : {}),
+    // The desktop app refuses a private address for these hosts unless the tick named them
+    // (sec L2, N1, N5): sent for every looked-up host still in use, also after other edits.
+    ...(lookedUp !== null ? { lookedUp } : {}),
   };
 }
 
 /** The settings a found Mailcow server uses, put into the manual fields. */
 export function withDetected(d: AccountDraft, host: string): AccountDraft {
-  return {
+  const out: AccountDraft = {
     ...d,
     imapHost: d.imapHost || host,
     smtpHost: d.smtpHost || host,
     imapSecurity: "993-tls",
     smtpSecurity: "587-starttls",
   };
+  // The Login Name is left as it is: detection does not fill it in.
+  const { imapHost, imapSecurity, smtpHost, smtpSecurity } = out;
+  return { ...out, filled: { imapHost, imapSecurity, smtpHost, smtpSecurity } };
+}
+
+/** Settings used from a lookup (Use These Settings), put into the server settings. */
+export function withLookedUp(
+  d: AccountDraft,
+  servers: FilledServers,
+  lookedUp: LookedUpServers,
+  privateHosts: string[],
+): AccountDraft {
+  const lookedUpHosts: LookedUpHosts = {
+    imap: servers.imapHost,
+    smtp: servers.smtpHost,
+    privateHosts,
+  };
+  const out: AccountDraft = { ...d, ...servers, lookedUp, lookedUpHosts };
+  return { ...out, filled: filledFrom(out) };
 }
 
 /**
@@ -169,7 +354,7 @@ export function problemsFromError(
   let manual = false;
   let outgoing = false;
   // The settings that were used, to name the server in the message.
-  const used = d.manual
+  const used = sendsServers(d)
     ? { imap: imapEndpoint(d), smtp: smtpEndpoint(d) }
     : {
         imap: { host: mailcowHost(d.email), port: 993, security: "tls" as const },
@@ -183,7 +368,10 @@ export function problemsFromError(
       outgoing = true;
       p.smtpPassword = f.message;
     } else if (f.field === "form") p.wait = f.message;
-    else if (f.field === "imap.host" || f.field === "smtp.host") {
+    else if (f.field === "username") {
+      manual = true;
+      p.username = f.message;
+    } else if (f.field === "imap.host" || f.field === "smtp.host") {
       const where = f.field === "imap.host" ? "imap" : "smtp";
       manual = true;
       if (CONNECT_CODES.has(f.code))

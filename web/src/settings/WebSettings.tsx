@@ -17,22 +17,32 @@ import type { FiltersClient } from "./filtersModel.ts";
 import { useLeaveGuard } from "./leaveGuard.tsx";
 import { MailSettingsPage } from "./MailSettingsPage.tsx";
 import type { SyncSettingsClient } from "./syncSettings.ts";
+import type { SignatureStore } from "../api/signatures.ts";
+import { SignaturesPage } from "./SignaturesPage.tsx";
+import { TagsPage } from "./TagsPage.tsx";
+import { TemplatesPage } from "./TemplatesPage.tsx";
+import type { TagsClient } from "./tagsModel.ts";
 import type { VacationClient } from "./vacationModel.ts";
 import { VacationPage } from "./VacationPage.tsx";
 
-type Page = "mail" | "filters" | "calendar" | "vacation";
+type Page = "mail" | "filters" | "tags" | "calendar" | "vacation" | "signatures" | "templates";
 
 const NAV: { page: Page; icon: IconName; label: string }[] = [
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
+  { page: "tags", icon: "tag", label: "Tags" },
   { page: "calendar", icon: "calendar", label: "Calendar" },
   { page: "vacation", icon: "away", label: "Vacation Reply" },
+  { page: "signatures", icon: "pen", label: "Signatures" },
+  { page: "templates", icon: "notes", label: "Templates" },
 ];
 
 export interface WebSettingsProps {
   client: SyncSettingsClient;
   /** The rules kept on the mail server (Settings → Filters); without it there is no Filters page. */
   filters?: FiltersClient | null | undefined;
+  /** The person's tag list (Settings → Tags); without it there is no Tags page. */
+  tags?: TagsClient | null | undefined;
   /** How the person signed in: Filters explains what a single sign-on session cannot do. */
   session?: SessionMethod | undefined;
   /** Back To Mail. */
@@ -51,14 +61,25 @@ export interface WebSettingsProps {
   vacationTag?: "On" | "Ended" | null | undefined;
   /** After the vacation reply was saved: the reply now (the bar in the mail window shows it). */
   onVacationSaved?: ((view: VacationWire) => void) | undefined;
-  /** Opened with this page (Edit in the mail window's vacation bar), for this account. */
-  startPage?: "vacation" | null | undefined;
+  /**
+   * Opened with this page: Edit in the mail window's vacation bar (for this account), or
+   * Manage Tags… in the folder pane or the tag popover.
+   */
+  startPage?: "vacation" | "tags" | "signatures" | "templates" | null | undefined;
   startAccountId?: string | null | undefined;
+  /**
+   * Settings → Signatures and Settings → Templates (signatures-templates.html), kept on the
+   * WeMailIt server (D24). Without it there are no such pages.
+   */
+  signatures?: SignatureStore | null | undefined;
+  /** The mail accounts, as the signature defaults name them. */
+  accounts?: { id: string; address: string }[] | undefined;
 }
 
 export function WebSettings({
   client,
   filters,
+  tags,
   session,
   onBack,
   account,
@@ -70,16 +91,22 @@ export function WebSettings({
   onVacationSaved,
   startPage,
   startAccountId,
+  signatures,
+  accounts,
 }: WebSettingsProps) {
   const [page, setPage] = useState<Page>(startPage ?? "mail");
   const shown =
     page === "filters" && filters
       ? "filters"
-      : page === "calendar" && calendar
-        ? "calendar"
-        : page === "vacation" && vacation
-          ? "vacation"
-          : "mail";
+      : page === "tags" && tags
+        ? "tags"
+        : page === "calendar" && calendar
+          ? "calendar"
+          : page === "vacation" && vacation
+            ? "vacation"
+            : (page === "signatures" || page === "templates") && signatures
+              ? page
+              : "mail";
   // Unsaved changes in the rule editor: every way out of the page asks first.
   const leave = useLeaveGuard();
   const menu: AccountProps | undefined = account && {
@@ -120,8 +147,10 @@ export function WebSettings({
               {NAV.filter(
                 (n) =>
                   (n.page !== "filters" || filters) &&
+                  (n.page !== "tags" || tags) &&
                   (n.page !== "calendar" || calendar) &&
-                  (n.page !== "vacation" || vacation),
+                  (n.page !== "vacation" || vacation) &&
+                  ((n.page !== "signatures" && n.page !== "templates") || signatures),
               ).map((n) => (
                 <li key={n.page}>
                   <button
@@ -153,6 +182,20 @@ export function WebSettings({
                 onDirtyChange={leave.onDirtyChange}
                 guardUnload
               />
+            ) : shown === "tags" && tags ? (
+              <TagsPage client={tags} />
+            ) : shown === "signatures" && signatures ? (
+              <SignaturesPage
+                store={signatures}
+                accounts={accounts ?? []}
+                onDirtyChange={leave.onDirtyChange}
+              />
+            ) : shown === "templates" && signatures ? (
+              <TemplatesPage
+                store={signatures}
+                accounts={accounts ?? []}
+                onDirtyChange={leave.onDirtyChange}
+              />
             ) : shown === "calendar" && calendar ? (
               <CalendarSettingsPage client={calendar} app="web" onSaved={onCalendarSaved} />
             ) : shown === "vacation" && vacation ? (
@@ -175,7 +218,12 @@ export function WebSettings({
                 }
               />
             ) : (
-              <MailSettingsPage client={client} app="web" onSaved={onSaved} />
+              <MailSettingsPage
+                client={client}
+                app="web"
+                onSaved={onSaved}
+                searchPerson={account?.user.email}
+              />
             )}
           </div>
         </div>

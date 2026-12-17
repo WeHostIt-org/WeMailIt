@@ -14,7 +14,17 @@
  *   attribute value. `toText` builds the plain-text alternative that is always sent.
  * - `renderBlocks` turns the model into DOM nodes with `createElement` and text nodes
  *   (never `innerHTML`), for putting sanitised pastes and saved drafts into the editor.
+ *
+ * Pictures put in the text are the one kind of image the model holds: an `img` is kept
+ * only when it names one of the draft's own pictures (`PictureOptions`), and the editor
+ * shows it from a `data:` URL made from the draft's bytes. In pasted HTML a picture
+ * carried inside it (`data:image/…`) becomes a new picture of the draft, read and checked
+ * from those bytes (`adopt`); a picture on the internet is never fetched and is left out
+ * (`dropped`). A picture is a line of its own, never inside a list item: one found in a
+ * list item ends the list there and follows that item.
  */
+
+import { type PictureSize, SIZE_WIDTH } from "./inlinePictures.ts";
 
 /** Formatting of a run of text. */
 export interface Marks {
@@ -33,7 +43,98 @@ export interface Inline extends Marks {
 export type Block =
   | { kind: "paragraph"; content: Inline[] }
   | { kind: "bullets" | "numbers"; items: Inline[][] }
-  | { kind: "quote"; children: Block[] };
+  | { kind: "quote"; children: Block[] }
+  | PictureBlock;
+
+/**
+ * A picture in the text, on a line of its own: `id` is its Content-ID (the picture's
+ * bytes are the draft's, see `inlinePictures.ts`); `alt` its description, as text.
+ */
+export interface PictureBlock {
+  kind: "picture";
+  id: string;
+  alt: string;
+  size: PictureSize;
+}
+
+/**
+ * Which pictures the DOM may name: the draft's own, by Content-ID. Without it every
+ * picture is dropped (pastes, drops), as before.
+ */
+export interface PictureOptions {
+  known: (id: string) => boolean;
+  /**
+   * Pasted content only: a picture inside it (`data:image/…`), read from its own bytes;
+   * answers the new picture's Content-ID, or null when it cannot go in the text.
+   */
+  adopt?: (src: string, alt: string) => string | null;
+  /** Pasted content only: a picture that was left out, and whether it is on the internet. */
+  dropped?: (remote: boolean) => void;
+}
+
+/** Whether a picture's address is on the internet (it would be fetched to be shown). */
+function isRemote(src: string): boolean {
+  return /^(https?:)?\/\//i.test(src.trim());
+}
+
+/** The longest description kept (the engine has no limit; a description is a line). */
+export const MAX_DESCRIPTION = 500;
+
+/** A Content-ID the composer writes into its own HTML: printable, no `<>"`, short. */
+export function safeContentId(id: string): boolean {
+  return id.length > 0 && id.length <= 250 && /^[\x21-\x7e]+$/.test(id) && !/[<>"]/.test(id);
+}
+
+function pictureSizeOf(el: Element): PictureSize {
+  for (const size of ["small", "medium", "large", "original"] as const)
+    if (el.classList.contains(`pic--${size}`)) return size;
+  const width = Number(el.getAttribute("width") ?? "");
+  if (!Number.isFinite(width) || width <= 0) return "original";
+  if (width <= SIZE_WIDTH.small) return "small";
+  if (width <= SIZE_WIDTH.medium) return "medium";
+  if (width <= SIZE_WIDTH.large) return "large";
+  return "original";
+}
+
+/**
+ * The picture an `img` names: the editor's own (`data-picture`), a saved `cid:`, or (in
+ * pasted content, `adopt`) a picture carried inside it as a `data:` address. Every other
+ * picture is left out and, when pasted, reported (`dropped`).
+ */
+function pictureOf(el: Element, opts: PictureOptions | undefined): PictureBlock | null {
+  if (!opts) return null;
+  const alt = normaliseText(el.getAttribute("alt") ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_DESCRIPTION);
+  const src = (el.getAttribute("src") ?? "").trim();
+  let id = el.getAttribute("data-picture");
+  if (id !== null && !(safeContentId(id) && opts.known(id))) id = null;
+  if (id === null && /^cid:/i.test(src)) {
+    try {
+      const cid = decodeURIComponent(src.slice(4));
+      if (safeContentId(cid) && opts.known(cid)) id = cid;
+    } catch {
+      // Not a Content-ID: left out below.
+    }
+  }
+  // Pasted from another draft or another program: its own bytes, never the network.
+  if (id === null && opts.adopt && /^data:image\//i.test(src)) id = opts.adopt(src, alt);
+  if (id === null) {
+    opts.dropped?.(isRemote(src));
+    return null;
+  }
+  return { kind: "picture", id, alt, size: pictureSizeOf(el) };
+}
+
+/** The pictures inside an element, as pictures (the others are reported and left out). */
+function picturesInside(el: Element, opts: PictureOptions | undefined): PictureBlock[] {
+  if (!opts) return [];
+  return Array.from(el.querySelectorAll("img")).flatMap((img) => {
+    const p = pictureOf(img, opts);
+    return p ? [p] : [];
+  });
+}
 
 const SAFE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
@@ -262,7 +363,13 @@ function inlinesOf(node: Node, marks: Marks, depth: number): Inline[] {
   return out;
 }
 
-function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
+function walkBlocks(
+  node: Node,
+  b: Builder,
+  marks: Marks,
+  depth: number,
+  opts?: PictureOptions,
+): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === 3) {
       b.text(normaliseText(child.nodeValue ?? ""), marks);
@@ -271,6 +378,19 @@ function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
     if (child.nodeType !== 1) continue;
     const el = child as Element;
     const tag = el.localName;
+    // A picture still being prepared holds nothing yet (its picture replaces it).
+    if (el.hasAttribute("data-preparing")) continue;
+    if (tag === "img" || tag === "picture") {
+      const img = tag === "img" ? el : el.querySelector("img");
+      const picture = img ? pictureOf(img, opts) : null;
+      if (picture) b.add(picture);
+      continue;
+    }
+    if (tag === "svg" && opts?.dropped)
+      for (const image of Array.from(el.querySelectorAll("image")))
+        opts.dropped(
+          isRemote(image.getAttribute("href") ?? image.getAttribute("xlink:href") ?? ""),
+        );
     if (DROP.has(tag)) continue;
     if (depth > MAX_DEPTH) {
       b.text(normaliseText(el.textContent), marks);
@@ -282,20 +402,40 @@ function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
       continue;
     }
     if (tag === "ul" || tag === "ol") {
-      const items = Array.from(el.children)
-        .map((li) => inlinesOf(li, marks, depth + 1))
-        .filter((item) => item.length > 0);
+      const kind = tag === "ul" ? "bullets" : "numbers";
+      // A list item holds text only: a picture in one ends the list there and stands on
+      // its own line after that item, and the list goes on after it (nothing is lost, and
+      // the editor shows it the same way, see `liftPictures`).
+      let items: Inline[][] = [];
+      let any = false;
+      const endList = () => {
+        if (items.length > 0) b.add({ kind, items });
+        items = [];
+      };
+      for (const li of Array.from(el.children)) {
+        const item = inlinesOf(li, marks, depth + 1);
+        if (item.length > 0) {
+          items.push(item);
+          any = true;
+        }
+        const pictures = picturesInside(li, opts);
+        if (pictures.length > 0) {
+          any = true;
+          endList();
+          for (const p of pictures) b.add(p);
+        }
+      }
       // Text directly inside the list (not in an item) becomes an item too.
-      if (items.length === 0) {
+      if (!any) {
         const loose = inlinesOf(el, marks, depth + 1);
         if (loose.length > 0) items.push(loose);
       }
-      if (items.length > 0) b.add({ kind: tag === "ul" ? "bullets" : "numbers", items });
+      endList();
       continue;
     }
     if (tag === "blockquote") {
       const inner = new Builder();
-      walkBlocks(el, inner, marks, depth + 1);
+      walkBlocks(el, inner, marks, depth + 1, opts);
       inner.flush();
       if (inner.blocks.length > 0) b.add({ kind: "quote", children: inner.blocks });
       continue;
@@ -303,15 +443,16 @@ function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
     if (tag === "li") {
       const item = inlinesOf(el, marks, depth + 1);
       if (item.length > 0) b.add({ kind: "bullets", items: [item] });
+      for (const p of picturesInside(el, opts)) b.add(p);
       continue;
     }
     if (BLOCK.has(tag)) {
       b.flush();
-      walkBlocks(el, b, marksInside(el, marks), depth + 1);
+      walkBlocks(el, b, marksInside(el, marks), depth + 1, opts);
       b.flush();
       continue;
     }
-    walkBlocks(el, b, marksInside(el, marks), depth + 1);
+    walkBlocks(el, b, marksInside(el, marks), depth + 1, opts);
   }
 }
 
@@ -333,9 +474,9 @@ function mergeLists(blocks: Block[]): Block[] {
 }
 
 /** The allow-listed content of a DOM tree (see the module comment). */
-export function blocksFromDom(root: Node): Block[] {
+export function blocksFromDom(root: Node, opts?: PictureOptions): Block[] {
   const b = new Builder();
-  walkBlocks(root, b, {}, 0);
+  walkBlocks(root, b, {}, 0, opts);
   b.flush();
   // Leading and trailing empty paragraphs say nothing.
   const blocks = mergeLists(b.blocks);
@@ -349,9 +490,31 @@ function isEmptyBlock(block: Block | undefined): boolean {
 }
 
 /** Pasted or dropped HTML, sanitised. The HTML is parsed into an inert document. */
-export function blocksFromHtml(html: string): Block[] {
+export function blocksFromHtml(html: string, opts?: PictureOptions): Block[] {
   const doc = new DOMParser().parseFromString(html, "text/html");
-  return blocksFromDom(doc.body);
+  return blocksFromDom(doc.body, opts);
+}
+
+/** The pictures the text holds, in order (one picture can be in the text twice). */
+export function picturesOf(blocks: Block[]): PictureBlock[] {
+  return blocks.flatMap((b): PictureBlock[] =>
+    b.kind === "picture" ? [b] : b.kind === "quote" ? picturesOf(b.children) : [],
+  );
+}
+
+/** The text with every picture taken out (switching to Plain Text, decision 16). */
+export function withoutPictures(blocks: Block[]): Block[] {
+  return blocks.flatMap((b): Block[] => {
+    if (b.kind === "picture")
+      return [{ kind: "paragraph", content: [{ text: pictureText(b.alt) }] }];
+    if (b.kind === "quote") return [{ kind: "quote", children: withoutPictures(b.children) }];
+    return [b];
+  });
+}
+
+/** How a picture reads in plain text: "[Picture: Beach at dusk]". */
+export function pictureText(alt: string): string {
+  return alt.trim() === "" ? "[Picture]" : `[Picture: ${alt.trim()}]`;
 }
 
 /** Plain text as paragraphs, one per line. */
@@ -383,6 +546,7 @@ export function hasFormatting(blocks: Block[]): boolean {
       case "numbers":
         return true;
       case "quote":
+      case "picture":
         return true;
     }
   });
@@ -418,10 +582,30 @@ function inlineHtml(inlines: Inline[]): string {
     .join("");
 }
 
-function blocksHtml(blocks: Block[]): string {
+/** A picture's natural width, when known (a size never makes a picture larger). */
+export type WidthOf = (id: string) => number | null;
+
+/** The width attribute a picture is sent with; null for Original. */
+export function pictureWidth(b: PictureBlock, widthOf?: WidthOf): number | null {
+  if (b.size === "original") return null;
+  const natural = widthOf?.(b.id) ?? null;
+  const wanted = SIZE_WIDTH[b.size];
+  return natural !== null && natural < wanted ? natural : wanted;
+}
+
+function blocksHtml(blocks: Block[], widthOf?: WidthOf): string {
   return blocks
     .map((b) => {
       switch (b.kind) {
+        case "picture": {
+          if (!safeContentId(b.id)) return "";
+          const width = pictureWidth(b, widthOf);
+          // Never wider than the text, whatever size was chosen. The class keeps the size
+          // chosen when the draft is opened again (a small picture's width says nothing).
+          return `<div><img src="cid:${escapeHtml(b.id)}" alt="${escapeHtml(b.alt)}"${
+            width === null ? "" : ` width="${String(width)}"`
+          } class="pic--${b.size}" style="max-width:100%;height:auto"></div>`;
+        }
         case "paragraph":
           return b.content.length === 0 ? "<div><br></div>" : `<div>${inlineHtml(b.content)}</div>`;
         case "bullets":
@@ -430,15 +614,18 @@ function blocksHtml(blocks: Block[]): string {
           return `<${tag}>${b.items.map((item) => `<li>${inlineHtml(item)}</li>`).join("")}</${tag}>`;
         }
         case "quote":
-          return `<blockquote>${blocksHtml(b.children)}</blockquote>`;
+          return `<blockquote>${blocksHtml(b.children, widthOf)}</blockquote>`;
       }
     })
     .join("");
 }
 
-/** The HTML that is sent: the allow-listed elements only, every value escaped. */
-export function toHtml(blocks: Block[]): string {
-  return blocksHtml(blocks);
+/**
+ * The HTML that is sent: the allow-listed elements only, every value escaped. A picture
+ * is an `img` with its `cid:` address (sent with it, `multipart/related`).
+ */
+export function toHtml(blocks: Block[], widthOf?: WidthOf): string {
+  return blocksHtml(blocks, widthOf);
 }
 
 function inlineText(inlines: Inline[]): string {
@@ -473,6 +660,8 @@ function blocksText(blocks: Block[]): string[] {
         );
       case "quote":
         return blocksText(b.children).map((line) => (line === "" ? ">" : `> ${line}`));
+      case "picture":
+        return [pictureText(b.alt)];
     }
   });
 }
@@ -505,12 +694,40 @@ function appendInlines(doc: Document, parent: Node, inlines: Inline[]): void {
   }
 }
 
+/** The `data:` URL the editor shows a picture from; null while it is not there. */
+export type PictureSrc = (id: string) => string | null;
+
+/**
+ * A picture as the editor holds it: a line of its own that cannot be typed into, with the
+ * picture named by `data-picture`, its size as a class and its description as `alt`.
+ * Only a `data:image/` URL is ever set as its address.
+ */
+export function renderPicture(doc: Document, b: PictureBlock, src?: PictureSrc): HTMLElement {
+  const wrap = doc.createElement("div");
+  wrap.className = "pic-line";
+  wrap.setAttribute("contenteditable", "false");
+  const img = doc.createElement("img");
+  img.setAttribute("data-picture", b.id);
+  img.className = `pic pic--${b.size}`;
+  img.setAttribute("alt", b.alt);
+  img.setAttribute("draggable", "false");
+  img.setAttribute("tabindex", "-1");
+  const url = src?.(b.id) ?? null;
+  if (url?.startsWith("data:image/")) img.setAttribute("src", url);
+  else img.classList.add("pic--loading");
+  wrap.appendChild(img);
+  return wrap;
+}
+
 /** DOM nodes for the model, built element by element (never from an HTML string). */
-export function renderBlocks(doc: Document, blocks: Block[]): DocumentFragment {
+export function renderBlocks(doc: Document, blocks: Block[], src?: PictureSrc): DocumentFragment {
   const fragment = doc.createDocumentFragment();
   const add = (parent: Node, list: Block[]) => {
     for (const b of list) {
       switch (b.kind) {
+        case "picture":
+          parent.appendChild(renderPicture(doc, b, src));
+          break;
         case "paragraph": {
           const div = doc.createElement("div");
           if (b.content.length === 0) div.appendChild(doc.createElement("br"));

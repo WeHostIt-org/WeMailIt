@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use axum::http::StatusCode;
 use common::{default_setup, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, API_KEY, CLIENT_SECRET};
 use serde_json::json;
+use wemailit_core::TestHooks;
+use wemailit_server::mail::MailOptions;
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -46,6 +48,62 @@ async fn expected_setup_answers(c: &mut common::Client<'_>) {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["outcome"], "address_not_allowed");
+    // Look Up with an address it refuses before anything is fetched, and one
+    // that reaches the lookup (its names come from the test's table and
+    // point to this machine, which a lookup never fetches from): neither
+    // address is ever logged.
+    let r = c
+        .post(
+            "/api/v1/setup/mail-server/look-up",
+            &json!({ "email": "logged.never@intranet" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let r = c
+        .post(
+            "/api/v1/setup/mail-server/look-up",
+            &json!({ "email": "looked.up.never.logged@example.test" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json()["tried"],
+        json!([
+            { "source": "autoconfig_host", "problem": "unreachable" },
+            { "source": "well_known", "problem": "unreachable" },
+        ])
+    );
+}
+
+/// Look Up logs its outcome under a fixed engine owner, and never an
+/// address typed for it.
+fn lookups_are_logged_without_addresses(logs: &str) {
+    assert!(
+        !logs.contains("logged.never") && !logs.contains("looked.up.never"),
+        "an address typed for Look Up is not logged"
+    );
+    let looked_up = logs
+        .lines()
+        .find(|l| l.contains("mail settings looked up"))
+        .expect("the lookup's outcome is logged");
+    // The engine owner is a fixed label, nothing derived from the setup token.
+    assert!(looked_up.contains("owner=setup-lookup"), "{looked_up}");
+}
+
+/// A server that prints its setup codes, where Look Up's names point to this
+/// machine (which a lookup never fetches from).
+fn server() -> TestServer {
+    let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    TestServer::builder()
+        .setup_codes_to_log()
+        .mail(MailOptions {
+            test_hooks: TestHooks::default().with_feed_names(&[
+                ("autoconfig.example.test", loopback),
+                ("example.test", loopback),
+            ]),
+            ..MailOptions::default()
+        })
+        .build()
 }
 
 #[tokio::test]
@@ -58,7 +116,7 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
         .with_ansi(false)
         .init();
 
-    let s = TestServer::builder().setup_codes_to_log().build();
+    let s = server();
     let logged = capture.text();
     let line = logged
         .lines()
@@ -137,6 +195,7 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
         !logs.contains("169.254.169.254"),
         "a detected host is not logged"
     );
+    lookups_are_logged_without_addresses(&logs);
     let errors: Vec<&str> = logs.lines().filter(|l| l.contains(" ERROR ")).collect();
     assert!(errors.is_empty(), "unexpected ERROR lines: {errors:#?}");
     for secret in [

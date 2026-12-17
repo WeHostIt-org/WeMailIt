@@ -1,0 +1,855 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Desktop: Open In Your Browser Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as people-and-devices.html (web/src/styles/
+   tokens.css, WeManageIt "Graphite"), trimmed to what this mockup uses.
+   "Mockup-only" ones belong to the review strip, the notes and the
+   drawn window frame, not to the product. This mockup adds no product
+   token.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  /* Status */
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  /* Tags and avatars */
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --avatar-3-bg: var(--tag-blue-bg); --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Radii, borders */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --reader-max: 860px;
+  --content-max: 780px;
+  --field-max: 440px;
+
+  /* Desktop accounts (as desktop-accounts.html) */
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+  --spin-duration: 900ms;
+
+  /* Administration (as single-sign-on-people.html) */
+  --admin-nav-w: 200px;
+  --kv-label-w: 150px;
+
+  /* People And Devices (as people-and-devices.html) */
+  --pd-lock-w: 520px;
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+
+/* ---------- Buttons ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+/* Callouts */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as people-and-devices.html)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); }
+.decisions li::before { content: "D" counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); margin-top: var(--space-5); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   APP SHELL (desktop app, as people-and-devices.html view 7)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; overflow: hidden; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.win-cap { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; container: page / inline-size; }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-6); }
+.page-head > div { flex: 1; min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+.side-layout { display: grid; grid-template-columns: var(--admin-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.side-nav { position: sticky; top: var(--space-0); }
+.side-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.side-nav ul { display: grid; gap: var(--space-1); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item .nav-l { flex: 1; }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+@container page (max-width: 760px) {
+  .side-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+  .side-nav { position: static; }
+  .side-nav .sub-head { display: none; }
+  .side-nav ul { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .side-nav .nav-item { width: auto; border: var(--border-width) solid var(--color-border); }
+}
+
+/* Cards */
+.set-card { container: card / inline-size; background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); row-gap: var(--space-5); align-items: center; padding: var(--space-7); }
+.set-icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.set-icon.on { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.set-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.set-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.head-act { display: flex; flex-wrap: wrap; gap: var(--space-4); justify-content: flex-end; }
+.set-body { padding: var(--space-0) var(--space-7) var(--space-7) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); display: grid; gap: var(--space-6); }
+.set-body.flush { padding-left: var(--space-7); }
+.kv-row { display: grid; grid-template-columns: var(--kv-label-w) minmax(0, 1fr); column-gap: var(--space-6); row-gap: var(--space-1); align-items: center; padding: var(--space-5) var(--space-7) var(--space-5) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.kv-row dt { color: var(--color-text-muted); }
+.kv-row dd { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); overflow-wrap: anywhere; }
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3) var(--space-6); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.kv dt { color: var(--color-text-muted); }
+.kv dd { min-width: 0; overflow-wrap: anywhere; }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* Lock screen (as people-and-devices.html) */
+.lock-screen { height: 100%; min-height: var(--app-min-h); display: grid; place-items: center; padding: var(--space-9); background: var(--color-bg-app); }
+.lock-card { width: var(--pd-lock-w); max-width: 100%; display: grid; justify-items: center; gap: var(--space-5); padding: var(--space-10) var(--space-9); text-align: center; background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.lock-card h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lock-card p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.lock-card .kv { text-align: left; margin-top: var(--space-3); }
+.lock-card .acts-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); margin-top: var(--space-4); }
+
+/* ---------- Your WeMailIt Account card (new in this mockup) ---------- */
+.ob-row { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); row-gap: var(--space-5); align-items: start; padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.ob-title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.ob-row > .callout { grid-column: 2 / -1; }
+.ob-status { display: flex; align-items: flex-start; gap: var(--space-2); margin-top: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text-muted); }
+.ob-status:empty { margin-top: var(--space-0); }
+.ob-status .icon { margin-top: var(--space-1); color: var(--color-success); }
+.ob-status b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.ob-addr { display: inline-block; max-width: 100%; padding: var(--space-2) var(--space-4); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-xs); color: var(--color-text); user-select: all; overflow-wrap: anywhere; }
+.ob-foot { padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+@container card (max-width: 620px) {
+  .set-head, .ob-row { grid-template-columns: var(--avatar-md) minmax(0, 1fr); }
+  .set-head > .head-act, .ob-row > .head-act { grid-column: 2; justify-content: flex-start; }
+  .set-body { padding-left: var(--space-7); }
+  .kv-row { grid-template-columns: minmax(0, 1fr); padding-left: var(--space-7); }
+}
+
+/* Narrow window frame (mockup-only: a window drawn at the app's smallest size) */
+.narrow-wrap { padding: var(--space-9); display: grid; justify-items: start; gap: var(--space-4); }
+.narrow-frame { width: var(--app-min-w); height: var(--app-min-h); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg-app); }
+
+/* =====================================================================
+   REFERENCE PAGE (last view)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .decisions li { font-size: var(--font-size-sm); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M18 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1H10"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7.5 18.5h9.5a3.5 3.5 0 0 0 1.4-6.7A5.5 5.5 0 0 0 8.6 9"/><path d="M5.8 10.3A4 4 0 0 0 7.5 18.5M4 4l16 16"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="linked" aria-pressed="true">1 Linked</button>
+    <button type="button" data-view="notlinked" aria-pressed="false">2 Not Linked</button>
+    <button type="button" data-view="after" aria-pressed="false">3 After Pressing</button>
+    <button type="button" data-view="trouble" aria-pressed="false">4 Unreachable And Locked</button>
+    <button type="button" data-view="narrow" aria-pressed="false">5 Narrow Window</button>
+    <button type="button" data-view="decisions" aria-pressed="false">6 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing opens and nothing is sent; all names are fictional. "Today" is Saturday 28 November 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Linked ===================== -->
+  <section class="view fill" data-view="linked" aria-label="Linked: Open In Your Browser" hidden>
+    <div class="view-main" data-host="linked"></div>
+    <aside class="notes" aria-labelledby="n-ln-h">
+      <h2 class="notes-h" id="n-ln-h">About This View</h2>
+      <p class="notes-p">Desktop app, Settings → WeMailIt Server, while the app is linked. The Linked card is unchanged from people-and-devices.html view 7 (with Check Now, which today's app already has). Below it, one new card: <b>Your WeMailIt Account</b>, with a row for Mail Accounts and a row for Sign-In Methods, each with <b>Open In Your Browser</b>.</p>
+      <p class="notes-p">Press a button here to see its row change (it always succeeds in this view; the failure is in view 3).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The pages stay on the server.</b> The app shows nothing of Mail Accounts or Sign-In Methods: no mailbox, no sign-in methods, no counts. The button only hands an address to the system browser through <code>links::open_server_page</code>.</li>
+          <li><b>Only the linked server's address.</b> The app builds it from its own saved link (the origin it linked to) and a fixed path written in the app: <code>/settings/mail-accounts</code> or <code>/settings/sign-in-methods</code>. Nothing from a page, a mail or a server reply is used (D3).</li>
+          <li><b>Sign-in happens in the browser,</b> on the server's own pages, as on the web. The app's link gives the browser nothing: no token, no code, no session.</li>
+          <li><b>No Unlink</b> anywhere, as before.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>Focus order:</b> Settings nav → Check Now → Mail Accounts' Open In Your Browser → Sign-In Methods' Open In Your Browser.</li>
+          <li><b>Accessible names:</b> both buttons show the same words, so each is named by its words and its row: "Open In Your Browser, Mail Accounts" and "Open In Your Browser, Sign-In Methods" (<code>aria-labelledby</code> = the button, then the row title; the visible words come first). The row's line is the description.</li>
+          <li>The card is a <code>section</code> named by its title; each row is a group named by its row title.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>D1</b>, <b>D3</b>, <b>D7</b>, <b>D8</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Not Linked ===================== -->
+  <section class="view fill" data-view="notlinked" aria-label="Not Linked" hidden>
+    <div class="view-main" data-host="notlinked"></div>
+    <aside class="notes" aria-labelledby="n-nl-h">
+      <h2 class="notes-h" id="n-nl-h">About This View</h2>
+      <p class="notes-p">The same page while the app is standalone, or after the administrator unlinked it. The Your WeMailIt Account card is not shown at all (D2): a standalone app has no WeMailIt account to open.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-nl">Not Linked</span>
+        <div class="segmented" role="group" aria-labelledby="c-nl" data-ctl="notlinked">
+          <button type="button" data-v="standalone">Standalone</button>
+          <button type="button" data-v="unlinked">Unlinked By Administrator</button>
+          <button type="button" data-v="explained">Not Recommended: Explained</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Standalone</b> and <b>Unlinked By Administrator</b> are exactly people-and-devices.html view 7; nothing is added.</li>
+          <li><b>Not Recommended: Explained</b> is drawn only so the owner can compare (D2's other option): a short line under the Not Linked card. It is not recommended.</li>
+          <li>The card appears as soon as the app is linked, and goes at the check-in that finds the app unlinked.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>D2</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. After Pressing ===================== -->
+  <section class="view fill" data-view="after" aria-label="After Pressing Open In Your Browser" hidden>
+    <div class="view-main" data-host="after"></div>
+    <aside class="notes" aria-labelledby="n-af-h">
+      <h2 class="notes-h" id="n-af-h">About This View</h2>
+      <p class="notes-p">What the row says after Open In Your Browser is pressed.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-af">After Pressing</span>
+        <div class="segmented" role="group" aria-labelledby="c-af" data-ctl="after">
+          <button type="button" data-v="opened">Opened In Your Browser</button>
+          <button type="button" data-v="failed">Browser Could Not Be Opened</button>
+          <button type="button" data-v="copied">Address Copied</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Opened In Your Browser</b> shows under the row's line, with "Sign in there if you are asked to." It stays until the person leaves the page; pressing again opens the page again (D4).</li>
+          <li><b>Your Browser Could Not Be Opened</b> shows the full address as plain text that can be selected (one click selects it all) and <b>Copy Address</b>, then <b>Try Again</b> (D5). The address is the server's public address and a fixed path: no token, no code, nothing secret.</li>
+          <li><b>Address Copied</b> confirms the copy in the same status line; the address stays on screen.</li>
+          <li>The app never says the page loaded or that the person is signed in: it only knows it handed the address to the browser.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>Focus stays on the pressed button</b> in every state; nothing moves it.</li>
+          <li>Each row has a status line (<code>role="status"</code>, present but empty from the start) so "Opened In Your Browser" and "Address Copied" are read out politely.</li>
+          <li>The failure box is <code>role="alert"</code>, read out at once. Focus order after the button: the address (it is text, so it is not a stop), Copy Address, Try Again. Copy Address is described by the address.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>D4</b>, <b>D5</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Unreachable And Locked ===================== -->
+  <section class="view fill" data-view="trouble" aria-label="Server Unreachable And Locked" hidden>
+    <div class="view-main" data-host="trouble"></div>
+    <aside class="notes" aria-labelledby="n-tr-h">
+      <h2 class="notes-h" id="n-tr-h">About This View</h2>
+      <p class="notes-p">The Linked card's existing trouble states (people-and-devices.html view 7, docs/desktop-server-link.md), and what happens to the new card in each.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-tr">Trouble</span>
+        <div class="segmented" role="group" aria-labelledby="c-tr" data-ctl="trouble">
+          <button type="button" data-v="offline">Server Unreachable</button>
+          <button type="button" data-v="locked">Locked By Administrator</button>
+          <button type="button" data-v="blocked">Account Blocked</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Server Unreachable:</b> the card stays and its buttons work, with one line saying the browser may not reach the server either (D6). The app's check-in failing does not prove the browser cannot get there (another network, a proxy, the server just back).</li>
+          <li><b>Locked By Administrator</b> and <b>Account Blocked</b> (and every other lock screen): unchanged. The lock screen replaces the whole app, so Settings and the card cannot be reached, and no Open In Your Browser is added to the lock screen (D6). Contact Your Administrator stays the way out.</li>
+          <li><b>Unlinked By Administrator</b> is in view 2: the card is gone.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>D6</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Narrow Window ===================== -->
+  <section class="view" data-view="narrow" aria-label="Narrow Window" hidden>
+    <div class="view-main" data-host="narrow"></div>
+    <aside class="notes" aria-labelledby="n-nw-h">
+      <h2 class="notes-h" id="n-nw-h">About This View</h2>
+      <p class="notes-p">The desktop window at its smallest size (800 × 560, as desktop-accounts.html). The page is then narrower than 760 px, so the Settings nav becomes a row of buttons above the page, as it already does.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-nw">Narrow Window</span>
+        <div class="segmented" role="group" aria-labelledby="c-nw" data-ctl="narrow">
+          <button type="button" data-v="linked">Linked</button>
+          <button type="button" data-v="failed">Browser Could Not Be Opened</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li>Below 620 px of card width, each row's button moves under its line, left-aligned, as the other cards' head buttons do.</li>
+          <li>The long address in the failure box wraps anywhere; it never scrolls sideways.</li>
+          <li>The page scrolls; the topbar and rail stay.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">No decisions of its own.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with a one-line reason. Approve by number ("all as recommended", or "all except D4: a toast"). Items marked Security change who or what could be reached. The owner already settled that the pages stay on the server and the desktop gets no new authority; nothing below reopens that.</p>
+
+        <div class="ref-block">
+          <h2>Open In Your Browser</h2>
+          <ol class="decisions">
+            <li><b>Where the entries sit.</b><span class="opts">Options: a new card, Your WeMailIt Account, under the Linked card on Settings → WeMailIt Server, with one row each for Mail Accounts and Sign-In Methods; two new entries in the desktop Settings nav, each opening a page that holds only the button; or two buttons inside the Linked card.</span><span class="rec">A new card under the Linked card. It keeps the nav to Accounts, WeMailIt Server, Appearance (nav entries would look like pages the app has), and keeps the Linked card read-only as approved.</span></li>
+            <li><b>What the page shows when the app is not linked.</b><span class="opts">Options: nothing (the card is absent); the card with its buttons greyed and a reason; or one line under the Not Linked card ("Link this app to open your WeMailIt account settings").</span><span class="rec">Nothing. A standalone app has no WeMailIt account to open, and a line about it would nudge people towards linking, which only their organisation should ask for.</span></li>
+            <li><b>Which address the button opens.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the linked server's origin from the app's own saved link plus a fixed path written in the app (<code>/settings/mail-accounts</code>, <code>/settings/sign-in-methods</code>), checked by <code>server_page_allowed</code>; the server's home page only; or an address the server sends back at check-in.</span><span class="rec">The saved origin plus a fixed path, never anything from page content, mail or a server reply. Nothing outside the app can then steer where it sends the person, and one press lands on the right page.</span><span class="unsure">Needs a small web change: today the web client keeps these pages in memory, not in the address. Only <code>/settings/sign-in-methods</code> is recognised (for the single sign-on return), and nothing opens Mail Accounts from <code>/settings/mail-accounts</code>; and after signing in the page must open the requested settings page instead of Mail. If the owner prefers no web change, the home page is the fallback (the person then chooses the page from the account menu).</span></li>
+            <li><b>What the app says after pressing.</b><span class="opts">Options: a status line in the row, "Opened In Your Browser. Sign in there if you are asked to.", kept until the page is left; a toast that disappears; or nothing.</span><span class="rec">The status line in the row. It is where the person was looking, it does not vanish before it is read, and it says why the browser may ask for a sign-in.</span></li>
+            <li><b>What the app does when the browser could not be opened.</b><span class="opts">Options: a red box with the full address as selectable plain text, Copy Address and Try Again; the address only; or an error message without the address.</span><span class="rec">The box with the address, Copy Address and Try Again. The address is public and the person can always get there by hand; no token or code is ever part of it.</span><span class="unsure">Today <code>open_server_page</code> returns true once its thread starts and only logs a browser failure, so the app would need to wait for the browser hand-off's result (it is quick) to show this state honestly.</span></li>
+            <li><b>The card while the server cannot be reached, and on the lock screens.</b><span class="opts">Options: keep the card and its buttons while unreachable, with one line that the browser may not reach it either, and add nothing to the lock screens; grey the buttons while unreachable; or also put Open In Your Browser on the lock screens.</span><span class="rec">Keep them while unreachable, nothing on lock screens. The browser may reach the server when the app cannot, and a locked or blocked person cannot change these settings, so the lock screens keep Contact Your Administrator as the way out.</span></li>
+            <li><b>The buttons' names.</b><span class="opts">Options: both show "Open In Your Browser", each named for screen readers with its row ("Open In Your Browser, Mail Accounts"); longer visible labels ("Open Mail Accounts In Your Browser"); or a link-style row that is all one control.</span><span class="rec">The same short visible words, named with the row. It is the owner's wording, fits the narrow window, and the visible words still begin each accessible name (speech input users can say them).</span></li>
+            <li><b>What else the card shows about the person's account.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: nothing but the two rows and the server address; also the linked mailbox and sign-in methods, read from the server; or a count only.</span><span class="rec">Nothing more. Reading them would mean the server accepting the device's link on <code>/account/*</code>, which is the new authority the owner ruled out.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>Whether the server's sign-in page returns to the requested settings page after a password, two-step or single sign-on sign-in (D3). I found no such return today except the single sign-on self-link's.</li>
+            <li>What Windows does when no default browser is set: the failure state assumes the hand-off reports an error rather than showing a Windows "choose an app" prompt.</li>
+            <li>No real desktop window was opened; the sizes follow the existing mockups' tokens.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>No new authority for the desktop app: it opens an address and nothing else.</li>
+          <li>No Unlink on the desktop.</li>
+          <li>No secrets on any screen: the only address shown is the server's own, with a fixed path.</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var WEB = 'webmail.example.com';
+  var ME = { n: 'Priya Natarajan', a: 'priya@example.com', av: 3, ini: 'PN' };
+  var PAGES = {
+    mail: { t: 'Mail Accounts', ic: 'i-mail', path: '/settings/mail-accounts', line: 'Link your mailbox to WeMailIt, replace its saved password or unlink it. Opens ' + WEB + ' in your browser, where you may be asked to sign in.' },
+    methods: { t: 'Sign-In Methods', ic: 'i-key', path: '/settings/sign-in-methods', line: 'See how you sign in to WeMailIt, and link or unlink single sign-on. Opens ' + WEB + ' in your browser, where you may be asked to sign in.' }
+  };
+
+  /* =====================================================================
+     SHARED PIECES (as people-and-devices.html)
+     ===================================================================== */
+  function tag(t, k) { return '<span class="tag' + (k ? ' tag-' + k : '') + '">' + t + '</span>'; }
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="btn ' + cls + '"' + (attrs || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  var NOOP = ' data-act="noop"';
+  function av(p) { return '<span class="avatar av-' + p.av + '" aria-hidden="true">' + p.ini + '</span>'; }
+  function railHtml() {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m) { return '<li><button type="button" class="rail-btn" aria-label="' + m[0] + '" title="' + m[0] + '"' + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-current="page" aria-label="Settings" title="Settings"' + NOOP + '>' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  var NAV = [['accounts', 'i-mail', 'Accounts'], ['server', 'i-link', 'WeMailIt Server'], ['appearance', 'i-palette', 'Appearance']];
+  function navHtml() {
+    return '<nav class="side-nav" aria-label="Settings"><p class="sub-head">Settings</p><ul>' + NAV.map(function (it) {
+      return '<li><button type="button" class="nav-item"' + NOOP + (it[0] === 'server' ? ' aria-current="page"' : '') + '>' + icon(it[1], 'sm') + '<span class="nav-l">' + it[2] + '</span></button></li>';
+    }).join('') + '</ul></nav>';
+  }
+  function shell(content) {
+    return '<div class="shell">' + railHtml() +
+      '<header class="topbar">' + btn('Back To Mail', 'btn-ghost', NOOP, 'i-chevron-left') +
+        '<span class="sep" aria-hidden="true"></span><span class="title">Settings</span>' +
+        '<span class="win-cap">' + icon('i-laptop', 'sm') + 'Desktop App</span>' +
+        '<span class="spacer"></span><button type="button" class="account-btn" aria-label="Account: ' + ME.n + '" title="' + ME.n + '"' + NOOP + '>' + av(ME) + '</button></header>' +
+      '<div class="page"><div class="side-layout">' + navHtml() +
+        '<div class="page-inner">' + content + '<p class="mock-note" data-note></p></div></div></div></div>';
+  }
+  function head(crumb, title, lede) {
+    return '<p class="crumbs">' + crumb + '</p><div class="page-head"><div><h1 class="page-title" tabindex="-1">' + title + '</h1>' + (lede ? '<p class="lede">' + lede + '</p>' : '') + '</div></div>';
+  }
+  function setHead(ic, icCls, title, desc, act) {
+    return '<div class="set-head"><span class="set-icon ' + (icCls || '') + '">' + icon(ic) + '</span><div><h2 class="set-title">' + title + '</h2>' + (desc ? '<p class="set-desc">' + desc + '</p>' : '') + '</div><div class="head-act">' + (act || '') + '</div></div>';
+  }
+  function kvRows(rows) { return '<dl>' + rows.map(function (r) { return '<div class="kv-row"><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>'; }).join('') + '</dl>'; }
+  function kv(rows) { return '<dl class="kv">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>'; }
+  function callout(kind, ic, html) { return '<div class="callout ' + (kind || '') + '"' + (kind === 'bad' ? ' role="alert"' : '') + '>' + icon(ic) + '<div>' + html + '</div></div>'; }
+
+  /* =====================================================================
+     THE PAGE: Settings → WeMailIt Server
+     ===================================================================== */
+  var LEDE = 'This app is a mail client on its own. Linked to your organisation’s WeMailIt server, it is still a mail client, and the server can administer it.';
+
+  function linkedCard(offline) {
+    var kvs = kvRows([['Server', '<span class="mono">' + WEB + '</span> · Example Ltd'], ['Signed In As', ME.n + ' (' + ME.a + ')'], ['Linked Since', 'Saturday 28 November 2026'], ['Last Check-In', offline ? 'Tuesday 24 November 2026' : 'Today at 10:20']]);
+    var check = btn('Check Now', 'btn-secondary', NOOP, 'i-refresh');
+    if (!offline) return '<section class="set-card">' + setHead('i-link', 'on', 'Linked' + tag('Linked', 'on'), 'Only your administrator can unlink this app.', check) + kvs + '</section>';
+    return '<section class="set-card">' + setHead('i-cloud-off', 'bad', 'Linked' + tag('Cannot Reach The Server', 'warn'), 'Only your administrator can unlink this app.', check) + kvs +
+      '<div class="set-body flush">' + callout('warn', 'i-alert', '<p><b>This app has not reached ' + WEB + ' since Tuesday 24 November.</b> It keeps working until <b>Tuesday 1 December</b> (7 days without the server), then locks until it reaches the server. Your mail is not affected meanwhile.</p>') + '</div></section>';
+  }
+
+  /* one row of the Your WeMailIt Account card; st: '' | 'opened' | 'failed' | 'copied' */
+  function obRow(key, st, pfx) {
+    var p = PAGES[key], id = pfx + '-' + key, url = 'https://' + WEB + p.path;
+    var status = '';
+    if (st === 'opened') status = icon('i-check-circle', 'sm') + '<span><b>Opened In Your Browser.</b> Sign in there if you are asked to.</span>';
+    if (st === 'copied') status = icon('i-check-circle', 'sm') + '<span><b>Address Copied.</b> Paste it into your browser’s address bar.</span>';
+    var fail = (st === 'failed' || st === 'copied') ? callout('bad', 'i-alert',
+      '<p><strong>Your Browser Could Not Be Opened</strong></p><p>Nothing was opened. You can open this address in your browser yourself:</p>' +
+      '<p><span class="ob-addr mono" id="' + id + '-a">' + url + '</span></p>' +
+      '<div class="acts-row">' + btn('Copy Address', 'btn-secondary is-new', ' data-copy="' + key + '" id="' + id + '-c" aria-describedby="' + id + '-a"', 'i-copy') +
+      btn('Try Again', 'btn-secondary is-new', ' data-open="' + key + '" id="' + id + '-r"', 'i-refresh') + '</div>') : '';
+    return '<div class="ob-row" role="group" aria-labelledby="' + id + '-t">' +
+      '<span class="set-icon">' + icon(p.ic) + '</span>' +
+      '<div><h3 class="ob-title" id="' + id + '-t">' + p.t + '</h3><p class="set-desc" id="' + id + '-d">' + p.line + '</p>' +
+        '<p class="ob-status" role="status">' + status + '</p></div>' +
+      '<div class="head-act">' + btn('Open In Your Browser', 'btn-secondary is-new', ' id="' + id + '-b" aria-labelledby="' + id + '-b ' + id + '-t" aria-describedby="' + id + '-d" data-open="' + key + '"', 'i-external') + '</div>' +
+      fail + '</div>';
+  }
+  function accountCard(rows, pfx, offline) {
+    return '<section class="set-card is-new" aria-labelledby="' + pfx + '-h">' +
+      setHead('i-globe', 'on', '<span id="' + pfx + '-h">Your WeMailIt Account</span>', 'Your account’s settings are on ' + WEB + ', not in this app. These buttons open them in your browser.') +
+      (offline ? '<div class="set-body flush">' + callout('', 'i-info', '<p>This app cannot reach ' + WEB + ' just now, so your browser may not reach it either. You can still try.</p>') + '</div>' : '') +
+      obRow('mail', rows.mail, pfx) + obRow('methods', rows.methods, pfx) + '</section>';
+  }
+  function serverPage(o) {
+    var c = head('Settings', 'WeMailIt Server', LEDE) + '<div class="page-sections">';
+    if (o.link === 'standalone' || o.link === 'unlinked' || o.link === 'explained') {
+      c += '<section class="set-card">' + setHead('i-link', '', 'Not Linked' + tag('Standalone'), o.link === 'unlinked' ? 'This app works on its own with your mail accounts.' : 'This app works on its own with your mail accounts. Link it if your organisation asks you to: your administrator can then see it, lock it and unlink it.', btn('Link To A WeMailIt Server', 'btn-secondary', NOOP, 'i-link'));
+      if (o.link === 'unlinked') c += '<div class="set-body">' + callout('', 'i-info', '<p><b>Your Administrator Unlinked This App</b> on Saturday 28 November 2026. Your mail and mail accounts stay on this computer and keep working.</p>') + '</div>';
+      if (o.link === 'explained') c += '<p class="help ob-foot is-new">Linked to a WeMailIt server, this page also opens your WeMailIt account’s Mail Accounts and Sign-In Methods in your browser.</p>';
+      c += '</section>';
+    } else {
+      c += linkedCard(o.link === 'offline') + accountCard(o.rows, o.pfx, o.link === 'offline');
+    }
+    return shell(c + '</div>');
+  }
+  function lockScreen(kind) {
+    var lk = kind === 'locked';
+    return '<div class="lock-screen"><div class="lock-card" role="alert"><span class="empty-icon bad">' + icon(lk ? 'i-lock' : 'i-ban', 'lg') + '</span>' +
+      '<h1 tabindex="-1">' + (lk ? 'This App Has Been Locked By Your Administrator' : 'Your Account Has Been Blocked') + '</h1>' +
+      '<p>' + (lk ? 'Your administrator at ' + WEB + ' locked this app. The mail on this computer is locked, not deleted: it opens again if your administrator unlocks the app.' : 'Your administrator at ' + WEB + ' blocked your WeMailIt account, so this app is locked. The mail on this computer is locked, not deleted.') + '</p>' +
+      kv([['Server', WEB], ['Signed In As', ME.n + ' (' + ME.a + ')'], ['Last Check-In', 'Today at 10:20']]) +
+      '<div class="acts-row">' + btn('Try Again', 'btn-primary', NOOP, 'i-refresh') + btn('Contact Your Administrator', 'btn-secondary', NOOP) + '</div>' +
+      '<p class="help">Unchanged by this mockup: no Open In Your Browser here (D6).</p>' +
+      '<p class="mock-note" data-note></p></div></div>';
+  }
+
+  /* =====================================================================
+     VIEWS AND STATE
+     ===================================================================== */
+  var CTL = { notlinked: 'standalone', after: 'opened', trouble: 'offline', narrow: 'linked' };
+  var ROWS = { linked: { mail: '', methods: '' }, after: {}, trouble: { mail: '', methods: '' }, narrow: { mail: '', methods: '' } };
+  var AFTER = { opened: { mail: 'opened', methods: '' }, failed: { mail: '', methods: 'failed' }, copied: { mail: '', methods: 'copied' } };
+  var NARROW = { linked: { mail: '', methods: '' }, failed: { mail: 'failed', methods: '' } };
+  var RENDER = {
+    linked: function () { return serverPage({ link: 'linked', rows: ROWS.linked, pfx: 'ln' }); },
+    notlinked: function (s) { return serverPage({ link: s }); },
+    after: function () { return serverPage({ link: 'linked', rows: ROWS.after, pfx: 'af' }); },
+    trouble: function (s) { return s === 'offline' ? serverPage({ link: 'offline', rows: ROWS.trouble, pfx: 'tr' }) : lockScreen(s); },
+    narrow: function () {
+      return '<div class="narrow-wrap"><span class="win-cap">' + icon('i-laptop', 'sm') + 'Desktop window at its smallest: 800 × 560</span>' +
+        '<div class="narrow-frame">' + serverPage({ link: 'linked', rows: ROWS.narrow, pfx: 'nw' }) + '</div></div>';
+    }
+  };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v, keepFocusId) {
+    var host = hostOf(v); if (!host || !RENDER[v]) return;
+    host.innerHTML = RENDER[v](CTL[v]);
+    if (keepFocusId) { var f = document.getElementById(keepFocusId); if (f) f.focus({ preventScroll: true }); }
+  }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+  function setState(v, s) {
+    CTL[v] = s;
+    if (v === 'after') ROWS.after = JSON.parse(JSON.stringify(AFTER[s]));
+    if (v === 'narrow') ROWS.narrow = JSON.parse(JSON.stringify(NARROW[s]));
+    pressCtl(v); render(v);
+  }
+
+  /* =====================================================================
+     EVENTS (delegated)
+     ===================================================================== */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var o = e.target.closest('[data-open]');
+    if (o && ROWS[v]) {
+      /* Mockup: Open In Your Browser and Try Again always succeed here; focus returns to the row's button. */
+      var key = o.getAttribute('data-open');
+      ROWS[v][key] = 'opened';
+      render(v, o.id.replace(/-r$/, '-b'));
+      return;
+    }
+    var c = e.target.closest('[data-copy]');
+    if (c && ROWS[v]) { ROWS[v][c.getAttribute('data-copy')] = 'copied'; render(v, c.id); return; }
+    var a = e.target.closest('[data-act="noop"]');
+    if (a && !a.disabled) note(v, 'Not part of this mockup.');
+  });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (b) setState(g.getAttribute('data-ctl'), b.getAttribute('data-v')); });
+  });
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    if (v === 'after' && !ROWS.after.mail && !ROWS.after.methods) ROWS.after = JSON.parse(JSON.stringify(AFTER[CTL.after]));
+    pressCtl(v); render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'linked');
+})();
+</script>
+</body>
+</html>

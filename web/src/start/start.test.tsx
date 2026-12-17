@@ -63,6 +63,77 @@ describe("start gating (web)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("says the server is busy (503 server_busy) under its own title, and retries", async () => {
+    let busy = true;
+    const fetchMock = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        busy
+          ? new Response(
+              JSON.stringify({ code: "server_busy", message: "x", retryAfterSeconds: 5 }),
+              {
+                status: 503,
+                headers: { "Content-Type": "application/json", "Retry-After": "5" },
+              },
+            )
+          : new Response("Not Found", { status: 404 }),
+      ),
+    );
+    const clients = createHttpClients({ fetch: fetchMock, origin: "https://x.test" });
+    render(<App clients={clients} runtime="web" loadEngineInfo={engineOk} />);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "The Server Is Busy" }),
+    ).toHaveFocus();
+    expect(
+      screen.getByText("The server is busy right now. Wait a moment and try again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Cannot Reach The Server")).not.toBeInTheDocument();
+    expect(screen.queryByText(/HTTP 503/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Check that the WeMailIt server is running/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("listbox", { name: "Conversations" })).not.toBeInTheDocument();
+
+    // Try Again asks again; a different answer gets its own screen.
+    busy = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Cannot Reach The Server" }),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats a proxy's own 503 page (no code) as busy too", async () => {
+    const fetchMock = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response("<html>Service Unavailable</html>", {
+          status: 503,
+          headers: { "Content-Type": "text/html" },
+        }),
+      ),
+    );
+    const clients = createHttpClients({ fetch: fetchMock, origin: "https://x.test" });
+    render(<App clients={clients} runtime="web" loadEngineInfo={engineOk} />);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "The Server Is Busy" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("The server is busy right now. Wait a moment and try again."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try Again" })).toBeInTheDocument();
+  });
+
+  it("keeps Cannot Reach The Server for a network error, never the busy title", async () => {
+    const fetchMock = vi.fn<typeof fetch>(() => Promise.reject(new TypeError("Failed to fetch")));
+    const clients = createHttpClients({ fetch: fetchMock, origin: "https://x.test" });
+    await expect(resolveStart("web", clients, memoryFirstRunStore())).resolves.toEqual({
+      kind: "unreachable",
+      detail: "The server did not answer.",
+    });
+    render(<App clients={clients} runtime="web" loadEngineInfo={engineOk} />);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Cannot Reach The Server" }),
+    ).toHaveFocus();
+    expect(screen.queryByText("The Server Is Busy")).not.toBeInTheDocument();
+  });
+
   it("continues a sign-in waiting for its second step even while a session is open", async () => {
     // The server keeps the browser's session until the new sign-in has finished.
     const fake = new FakeServer({ start: "signedIn" });

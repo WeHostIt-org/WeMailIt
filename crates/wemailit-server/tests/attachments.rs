@@ -22,8 +22,7 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Cli
 }
 
 async fn sync_all(c: &mut Client<'_>) {
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    for a in accounts.as_array().unwrap() {
+    for a in c.mail_accounts().await {
         let id = a["id"].as_str().unwrap();
         let r = c
             .send(
@@ -303,6 +302,198 @@ async fn attachments_above_the_limit_are_refused() {
     assert_eq!(r.headers.get(header::CONTENT_DISPOSITION), None);
 }
 
+fn archive_path(message: &str) -> String {
+    format!("/api/v1/mail/messages/{message}/attachment-archive")
+}
+
+/// Save All's ZIP is an inert download named `attachments.zip`.
+fn assert_safe_archive(r: &Res) {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(header_of(r, &header::CONTENT_TYPE), "application/zip");
+    assert_eq!(
+        header_of(r, &header::CONTENT_DISPOSITION),
+        "attachment; filename=\"attachments.zip\"; filename*=UTF-8''attachments.zip"
+    );
+    assert_eq!(header_of(r, &header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+    assert_eq!(header_of(r, &header::CACHE_CONTROL), "no-store");
+    assert_eq!(header_of(r, &header::CONNECTION), "close");
+    let csp = header_of(r, &header::CONTENT_SECURITY_POLICY);
+    assert!(csp.contains("sandbox"), "{csp}");
+    assert_eq!(r.set_cookies().len(), 0, "no cookies on a download");
+}
+
+#[tokio::test]
+async fn save_all_makes_one_stored_zip_with_safe_unique_names() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message("INBOX", &hostile_message());
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut hostile = None;
+    for id in inbox_messages(&mut ada).await {
+        let body = ada
+            .get(&format!("/api/v1/mail/messages/{id}/body"))
+            .await
+            .json();
+        if body["attachments"].as_array().unwrap().len() > 1 {
+            hostile = Some(id);
+        }
+    }
+    let message = hostile.expect("the hostile message is listed");
+    let r = ada.get(&archive_path(&message)).await;
+    assert_safe_archive(&r);
+    assert_eq!(r.headers.get("x-attachments-left-out"), None);
+    let entries = common::zip_entries(&r.bytes);
+    let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert_eq!(names.len(), 5, "{names:?}");
+    // The same names as one download each gives, made unique.
+    assert_eq!(names[0], "_.._.._index.html");
+    assert_eq!(names[1], "evil__Set-Cookie_ x=1.svg");
+    assert_eq!(names[2], "invoice_fdp.js");
+    assert_eq!(names[3].chars().count(), 120);
+    assert!(names[3].ends_with("x.txt"), "{}", names[3]);
+    assert_eq!(names[4], "attachment");
+    for (name, _, method) in &entries {
+        assert_eq!(*method, 0, "stored, never compressed");
+        assert!(!name.contains(['/', '\\', ':']), "{name}");
+        assert!(!name.chars().any(char::is_control), "{name}");
+        assert!(!name.starts_with('.'), "{name}");
+    }
+    // The files as they came, decoded.
+    assert_eq!(
+        entries[0].1,
+        b"<script>fetch('/api/v1/mail/accounts')</script>"
+    );
+    assert_eq!(entries[1].1, b"<svg></svg>");
+    assert_eq!(entries[2].1, b"alert(1);");
+    assert_eq!(entries[4].1, b"nameless");
+    // Nothing was changed on the mail server.
+    assert!(!fake.received("STORE"));
+    // HEAD is refused; a missing message is the uniform 404.
+    let head = ada
+        .send(Method::HEAD, &archive_path(&message), None, &[])
+        .await;
+    assert_eq!(head.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(header_of(&head, &header::ALLOW), "GET");
+    let missing = ada.get(&archive_path("987654321")).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    for bad in ["-1", "x", "1.0", "01x"] {
+        let r = ada.get(&archive_path(bad)).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{bad}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn repeated_names_in_save_all_get_numbers() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message(
+        "INBOX",
+        b"From: Sam <sam@example.org>\r\n\
+To: ada@example.com\r\n\
+Subject: Photos\r\n\
+Date: Mon, 03 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <photos@example.org>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+\r\n\
+Two photos.\r\n\
+--b\r\n\
+Content-Type: image/jpeg\r\n\
+Content-Disposition: attachment; filename=\"photo.jpg\"\r\n\
+\r\n\
+first\r\n\
+--b\r\n\
+Content-Type: image/jpeg\r\n\
+Content-Disposition: attachment; filename=\"PHOTO.jpg\"\r\n\
+\r\n\
+second\r\n\
+--b--\r\n",
+    );
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut found = None;
+    for id in inbox_messages(&mut ada).await {
+        let body = ada
+            .get(&format!("/api/v1/mail/messages/{id}/body"))
+            .await
+            .json();
+        if body["attachments"][0]["filename"] == "photo.jpg" {
+            found = Some(id);
+        }
+    }
+    let r = ada.get(&archive_path(&found.unwrap())).await;
+    assert_safe_archive(&r);
+    let entries = common::zip_entries(&r.bytes);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|(n, d, _)| (n.as_str(), d.as_slice()))
+            .collect::<Vec<_>>(),
+        [
+            ("photo.jpg", &b"first"[..]),
+            ("PHOTO (2).jpg", &b"second"[..])
+        ]
+    );
+}
+
+#[tokio::test]
+async fn save_all_above_the_limit_is_refused() {
+    let (_fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+        o.limits.max_attachment_download_size = 8;
+        o
+    })
+    .await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let message = inbox_messages(&mut ada).await[0].clone();
+    let r = ada.get(&archive_path(&message)).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+        "{}",
+        r.body
+    );
+    assert_eq!(r.headers.get(header::CONTENT_DISPOSITION), None);
+}
+
+#[tokio::test]
+async fn save_all_with_more_than_100_attachments_is_refused() {
+    let (fake, s) = mailfake::start().await;
+    let mut raw = String::from(
+        "From: Sam <sam@example.org>\r\nTo: ada@example.com\r\nSubject: Many\r\n\
+         Date: Mon, 03 Jun 2024 12:00:00 +0000\r\nMessage-ID: <many@example.org>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nMany.\r\n",
+    );
+    for i in 0..101 {
+        raw.push_str(
+            "--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"f",
+        );
+        raw.push_str(&i.to_string());
+        raw.push_str(".txt\"\r\n\r\nx\r\n");
+    }
+    raw.push_str("--b--\r\n");
+    fake.add_raw_message("INBOX", raw.as_bytes());
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut refused = 0;
+    for id in inbox_messages(&mut ada).await {
+        let body = ada
+            .get(&format!("/api/v1/mail/messages/{id}/body"))
+            .await
+            .json();
+        if body["attachments"].as_array().unwrap().len() == 101 {
+            let r = ada.get(&archive_path(&id)).await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
+                "{}",
+                r.body
+            );
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 1);
+}
+
 /// A second client with the same session, for requests that run at once.
 fn twin<'a>(c: &Client<'a>) -> Client<'a> {
     Client {
@@ -339,7 +530,19 @@ async fn downloads_are_limited_per_person_and_server_wide() {
     let probe = async {
         reached.notified().await;
         // Let the second download take its slot and wait for the connection.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // Waited for, not slept: with the mail store in PostgreSQL its lookup
+        // before the slot takes a few round trips, which on a busy machine can
+        // outlast any fixed pause (then this probe took the slot instead).
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while s.state.downloads_running() < 2 && std::time::Instant::now() < until {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            s.state.downloads_running(),
+            2,
+            "the second download took no slot"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let third = ada.get(&path).await;
         let other = bea.get(&attachment_path(&bea_message, 0)).await;
         release.notify_one();
@@ -531,7 +734,18 @@ async fn large_attachment(ada: &mut Client<'_>) -> (String, u64) {
 /// `size` bytes (sending time: 1 second plus one per `rate` bytes) with `GET
 /// /api/v1/health` pipelined behind it, and reads about 40 KiB a second
 /// (always within the write timeout) until the connection ends.
-async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
+///
+/// `socket_buffer` fixes the size of the operating system's buffers on both
+/// ends of the connection; `None` leaves them to the system. A client on Linux
+/// still reads what its own receive buffer took before the server reset the
+/// connection, and that buffer may be several MiB where the system allows it:
+/// at 40 KiB a second, more than half a minute of reading after the server's
+/// end is gone.
+async fn slow_pipelined_download(
+    size: usize,
+    rate: u64,
+    socket_buffer: Option<u32>,
+) -> SlowDownload {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use wemailit_server::serve::{serve, ServeLimits};
     let (fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
@@ -545,7 +759,15 @@ async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
         .add_raw_message("INBOX", &large_attachment_message(size));
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let (path, length) = large_attachment(&mut ada).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // Set before listening: accepted connections take the listener's size.
+    let server_socket = tokio::net::TcpSocket::new_v4().unwrap();
+    let client_socket = tokio::net::TcpSocket::new_v4().unwrap();
+    if let Some(bytes) = socket_buffer {
+        server_socket.set_send_buffer_size(bytes).unwrap();
+        client_socket.set_recv_buffer_size(bytes).unwrap();
+    }
+    server_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = server_socket.listen(16).unwrap();
     let addr = listener.local_addr().unwrap();
     let limits = ServeLimits {
         write_timeout: std::time::Duration::from_secs(30),
@@ -568,7 +790,7 @@ async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
         cookies.join("; ")
     );
     let deadline = std::time::Duration::from_secs(1 + length.div_ceil(rate));
-    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut stream = client_socket.connect(addr).await.unwrap();
     let started = tokio::time::Instant::now();
     stream.write_all(requests.as_bytes()).await.unwrap();
     let mut received = Vec::new();
@@ -634,7 +856,7 @@ async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
 /// operating system already took still reaches the client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pipelined_request_does_not_lift_the_download_deadline() {
-    let seen = slow_pipelined_download(512 * 1024, 64 * 1024).await;
+    let seen = slow_pipelined_download(512 * 1024, 64 * 1024, None).await;
     let text = String::from_utf8_lossy(&seen.received);
     assert!(
         text.starts_with("HTTP/1.1 200"),
@@ -662,11 +884,13 @@ async fn a_pipelined_request_does_not_lift_the_download_deadline() {
 /// the deadline while the server still sends, and the slot is held until then.
 /// The client may see the end a little later: it reads slowly, and first gets
 /// what the operating system had already taken from the server. What must hold
-/// at the deadline is the server's side: the slot is free again.
+/// at the deadline is the server's side: the slot is free again. Small socket
+/// buffers keep both true whatever the system's defaults: the server cannot
+/// hand everything over early, and the client has little left to read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slow_reader_is_cut_off_at_the_download_deadline() {
     const SIZE: usize = 4 * 1024 * 1024;
-    let seen = slow_pipelined_download(SIZE, 512 * 1024).await;
+    let seen = slow_pipelined_download(SIZE, 512 * 1024, Some(64 * 1024)).await;
     assert_eq!(seen.responses(), 1);
     assert!(
         seen.ended + std::time::Duration::from_millis(500) >= seen.deadline
@@ -748,6 +972,7 @@ async fn mail_reads_from_outside_the_app_are_refused() {
     let reads = [
         attachment_path(&message, 0),
         attachment_path("987654321", 0),
+        archive_path(&message),
         format!("/api/v1/mail/messages/{message}/body"),
         "/api/v1/mail/accounts".to_owned(),
     ];

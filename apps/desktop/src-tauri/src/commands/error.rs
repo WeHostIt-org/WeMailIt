@@ -55,6 +55,8 @@ pub enum ErrorCode {
     MailBusy,
     /// The mail server refuses the change for good.
     MailActionRefused,
+    /// Tags: the mail server opens the folder read-only.
+    FolderReadOnly,
     /// The message may have been sent.
     SendOutcomeUnknown,
     /// The outgoing server refused the sign-in.
@@ -66,6 +68,17 @@ pub enum ErrorCode {
     DraftsFolderMissing,
     /// The mailbox is full; the draft was not saved on the mail server.
     MailboxFull,
+    /// A linked app is locked: no mail, account or attachment command
+    /// answers (`403`, as the server refuses mail to a session that may not
+    /// open it).
+    Forbidden,
+    /// Desktop only, for the WeMailIt server commands (`link_*`, no server
+    /// route): the WeMailIt server could not be reached or did not answer
+    /// as the contract says.
+    ServerUnreachable,
+    /// The `link_*` commands: the WeMailIt server answered `503` (its
+    /// database is busy for a moment). Not "cannot reach": try again soon.
+    ServerBusy,
     /// Something went wrong inside WeMailIt.
     Internal,
 }
@@ -88,11 +101,15 @@ impl ErrorCode {
             Self::RecipientsRefused => "recipients_refused",
             Self::MailBusy => "mail_busy",
             Self::MailActionRefused => "mail_action_refused",
+            Self::FolderReadOnly => "folder_read_only",
             Self::SendOutcomeUnknown => "send_outcome_unknown",
             Self::SendSignInRejected => "send_sign_in_rejected",
             Self::FilterServiceFailed => "filter_service_failed",
             Self::DraftsFolderMissing => "drafts_folder_missing",
             Self::MailboxFull => "mailbox_full",
+            Self::Forbidden => "forbidden",
+            Self::ServerUnreachable => "server_unreachable",
+            Self::ServerBusy => "server_busy",
             Self::Internal => "internal",
         }
     }
@@ -130,6 +147,14 @@ pub struct CommandError {
 
 /// `Retry-After` of `mail_busy`, in seconds (the server's).
 pub const MAIL_BUSY_RETRY_SECONDS: i64 = 5;
+
+/// The text of `503 server_busy`, word for word the server's
+/// (`crates/wemailit-server/src/api/error.rs`) and the web's `SERVER_BUSY`.
+pub const SERVER_BUSY_TEXT: &str = "The server is busy right now. Wait a moment and try again.";
+
+/// `Retry-After` of `server_busy` when the server did not say (the server's
+/// own value).
+pub const SERVER_BUSY_RETRY_SECONDS: u64 = 5;
 
 impl CommandError {
     /// An error with fixed text and nothing else.
@@ -234,6 +259,38 @@ impl CommandError {
         )
     }
 
+    /// `403 forbidden`: this linked app is locked (`crate::server_link`).
+    pub fn locked() -> Self {
+        Self::new(
+            403,
+            ErrorCode::Forbidden,
+            "This app is locked. The mail on this computer is locked, not deleted.",
+        )
+    }
+
+    /// `409 conflict` with `message`.
+    pub fn conflict(message: &str) -> Self {
+        Self::new(409, ErrorCode::Conflict, message)
+    }
+
+    /// `502 server_unreachable` with `message` (the `link_*` commands).
+    pub fn server_unreachable(message: &str) -> Self {
+        Self::new(502, ErrorCode::ServerUnreachable, message)
+    }
+
+    /// `503 server_busy` (the `link_*` commands): the WeMailIt server
+    /// answered that it is busy for a moment, with its `Retry-After`
+    /// ([`SERVER_BUSY_RETRY_SECONDS`] when it gave none).
+    pub fn server_busy(retry_after: Option<u64>) -> Self {
+        let seconds = retry_after
+            .unwrap_or(SERVER_BUSY_RETRY_SECONDS)
+            .clamp(1, 3600);
+        Self {
+            retry_after_seconds: Some(i64::try_from(seconds).unwrap_or(3600)),
+            ..Self::new(503, ErrorCode::ServerBusy, SERVER_BUSY_TEXT)
+        }
+    }
+
     /// `500 internal`: the mail engine did not start (the start-up status says
     /// why; the UI does not call mail commands then).
     pub fn engine_not_running() -> Self {
@@ -309,6 +366,7 @@ mod tests {
     fn engine_error(code: MailCode, message: &str) -> MailError {
         MailError {
             retry_after: None,
+            picture: None,
             code,
             message: message.to_owned(),
             field: None,
@@ -394,5 +452,30 @@ mod tests {
             serde_json::to_value(CommandError::problem("q", "required", "Enter it.")).unwrap();
         assert_eq!(json["fields"][0]["field"], "q");
         assert!(json.get("retryAfterSeconds").is_none());
+    }
+
+    #[test]
+    fn server_busy_is_the_servers_503_with_its_words_and_wait() {
+        assert_eq!(
+            serde_json::to_value(CommandError::server_busy(None)).unwrap(),
+            serde_json::json!({
+                "status": 503,
+                "code": "server_busy",
+                "message": "The server is busy right now. Wait a moment and try again.",
+                "retryAfterSeconds": 5
+            })
+        );
+        assert_eq!(
+            CommandError::server_busy(Some(9)).retry_after_seconds,
+            Some(9)
+        );
+        assert_eq!(
+            CommandError::server_busy(Some(0)).retry_after_seconds,
+            Some(1)
+        );
+        assert_eq!(
+            CommandError::server_busy(Some(u64::MAX)).retry_after_seconds,
+            Some(3600)
+        );
     }
 }

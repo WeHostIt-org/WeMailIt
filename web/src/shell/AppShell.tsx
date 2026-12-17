@@ -32,6 +32,11 @@ import {
 } from "../calendar/calendarClient.ts";
 import { hour12Of, viewerZone } from "../calendar/calendarModel.ts";
 import { CalendarView } from "../calendar/CalendarView.tsx";
+import {
+  EVENT_SEARCH_BUTTON_ID,
+  EVENT_SEARCH_ID,
+  type EventSearchControl,
+} from "../calendar/eventSearchModel.ts";
 import { Reminders } from "../calendar/Reminders.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -40,6 +45,7 @@ import type { Person } from "../mail/model.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
 import { useAsync, useKeptValue } from "../ui/useAsync.ts";
 import { AccountMarksContext, accountMarks } from "./accountMarks.ts";
+import { SignatureSettingsContext } from "../compose/signaturesContext.ts";
 import { useLastUse } from "./useLastUse.ts";
 import { useOnline } from "./useOnline.ts";
 import type { EngineStatus } from "./engineStatus.ts";
@@ -51,6 +57,9 @@ import { StatusBar, type CalendarStatusInfo, type ListInfo } from "./StatusBar.t
 import { passwordNeeded } from "./passwordNeeded.ts";
 import type { PasswordNeeded, SyncControl, SyncState } from "./SyncChip.tsx";
 import { TopBar, type AccountProps, type DrawerButton, type SearchBox } from "./TopBar.tsx";
+import { MailSearchContext } from "../mail/mailSearchContext.ts";
+import { useMailSearchShell } from "../mail/useMailSearchShell.tsx";
+import { THIS_DEVICE } from "../mail/recentSearches.ts";
 import { Drawer } from "./Drawer.tsx";
 import { LeaveCancelled } from "./leaveCancelled.ts";
 import type { PhoneChrome } from "./PhoneBars.tsx";
@@ -120,9 +129,14 @@ export interface SettingsFrame {
   vacationTag: "On" | "Ended" | null;
   /** After the vacation reply was saved: the reply now, for the bar and the status bar. */
   onVacationSaved: (view: VacationWire) => void;
-  /** Opened from Edit in the vacation bar: this page, for this account. */
-  startPage: "vacation" | null;
+  /**
+   * Opened from Edit in the vacation bar (this page, for this account), Manage Tags…, or
+   * Edit Signatures… and Manage Templates… in the composer.
+   */
+  startPage: "vacation" | "tags" | "signatures" | "templates" | null;
   startAccountId: string | null;
+  /** The mail accounts (Settings → Signatures names them). */
+  accounts: { id: string; address: string }[];
 }
 
 /**
@@ -412,41 +426,11 @@ export function AppShell({
   const [listInfo, setListInfo] = useState<ListInfo | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // The search box: what is typed, and the search that runs once typing pauses.
-  const [searchText, setSearchText] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
   // The phone's search screen is open (view 7).
   const [phoneSearch, setPhoneSearchState] = useState(false);
-  useEffect(() => {
-    const text = searchText.trim();
-    if (text === "") return;
-    const timer = window.setTimeout(() => {
-      setSearchQuery(text);
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [searchText]);
-  const clearSearch = useCallback(() => {
-    setSearchText("");
-    setSearchQuery("");
-  }, []);
-  const searchBox: SearchBox | undefined = source.search
-    ? {
-        value: searchText,
-        onChange: (value) => {
-          setSearchText(value);
-          // Cleared: back to the folder at once.
-          if (value.trim() === "") setSearchQuery("");
-          if (module !== "mail") setModule("mail");
-        },
-        onSubmit: () => {
-          setSearchQuery(searchText.trim());
-          if (module !== "mail") setModule("mail");
-        },
-        onEscape: clearSearch,
-      }
-    : undefined;
+  // Search Contacts and Search Events from the box (D6): the same words in those modules.
+  const [contactsSearch, setContactsSearch] = useState<{ text: string; n: number } | null>(null);
+  const [eventsFor, setEventsFor] = useState<{ text: string; n: number } | null>(null);
 
   // Loaded again after a sync by itself changed the mail. A failed automatic load keeps
   // what is shown, silently (the next one tries again); only the first load and a pressed
@@ -466,6 +450,31 @@ export function AppShell({
   const kept = useKeptValue(overviewState, [source]);
   const overview = kept.value;
 
+  // The search box (design/mockups/search.html): what is typed, the shortcuts read into
+  // filters, the scope and the suggestions; the search runs once typing pauses.
+  const mailSearch = useMailSearchShell({
+    overview,
+    person: account?.user.email ?? THIS_DEVICE,
+    debounceMs: SEARCH_DEBOUNCE_MS,
+    onShowMail: () => {
+      if (module !== "mail") setModule("mail");
+    },
+    onSearchContacts: contactsClient
+      ? (text) => {
+          setContactsSearch((s) => ({ text, n: (s?.n ?? 0) + 1 }));
+          setModule("contacts");
+        }
+      : undefined,
+    onSearchEvents: calendarClient?.searchEvents
+      ? (text) => {
+          setModule("calendar");
+          setEventsFor((s) => ({ text, n: (s?.n ?? 0) + 1 }));
+        }
+      : undefined,
+  });
+  const clearSearch = mailSearch.ms.clear;
+  const searchBox: SearchBox | undefined = source.search ? mailSearch.box : undefined;
+
   // The vacation reply (design/mockups/vacation-reply.html, view 2): each account's is read
   // once and kept (again every 15 minutes, a failed read sooner); a save in Settings hands
   // over the new one. Never on every new message, nor on every Back from Settings.
@@ -484,13 +493,38 @@ export function AppShell({
   );
   const vacation = useVacationSummary(vacationClient, vacationAccounts);
   /** Edit in the vacation bar: Settings opens at Vacation Reply for that account. */
-  const [settingsStart, setSettingsStart] = useState<{ accountId: string } | null>(null);
+  const [settingsStart, setSettingsStart] = useState<
+    | { page: "vacation"; accountId: string }
+    | { page: "tags" | "signatures" | "templates"; accountId: null }
+    | null
+  >(null);
   const editVacation = (accountId: string) => {
     guardContacts(() => {
-      setSettingsStart({ accountId });
+      setSettingsStart({ page: "vacation", accountId });
       setModuleState("settings");
     });
   };
+  /** Manage Tags… in the mail window: Settings opens at Tags (only where Settings has it). */
+  const manageTags = settings
+    ? () => {
+        guardContacts(() => {
+          setSettingsStart({ page: "tags", accountId: null });
+          setModuleState("settings");
+        });
+      }
+    : undefined;
+  /**
+   * Edit Signatures… and Manage Templates… in the composer: Settings opens at that page;
+   * the message being written stays open (its draft is kept).
+   */
+  const openSignatureSettings = settings
+    ? (page: "signatures" | "templates") => {
+        guardContacts(() => {
+          setSettingsStart({ page, accountId: null });
+          setModuleState("settings");
+        });
+      }
+    : null;
   const vacationBar = vacationClient
     ? (accountId: string | undefined) => (
         <VacationBars
@@ -501,6 +535,103 @@ export function AppShell({
         />
       )
     : undefined;
+
+  // Searching events (calendar-next.html, view 3): in Calendar the box searches events.
+  const [eventText, setEventText] = useState("");
+  const [eventQuery, setEventQuery] = useState("");
+  const [eventOpen, setEventOpen] = useState(false);
+  const [eventFocus, setEventFocus] = useState(0);
+  useEffect(() => {
+    const text = eventText.trim();
+    if (text === "") return;
+    const timer = window.setTimeout(() => {
+      setEventQuery(text);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [eventText]);
+  // Search Events from the mail box's suggestions (search D6): the same words, at once.
+  const [eventsForN, setEventsForN] = useState(0);
+  if (eventsFor && eventsFor.n !== eventsForN) {
+    setEventsForN(eventsFor.n);
+    setEventText(eventsFor.text);
+    setEventQuery(eventsFor.text.trim());
+    setEventOpen(true);
+  }
+  const eventsSearchable = calendarClient?.searchEvents !== undefined;
+  // The top bar's box (by its id: these run from the results' keys, never while rendering).
+  const focusSearchBox = () => {
+    document.getElementById("search-input")?.focus();
+  };
+  const closeEventSearch = useCallback(() => {
+    setEventText("");
+    setEventQuery("");
+    setEventOpen(false);
+  }, []);
+  const eventSearch: EventSearchControl | undefined = eventsSearchable
+    ? {
+        text: eventText,
+        query: eventQuery,
+        open: eventOpen,
+        focusResults: eventFocus,
+        onChange: (value) => {
+          setEventText(value);
+          if (value.trim() === "") {
+            setEventQuery("");
+            // On a phone the search screen stays open with the box empty.
+            if (layout.mode !== "phone") setEventOpen(false);
+          } else setEventOpen(true);
+        },
+        onSubmit: () => {
+          setEventQuery(eventText.trim());
+          if (eventText.trim() !== "") setEventOpen(true);
+        },
+        onClose: () => {
+          const wasOpen = eventOpen;
+          closeEventSearch();
+          // Escape from the results: back to the box (Escape there again leaves it). On a
+          // phone the search screen closes: back to its Search Events button.
+          if (!wasOpen) return;
+          if (layout.mode !== "phone") focusSearchBox();
+          else
+            window.setTimeout(() => {
+              document.getElementById(EVENT_SEARCH_BUTTON_ID)?.focus();
+            }, 0);
+        },
+        onOpen: () => {
+          setEventOpen(true);
+        },
+        onDown: () => {
+          setEventFocus((n) => n + 1);
+        },
+        onFocusBox: focusSearchBox,
+      }
+    : undefined;
+  const eventSearchBox: SearchBox | undefined = eventSearch
+    ? {
+        value: eventText,
+        onChange: eventSearch.onChange,
+        onSubmit: eventSearch.onSubmit,
+        onEscape: eventSearch.onClose,
+        onDown: eventSearch.onDown,
+        placeholder: "Search Events",
+        label: "Search Events",
+        hint: "Ctrl E",
+        controls: eventOpen ? EVENT_SEARCH_ID : undefined,
+      }
+    : undefined;
+  // Ctrl+E or / in Calendar: the Search Events box (on a phone, the search screen).
+  const goToEventSearch = useEffectEvent((e: KeyboardEvent): boolean => {
+    if (module !== "calendar" || !eventsSearchable) return false;
+    e.preventDefault();
+    if (layout.mode === "phone") setEventOpen(true);
+    else {
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    }
+    return true;
+  });
 
   // Ctrl+K goes to search: the search box, or on a phone the search screen.
   const goToSearch = useEffectEvent(() => {
@@ -520,10 +651,21 @@ export function AppShell({
     const onKey = (e: KeyboardEvent) => {
       // Handled already, for example Ctrl+K (Insert Link) in the composer's text.
       if (e.defaultPrevented) return;
+      // "/" (not while typing) and Ctrl+E: Search Events in Calendar.
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const t = e.target instanceof HTMLElement ? e.target : null;
+        const typing =
+          "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='dialog']";
+        if (t?.closest(typing)) return;
+        goToEventSearch(e);
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() === "e" && goToEventSearch(e)) return;
       if (e.key.toLowerCase() === "k") {
         e.preventDefault();
-        goToSearch();
+        // In Calendar the search is Search Events, on a phone as on a computer.
+        if (!goToEventSearch(e)) goToSearch();
         return;
       }
       const target = MODULES.find((m) => m.shortcut !== undefined && String(m.shortcut) === e.key);
@@ -608,241 +750,262 @@ export function AppShell({
       <ContactsNavContext value={contactsNav}>
         <CalendarNavContext value={calendarNav}>
           <AccountMarksContext value={marks}>
-            <ComposeProvider
-              services={compose}
-              accounts={overview?.accounts ?? NO_ACCOUNTS}
-              folders={overview?.folders}
-              onLeave={setMailLeave}
-            >
-              <PopOut>
-                {module === "settings" && settings ? (
-                  <div className="app app--settings" data-layout={layout.mode}>
-                    {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
-                    {!narrow && (
-                      <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-                    )}
-                    {settings({
-                      onBack: () => {
-                        setSettingsStart(null);
-                        setModule("mail");
-                      },
-                      owner: overview?.owner,
-                      onSyncSaved: refreshBackground,
-                      onCalendarSaved,
-                      vacationTag: vacation.tag,
-                      onVacationSaved: vacation.saved,
-                      startPage: settingsStart ? "vacation" : null,
-                      startAccountId: settingsStart?.accountId ?? null,
-                    })}
-                  </div>
-                ) : (
-                  <div
-                    className="app"
-                    data-layout={layout.mode}
-                    data-keyboard={layout.keyboard ? "open" : undefined}
-                  >
-                    {!narrow && (
-                      <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-                    )}
-                    {!phone && (
-                      <TopBar
-                        overview={overview}
-                        prefs={prefs}
-                        searchRef={searchRef}
-                        search={searchBox}
-                        account={guardedAccount}
-                        sync={sync}
-                        password={password}
-                        drawer={
-                          narrow
-                            ? module === "contacts"
-                              ? { ...drawerButton, label: "Address Books" }
-                              : module === "calendar" && calendarClient
-                                ? { ...drawerButton, label: "Calendars" }
-                                : module === "mail"
-                                  ? drawerButton
-                                  : { ...drawerButton, label: "Menu" }
-                            : undefined
-                        }
-                      />
-                    )}
-
-                    {module === "mail" ? (
-                      overview ? (
-                        <MailView
-                          overview={overview}
-                          listReload={backgroundReload}
-                          onListInfo={setListInfo}
-                          search={searchBox ? searchQuery : ""}
-                          onClearSearch={clearSearch}
-                          {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-                          folderSlot={narrow ? folderSlot : null}
-                          onFolderChosen={closeDrawer}
-                          phone={phoneChrome}
-                          vacationBar={vacationBar}
-                        />
-                      ) : (
-                        <main className="workspace-message" id="main">
-                          {kept.error !== null ? (
-                            <p role="alert">Cannot load mail: {kept.error}</p>
-                          ) : (
-                            <p role="status">Loading Mail…</p>
-                          )}
-                        </main>
-                      )
-                    ) : (module === "contacts" && contactsClient) ||
-                      (module === "calendar" && calendarClient) ? null : (
-                      <main className="workspace-message" id="main">
-                        {phone && (
-                          <header className="appbar module-appbar">
-                            <button
-                              type="button"
-                              className="icon-btn tap"
-                              aria-label="Folders"
-                              aria-haspopup="dialog"
-                              aria-expanded={drawerOpen}
-                              onClick={drawerButton.onOpen}
-                            >
-                              <Icon name="menu" size="lg" />
-                            </button>
-                            <div className="appbar-title">
-                              <span className="appbar-name">{activeModule?.label}</span>
-                            </div>
-                          </header>
-                        )}
-                        {activeModule && (
-                          <ModuleEmptyState
-                            module={activeModule}
-                            {...(module === "settings" ? { engine, onRetryEngine } : {})}
+            <MailSearchContext value={mailSearch.ms}>
+              <SignatureSettingsContext value={openSignatureSettings}>
+                <ComposeProvider
+                  services={compose}
+                  accounts={overview?.accounts ?? NO_ACCOUNTS}
+                  folders={overview?.folders}
+                  onLeave={setMailLeave}
+                >
+                  <PopOut>
+                    {module === "settings" && settings ? (
+                      <div className="app app--settings" data-layout={layout.mode}>
+                        {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
+                        {!narrow && (
+                          <ModuleRail
+                            active={module}
+                            onSelect={setModule}
+                            mailUnread={mailUnread}
                           />
                         )}
-                      </main>
-                    )}
+                        {settings({
+                          onBack: () => {
+                            setSettingsStart(null);
+                            setModule("mail");
+                          },
+                          owner: overview?.owner,
+                          onSyncSaved: refreshBackground,
+                          onCalendarSaved,
+                          vacationTag: vacation.tag,
+                          onVacationSaved: vacation.saved,
+                          startPage: settingsStart?.page ?? null,
+                          startAccountId: settingsStart?.accountId ?? null,
+                          accounts: overview?.accounts ?? NO_ACCOUNTS,
+                        })}
+                      </div>
+                    ) : (
+                      <div
+                        className="app"
+                        data-layout={layout.mode}
+                        data-keyboard={layout.keyboard ? "open" : undefined}
+                      >
+                        {!narrow && (
+                          <ModuleRail
+                            active={module}
+                            onSelect={setModule}
+                            mailUnread={mailUnread}
+                          />
+                        )}
+                        {!phone && (
+                          <TopBar
+                            overview={overview}
+                            prefs={prefs}
+                            searchRef={searchRef}
+                            search={
+                              module === "calendar" && eventSearchBox ? eventSearchBox : searchBox
+                            }
+                            account={guardedAccount}
+                            sync={sync}
+                            password={password}
+                            drawer={
+                              narrow
+                                ? module === "contacts"
+                                  ? { ...drawerButton, label: "Address Books" }
+                                  : module === "calendar" && calendarClient
+                                    ? { ...drawerButton, label: "Calendars" }
+                                    : module === "mail"
+                                      ? drawerButton
+                                      : { ...drawerButton, label: "Menu" }
+                                : undefined
+                            }
+                          />
+                        )}
 
-                    {contactsClient && contactsOpened && (
-                      <ContactsWindow
-                        client={contactsClient}
-                        phone={phone}
-                        drawer={phone ? drawerButton : undefined}
-                        folderSlot={narrow ? folderSlot : null}
-                        onBookChosen={closeDrawer}
-                        show={contactShow}
-                        create={contactCreate}
-                        online={online}
-                        visible={module === "contacts"}
-                        recentlyUsed={recentlyUsed}
-                        onShowMail={showMail}
-                        onDraft={setContactsDraft}
-                        discard={contactsDiscard}
+                        {module === "mail" ? (
+                          overview ? (
+                            <MailView
+                              overview={overview}
+                              listReload={backgroundReload}
+                              onListInfo={setListInfo}
+                              search={searchBox ? mailSearch.ms.text : ""}
+                              onClearSearch={clearSearch}
+                              {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                              folderSlot={narrow ? folderSlot : null}
+                              onFolderChosen={closeDrawer}
+                              phone={phoneChrome}
+                              vacationBar={vacationBar}
+                              onManageTags={manageTags}
+                            />
+                          ) : (
+                            <main className="workspace-message" id="main">
+                              {kept.error !== null ? (
+                                <p role="alert">Cannot load mail: {kept.error}</p>
+                              ) : (
+                                <p role="status">Loading Mail…</p>
+                              )}
+                            </main>
+                          )
+                        ) : (module === "contacts" && contactsClient) ||
+                          (module === "calendar" && calendarClient) ? null : (
+                          <main className="workspace-message" id="main">
+                            {phone && (
+                              <header className="appbar module-appbar">
+                                <button
+                                  type="button"
+                                  className="icon-btn tap"
+                                  aria-label="Folders"
+                                  aria-haspopup="dialog"
+                                  aria-expanded={drawerOpen}
+                                  onClick={drawerButton.onOpen}
+                                >
+                                  <Icon name="menu" size="lg" />
+                                </button>
+                                <div className="appbar-title">
+                                  <span className="appbar-name">{activeModule?.label}</span>
+                                </div>
+                              </header>
+                            )}
+                            {activeModule && (
+                              <ModuleEmptyState
+                                module={activeModule}
+                                {...(module === "settings" ? { engine, onRetryEngine } : {})}
+                              />
+                            )}
+                          </main>
+                        )}
+
+                        {contactsClient && contactsOpened && (
+                          <ContactsWindow
+                            client={contactsClient}
+                            phone={phone}
+                            drawer={phone ? drawerButton : undefined}
+                            folderSlot={narrow ? folderSlot : null}
+                            onBookChosen={closeDrawer}
+                            show={contactShow}
+                            create={contactCreate}
+                            searchFor={contactsSearch}
+                            online={online}
+                            visible={module === "contacts"}
+                            recentlyUsed={recentlyUsed}
+                            onShowMail={showMail}
+                            onDraft={setContactsDraft}
+                            discard={contactsDiscard}
+                          />
+                        )}
+
+                        {calendarClient && calendarOpened && (
+                          <CalendarView
+                            client={calendarClient}
+                            phone={phone}
+                            drawer={phone ? drawerButton : undefined}
+                            folderSlot={narrow ? folderSlot : null}
+                            onPaneChosen={closeDrawer}
+                            online={online}
+                            visible={module === "calendar"}
+                            recentlyUsed={recentlyUsed}
+                            onStatus={setCalendarStatus}
+                            onDraft={setCalendarDraft}
+                            discard={calendarDiscard}
+                            show={calendarShow}
+                            settingsRev={calendarSettingsRev}
+                            eventSearch={eventSearch}
+                          />
+                        )}
+
+                        {!narrow && (
+                          <StatusBar
+                            overview={overview}
+                            listInfo={module === "mail" ? listInfo : null}
+                            engine={engine}
+                            nextSync={sync ? background.status?.next : null}
+                            calendar={module === "calendar" ? calendarStatus : null}
+                            vacation={vacation.status}
+                          />
+                        )}
+                        {narrow && (
+                          <Drawer
+                            open={drawerOpen}
+                            onClose={closeDrawer}
+                            overview={overview}
+                            prefs={prefs}
+                            account={guardedAccount}
+                            module={module}
+                            onModule={setModule}
+                            engine={engine}
+                            folderSlot={setFolderSlot}
+                          />
+                        )}
+                      </div>
+                    )}
+                    {leaving && (
+                      <DiscardDialog
+                        name={leaving.name}
+                        fallback={leaving.fallback}
+                        onKeep={() => {
+                          setLeaving(null);
+                        }}
+                        onDiscard={() => {
+                          const go = leaving.go;
+                          setLeaving(null);
+                          setContactsDraft(null);
+                          setContactsDiscard((n) => n + 1);
+                          setCalendarDraft(null);
+                          setCalendarDiscard((n) => n + 1);
+                          go();
+                        }}
                       />
                     )}
-
-                    {calendarClient && calendarOpened && (
-                      <CalendarView
-                        client={calendarClient}
-                        phone={phone}
-                        drawer={phone ? drawerButton : undefined}
-                        folderSlot={narrow ? folderSlot : null}
-                        onPaneChosen={closeDrawer}
+                    {mailLeaving && (
+                      <MailLeaveDialog
+                        state={mailLeaving}
+                        onKeep={() => {
+                          mailLeaveSeq.n += 1;
+                          setMailLeaving(null);
+                        }}
+                        onLeave={() => {
+                          if (mailLeaving.phase !== "failed") return;
+                          const go = mailLeaving.go;
+                          setMailLeaving(null);
+                          go();
+                        }}
+                      />
+                    )}
+                    {calendarWriter && (
+                      <Reminders
+                        writer={calendarWriter}
                         online={online}
-                        visible={module === "calendar"}
-                        recentlyUsed={recentlyUsed}
-                        onStatus={setCalendarStatus}
-                        onDraft={setCalendarDraft}
-                        discard={calendarDiscard}
-                        show={calendarShow}
+                        onOpen={openReminder}
                         settingsRev={calendarSettingsRev}
+                        hour12={calendarHour12}
+                        zone={calendarZone}
+                        requestAttention={requestAttention}
                       />
                     )}
-
-                    {!narrow && (
-                      <StatusBar
-                        overview={overview}
-                        listInfo={module === "mail" ? listInfo : null}
-                        engine={engine}
-                        nextSync={sync ? background.status?.next : null}
-                        calendar={module === "calendar" ? calendarStatus : null}
-                        vacation={vacation.status}
+                    {vacationClient && <VacationNote summary={vacation} />}
+                    {changingPassword && desktopAccounts && (
+                      <ChangePasswordDialog
+                        client={desktopAccounts.client}
+                        account={changingPassword}
+                        onClose={() => {
+                          setChangingPassword(null);
+                        }}
+                        onSaved={(saved) => {
+                          setChangingPassword(null);
+                          setAccountsRevision((n) => n + 1);
+                          desktopAccounts.toast(
+                            `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+                          );
+                        }}
                       />
                     )}
-                    {narrow && (
-                      <Drawer
-                        open={drawerOpen}
-                        onClose={closeDrawer}
-                        overview={overview}
-                        prefs={prefs}
-                        account={guardedAccount}
-                        module={module}
-                        onModule={setModule}
-                        engine={engine}
-                        folderSlot={setFolderSlot}
-                      />
-                    )}
-                  </div>
-                )}
-                {leaving && (
-                  <DiscardDialog
-                    name={leaving.name}
-                    fallback={leaving.fallback}
-                    onKeep={() => {
-                      setLeaving(null);
-                    }}
-                    onDiscard={() => {
-                      const go = leaving.go;
-                      setLeaving(null);
-                      setContactsDraft(null);
-                      setContactsDiscard((n) => n + 1);
-                      setCalendarDraft(null);
-                      setCalendarDiscard((n) => n + 1);
-                      go();
-                    }}
-                  />
-                )}
-                {mailLeaving && (
-                  <MailLeaveDialog
-                    state={mailLeaving}
-                    onKeep={() => {
-                      mailLeaveSeq.n += 1;
-                      setMailLeaving(null);
-                    }}
-                    onLeave={() => {
-                      if (mailLeaving.phase !== "failed") return;
-                      const go = mailLeaving.go;
-                      setMailLeaving(null);
-                      go();
-                    }}
-                  />
-                )}
-                {calendarWriter && (
-                  <Reminders
-                    writer={calendarWriter}
-                    online={online}
-                    onOpen={openReminder}
-                    settingsRev={calendarSettingsRev}
-                    hour12={calendarHour12}
-                    zone={calendarZone}
-                    requestAttention={requestAttention}
-                  />
-                )}
-                {vacationClient && <VacationNote summary={vacation} />}
-                {changingPassword && desktopAccounts && (
-                  <ChangePasswordDialog
-                    client={desktopAccounts.client}
-                    account={changingPassword}
-                    onClose={() => {
-                      setChangingPassword(null);
-                    }}
-                    onSaved={(saved) => {
-                      setChangingPassword(null);
-                      setAccountsRevision((n) => n + 1);
-                      desktopAccounts.toast(
-                        `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
-                      );
-                    }}
-                  />
-                )}
-              </PopOut>
-            </ComposeProvider>
+                  </PopOut>
+                </ComposeProvider>
+              </SignatureSettingsContext>
+              <span className="visually-hidden" role="status">
+                {mailSearch.announce}
+              </span>
+            </MailSearchContext>
           </AccountMarksContext>
         </CalendarNavContext>
       </ContactsNavContext>

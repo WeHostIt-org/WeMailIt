@@ -319,6 +319,9 @@ pub(crate) struct FakeState {
     /// `UID STORE` is carried out but answered without the untagged `FETCH`
     /// (a server that does not report the new flags).
     pub silent_store: bool,
+    /// `UID STORE +FLAGS` answers OK but does not keep keywords (only `\...`
+    /// flags change): a server that drops a keyword it says it took.
+    pub ignore_new_keywords: bool,
     /// `(verb, status)`: the next command with that verb **is** carried out, then
     /// answered with `status` (a server that refuses after doing part of it), once.
     pub fail_after: Vec<(String, String)>,
@@ -357,6 +360,33 @@ pub(crate) struct FakeState {
     pub idles: usize,
     /// Wakes the connections in `IDLE` (a push or a drop).
     pub idle_wake: Arc<tokio::sync::Notify>,
+    /// Announces `ESEARCH` (RFC 4731): `UID SEARCH RETURN (...)` is answered
+    /// with `* ESEARCH`. Without it, `RETURN` is refused with `BAD`.
+    pub esearch: bool,
+    /// `UID SEARCH CHARSET UTF-8` is refused with `NO [BADCHARSET]` (a
+    /// server that searches US-ASCII only).
+    pub no_utf8_search: bool,
+    /// `(mailbox, uid, date)`: the `INTERNALDATE` of that message (IMAP form,
+    /// e.g. `05-Jun-2024 10:00:00 +0000`); every other message has
+    /// `03-Jun-2024 10:00:05 +0000`. `SINCE` and `BEFORE` compare its day.
+    pub internal_dates: Vec<(String, u32, String)>,
+    /// `LITERAL+` is not announced: clients must wait for `+` before a
+    /// literal.
+    pub no_literal_plus: bool,
+    /// The next synchronising literal (`{n}`) is refused with this tagged
+    /// status (e.g. `NO [BADCHARSET (US-ASCII)] No`) instead of `+`, once;
+    /// the command ends there.
+    pub refuse_literal: Option<String>,
+}
+
+impl FakeState {
+    /// The `INTERNALDATE` of `uid` in `mailbox` ([`FakeState::internal_dates`]).
+    fn internal_date(&self, mailbox: &str, uid: u32) -> &str {
+        self.internal_dates
+            .iter()
+            .find(|(m, u, _)| m == mailbox && *u == uid)
+            .map_or("03-Jun-2024 10:00:05 +0000", |(_, _, d)| d.as_str())
+    }
 }
 
 impl FakeState {
@@ -380,6 +410,10 @@ pub(crate) enum PermanentFlags {
     NoKeywords,
     /// Leaves out `\Answered`.
     NoAnswered,
+    /// Leaves out `\*` but lists the keywords the mailbox's messages have
+    /// (a Dovecot folder that keeps no new keywords: those already used still
+    /// work).
+    KeywordsListed,
     /// No `PERMANENTFLAGS` at all (a minimal server).
     Missing,
 }
@@ -392,6 +426,8 @@ pub(crate) struct Hold {
     pub reached: Arc<tokio::sync::Notify>,
     /// Notify to let it be answered.
     pub release: Arc<tokio::sync::Notify>,
+    /// Matching commands let through before the one that is held.
+    pub skip: usize,
 }
 
 impl Hold {
@@ -400,7 +436,14 @@ impl Hold {
             verb: verb.into(),
             reached: Arc::new(tokio::sync::Notify::new()),
             release: Arc::new(tokio::sync::Notify::new()),
+            skip: 0,
         }
+    }
+
+    /// Holds the `n + 1`th command with this verb instead of the next one.
+    pub fn after(mut self, n: usize) -> Self {
+        self.skip = n;
+        self
     }
 }
 
@@ -758,6 +801,16 @@ fn capabilities(config: &FakeConfig, conn: &Conn) -> String {
 
 /// Reads one command, inlining literals as `\0LIT<len>\0<bytes>` placeholders.
 async fn read_command<S: Io>(io: &mut BufReader<S>) -> std::io::Result<Option<Vec<u8>>> {
+    read_command_in(io, None).await
+}
+
+/// [`read_command`], refusing a synchronising literal when
+/// [`FakeState::refuse_literal`] is set: the command is answered with that
+/// status and an empty command is returned.
+async fn read_command_in<S: Io>(
+    io: &mut BufReader<S>,
+    state: Option<&Mutex<FakeState>>,
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     loop {
         let mut line = Vec::new();
@@ -778,6 +831,23 @@ async fn read_command<S: Io>(io: &mut BufReader<S>) -> std::io::Result<Option<Ve
                 };
                 if let Ok(len) = num.parse::<usize>() {
                     out.extend_from_slice(&line[..open]);
+                    let refusal = if plus {
+                        None
+                    } else {
+                        state.and_then(|s| s.lock().unwrap().refuse_literal.take())
+                    };
+                    if let (Some(status), Some(state)) = (refusal, state) {
+                        // Logged as sent (with its `{n}`), without the tag.
+                        let sent = String::from_utf8_lossy(&line);
+                        let logged = sent.split_once(' ').map_or("", |(_, rest)| rest);
+                        state.lock().unwrap().commands.push(logged.to_owned());
+                        let tag = out.split(|&b| b == b' ').next().unwrap_or_default();
+                        let mut answer = tag.to_vec();
+                        answer.extend_from_slice(format!(" {status}\r\n").as_bytes());
+                        io.get_mut().write_all(&answer).await?;
+                        io.get_mut().flush().await?;
+                        return Ok(Some(Vec::new()));
+                    }
                     if !plus {
                         io.get_mut().write_all(b"+ go ahead\r\n").await?;
                         io.get_mut().flush().await?;
@@ -803,7 +873,7 @@ async fn session<S: Io>(
     conn: &mut Conn,
 ) -> std::io::Result<End> {
     loop {
-        let Some(line) = read_command(io).await? else {
+        let Some(line) = read_command_in(io, Some(state)).await? else {
             return Ok(End::Closed);
         };
         let Some(space) = line.iter().position(|&b| b == b' ') else {
@@ -848,10 +918,13 @@ async fn session<S: Io>(
             });
         let hold = {
             let mut st = state.lock().unwrap();
-            if st.hold.as_ref().is_some_and(|h| h.verb == verb) {
-                st.hold.take()
-            } else {
-                None
+            match st.hold.as_mut() {
+                Some(h) if h.verb == verb && h.skip > 0 => {
+                    h.skip -= 1;
+                    None
+                }
+                Some(h) if h.verb == verb => st.hold.take(),
+                _ => None,
             }
         };
         if let Some(hold) = hold {
@@ -881,7 +954,18 @@ async fn session<S: Io>(
         let mut status: String;
         match verb.as_str() {
             "CAPABILITY" => {
-                let _ = write!(out, "* CAPABILITY {}\r\n", capabilities(config, conn));
+                let mut caps = capabilities(config, conn);
+                let (esearch, no_literal_plus) = {
+                    let st = state.lock().unwrap();
+                    (st.esearch, st.no_literal_plus)
+                };
+                if esearch {
+                    caps.push_str(" ESEARCH");
+                }
+                if no_literal_plus {
+                    caps = caps.replace(" LITERAL+", "");
+                }
+                let _ = write!(out, "* CAPABILITY {caps}\r\n");
                 status = "OK CAPABILITY done".into();
             }
             "NOOP" => status = "OK NOOP done".into(),
@@ -997,15 +1081,27 @@ async fn session<S: Io>(
                         mb.uidnext,
                     );
                     if st.permanent_flags != PermanentFlags::Missing {
+                        let mut used: Vec<String> = Vec::new();
+                        if st.permanent_flags == PermanentFlags::KeywordsListed {
+                            for f in mb.messages.iter().flat_map(|m| m.flags.iter()) {
+                                if !f.starts_with('\\') && !used.contains(f) {
+                                    used.push(f.clone());
+                                }
+                            }
+                        }
                         let _ = write!(
                             out,
-                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
+                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{}{})] Limited\r\n",
                             if st.permanent_flags == PermanentFlags::NoAnswered {
                                 ""
                             } else {
                                 "\\Answered "
                             },
-                            if st.permanent_flags == PermanentFlags::NoKeywords {
+                            used.iter().fold(String::new(), |acc, f| acc + " " + f),
+                            if matches!(
+                                st.permanent_flags,
+                                PermanentFlags::NoKeywords | PermanentFlags::KeywordsListed
+                            ) {
                                 ""
                             } else {
                                 " \\*"
@@ -1049,7 +1145,7 @@ async fn session<S: Io>(
             }
             "UID SEARCH" => {
                 let st = state.lock().unwrap();
-                (out, status) = uid_search(&st, conn, &args_text);
+                (out, status) = uid_search(&st, conn, &args_text, args);
             }
             "APPEND" => {
                 let mut st = state.lock().unwrap();
@@ -1390,12 +1486,184 @@ fn selected<'a>(st: &'a FakeState, conn: &Conn) -> Option<&'a FakeMailbox> {
         .and_then(|n| st.mailboxes.iter().find(|m| &m.name == n))
 }
 
-fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
+/// One condition of a search on the server ([`search_keys`]).
+enum Cond {
+    Undeleted,
+    Unseen,
+    Flagged,
+    Since((u32, u32, u32)),
+    Before((u32, u32, u32)),
+    /// A header field (`subject:`) holding the text.
+    Header(&'static str, String),
+    /// `OR` of two header conditions.
+    Either((&'static str, String), (&'static str, String)),
+    Body(String),
+    Text(String),
+}
+
+/// `(year, month, day)` of an IMAP date (`3-Jun-2024`, also the start of an
+/// `INTERNALDATE`).
+fn imap_day(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.trim().split(' ').next()?.split('-');
+    let day: u32 = parts.next()?.trim().parse().ok()?;
+    let month = parts.next()?;
+    let year: u32 = parts.next()?.parse().ok()?;
+    let month = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    .iter()
+    .position(|m| month.eq_ignore_ascii_case(m))?;
+    Some((year, u32::try_from(month).ok()? + 1, day))
+}
+
+/// A search with the keys of a search on the server: an optional
+/// `RETURN (...)`, an optional `CHARSET`, then `UNDELETED`, `UNSEEN`,
+/// `FLAGGED`, `SINCE` / `BEFORE` and `SUBJECT` / `FROM` / `TO` / `BODY` /
+/// `TEXT` with a string (quoted or a literal), matched without case.
+/// Returns the matching UIDs and whether `RETURN` asked for `ESEARCH`, or
+/// the status that refuses the command.
+// A test server's parser: one key after another, read in one place.
+#[allow(clippy::too_many_lines)]
+fn search_keys(st: &FakeState, mb: &FakeMailbox, args: &[u8]) -> Result<(Vec<u32>, bool), String> {
+    let mut rest = args.strip_prefix(b" ").unwrap_or(args);
+    let mut esearch = false;
+    if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"RETURN (") {
+        if !st.esearch {
+            return Err("BAD RETURN without ESEARCH".into());
+        }
+        let close = rest
+            .iter()
+            .position(|&b| b == b')')
+            .ok_or("BAD unterminated RETURN")?;
+        rest = &rest[close + 1..];
+        esearch = true;
+    }
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).to_lowercase();
+    let mut conds = Vec::new();
+    while let Some((token, after)) = take_string(rest) {
+        rest = after;
+        let key = String::from_utf8_lossy(&token).to_ascii_uppercase();
+        let mut operand = || {
+            let (value, after) = take_string(rest).ok_or("BAD missing operand")?;
+            rest = after;
+            Ok::<_, String>(value)
+        };
+        conds.push(match key.as_str() {
+            "CHARSET" => {
+                let charset = String::from_utf8_lossy(&operand()?).to_ascii_uppercase();
+                if charset == "US-ASCII" || (charset == "UTF-8" && !st.no_utf8_search) {
+                    continue;
+                }
+                return Err("NO [BADCHARSET (US-ASCII)] Unsupported charset".into());
+            }
+            "UNDELETED" => Cond::Undeleted,
+            "UNSEEN" => Cond::Unseen,
+            "FLAGGED" => Cond::Flagged,
+            "SINCE" | "BEFORE" => {
+                let day = imap_day(&String::from_utf8_lossy(&operand()?)).ok_or("BAD date")?;
+                if key == "SINCE" {
+                    Cond::Since(day)
+                } else {
+                    Cond::Before(day)
+                }
+            }
+            "SUBJECT" => Cond::Header("subject:", text(operand()?)),
+            "FROM" => Cond::Header("from:", text(operand()?)),
+            "TO" => Cond::Header("to:", text(operand()?)),
+            "CC" => Cond::Header("cc:", text(operand()?)),
+            // Only `OR <header key> <string> <header key> <string>` (what a
+            // Sent To condition sends).
+            "OR" => {
+                let mut header = || {
+                    let key = String::from_utf8_lossy(&operand()?).to_ascii_uppercase();
+                    let field = match key.as_str() {
+                        "SUBJECT" => "subject:",
+                        "FROM" => "from:",
+                        "TO" => "to:",
+                        "CC" => "cc:",
+                        _ => return Err(format!("BAD unknown OR key {key}")),
+                    };
+                    Ok::<_, String>((field, text(operand()?)))
+                };
+                let first = header()?;
+                let second = header()?;
+                Cond::Either(first, second)
+            }
+            "BODY" => Cond::Body(text(operand()?)),
+            "TEXT" => Cond::Text(text(operand()?)),
+            _ => return Err(format!("BAD unknown search key {key}")),
+        });
+    }
+    if !rest.iter().all(|&b| b == b' ') {
+        return Err("BAD trailing search text".into());
+    }
+    let matches = |m: &FakeMessage| {
+        let split = m
+            .raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(m.raw.len(), |p| p + 4);
+        let header = String::from_utf8_lossy(&m.raw[..split]).to_lowercase();
+        let body = String::from_utf8_lossy(&m.raw[split..]).to_lowercase();
+        let has = |flag: &str| m.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
+        let day = imap_day(st.internal_date(&mb.name, m.uid));
+        let in_header = |field: &str, needle: &str| {
+            header
+                .split("\r\n")
+                .any(|l| l.starts_with(field) && l[field.len()..].contains(needle))
+        };
+        conds.iter().all(|c| match c {
+            Cond::Either((f1, n1), (f2, n2)) => in_header(f1, n1) || in_header(f2, n2),
+            Cond::Undeleted => !has("\\Deleted"),
+            Cond::Unseen => !has("\\Seen"),
+            Cond::Flagged => has("\\Flagged"),
+            Cond::Since(d) => day.is_some_and(|day| day >= *d),
+            Cond::Before(d) => day.is_some_and(|day| day < *d),
+            Cond::Header(field, needle) => header
+                .split("\r\n")
+                .any(|l| l.starts_with(*field) && l[field.len()..].contains(needle.as_str())),
+            Cond::Body(needle) => body.contains(needle.as_str()),
+            Cond::Text(needle) => {
+                header.contains(needle.as_str()) || body.contains(needle.as_str())
+            }
+        })
+    };
+    Ok((
+        mb.messages
+            .iter()
+            .filter(|m| matches(m))
+            .map(|m| m.uid)
+            .collect(),
+        esearch,
+    ))
+}
+
+fn uid_search(st: &FakeState, conn: &Conn, args: &str, raw_args: &[u8]) -> (String, String) {
     let Some(mb) = selected(st, conn) else {
         return (String::new(), "BAD no mailbox selected".into());
     };
     let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
     let criteria = args.trim().to_ascii_uppercase();
+    if !(criteria == "ALL" || criteria.starts_with("UID ") || criteria.starts_with("HEADER ")) {
+        let (uids, esearch) = match search_keys(st, mb, raw_args) {
+            Ok(found) => found,
+            Err(status) => return (String::new(), status),
+        };
+        let mut out = String::new();
+        if esearch {
+            out.push_str("* ESEARCH UID");
+            if !uids.is_empty() {
+                let _ = write!(out, " ALL {}", super::session::uid_set(&uids));
+            }
+        } else {
+            out.push_str("* SEARCH");
+            for uid in &uids {
+                let _ = write!(out, " {uid}");
+            }
+        }
+        out.push_str("\r\n");
+        return (out, "OK SEARCH done".into());
+    }
     // `HEADER <field> "<text>"`: a case-insensitive substring of the field's
     // value, as RFC 3501 says.
     let header = criteria.strip_prefix("HEADER ").and_then(|rest| {
@@ -1536,7 +1804,10 @@ fn uid_fetch(
             attrs.push(format!("MODSEQ ({})", m.modseq));
         }
         if rest.contains("INTERNALDATE") {
-            attrs.push("INTERNALDATE \"03-Jun-2024 10:00:05 +0000\"".into());
+            attrs.push(format!(
+                "INTERNALDATE \"{}\"",
+                st.internal_date(&mb.name, m.uid)
+            ));
         }
         if rest.contains("RFC822.SIZE") && !st.omit_size {
             let size = i64::try_from(m.raw.len()).unwrap_or(i64::MAX) + st.size_offset;
@@ -1632,6 +1903,7 @@ fn uid_store(
     conn: &Conn,
     args: &[u8],
 ) -> (String, String) {
+    let ignore_keywords = st.ignore_new_keywords;
     let mb = match writable(st, conn) {
         Ok(mb) => mb,
         Err(status) => return (String::new(), status),
@@ -1669,7 +1941,9 @@ fn uid_store(
         let before = m.flags.clone();
         for flag in &flags {
             let has = m.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
-            if add && !has {
+            if add && !has && ignore_keywords && !flag.starts_with('\\') {
+                // Said OK, but the keyword is not kept.
+            } else if add && !has {
                 m.flags.push(flag.clone());
             } else if !add && has {
                 m.flags.retain(|f| !f.eq_ignore_ascii_case(flag));

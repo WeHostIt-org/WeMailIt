@@ -2,10 +2,20 @@
  * The composer's parts for drafts saved on the server (design/mockups/drafts.html): the
  * draft indicator with its details, the notes a save leaves (no Drafts folder, the
  * mailbox full, a copy changed or removed elsewhere), the link line of a reopened reply
- * or forward, and the note after a draft was closed or discarded.
+ * or forward, and the note after a draft was closed or discarded. Round two adds the
+ * banner for a draft changed on another device and Compare Copies.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  type FocusEvent as ReactFocusEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import type { MailFolderWire } from "../api/types.ts";
 import { clock } from "../mail/format.ts";
@@ -14,10 +24,12 @@ import type { Account } from "../mail/model.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
-import { useCompose } from "./composeApi.ts";
-import type { Draft } from "./composeState.ts";
+import { type OtherCopy, useCompose } from "./composeApi.ts";
+import { type Draft, savedToSentText } from "./composeState.ts";
+import { changedLines, trap } from "./dialogTrap.ts";
 import { ConfirmDialog } from "./Dialogs.tsx";
 import { canHoldDrafts, hostOf } from "./draftRequest.ts";
+import { toText } from "./editorModel.ts";
 import { sizeLabel } from "./limits.ts";
 import { previewText } from "./replyDefaults.ts";
 
@@ -481,6 +493,434 @@ export function ElsewhereNote({
   );
 }
 
+/** Which choice is running in the banner or Compare Copies. */
+export type CopyChoice = "mine" | "other" | null;
+
+/**
+ * The choices while one runs: greyed and doing nothing, but still focusable
+ * (`aria-disabled`, never `disabled`), so the focus stays on the button pressed and Tab
+ * and Escape keep working in the dialog.
+ */
+function whileBusy(busy: boolean): { "aria-disabled"?: true } {
+  return busy ? { "aria-disabled": true } : {};
+}
+
+/**
+ * Round two (drafts.html, view 8): a save found the draft changed elsewhere. Both copies
+ * are in Drafts already (this one as a separate draft), so Keep Both only closes the
+ * banner; Keep My Copy and Use The Other Copy move the copy not kept to Trash.
+ */
+export function ChangedElsewhereBanner({
+  choosing,
+  error,
+  compareRef,
+  onKeepBoth,
+  onKeepMine,
+  onUseOther,
+  onCompare,
+}: {
+  choosing: CopyChoice;
+  /** Why the last choice moved nothing. */
+  error: string | null;
+  /** Compare Copies (the focus comes back to it after Not Now). */
+  compareRef: RefObject<HTMLButtonElement | null>;
+  onKeepBoth: () => void;
+  onKeepMine: () => void;
+  onUseOther: () => void;
+  onCompare: () => void;
+}) {
+  const busy = choosing !== null;
+  return (
+    <div className="callout warn changed-elsewhere">
+      <Icon name="alert" />
+      <div>
+        <div role="alert">
+          <strong>This Draft Changed On Another Device</strong>
+          <p>
+            A newer copy was saved somewhere else (another tab, browser or device). Nothing has been
+            overwritten: your copy here is saved as a separate draft.
+          </p>
+        </div>
+        {error !== null && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <p className="visually-hidden" role="status">
+          {choosing === "mine"
+            ? "Keeping your copy…"
+            : choosing === "other"
+              ? "Opening the other copy…"
+              : ""}
+        </p>
+        <div className="acts">
+          <button
+            type="button"
+            className="btn btn-primary"
+            {...whileBusy(busy)}
+            onClick={busy ? undefined : onKeepBoth}
+          >
+            Keep Both
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            {...whileBusy(busy)}
+            onClick={busy ? undefined : onKeepMine}
+          >
+            {choosing === "mine" ? "Keeping…" : "Keep My Copy"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            {...whileBusy(busy)}
+            onClick={busy ? undefined : onUseOther}
+          >
+            {choosing === "other" ? "Opening…" : "Use The Other Copy"}
+          </button>
+          <button
+            type="button"
+            className="link-btn"
+            ref={compareRef}
+            {...whileBusy(busy)}
+            onClick={busy ? undefined : onCompare}
+          >
+            Compare Copies
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Compare Copies: what the other copy is, as read for the dialog. */
+export type CompareState =
+  | { status: "loading"; again: boolean }
+  | { status: "ready"; other: OtherCopy; again: boolean }
+  | { status: "error"; message: string; again: boolean };
+
+interface CopyFacts {
+  subject: string;
+  to: string[];
+  cc: string[];
+  files: string[];
+  lines: string[];
+}
+
+function copyFacts(draft: Draft): CopyFacts {
+  const who = (list: Draft["to"]) => list.map((r) => r.name?.trim() || r.address);
+  return {
+    subject: draft.subject.trim() || "(No Subject)",
+    to: who(draft.to),
+    cc: who(draft.cc),
+    files: [
+      ...draft.files.map((f) => f.file.name),
+      ...draft.server.files.filter((f) => f.origin !== "local").map((f) => f.name),
+    ],
+    lines: toText(draft.body)
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l !== ""),
+  };
+}
+
+/** A value only one copy has: marked, and said to screen readers (never colour alone). */
+function Only({ children }: { children: string }) {
+  return (
+    <ins>
+      <span className="visually-hidden">Only in this copy: </span>
+      {children}
+    </ins>
+  );
+}
+
+function FactList({ values, others }: { values: string[]; others: string[] }) {
+  if (values.length === 0) return <>None</>;
+  const seen = new Set(others.map((v) => v.toLowerCase()));
+  return (
+    <>
+      {values.map((v, i) => (
+        <span key={`${v}-${String(i)}`}>
+          {i > 0 && ", "}
+          {seen.has(v.toLowerCase()) ? v : <Only>{v}</Only>}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function CopyColumn({
+  title,
+  when,
+  facts,
+  others,
+  lines,
+  from,
+  shared,
+  otherLines,
+}: {
+  title: string;
+  when: string;
+  facts: CopyFacts;
+  others: CopyFacts;
+  lines: string[];
+  from: number;
+  /** The last line both copies have before `from` (see `changedLines`). */
+  shared: string | null;
+  otherLines: string[];
+}) {
+  const id = useId();
+  const otherSet = new Set(otherLines);
+  return (
+    <section className="ver" aria-labelledby={`${id}-h`}>
+      <h4 id={`${id}-h`}>{title}</h4>
+      <p className="when">{when}</p>
+      <dl>
+        {facts.subject !== others.subject && (
+          <>
+            <dt>Subject</dt>
+            <dd>
+              <Only>{facts.subject}</Only>
+            </dd>
+          </>
+        )}
+        <dt>To</dt>
+        <dd>
+          <FactList values={facts.to} others={others.to} />
+        </dd>
+        <dt>Cc</dt>
+        <dd>
+          <FactList values={facts.cc} others={others.cc} />
+        </dd>
+        <dt>Files</dt>
+        <dd>
+          <FactList values={facts.files} others={others.files} />
+        </dd>
+        <dt>Text</dt>
+        <dd>
+          {lines.length === 0 && shared !== null ? (
+            // Its text ends where the other copy's goes on: the last line both have.
+            <span className="ver-line">… {shared}</span>
+          ) : lines.length === 0 ? (
+            "None"
+          ) : (
+            <>
+              {from > 0 && "… "}
+              {lines.map((l, i) => (
+                <span key={`${String(i)}-${l}`} className="ver-line">
+                  {otherSet.has(l) ? l : <Only>{l}</Only>}
+                </span>
+              ))}
+            </>
+          )}
+        </dd>
+      </dl>
+    </section>
+  );
+}
+
+/**
+ * Compare Copies (drafts.html, view 8): both copies side by side (recipients, files, the
+ * first changed lines), with the same choices as the banner. A sheet on a phone.
+ */
+export function CompareCopiesDialog({
+  draft,
+  state,
+  choosing,
+  error,
+  sheet,
+  focusTitle,
+  onKeepBoth,
+  onKeepMine,
+  onUseOther,
+  onCancel,
+}: {
+  draft: Draft;
+  state: CompareState;
+  choosing: CopyChoice;
+  error: string | null;
+  sheet: boolean;
+  /**
+   * Bumped to put the focus on the title again (the copies changed again: read from the
+   * top, with the button pressed perhaps not there any more).
+   */
+  focusTitle: number;
+  onKeepBoth: () => void;
+  onKeepMine: () => void;
+  onUseOther: () => void;
+  onCancel: () => void;
+}) {
+  const id = useId();
+  const title = useRef<HTMLHeadingElement>(null);
+  const textRef = useRef<HTMLParagraphElement>(null);
+  // On opening (a sheet focuses its own title then) and when asked again.
+  const opened = useRef(false);
+  useEffect(() => {
+    const first = !opened.current;
+    opened.current = true;
+    if (!sheet) title.current?.focus();
+    else if (!first)
+      textRef.current?.closest(".sheet")?.querySelector<HTMLElement>(".sheet-title")?.focus();
+  }, [sheet, focusTitle]);
+  const busy = choosing !== null;
+  const subject = draft.subject.trim() || "(No Subject)";
+  const text = `Both copies of “${subject}” are shown below. The copy you do not keep goes to Trash, with its files.`;
+  const mine = copyFacts(draft);
+  let body: ReactNode;
+  if (state.status === "loading")
+    body = (
+      <p className="compare-wait" role="status">
+        Reading the other copy…
+      </p>
+    );
+  else if (state.status === "error")
+    body = (
+      <p className="error" role="alert">
+        The other copy could not be read: {state.message}
+      </p>
+    );
+  else {
+    const other = copyFacts(state.other.draft);
+    const lines = changedLines(mine.lines, other.lines);
+    body = (
+      <div className="versions">
+        <CopyColumn
+          title="This Copy"
+          when={
+            draft.server.savedAt ? `Saved here at ${clock(draft.server.savedAt)}` : "Saved here"
+          }
+          facts={mine}
+          others={other}
+          lines={lines.mine}
+          from={lines.from}
+          shared={lines.shared}
+          otherLines={lines.other}
+        />
+        <CopyColumn
+          title="The Other Copy"
+          when={
+            state.other.savedAt
+              ? `Saved on another device at ${clock(state.other.savedAt)}`
+              : "Saved on another device"
+          }
+          facts={other}
+          others={mine}
+          lines={lines.other}
+          from={lines.from}
+          shared={lines.shared}
+          otherLines={lines.mine}
+        />
+      </div>
+    );
+  }
+  const notes = (
+    <>
+      {state.again && (
+        <div className="callout warn" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>The Other Copy Changed Again</strong>
+            <p>
+              It was saved again while you were choosing, so nothing was moved. Both copies are
+              shown as they are now.
+            </p>
+          </div>
+        </div>
+      )}
+      {error !== null && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <p className="visually-hidden" role="status">
+        {choosing === "mine"
+          ? "Keeping your copy…"
+          : choosing === "other"
+            ? "Opening the other copy…"
+            : ""}
+      </p>
+    </>
+  );
+  const buttons = (
+    <>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        disabled={!busy && state.status !== "ready"}
+        {...whileBusy(busy)}
+        onClick={busy ? undefined : onUseOther}
+      >
+        {choosing === "other" ? "Opening…" : "Use The Other Copy"}
+      </button>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        {...whileBusy(busy)}
+        onClick={busy ? undefined : onKeepMine}
+      >
+        {choosing === "mine" ? "Keeping…" : "Keep My Copy"}
+      </button>
+      <span className="spacer" />
+      <button
+        type="button"
+        className="btn btn-ghost"
+        {...whileBusy(busy)}
+        onClick={busy ? undefined : onCancel}
+      >
+        Not Now
+      </button>
+      <button
+        type="button"
+        className="btn btn-primary"
+        {...whileBusy(busy)}
+        onClick={busy ? undefined : onKeepBoth}
+      >
+        Keep Both
+      </button>
+    </>
+  );
+  if (sheet)
+    return (
+      <Sheet
+        title="Which Copy Do You Want To Keep?"
+        full
+        initialFocus="title"
+        describedBy={`${id}-d`}
+        onClose={onCancel}
+        className="sheet--compare"
+      >
+        <p className="sheet-text" id={`${id}-d`} ref={textRef}>
+          {text}
+        </p>
+        {notes}
+        {body}
+        <div className="sheet-acts">{buttons}</div>
+      </Sheet>
+    );
+  return (
+    <div className="cmp-scrim">
+      <div
+        className="dialog compare-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${id}-t`}
+        aria-describedby={`${id}-d`}
+        onKeyDown={(e) => {
+          trap(e, onCancel);
+        }}
+      >
+        <h3 id={`${id}-t`} ref={title} tabIndex={-1}>
+          Which Copy Do You Want To Keep?
+        </h3>
+        <p id={`${id}-d`}>{text}</p>
+        {notes}
+        {body}
+        <div className="acts">{buttons}</div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * The original a reopened reply or forward belongs to (drafts.html, view 5), with Open
  * Original while it is in the account.
@@ -642,11 +1082,40 @@ export function MailLeaveDialog({
   );
 }
 
-/** The note after Save Draft on close, a discard and its Undo. */
-export function DraftToastView() {
+/**
+ * The note after Save Draft on close, a discard and its Undo. Inside a composer
+ * (`draftKey`) it shows only what was chosen there (Keep My Copy, Use The Other Copy),
+ * which the reading pane shows instead once that composer is closed.
+ */
+export function DraftToastView({ draftKey }: { draftKey?: string } = {}) {
   const compose = useCompose();
   const toast = compose.draftToast;
   if (!toast) return null;
+  const owner = "key" in toast ? toast.key : undefined;
+  const here =
+    owner !== undefined
+      ? draftKey === undefined
+        ? !compose.drafts.has(owner)
+        : draftKey === owner
+      : draftKey === undefined;
+  if (!here) return null;
+  // Kept while the pointer or the focus is on it, so Undo never goes away under a hand.
+  const n = toast.n;
+  const hold = {
+    onPointerEnter: () => {
+      compose.holdDraftToast(n);
+    },
+    onPointerLeave: (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.contains(document.activeElement)) compose.holdDraftToast(null);
+    },
+    onFocus: () => {
+      compose.holdDraftToast(n);
+    },
+    onBlur: (e: ReactFocusEvent<HTMLDivElement>) => {
+      const next = e.relatedTarget;
+      if (!(next instanceof Node && e.currentTarget.contains(next))) compose.holdDraftToast(null);
+    },
+  };
   const close = (
     <button
       type="button"
@@ -661,7 +1130,7 @@ export function DraftToastView() {
   switch (toast.kind) {
     case "saved":
       return (
-        <div className="toast" role="status">
+        <div className="toast" role="status" {...hold}>
           <Icon name="checkCircle" />
           <div>
             <strong>Saved To Drafts: “{toast.subject.trim() || "(No Subject)"}”.</strong>
@@ -682,7 +1151,7 @@ export function DraftToastView() {
       );
     case "kept":
       return (
-        <div className="toast" role="status">
+        <div className="toast" role="status" {...hold}>
           <Icon name="cloudOff" />
           <div>
             <strong>Saved On This Device.</strong>
@@ -693,7 +1162,7 @@ export function DraftToastView() {
       );
     case "discarded":
       return (
-        <div className="toast" role="status">
+        <div className="toast" role="status" {...hold}>
           <Icon name="trash" />
           <div>
             <strong>Draft Discarded.</strong>
@@ -709,7 +1178,7 @@ export function DraftToastView() {
       );
     case "trashed":
       return (
-        <div className="toast" role="status">
+        <div className="toast" role="status" {...hold}>
           <Icon name="trash" />
           <div>
             <strong>Draft Moved To Trash.</strong>
@@ -726,7 +1195,7 @@ export function DraftToastView() {
       );
     case "restored":
       return (
-        <div className="toast" role="status">
+        <div className="toast" role="status" {...hold}>
           <Icon name="checkCircle" />
           <div>
             <strong>Draft Moved Back To Drafts</strong>
@@ -736,10 +1205,116 @@ export function DraftToastView() {
       );
     case "failed":
       return (
-        <div className="toast warn" role="alert">
+        <div className="toast warn" role="alert" {...hold}>
           <Icon name="alert" />
           <div>
             <p>{toast.text}</p>
+          </div>
+          {close}
+        </div>
+      );
+    // Round two: the words are the live region, the buttons stay outside it.
+    case "chosen":
+      return (
+        <div className="toast" {...hold}>
+          <Icon name="checkCircle" />
+          <div>
+            <div role="status">
+              <strong>
+                {toast.keep === "mine"
+                  ? toast.inTrash
+                    ? "Your Copy Is Kept. The Other Copy Was Moved To Trash."
+                    : "Your Copy Is Kept."
+                  : toast.inTrash
+                    ? "The Other Copy Is Open Here Now. Yours Was Moved To Trash."
+                    : "The Other Copy Is Open Here Now."}
+              </strong>
+              {!toast.inTrash ? (
+                <p>The copy not kept was no longer in Drafts, so nothing was moved to Trash.</p>
+              ) : (
+                !toast.undo && <p>It can be moved back from Trash.</p>
+              )}
+            </div>
+            {toast.undo && (
+              <div className="acts">
+                <button type="button" className="btn btn-ghost btn-sm" onClick={toast.undo}>
+                  Undo
+                </button>
+              </div>
+            )}
+          </div>
+          {close}
+        </div>
+      );
+    case "laterDone":
+      return (
+        <div className="toast" {...hold}>
+          <Icon name="clock" />
+          <div>
+            <div role="status">
+              <strong>{toast.text}</strong>
+            </div>
+          </div>
+          {close}
+        </div>
+      );
+    case "scheduled":
+      return (
+        <div className="toast" {...hold}>
+          <Icon name="clock" />
+          <div>
+            <div role="status">
+              <strong>Scheduled For {toast.when}.</strong>
+              <p>It waits in Scheduled until then.</p>
+            </div>
+            <div className="acts">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  compose.dismissDraftToast();
+                  toast.undo();
+                }}
+              >
+                Undo
+              </button>
+            </div>
+          </div>
+          {close}
+        </div>
+      );
+    case "keptBoth":
+      return (
+        <div className="toast" role="status" {...hold}>
+          <Icon name="checkCircle" />
+          <div>
+            <strong>Both Copies Are In Drafts.</strong>
+            <p>This one is now a separate draft.</p>
+          </div>
+          {close}
+        </div>
+      );
+    case "savedToSent":
+      return (
+        <div className="toast" {...hold}>
+          <Icon name="checkCircle" />
+          <div>
+            <div role="status">
+              <strong>Saved To Sent.</strong>
+              <p>{savedToSentText(toast.draft)}</p>
+            </div>
+            <div className="acts">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  compose.dismissDraftToast();
+                  compose.openSentFolder(toast.accountId);
+                }}
+              >
+                Open Sent
+              </button>
+            </div>
           </div>
           {close}
         </div>

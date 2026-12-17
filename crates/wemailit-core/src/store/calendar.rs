@@ -12,10 +12,13 @@
 //! stored item.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
-use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
+use wemailit_sql::{params, params_from_iter, Conn, OptionalExt, Value};
 
+use super::SqlResult;
+
+use super::calendar_subscriptions::subscription_info;
 use super::contacts::visible_clause;
 use super::{now, Store, Visible};
 use crate::calendar::event::IndexRow;
@@ -46,6 +49,48 @@ pub(crate) struct RangeRows {
     pub truncated: bool,
 }
 
+/// An index row a search reads ([`Store::calendar_search_scan`]).
+#[derive(Debug, Clone)]
+pub(crate) struct SearchRow {
+    pub id: CalendarEventId,
+    /// Its stored item (a series and its changed occurrences share it).
+    pub item: i64,
+    pub calendar: DavCollectionId,
+    pub account: AccountId,
+    pub read_only: bool,
+    pub data: String,
+    pub details: String,
+}
+
+/// Which batch of a search to read ([`Store::calendar_search_batch`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EventSearchPage {
+    /// The window: spans overlapping `[from, to)`.
+    pub from: i64,
+    pub to: i64,
+    /// Rows with a higher id than this (the cursor).
+    pub after: i64,
+    /// Rows with an id at most this; `None` on the first batch.
+    pub upper: Option<i64>,
+    /// Most rows of this batch.
+    pub limit: usize,
+    /// Most bytes of text of this batch.
+    pub max_bytes: usize,
+}
+
+/// One batch of a search.
+#[derive(Debug, Clone)]
+pub(crate) struct SearchBatch {
+    pub rows: Vec<SearchRow>,
+    /// Rows the database gave (one more than `rows` when `cut`): fewer than
+    /// the limit means the last batch.
+    pub read: usize,
+    /// The search's upper id bound.
+    pub upper: i64,
+    /// The byte cap left a row out.
+    pub cut: bool,
+}
+
 /// An event row with what its details need.
 #[derive(Debug, Clone)]
 pub(crate) struct EventRow {
@@ -61,16 +106,28 @@ pub(crate) struct EventRow {
 }
 
 /// The SQL condition of an event calendar: it says it holds events, or
-/// says nothing about its components.
-const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
-     OR (',' || c.components || ',') LIKE '%,VEVENT,%')";
+/// says nothing about its components. Component names compare without
+/// regard to ASCII case on both back ends: `upper` folds ASCII letters only
+/// (SQLite; PostgreSQL on the store's `COLLATE "C"` text), and SQLite's
+/// `LIKE` would ignore ASCII case anyway where PostgreSQL's does not.
+///
+/// A removed subscription (`subscribed` 2, kept under Recently Deleted) is
+/// not one: its events are neither shown nor found until it is put back.
+/// Nor is a calendar the mail server no longer lists (`gone_at`, kept 30
+/// days, [`crate::dav::GONE_KEEP_SECS`]): it and its events are hidden from
+/// every reader that uses this condition (calendar lists, ranges, details,
+/// search, reminders, export, writes, meetings, busy times) until it is
+/// listed again.
+pub(super) const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND c.subscribed <> 2 \
+     AND c.gone_at IS NULL \
+     AND (c.components = '' OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
 
 /// Writes the index rows of stored item `item` (inside the caller's
 /// transaction), replacing the ones it had: a row whose key
 /// ([`IndexRow::key`], the event's UID and RECURRENCE-ID) it had already is
 /// updated in place and keeps its id; rows whose event is gone are removed.
 pub(super) fn index_item(
-    tx: &Transaction<'_>,
+    tx: &Conn,
     item: i64,
     collection: i64,
     account: i64,
@@ -79,8 +136,8 @@ pub(super) fn index_item(
     let existing: HashMap<String, i64> = {
         let mut stmt =
             tx.prepare_cached("SELECT event_key, id FROM calendar_events WHERE item_id = ?1")?;
-        let found = stmt.query_map([item], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
-        found.collect::<rusqlite::Result<_>>()?
+        let found = stmt.query_map([item], |r| Ok((r.get::<String>(0)?, r.get(1)?)))?;
+        found.collect::<SqlResult<_>>()?
     };
     let mut kept: HashSet<i64> = HashSet::new();
     let mut update = tx.prepare_cached(
@@ -94,6 +151,12 @@ pub(super) fn index_item(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for row in rows {
+        // The parser replaces U+0000 already (`calendar::ical::parse`); this
+        // is the store's own guard for the `\u0000` escape, which PostgreSQL
+        // refuses when it reads `data` as `jsonb` (`sql::json_has_key`).
+        let data = crate::nul_text::clean_json(&row.data);
+        let details = crate::nul_text::clean_json(&row.details);
+        let (data, details) = (data.as_ref(), details.as_ref());
         match existing.get(&row.key) {
             Some(id) if kept.insert(*id) => {
                 update.execute(params![
@@ -102,8 +165,8 @@ pub(super) fn index_item(
                     account,
                     row.span_start,
                     row.span_end,
-                    row.data,
-                    row.details
+                    data,
+                    details
                 ])?;
             }
             _ => {
@@ -113,8 +176,8 @@ pub(super) fn index_item(
                     account,
                     row.span_start,
                     row.span_end,
-                    row.data,
-                    row.details,
+                    data,
+                    details,
                     row.key
                 ])?;
             }
@@ -169,7 +232,8 @@ impl Store {
     /// Remembers that `owner` asked for calendars.
     pub(crate) fn set_calendars_asked(&mut self, owner: &OwnerId) -> Result<()> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO dav_consent (owner, kind, at) VALUES (?1, ?2, ?3)",
+            "INSERT INTO dav_consent (owner, kind, at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT DO NOTHING",
             params![owner.as_str(), CALENDARS, now()],
         )?;
         Ok(())
@@ -187,26 +251,40 @@ impl Store {
             "SELECT c.id, c.display_name, c.href, c.color, c.read_only, c.shown, \
                  c.last_synced_at, \
                  (SELECT COUNT(DISTINCT e.item_id) FROM calendar_events e \
-                   WHERE e.collection_id = c.id) \
+                   WHERE e.collection_id = c.id), \
+                 s.feed_host, s.refresh_secs, s.fetched_at, s.failing_since, s.problem, \
+                 s.left_out \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+             LEFT JOIN calendar_subscriptions s ON s.collection_id = c.id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.host = ?3 AND {EVENT_CALENDAR} \
              ORDER BY c.id"
         ))?;
         let rows = stmt.query_map(params![id.0, owner.as_str(), host], |r| {
             Ok((
-                DavCollectionId(r.get(0)?),
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, bool>(4)?,
-                r.get::<_, bool>(5)?,
-                r.get::<_, Option<i64>>(6)?,
-                r.get::<_, i64>(7)?,
+                (
+                    DavCollectionId(r.get(0)?),
+                    r.get::<Option<String>>(1)?,
+                    r.get::<String>(2)?,
+                    r.get::<Option<String>>(3)?,
+                    r.get::<bool>(4)?,
+                    r.get::<bool>(5)?,
+                    r.get::<Option<i64>>(6)?,
+                    r.get::<i64>(7)?,
+                ),
+                subscription_info(
+                    r.get::<Option<String>>(8)?,
+                    r.get::<Option<i64>>(9)?,
+                    r.get::<Option<i64>>(10)?,
+                    r.get::<Option<i64>>(11)?,
+                    r.get::<Option<String>>(12)?.as_deref(),
+                    r.get::<Option<i64>>(13)?,
+                ),
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (cal, name, href, color, read_only, shown, last_synced_at, events) = row?;
+            let ((cal, name, href, color, read_only, shown, last_synced_at, events), subscription) =
+                row?;
             // Without a server colour, the calendar's id picks one: it
             // never shifts when another calendar comes or goes.
             let fallback = usize::try_from(cal.0.rem_euclid(6)).unwrap_or(0);
@@ -220,6 +298,7 @@ impl Store {
                 shown,
                 events: u32::try_from(events).unwrap_or(u32::MAX),
                 last_synced_at,
+                subscription,
             });
         }
         Ok(out)
@@ -308,10 +387,10 @@ impl Store {
                  GROUP BY e.collection_id ORDER BY e.collection_id"
             ))?;
             let rows = stmt.query_map(params_from_iter(values), |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                Ok((r.get::<i64>(0)?, r.get::<i64>(1)?))
             })?;
             rows.map(|r| r.map(|(id, n)| (id, usize::try_from(n).unwrap_or(usize::MAX))))
-                .collect::<rusqlite::Result<_>>()?
+                .collect::<SqlResult<_>>()?
         };
         let shares = fair_shares(&counts, max_rows);
         let mut truncated = shares
@@ -330,33 +409,109 @@ impl Store {
         for (i, (calendar, take)) in shares.iter().enumerate() {
             let byte_share = bytes_left / (shares.len() - i).max(1);
             let mut used = 0usize;
-            let mut rows = stmt.query(params![
-                calendar,
-                from,
-                to,
-                i64::try_from(*take).unwrap_or(i64::MAX)
-            ])?;
-            while let Some(r) = rows.next()? {
-                let data: String = r.get(3)?;
-                if used.saturating_add(data.len()) > byte_share {
-                    truncated = true;
-                    break;
-                }
-                used += data.len();
-                out.push(RangeRow {
-                    id: CalendarEventId(r.get(0)?),
-                    calendar: DavCollectionId(*calendar),
-                    account: AccountId(r.get(1)?),
-                    read_only: r.get(2)?,
-                    data,
-                });
-            }
+            stmt.query_until(
+                params![calendar, from, to, i64::try_from(*take).unwrap_or(i64::MAX)],
+                |r| {
+                    let data: String = r.get(3)?;
+                    if used.saturating_add(data.len()) > byte_share {
+                        truncated = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    used += data.len();
+                    out.push(RangeRow {
+                        id: CalendarEventId(r.get(0)?),
+                        calendar: DavCollectionId(*calendar),
+                        account: AccountId(r.get(1)?),
+                        read_only: r.get(2)?,
+                        data,
+                    });
+                    Ok(ControlFlow::Continue(()))
+                },
+            )?;
             bytes_left = bytes_left.saturating_sub(used);
         }
         Ok(RangeRows {
             rows: out,
             truncated,
         })
+    }
+
+    /// Reads one batch of a search ([`crate::calendar::search`]): the index
+    /// rows of the shown event calendars of the `visible` accounts of
+    /// `owner` whose span overlaps the window, with an id above
+    /// `page.after` and at most `page.upper`, in id order (a keyset cursor:
+    /// the same order on both back ends), at most `page.limit` rows and
+    /// `page.max_bytes` of their text (a row that would pass it is left
+    /// out, and `cut` is set). On the first batch (`upper` `None`) the
+    /// highest event id now stored becomes the search's upper bound, so a
+    /// row stored again under a new id while the search runs is never read
+    /// twice. Short: the caller matches the rows after the reader is given
+    /// back.
+    pub(crate) fn calendar_search_batch(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        page: &EventSearchPage,
+    ) -> Result<SearchBatch> {
+        let upper = match page.upper {
+            Some(upper) => upper,
+            None => self.conn.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM calendar_events",
+                params![],
+                |r| r.get::<i64>(0),
+            )?,
+        };
+        let mut values = vec![
+            Value::Text(owner.as_str().to_owned()),
+            Value::Integer(page.from),
+            Value::Integer(page.to),
+        ];
+        let clause = visible_clause("c", visible, &mut values);
+        values.push(Value::Integer(page.after));
+        values.push(Value::Integer(upper));
+        values.push(Value::Integer(
+            i64::try_from(page.limit).unwrap_or(i64::MAX),
+        ));
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT e.id, e.item_id, e.collection_id, e.account_id, c.read_only, e.data, \
+                 e.details \
+             FROM calendar_events e \
+             JOIN dav_collections c ON c.id = e.collection_id \
+             JOIN accounts a ON a.id = c.account_id \
+             WHERE a.owner = ? AND e.span_end > ? AND e.span_start < ? \
+                 AND c.shown = 1 AND {EVENT_CALENDAR} AND {clause} \
+                 AND e.id > ? AND e.id <= ? \
+             ORDER BY e.id LIMIT ?"
+        ))?;
+        let mut out = SearchBatch {
+            rows: Vec::new(),
+            read: 0,
+            upper,
+            cut: false,
+        };
+        let mut bytes = 0usize;
+        stmt.query_until(params_from_iter(values), |r| {
+            out.read += 1;
+            let data: String = r.get(5)?;
+            let details: String = r.get(6)?;
+            let size = data.len().saturating_add(details.len());
+            if bytes.saturating_add(size) > page.max_bytes {
+                out.cut = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            bytes += size;
+            out.rows.push(SearchRow {
+                id: CalendarEventId(r.get(0)?),
+                item: r.get(1)?,
+                calendar: DavCollectionId(r.get(2)?),
+                account: AccountId(r.get(3)?),
+                read_only: r.get(4)?,
+                data,
+                details,
+            });
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(out)
     }
 
     /// Shows or hides calendar `id` of `owner` (an event calendar of one of
@@ -371,24 +526,30 @@ impl Store {
         id: DavCollectionId,
         shown: bool,
     ) -> Result<Option<bool>> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         let mut values = vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("c", visible, &mut values);
-        let before: Option<bool> = tx
+        let found: Option<(bool, i64)> = tx
             .prepare(&format!(
-                "SELECT c.shown FROM dav_collections c \
+                "SELECT c.shown, c.subscribed FROM dav_collections c \
                  JOIN accounts a ON a.id = c.account_id \
                  WHERE c.id = ? AND a.owner = ? AND {EVENT_CALENDAR} AND {clause}"
             ))?
-            .query_row(params_from_iter(values), |r| r.get(0))
+            .query_row(params_from_iter(values), |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let Some(before) = before else {
+        let Some((before, subscribed)) = found else {
             return Ok(None);
         };
         tx.execute(
             "UPDATE dav_collections SET shown = ?2 WHERE id = ?1",
             params![id.0, shown],
         )?;
+        // A calendar subscribed by address keeps its events while hidden:
+        // they are WeMailIt's only copy of what the site gave.
+        if subscribed != 0 {
+            tx.commit()?;
+            return Ok(Some(before));
+        }
         if !shown {
             tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [id.0])?;
         }
@@ -488,7 +649,7 @@ impl Store {
         let mut done = 0u64;
         loop {
             if started.elapsed() >= budget {
-                let tx = self.conn.transaction()?;
+                let tx = super::sql::write_tx(&self.conn)?;
                 tx.execute(
                     "UPDATE dav_collections \
                         SET sync_token = NULL, ctag = NULL, full_pending = 0, \
@@ -520,7 +681,7 @@ impl Store {
                 .iter()
                 .map(|b| crate::calendar::event::index_rows_guarded(&b.raw).unwrap_or_default())
                 .collect();
-            let tx = self.conn.transaction()?;
+            let tx = super::sql::write_tx(&self.conn)?;
             for (b, rows) in batch.iter().zip(&rows) {
                 index_item(&tx, b.id, b.collection, b.account, rows)?;
                 let size = b.raw.len() + rows.iter().map(IndexRow::stored_bytes).sum::<usize>();
@@ -548,10 +709,9 @@ impl Store {
              JOIN dav_collections c ON c.id = d.collection_id \
              WHERE c.kind = 'calendar' AND d.id > ?1 ORDER BY d.id LIMIT ?2",
         )?;
-        let mut rows = stmt.query(params![after, REINDEX_BATCH])?;
         let mut out: Vec<StoredItem> = Vec::new();
         let mut bytes = 0usize;
-        while let Some(r) = rows.next()? {
+        stmt.query_until(params![after, REINDEX_BATCH], |r| {
             let item = StoredItem {
                 id: r.get(0)?,
                 collection: r.get(1)?,
@@ -560,10 +720,12 @@ impl Store {
             };
             bytes = bytes.saturating_add(item.raw.len());
             out.push(item);
-            if bytes >= REINDEX_BATCH_BYTES {
-                break;
-            }
-        }
+            Ok(if bytes >= REINDEX_BATCH_BYTES {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
         Ok(out)
     }
 
@@ -597,7 +759,7 @@ impl Store {
              ORDER BY c.read_only, e.id LIMIT ?"
         ))?;
         let found = stmt.query_map(params_from_iter(values), |r| Ok(CalendarEventId(r.get(0)?)))?;
-        Ok(found.collect::<rusqlite::Result<_>>()?)
+        Ok(found.collect::<SqlResult<_>>()?)
     }
 
     /// The account's own event calendars (not shared with it), hidden ones
@@ -625,12 +787,9 @@ impl Store {
              ORDER BY c.read_only, c.id LIMIT ?"
         ))?;
         let found = stmt.query_map(params_from_iter(values), |r| {
-            Ok((
-                super::calendar_write::calendar_of(r, 0)?,
-                r.get::<_, bool>(7)?,
-            ))
+            Ok((super::calendar_write::calendar_of(r, 0)?, r.get::<bool>(7)?))
         })?;
-        Ok(found.collect::<rusqlite::Result<_>>()?)
+        Ok(found.collect::<SqlResult<_>>()?)
     }
 
     /// The items under Recently Deleted of `owner`'s account `account` that
@@ -643,21 +802,22 @@ impl Store {
         needle: &[u8],
         limit: usize,
     ) -> Result<Vec<Vec<u8>>> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT d.raw FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE d.account_id = ?1 AND a.owner = ?2 AND instr(d.raw, ?3) > 0 \
+             WHERE d.account_id = ?1 AND a.owner = ?2 AND {} \
              ORDER BY d.deleted_at DESC, d.id DESC LIMIT ?4",
-        )?;
+            super::sql::bytes_contain(&self.conn, "d.raw", "?3")
+        ))?;
         let found = stmt.query_map(
-            rusqlite::params![
+            params![
                 account.0,
                 owner.as_str(),
                 needle,
                 i64::try_from(limit).unwrap_or(i64::MAX)
             ],
-            |r| r.get::<_, Vec<u8>>(0),
+            |r| r.get::<Vec<u8>>(0),
         )?;
-        Ok(found.collect::<rusqlite::Result<_>>()?)
+        Ok(found.collect::<SqlResult<_>>()?)
     }
 }
 

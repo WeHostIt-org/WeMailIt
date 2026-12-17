@@ -33,6 +33,9 @@ pub(crate) const PASSWORD: &str = "correct horse";
 pub(crate) const PRINCIPAL: &str = "/SOGo/dav/ada@example.org/";
 pub(crate) const CALENDAR_HOME: &str = "/SOGo/dav/ada@example.org/Calendar/";
 pub(crate) const CONTACTS_HOME: &str = "/SOGo/dav/ada@example.org/Contacts/";
+/// The `schedule-outbox-URL` the principal names (RFC 6638), as `SOGo`'s
+/// shape is assumed to be (untested on a real one).
+pub(crate) const OUTBOX: &str = "/SOGo/dav/ada@example.org/Calendar/personal/outbox/";
 
 /// What the well-known address does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,12 +62,22 @@ pub(crate) struct Canned {
     pub no_length: bool,
     /// Announce this `Content-Length` instead of the real one (then close).
     pub declared_length: Option<u64>,
+    /// Close the connection without any answer (after `delay`).
+    pub hang_up: bool,
 }
 
 impl Canned {
     pub fn status(status: u16) -> Self {
         Self {
             status,
+            ..Self::default()
+        }
+    }
+
+    /// No answer at all: the connection closes (nothing done).
+    pub fn hang_up() -> Self {
+        Self {
+            hang_up: true,
             ..Self::default()
         }
     }
@@ -103,6 +116,11 @@ pub(crate) struct Logged {
     pub if_none_match: Option<String>,
     /// `Schedule-Reply` of a delete (RFC 6638).
     pub schedule_reply: Option<String>,
+    /// `Destination` and `Overwrite` of a `MOVE`.
+    pub destination: Option<String>,
+    pub overwrite: Option<String>,
+    /// `Content-Type` of a request with a body.
+    pub content_type: Option<String>,
 }
 
 /// One calendar or address book.
@@ -170,6 +188,26 @@ pub(crate) struct DavState {
     pub connections: usize,
     /// `PUT` answers with the new `ETag` (else without one).
     pub put_etag: bool,
+    /// `MOVE` is answered with this status and does nothing (a server that
+    /// does not move items between collections); `None`: moved.
+    pub refuse_move: Option<u16>,
+    /// Right after the next successful `PUT`, the item is changed again to
+    /// this body (someone else's change landing at once).
+    pub after_put: Option<Vec<u8>>,
+    /// A `PUT` whose `Content-Type` starts with the text is answered with
+    /// the status (a server that does not take that format).
+    pub refuse_type: Option<(String, u16)>,
+    /// (method, path) whose next request is applied as usual, but answered
+    /// `503` instead (an answer lost after the server made the change).
+    pub lose_answer: Vec<(String, String)>,
+    /// The principal names [`OUTBOX`] (else no `schedule-outbox-URL`).
+    pub schedule_outbox: bool,
+    /// Busy times the outbox answers: address (lower case) → the lines of
+    /// its `VFREEBUSY` (`FREEBUSY` lines and anything else a test puts
+    /// there). An address not here is answered `3.7` (unknown).
+    pub free_busy: BTreeMap<String, String>,
+    /// A `POST` to the outbox is answered with this status (no body).
+    pub refuse_free_busy: Option<u16>,
 }
 
 impl Default for DavState {
@@ -191,6 +229,13 @@ impl Default for DavState {
             log: Vec::new(),
             connections: 0,
             put_etag: true,
+            refuse_move: None,
+            after_put: None,
+            refuse_type: None,
+            lose_answer: Vec::new(),
+            schedule_outbox: true,
+            free_busy: BTreeMap::new(),
+            refuse_free_busy: None,
         }
     }
 }
@@ -390,6 +435,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         if let Some(delay) = answer.delay {
             tokio::time::sleep(delay).await;
         }
+        if answer.hang_up {
+            return;
+        }
         let reason = match answer.status {
             200 => "OK",
             207 => "Multi-Status",
@@ -439,6 +487,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+#[allow(clippy::too_many_lines)] // one branch per method the fake answers
 fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned {
     if request.method == "BAD" {
         return Canned {
@@ -457,6 +506,9 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         if_match: request.header("if-match").map(str::to_owned),
         if_none_match: request.header("if-none-match").map(str::to_owned),
         schedule_reply: request.header("schedule-reply").map(str::to_owned),
+        destination: request.header("destination").map(str::to_owned),
+        overwrite: request.header("overwrite").map(str::to_owned),
+        content_type: request.header("content-type").map(str::to_owned),
     });
     if let Some(canned) = s
         .canned
@@ -489,7 +541,8 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
             }
         }
         ("PROPFIND", "/SOGo/dav/") if s.sogo => root(),
-        ("PROPFIND", PRINCIPAL) => principal(),
+        ("PROPFIND", PRINCIPAL) => principal(s.schedule_outbox),
+        ("POST", OUTBOX) => free_busy(&s, &body),
         ("PROPFIND", CALENDAR_HOME) => home(&s, DavKind::Calendar),
         ("PROPFIND", CONTACTS_HOME) => home(&s, DavKind::Contacts),
         ("PROPFIND", _) => match s.collections.iter().find(|c| c.path == path) {
@@ -531,10 +584,71 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
                 None => Canned::status(404),
             }
         }
-        ("PUT", _) => put(&mut s, request),
-        ("DELETE", _) => delete(&mut s, request),
+        ("PUT" | "DELETE", _) => {
+            let applied = if request.method == "PUT" {
+                put(&mut s, request)
+            } else {
+                delete(&mut s, request)
+            };
+            let key = (request.method.clone(), request.path.clone());
+            if let Some(at) = s.lose_answer.iter().position(|k| *k == key) {
+                s.lose_answer.remove(at);
+                return Canned::status(503);
+            }
+            applied
+        }
+        ("MOVE", _) => move_item(&mut s, request),
         _ => Canned::status(405),
     }
+}
+
+/// `MOVE` of an item to another collection, under `If-Match` and
+/// `Overwrite: F` (`412` when either fails), as `SOGo` is assumed to do it
+/// (untested on a real one); `refuse_move` answers that status instead.
+fn move_item(s: &mut DavState, request: &Request) -> Canned {
+    if let Some(status) = s.refuse_move {
+        return Canned::status(status);
+    }
+    let Some((from, name)) = item_of(s, &request.path) else {
+        return Canned::status(404);
+    };
+    // The destination is an absolute address on this server.
+    let Some(to_path) = request
+        .header("destination")
+        .and_then(|d| d.split_once("://"))
+        .and_then(|(_, rest)| rest.find('/').map(|at| rest[at..].to_owned()))
+    else {
+        return Canned::status(400);
+    };
+    let Some((to, to_name)) = item_of(s, &to_path) else {
+        return Canned::status(409);
+    };
+    if s.collections[from].read_only || s.collections[to].read_only {
+        return Canned::status(403);
+    }
+    let Some((version, body)) = s.collections[from].items.get(&name).cloned() else {
+        return Canned::status(404);
+    };
+    if let Some(wanted) = request.header("if-match") {
+        if FakeCollection::etag(version) != wanted {
+            return Canned::status(412);
+        }
+    }
+    let exists = s.collections[to].items.contains_key(&to_name);
+    if exists && request.header("overwrite") != Some("T") {
+        return Canned::status(412);
+    }
+    let source = &mut s.collections[from];
+    source.version += 1;
+    let v = source.version;
+    source.items.remove(&name);
+    source.deleted.insert(name, v);
+    let target = &mut s.collections[to];
+    target.version += 1;
+    let v = target.version;
+    target.deleted.remove(&to_name);
+    target.items.insert(to_name, (v, body));
+    Canned::status(if exists { 204 } else { 201 })
 }
 
 /// The collection and item name of an item path.
@@ -551,7 +665,16 @@ fn put(s: &mut DavState, request: &Request) -> Canned {
     let Some((at, name)) = item_of(s, &request.path) else {
         return Canned::status(404);
     };
+    if let Some((prefix, status)) = &s.refuse_type {
+        if request
+            .header("content-type")
+            .is_some_and(|t| t.starts_with(prefix.as_str()))
+        {
+            return Canned::status(*status);
+        }
+    }
     let with_etag = s.put_etag;
+    let after = s.after_put.clone();
     let c = &mut s.collections[at];
     if c.read_only {
         return Canned::status(403);
@@ -569,7 +692,13 @@ fn put(s: &mut DavState, request: &Request) -> Canned {
     c.version += 1;
     let v = c.version;
     c.deleted.remove(&name);
-    c.items.insert(name, (v, request.body.clone()));
+    c.items.insert(name.clone(), (v, request.body.clone()));
+    if let Some(after) = after {
+        c.version += 1;
+        let later = c.version;
+        c.items.insert(name, (later, after));
+        s.after_put = None;
+    }
     Canned {
         status: if created { 201 } else { 204 },
         headers: if with_etag {
@@ -638,16 +767,59 @@ fn root() -> Canned {
     )
 }
 
-fn principal() -> Canned {
+fn principal(outbox: bool) -> Canned {
+    let outbox = if outbox {
+        format!("<C:schedule-outbox-URL><D:href>{OUTBOX}</D:href></C:schedule-outbox-URL>")
+    } else {
+        String::new()
+    };
     multistatus(
         &ok(
             PRINCIPAL,
             &format!(
                 "<C:calendar-home-set><D:href>{CALENDAR_HOME}</D:href></C:calendar-home-set>\
-                 <CR:addressbook-home-set><D:href>{CONTACTS_HOME}</D:href></CR:addressbook-home-set>"
+                 <CR:addressbook-home-set><D:href>{CONTACTS_HOME}</D:href></CR:addressbook-home-set>\
+                 {outbox}"
             ),
         ),
         "",
+    )
+}
+
+/// A free/busy question to the outbox (RFC 6638 5): a schedule response
+/// with one answer per `ATTENDEE` asked, from [`DavState::free_busy`].
+fn free_busy(s: &DavState, body: &str) -> Canned {
+    if let Some(status) = s.refuse_free_busy {
+        return Canned::status(status);
+    }
+    let unfolded = body.replace("\r\n ", "");
+    let mut out = String::new();
+    for line in unfolded.split("\r\n") {
+        let Some(address) = line.strip_prefix("ATTENDEE:mailto:") else {
+            continue;
+        };
+        let answer = match s.free_busy.get(&address.to_lowercase()) {
+            Some(lines) => format!(
+                "<C:request-status>2.0;Success</C:request-status><C:calendar-data>{}</C:calendar-data>",
+                escape(&format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//fake//EN\r\nMETHOD:REPLY\r\n\
+                     BEGIN:VFREEBUSY\r\nUID:fb\r\nORGANIZER:mailto:{USER}\r\n\
+                     ATTENDEE:mailto:{address}\r\n{lines}END:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+                ))
+            ),
+            None => "<C:request-status>3.7;Invalid calendar user</C:request-status>".to_owned(),
+        };
+        out.push_str(&format!(
+            "<C:response><C:recipient><D:href>mailto:{}</D:href></C:recipient>{answer}</C:response>",
+            escape(address)
+        ));
+    }
+    Canned::xml(
+        200,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<C:schedule-response xmlns:D=\"DAV:\" \
+             xmlns:C=\"urn:ietf:params:xml:ns:caldav\">{out}</C:schedule-response>"
+        ),
     )
 }
 

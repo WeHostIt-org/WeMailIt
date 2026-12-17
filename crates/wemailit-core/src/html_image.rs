@@ -58,6 +58,49 @@ pub(crate) fn pixels(data: &[u8]) -> Option<u64> {
     Some(pixels.max(u64::from(w) * u64::from(h)))
 }
 
+/// What the header of a picture says, for the list of pictures in a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inspected {
+    /// Readable and within the limits: width and height.
+    Fits(u32, u32),
+    /// Readable but larger than [`MAX_PIXELS`] or [`MAX_SIDE`]: width and height.
+    TooBig(u32, u32),
+    /// Not a readable picture (or too many frames).
+    Unreadable,
+}
+
+/// Reads `data`'s header: whether it fits the limits, is too big (with the
+/// size it declares) or cannot be read.
+pub(crate) fn inspect(data: &[u8]) -> Inspected {
+    if pixels(data).is_some() {
+        if let Some((w, h)) = declared(data) {
+            return Inspected::Fits(w, h);
+        }
+    }
+    match declared(data) {
+        Some((w, h)) if w > 0 && h > 0 && !within(w, h) => Inspected::TooBig(w, h),
+        _ => Inspected::Unreadable,
+    }
+}
+
+/// The width and height the header declares, without the limits.
+pub(crate) fn declared(d: &[u8]) -> Option<(u32, u32)> {
+    if d.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if d.get(12..16)? != b"IHDR" {
+            return None;
+        }
+        Some((be32(d, 16)?, be32(d, 20)?))
+    } else if d.starts_with(&[0xFF, 0xD8]) {
+        jpeg(d)
+    } else if d.starts_with(b"GIF87a") || d.starts_with(b"GIF89a") {
+        Some((le16(d, 6)?, le16(d, 8)?))
+    } else if d.starts_with(b"RIFF") {
+        webp(d)
+    } else {
+        None
+    }
+}
+
 fn within(w: u32, h: u32) -> bool {
     w > 0
         && h > 0

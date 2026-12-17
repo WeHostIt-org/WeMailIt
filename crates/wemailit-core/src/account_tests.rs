@@ -584,3 +584,199 @@ async fn a_filter_server_set_during_a_server_check_is_kept() {
         Some(custom)
     );
 }
+
+/// A secret store whose first IMAP password write says it started and then
+/// waits until it is let go: the moment between an account being stored and
+/// its password being stored, held open.
+/// With `fail`, that write then fails.
+#[derive(Debug)]
+struct HeldSecrets {
+    store: crate::secret::MemorySecretStore,
+    started: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    fail: bool,
+}
+
+impl crate::secret::SecretStore for HeldSecrets {
+    fn get(&self, key: &SecretKey) -> crate::error::Result<Option<Secret>> {
+        self.store.get(key)
+    }
+
+    fn set(&self, key: &SecretKey, secret: Secret) -> crate::error::Result<()> {
+        let started = self.started.lock().unwrap().take();
+        if let Some(started) = started {
+            started.send(()).unwrap();
+            // Bounded, so a test that never lets go fails instead of hanging.
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap();
+            if self.fail {
+                return Err(crate::error::Error::Internal(
+                    "the secret store failed".into(),
+                ));
+            }
+        }
+        self.store.set(key, secret)
+    }
+
+    fn delete(&self, key: &SecretKey) -> crate::error::Result<()> {
+        self.store.delete(key)
+    }
+
+    fn delete_account(
+        &self,
+        owner: &crate::owner::OwnerId,
+        account: crate::model::AccountId,
+    ) -> crate::error::Result<()> {
+        self.store.delete_account(owner, account)
+    }
+}
+
+/// An account is listed as soon as it is stored, before its password is: a
+/// sync started in that moment (a Sync right after the sign-in that added the
+/// mailbox) waits for the password and succeeds; before, it found no password
+/// and failed as "password needed", which the server answered as a changed
+/// mailbox password ("Your mailbox password has changed").
+/// An add held while it stores the password (see [`HeldSecrets`]), and a sync
+/// of the new account started in that moment.
+struct HeldAdd {
+    imap: FakeServer,
+    _smtp: FakeSmtpServer,
+    engine: Scope,
+    add: tokio::task::JoinHandle<crate::error::Result<Account>>,
+    sync: tokio::task::JoinHandle<crate::error::Result<crate::model::AccountSyncReport>>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+async fn held_add(fail: bool) -> HeldAdd {
+    let imap = FakeServer::start(FakeConfig::default()).await;
+    let smtp = FakeSmtpServer::start(FakeSmtpConfig::default()).await;
+    let dns = FixedDns::new();
+    dns.set("imap.example.org", &[local()]);
+    dns.set("smtp.example.org", &[local()]);
+    let dialer = Dialer::with_resolver(ConnectPolicy::desktop(), Resolver::Fixed(dns));
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let secrets = Arc::new(HeldSecrets {
+        store: crate::secret::MemorySecretStore::new(),
+        started: std::sync::Mutex::new(Some(started_tx)),
+        release: std::sync::Mutex::new(release_rx),
+        fail,
+    });
+    let engine = Engine::with_secrets(
+        Connector::for_tests(TlsSource::Platform, true).with_dialer(dialer.clone()),
+        SmtpConnector::for_tests(TlsSource::Platform, true).with_dialer(dialer),
+        EngineLimits::default(),
+        secrets,
+    );
+    let mut config = AccountConfig::mailcow("Ada Lovelace", USER, "imap.example.org");
+    config.imap = plain("imap.example.org", imap.port);
+    config.smtp = plain("smtp.example.org", smtp.port);
+    let mut add = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.add_account(config, Secret::from(PASSWORD)).await }
+    });
+    // The account is stored; its password is being stored. Bounded, so an add
+    // that fails before it gets there fails the test instead of hanging it.
+    let reached =
+        tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(30)).is_ok())
+            .await
+            .unwrap();
+    if !reached {
+        let ended = tokio::time::timeout(Duration::from_secs(1), &mut add).await;
+        panic!(
+            "the add never stored a password: {:?}",
+            ended.map(|r| r.map(|r| r.map(drop)))
+        );
+    }
+    let accounts = engine.accounts().await.unwrap();
+    assert_eq!(accounts.len(), 1, "the account is listed already");
+    let id = accounts[0].id;
+    let sync = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.sync_account(id).await }
+    });
+    HeldAdd {
+        imap,
+        _smtp: smtp,
+        engine,
+        add,
+        sync,
+        release,
+    }
+}
+
+/// The sync does not go on while the password is being stored.
+async fn assert_still_waiting(
+    sync: &mut tokio::task::JoinHandle<crate::error::Result<crate::model::AccountSyncReport>>,
+) {
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut *sync).await;
+    assert!(
+        early.is_err(),
+        "the sync ended before the password was stored: {:?}",
+        early.map(|r| r.map(|r| r.map(drop)))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_right_after_an_account_is_added_waits_for_its_password() {
+    let mut h = held_add(false).await;
+    // Before, it failed at once.
+    assert_still_waiting(&mut h.sync).await;
+    h.release.send(()).unwrap();
+    h.add.await.unwrap().unwrap();
+    h.sync.await.unwrap().unwrap();
+    assert_eq!(
+        h.imap.with(|s| s.logins),
+        2,
+        "the add's check, then the sync"
+    );
+}
+
+/// The caller of an add goes away (a request whose connection dropped) while
+/// the password is being stored: the add still finishes, so the account is not
+/// left listed without its password (before, the gate was let go with the
+/// dropped caller and the waiting sync found no password).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_add_still_stores_the_password_before_anything_uses_the_account() {
+    let mut h = held_add(false).await;
+    h.add.abort();
+    assert!(h.add.await.unwrap_err().is_cancelled());
+    assert_still_waiting(&mut h.sync).await;
+    h.release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), h.sync)
+        .await
+        .expect("the sync ended")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        h.imap.with(|s| s.logins),
+        2,
+        "the add's check, then the sync"
+    );
+    assert_eq!(h.engine.accounts().await.unwrap().len(), 1);
+}
+
+/// Storing the password fails: the account is removed again before the
+/// waiting sync goes on, so the sync finds no account rather than an account
+/// without a password (which the server answers as a changed mailbox password).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_password_store_removes_the_account_before_a_waiting_sync_goes_on() {
+    let mut h = held_add(true).await;
+    assert_still_waiting(&mut h.sync).await;
+    h.release.send(()).unwrap();
+    assert!(h.add.await.unwrap().is_err());
+    let synced = tokio::time::timeout(Duration::from_secs(30), h.sync)
+        .await
+        .expect("the sync ended")
+        .unwrap();
+    assert!(
+        matches!(synced, Err(crate::error::Error::NotFound { .. })),
+        "{:?}",
+        synced.map(drop)
+    );
+    assert_eq!(h.engine.accounts().await.unwrap().len(), 0);
+    assert_eq!(h.imap.with(|s| s.logins), 1, "only the add's check");
+}

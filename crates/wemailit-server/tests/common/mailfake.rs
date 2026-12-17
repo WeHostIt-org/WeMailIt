@@ -181,6 +181,18 @@ pub async fn start_full(
     mail: impl FnOnce(MailOptions) -> MailOptions,
     builder: impl FnOnce(super::Builder) -> super::Builder,
 ) -> (MailFakes, TestServer) {
+    start_trusting(smtp, contacts, &[], mail, builder).await
+}
+
+/// [`start_full`], also trusting the DER certificates `extra_roots` (a
+/// test's own local https site).
+pub async fn start_trusting(
+    smtp: FakeSmtpOptions,
+    contacts: Option<&FakeContacts>,
+    extra_roots: &[Vec<u8>],
+    mail: impl FnOnce(MailOptions) -> MailOptions,
+    builder: impl FnOnce(super::Builder) -> super::Builder,
+) -> (MailFakes, TestServer) {
     let imap = FakeImap::start().await;
     imap.add_user(ADA, ADA_PASSWORD);
     imap.add_user(BEA, BEA_PASSWORD);
@@ -204,6 +216,7 @@ pub async fn start_full(
     if let Some(c) = contacts {
         roots.push(c.certificate_der().to_vec());
     }
+    roots.extend(extra_roots.iter().cloned());
     let options = MailOptions {
         test_hooks: TestHooks::trust_roots(&roots)
             .unwrap()

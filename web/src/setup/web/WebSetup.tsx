@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { useSetupClient } from "../../api/clientsContext.ts";
 import type { PendingSignIn, SessionUser } from "../../api/types.ts";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
 import { formatWait } from "../../signin/signInText.ts";
+import { useLayoutPendingFocus } from "../../ui/focusRequest.ts";
 import { SetupFrame, WizardFooter } from "../SetupFrame.tsx";
 import { AdminStep } from "./AdminStep.tsx";
 import { CompleteStep } from "./CompleteStep.tsx";
@@ -25,6 +26,7 @@ import {
   type WebStepId,
 } from "./model.ts";
 import { ReviewStep } from "./ReviewStep.tsx";
+import { SetupSplit } from "./SetupSplit.tsx";
 import type { Update } from "./stepProps.ts";
 import { WelcomeStep } from "./WelcomeStep.tsx";
 
@@ -92,21 +94,23 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
   /**
    * Where focus goes after the next render: "heading" or a field id. Moved in a layout
    * effect, in the same commit that shows the step or the error, so focus and the new
-   * content arrive together (a passive effect could run after the error is visible).
+   * content arrive together (a passive effect could run after the error is visible). Kept
+   * until the heading or field is shown, enabled and focused.
    */
-  const focusNext = useRef<string | null>(null);
-
-  useLayoutEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    if (target === "heading") {
-      if (contentRef.current) contentRef.current.scrollTop = 0;
-      contentRef.current?.querySelector<HTMLElement>("h1")?.focus();
-    } else {
-      document.getElementById(target)?.focus();
-    }
-  });
+  const askFocus = useLayoutPendingFocus(
+    (target: string) =>
+      target === "heading"
+        ? contentRef.current?.querySelector<HTMLElement>("h1")
+        : document.getElementById(target),
+    {
+      after: (target) => {
+        const box = contentRef.current;
+        // The step's own scroller, or the sign-in frame (it scrolls as one) on Welcome.
+        if (target === "heading" && box)
+          (box.closest<HTMLElement>(".signin-frame") ?? box).scrollTop = 0;
+      },
+    },
+  );
 
   const update: Update = (change) => {
     setState(change);
@@ -127,13 +131,13 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
     const next = Math.max(0, Math.min(WEB_STEPS.length - 1, index));
     setCurrent(next);
     setReached((r) => Math.max(r, next));
-    focusNext.current = "heading";
+    askFocus("heading");
   };
 
   const fail = (step: WebStepId, found: FieldErrors) => {
     setAttempted((a) => new Set(a).add(step));
     setState((s) => expandFor(Object.keys(found), s));
-    focusNext.current = Object.keys(found)[0] ?? null;
+    askFocus(Object.keys(found)[0] ?? null);
   };
 
   const checkCode = async () => {
@@ -171,7 +175,7 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
     } finally {
       setBusy(false);
     }
-    focusNext.current = FIELD.setupCode;
+    askFocus(FIELD.setupCode);
     setAttempted((a) => new Set(a).add("welcome"));
   };
 
@@ -186,12 +190,12 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
         case "ok":
           setState(withoutSecrets);
           setSignedIn({ kind: "user", user: result.user });
-          focusNext.current = "heading";
+          askFocus("heading");
           return;
         case "twoStep":
           setState(withoutSecrets);
           setSignedIn({ kind: "twoStep", pending: result.pending });
-          focusNext.current = "heading";
+          askFocus("heading");
           return;
         case "sessionExpired":
           setState((s) => ({ ...s, codeVerified: false }));
@@ -217,7 +221,7 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
           if (first?.field) {
             setState((s) => expandFor([first.field ?? ""], s));
             goTo(stepIndex(first.step));
-            focusNext.current = first.field;
+            askFocus(first.field);
             return;
           }
           break;
@@ -228,7 +232,7 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
     } finally {
       setBusy(false);
     }
-    focusNext.current = "heading";
+    askFocus("heading");
   };
 
   const next = () => {
@@ -278,9 +282,50 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
   };
   const steps = WEB_STEPS.map((s) => ({ name: s.name, sub: subs[s.id] }));
   const last = current === WEB_STEPS.length - 1;
-  const finished = signedIn !== null;
 
   const stepProps = { state, update, errors, host };
+
+  // The Setup Code and the completion screen: in the sign-in frame (decision 7).
+  if (signedIn || stepId === "welcome") {
+    return (
+      <SetupSplit
+        contentRef={contentRef}
+        onSubmit={signedIn ? undefined : next}
+        onFieldChange={onFieldChange}
+      >
+        {signedIn ? (
+          <CompleteStep
+            state={state}
+            host={host}
+            twoStep={signedIn.kind === "twoStep"}
+            onContinue={() => {
+              if (signedIn.kind === "user") onContinue(signedIn.user);
+              else onTwoStep(signedIn.pending);
+            }}
+          />
+        ) : (
+          <WelcomeStep
+            {...stepProps}
+            codeError={codeError?.code === state.setupCode ? codeError.message : null}
+            theme={prefs.theme}
+            onTheme={prefs.setTheme}
+            chip={chip}
+            busy={busy}
+            resume={
+              state.codeVerified && reached >= 2
+                ? {
+                    stepName: `Step ${String(reached + 1)} Of ${String(WEB_STEPS.length)} · ${WEB_STEPS[reached]?.name ?? ""}`,
+                    onResume: () => {
+                      goTo(reached);
+                    },
+                  }
+                : undefined
+            }
+          />
+        )}
+      </SetupSplit>
+    );
+  }
 
   return (
     <SetupFrame
@@ -288,59 +333,37 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
       steps={steps}
       current={current}
       reached={reached}
-      finished={finished}
       onGoTo={goTo}
       chip={chip}
       contentRef={contentRef}
       onSubmit={next}
       onFieldChange={onFieldChange}
       help={
-        finished ? null : (
-          <section className="help-box" aria-labelledby="help-code-title">
-            <h2 id="help-code-title">Where Is The Setup Code?</h2>
-            It is printed in the server log each time WeMailIt starts until setup is finished. On
-            the Docker host, run:
-            <code>docker compose logs wemailit | grep "Setup Code"</code>
-          </section>
-        )
+        <section className="help-box" aria-labelledby="help-code-title">
+          <h2 id="help-code-title">Where Is The Setup Code?</h2>
+          It is printed in the server log each time WeMailIt starts until setup is finished. On the
+          Docker host, run:
+          <code>docker compose logs wemailit | grep "Setup Code"</code>
+        </section>
       }
       footer={
-        finished ? null : (
-          <WizardFooter
-            index={current}
-            total={WEB_STEPS.length}
-            name={WEB_STEPS[current]?.name ?? ""}
-            onBack={() => {
-              goTo(current - 1);
-            }}
-            onSkip={stepId === "mail" ? skipMail : undefined}
-            nextLabel={last ? "Finish Setup" : "Continue"}
-            last={last}
-            busy={busy}
-            nextDisabled={last && problems.length > 0}
-            nextDescribedBy={last && problems.length > 0 ? "review-problems" : undefined}
-          />
-        )
+        <WizardFooter
+          index={current}
+          total={WEB_STEPS.length}
+          name={WEB_STEPS[current]?.name ?? ""}
+          onBack={() => {
+            goTo(current - 1);
+          }}
+          onSkip={stepId === "mail" ? skipMail : undefined}
+          nextLabel={last ? "Finish Setup" : "Continue"}
+          last={last}
+          busy={busy}
+          nextDisabled={last && problems.length > 0}
+          nextDescribedBy={last && problems.length > 0 ? "review-problems" : undefined}
+        />
       }
     >
-      {signedIn ? (
-        <CompleteStep
-          state={state}
-          host={host}
-          twoStep={signedIn.kind === "twoStep"}
-          onContinue={() => {
-            if (signedIn.kind === "user") onContinue(signedIn.user);
-            else onTwoStep(signedIn.pending);
-          }}
-        />
-      ) : stepId === "welcome" ? (
-        <WelcomeStep
-          {...stepProps}
-          codeError={codeError?.code === state.setupCode ? codeError.message : null}
-          theme={prefs.theme}
-          onTheme={prefs.setTheme}
-        />
-      ) : stepId === "admin" ? (
+      {stepId === "admin" ? (
         <AdminStep {...stepProps} />
       ) : stepId === "mail" ? (
         <MailServerStep {...stepProps} />

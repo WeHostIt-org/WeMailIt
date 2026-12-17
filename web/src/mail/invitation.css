@@ -328,3 +328,17 @@
 .app[data-layout="phone"] .inv-acts .spacer {
   display: none;
 }
+
+/* Add To My Calendar Only and Answer As… take the full width, as the answers do. */
+.app[data-layout="phone"] .inv-acts > .btn,
+.app[data-layout="phone"] .inv-acts > .menu-wrap {
+  flex-basis: 100%;
+}
+
+.app[data-layout="phone"] .inv-acts > .menu-wrap > .btn {
+  width: 100%;
+}
+
+.app[data-layout="phone"] .inv-acts .menu-item {
+  min-height: var(--touch-min);
+}

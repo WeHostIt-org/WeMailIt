@@ -368,6 +368,16 @@ pub struct DeletedContactView {
     pub account: String,
     /// When it was deleted (Unix seconds).
     pub deleted_at: i64,
+    /// A contact list, not a person.
+    pub list: bool,
+    /// Part of a merge: undo it with `mail_merge_undo` (`null`: not part of one).
+    pub merge_id: Option<String>,
+    /// `true`: the kept contact as it was before the merge (Undo Merge only);
+    /// `false`: a contact merged away (Restore, or Undo Merge).
+    pub merge_kept: bool,
+    /// A step of the merge is not done: offer Try Again (`mail_merge_finish`)
+    /// beside Undo Merge.
+    pub merge_unfinished: bool,
 }
 
 /// The server's `DeletedContactsView`.
@@ -414,7 +424,7 @@ pub(super) fn write_error(err: &MailError) -> CommandError {
     }
 }
 
-fn invalid(problems: Vec<FieldProblem>) -> CommandError {
+pub(super) fn invalid(problems: Vec<FieldProblem>) -> CommandError {
     CommandError::validation(
         problems
             .into_iter()
@@ -599,6 +609,10 @@ fn deleted_view(d: DeletedContact) -> DeletedContactView {
         book_name: d.book_name,
         account: d.account.0.to_string(),
         deleted_at: d.deleted_at,
+        list: d.list,
+        merge_id: d.merge.map(|m| m.merge.to_string()),
+        merge_kept: d.merge.is_some_and(|m| m.kept),
+        merge_unfinished: d.merge.is_some_and(|m| m.unfinished),
     }
 }
 

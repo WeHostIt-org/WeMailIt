@@ -299,11 +299,153 @@ pub fn open_outside(url: &Url) {
     }
 }
 
+/// Whether `url` may be opened as a WeMailIt server's page (Link To A Server,
+/// Sign In Again; `crate::server_link`): `https` without a user name or
+/// password, with an IP address or a plain host name, nothing a program might
+/// read as anything but an address; `http` only to this computer when
+/// `plain_loopback` (debug builds, for development and tests).
+pub fn server_page_allowed(url: &Url, plain_loopback: bool) -> bool {
+    let address = url.as_str();
+    if address.len() > MAX_OUTSIDE_URL_BYTES || !plain_characters(address) {
+        return false;
+    }
+    let local = url.host_str().is_some_and(is_this_computer);
+    let scheme_ok = match url.scheme() {
+        "https" => true,
+        "http" => plain_loopback && local,
+        _ => false,
+    };
+    scheme_ok
+        && url.username().is_empty()
+        && url.password().is_none()
+        && wemailit_core::is_plain_link_host(url)
+}
+
+/// Opens a WeMailIt server's page in the default browser, on a thread of its
+/// own (see [`server_page_allowed`]). Not paced like [`open_outside`]: only
+/// the app's own link screens ask, one request at a time. Returns whether the
+/// address was handed to the browser.
+pub fn open_server_page(url: &Url, plain_loopback: bool) -> bool {
+    if !server_page_allowed(url, plain_loopback) {
+        tracing::warn!(code = "server_page_refused", "a server page was not opened");
+        return false;
+    }
+    let address = url.as_str().to_owned();
+    std::thread::Builder::new()
+        .name("open-server-page".into())
+        .spawn(move || {
+            if open::that_detached(&address).is_err() {
+                tracing::warn!(
+                    code = "server_page_open_failed",
+                    "the browser could not be opened"
+                );
+            }
+        })
+        .is_ok()
+}
+
+/// Why [`open_server_page_and_wait`] did not open a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerPageNotOpened {
+    /// The address is not one a server page may have ([`server_page_allowed`]).
+    Refused,
+    /// The system did not hand it to a browser (on Windows `ShellExecuteExW`
+    /// failed, for example with no program for `https`).
+    Failed,
+}
+
+/// Opens a WeMailIt server's page in the default browser and waits for the
+/// system's answer: `Ok` once the address was handed to a browser, the
+/// reason otherwise (see [`server_page_allowed`]). Blocks: call it on a
+/// blocking thread. On Windows (`open`'s `shellexecute-on-windows`) the
+/// answer is `ShellExecuteExW`'s; it says the address was handed over, not
+/// that the page loaded.
+///
+/// # Errors
+///
+/// [`ServerPageNotOpened`].
+pub fn open_server_page_and_wait(
+    url: &Url,
+    plain_loopback: bool,
+) -> Result<(), ServerPageNotOpened> {
+    open_server_page_with(url, plain_loopback, |address| {
+        open::that_detached(address).is_ok()
+    })
+}
+
+/// [`open_server_page_and_wait`] with the opener given (tests pass a fake;
+/// nothing is opened before the address is allowed).
+///
+/// # Errors
+///
+/// [`ServerPageNotOpened`].
+pub fn open_server_page_with(
+    url: &Url,
+    plain_loopback: bool,
+    opener: impl FnOnce(&str) -> bool,
+) -> Result<(), ServerPageNotOpened> {
+    if !server_page_allowed(url, plain_loopback) {
+        tracing::warn!(code = "server_page_refused", "a server page was not opened");
+        return Err(ServerPageNotOpened::Refused);
+    }
+    if opener(url.as_str()) {
+        Ok(())
+    } else {
+        tracing::warn!(
+            code = "server_page_open_failed",
+            "the browser could not be opened"
+        );
+        Err(ServerPageNotOpened::Failed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use LinkDecision::{Allow, OpenOutside, Refuse};
+
+    #[test]
+    fn server_pages_are_https_or_this_computer_in_development() {
+        let ok = |raw: &str, local: bool| server_page_allowed(&Url::parse(raw).unwrap(), local);
+        assert!(ok(
+            "https://webmail.example.com/link-device?request=abc",
+            false
+        ));
+        assert!(!ok("http://webmail.example.com/link-device", true));
+        assert!(!ok("http://127.0.0.1:8080/link-device?request=a", false));
+        assert!(ok("http://127.0.0.1:8080/link-device?request=a", true));
+        assert!(!ok("https://u:p@webmail.example.com/", false));
+        assert!(!ok("file:///C:/Windows", true));
+        assert!(!ok("https://webmail.example.com/a|b", false));
+    }
+
+    /// The opener's answer is the result; a refused address never reaches it.
+    #[test]
+    fn a_server_page_reports_what_the_opener_answered() {
+        let page = Url::parse("https://webmail.example.com/settings/mail-accounts").unwrap();
+        let mut asked = Vec::new();
+        let ok = open_server_page_with(&page, false, |a| {
+            asked.push(a.to_owned());
+            true
+        });
+        assert_eq!(ok, Ok(()));
+        let failed = open_server_page_with(&page, false, |a| {
+            asked.push(a.to_owned());
+            false
+        });
+        assert_eq!(failed, Err(ServerPageNotOpened::Failed));
+        assert_eq!(asked, [page.as_str(), page.as_str()]);
+
+        let refused = Url::parse("http://webmail.example.com/settings/mail-accounts").unwrap();
+        let mut reached = false;
+        let answer = open_server_page_with(&refused, false, |_| {
+            reached = true;
+            true
+        });
+        assert_eq!(answer, Err(ServerPageNotOpened::Refused));
+        assert!(!reached, "a refused address was handed to the opener");
+    }
 
     const APP: &str = "http://tauri.localhost";
 

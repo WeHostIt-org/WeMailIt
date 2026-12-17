@@ -19,6 +19,9 @@
  *   `/mail/messages/{id}/html`.
  * - Attachments are not handed to the page: `saveAttachment` asks the app to save one,
  *   and the app shows its own Save dialog and writes the file (`mail_save_attachment`).
+ *   Pictures sent inside a message are saved the same way (`mail_save_picture`), and
+ *   Save All asks for a folder (`mail_save_pictures`); only the pictures shown in the
+ *   viewer reach the page, as bytes the app typed (`mail_picture_data`).
  * - A refused password is not fixed by signing in again (`DESKTOP_MAIL_TEXTS`).
  */
 
@@ -34,30 +37,53 @@ import {
 import {
   ApiError,
   type CalendarSettingsWire,
+  type TagColorWire,
+  type TagMailRequestWire,
   type EventAnswerRequestWire,
+  type FreeBusyRequestWire,
   type EventChangeWire,
   type EventDeleteRequestWire,
+  type EventTransferRequestWire,
+  type SeriesSplitRequestWire,
+  type TransferChoice,
   type InvitationAnswerRequestWire,
+  type InvitationAddRequestWire,
   type InvitationChangeRequestWire,
   type EventFieldsWire,
   type ContactFieldsWire,
   type ContactQueryWire,
   type ContactsExportTarget,
+  type CalendarExportRequestWire,
+  type ListChangeWire,
+  type ListMemberRequestWire,
+  type MergeRequestWire,
+  type ChooseDraftCopyRequestWire,
   type DraftsFolderRequestWire,
   type EventRangeRequest,
+  type EventSearchRequest,
+  type ReadOptions,
   type SaveDraftRequestWire,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
   type VacationSaveRequestWire,
   type FlagsRequestWire,
+  type FrameOptions,
   type MoveRequestWire,
   type SaveOutcome,
   type SearchParamsWire,
+  type ServerSearchParamsWire,
+  type OpenServerHitParamsWire,
+  type SavedSearchQueryWire,
   type SenderQueryWire,
   type SendRequestWire,
+  type SubscribeRequestWire,
+  type SubscriptionRefresh,
   type SyncChoice,
 } from "./types.ts";
+import { type SignatureOp, signatureCommand } from "./signatures.ts";
+import { type LaterOp, laterCommand } from "./later.ts";
 import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
+import { TauriLinkClient, type DesktopLinkClient } from "./tauriLink.ts";
 
 /** Calls one command; resolves with its result, rejects with its error. */
 export type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -122,6 +148,12 @@ function ids(values: string[] | undefined): number[] | undefined {
   return values?.map(id);
 }
 
+/** A list member as the commands take it (the contact's id as a number). */
+function memberArg(m: ListMemberRequestWire): Record<string, unknown> {
+  if ("contactId" in m) return { contactId: id(m.contactId) };
+  return m.name === undefined ? { address: m.address } : { address: m.address, name: m.name };
+}
+
 /**
  * The commands as a `MailExchange`. A rejection that is not a command's error (Tauri
  * refused the call, the app is closing) is a 500 for reads and changes; for a send it
@@ -168,16 +200,70 @@ export class TauriMailExchange implements MailExchange {
     }));
   }
 
+  /** Always this computer's copy, linked or not (design/mockups/search.html D27). */
   search(request: SearchParamsWire): Promise<Reply> {
-    return this.call("mail_search", () => ({
+    return this.call("mail_search", () => {
+      const { accountId, folderId, folderIds, ...rest } = request;
+      return {
+        request: {
+          ...rest,
+          ...(accountId === undefined ? {} : { accountId: id(accountId) }),
+          ...(folderId === undefined ? {} : { folderId: id(folderId) }),
+          ...(folderIds === undefined ? {} : { folderIds: ids(folderIds) }),
+        },
+      };
+    });
+  }
+
+  searchServer(request: ServerSearchParamsWire): Promise<Reply> {
+    return this.call("mail_search_server", () => {
+      const { accountId, folderId, ...rest } = request;
+      return {
+        request: {
+          ...rest,
+          accountId: id(accountId),
+          ...(folderId === undefined ? {} : { folderId: id(folderId) }),
+        },
+      };
+    });
+  }
+
+  openServerHit(request: OpenServerHitParamsWire): Promise<Reply> {
+    return this.call("mail_search_server_open", () => ({
       request: {
-        q: request.q,
-        offset: request.offset,
-        limit: request.limit,
-        ...(request.accountId === undefined ? {} : { accountId: id(request.accountId) }),
-        ...(request.folderId === undefined ? {} : { folderId: id(request.folderId) }),
+        folderId: id(request.folderId),
+        uidvalidity: request.uidvalidity,
+        uid: request.uid,
       },
     }));
+  }
+
+  // Saved searches (D24): kept on this computer, not synced with a linked server.
+
+  savedSearches(): Promise<Reply> {
+    return this.call("mail_saved_searches", () => ({}));
+  }
+
+  createSavedSearch(request: { name: string; query: SavedSearchQueryWire }): Promise<Reply> {
+    return this.call("mail_saved_search_create", () => ({ request }));
+  }
+
+  changeSavedSearch(
+    savedSearchId: string,
+    request: { name?: string; query?: SavedSearchQueryWire },
+  ): Promise<Reply> {
+    return this.call("mail_saved_search_change", () => ({
+      savedSearchId: id(savedSearchId),
+      request,
+    }));
+  }
+
+  removeSavedSearch(savedSearchId: string): Promise<Reply> {
+    return this.call("mail_saved_search_remove", () => ({ savedSearchId: id(savedSearchId) }));
+  }
+
+  restoreSavedSearch(savedSearchId: string): Promise<Reply> {
+    return this.call("mail_saved_search_restore", () => ({ savedSearchId: id(savedSearchId) }));
   }
 
   conversation(conversationId: string): Promise<Reply> {
@@ -209,6 +295,170 @@ export class TauriMailExchange implements MailExchange {
       if (!Number.isSafeInteger(index) || index < 0) throw new BadId();
       return { messageId: id(messageId), index };
     });
+  }
+
+  pictures(messageId: string): Promise<Reply> {
+    return this.call("mail_pictures", () => ({ messageId: id(messageId) }));
+  }
+
+  /**
+   * `mail_picture_data`: one picture for the viewer and the tiles, `{ contentType, data }`
+   * (base64), only for a picture the app typed by its bytes as PNG, JPEG, GIF or WebP.
+   * The page decides the type again from the bytes before it shows it.
+   */
+  async picture(messageId: string, index: number): Promise<Reply & { file: Blob | null }> {
+    const answer = await this.call("mail_picture_data", () => {
+      if (!Number.isSafeInteger(index) || index < 0) throw new BadId();
+      return { messageId: id(messageId), index };
+    });
+    const body = answer.body;
+    if (
+      answer.status === 200 &&
+      isObject(body) &&
+      typeof body.contentType === "string" &&
+      typeof body.data === "string"
+    ) {
+      try {
+        const binary = atob(body.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return { ...answer, file: new Blob([bytes], { type: body.contentType }) };
+      } catch {
+        return { ...reply(500, { code: "internal", message: "Unexpected answer." }), file: null };
+      }
+    }
+    return { ...answer, file: null };
+  }
+
+  /** Save All in the desktop app is a folder of files (`savePictures`), never a ZIP. */
+  pictureArchive(): Promise<Reply & { file: Blob | null }> {
+    return Promise.resolve({
+      ...reply(501, { code: "not_available_yet", message: DESKTOP_DOWNLOAD_TEXT }),
+      file: null,
+    });
+  }
+
+  /** The app's Save dialog for one picture; only the two ids travel. */
+  savePicture(messageId: string, index: number): Promise<Reply> {
+    return this.call("mail_save_picture", () => {
+      if (!Number.isSafeInteger(index) || index < 0) throw new BadId();
+      return { messageId: id(messageId), index };
+    });
+  }
+
+  /** Save All: the app asks for a folder and writes every picture into it. */
+  savePictures(messageId: string): Promise<Reply> {
+    return this.call("mail_save_pictures", () => ({ messageId: id(messageId) }));
+  }
+
+  /** Save All for attachments in the desktop app is a folder of files, never a ZIP. */
+  attachmentArchive(): Promise<Reply & { file: Blob | null }> {
+    return this.pictureArchive();
+  }
+
+  /**
+   * Save All for attachments: the app asks for a folder and writes each attachment into it.
+   * Only the message (and, for Try Again, which folder) travels: never names or paths.
+   */
+  saveAttachments(messageId: string, again?: "same_folder" | "other_folder"): Promise<Reply> {
+    return this.call("mail_save_attachments", () => ({
+      messageId: id(messageId),
+      ...(again ? { again } : {}),
+    }));
+  }
+
+  saveAttachmentsProgress(messageId: string): Promise<Reply> {
+    return this.call("mail_save_attachments_progress", () => ({ messageId: id(messageId) }));
+  }
+
+  stopSavingAttachments(messageId: string): Promise<Reply> {
+    return this.call("mail_save_attachments_stop", () => ({ messageId: id(messageId) }));
+  }
+
+  trustSender(messageId: string): Promise<Reply> {
+    return this.call("mail_trust_sender", () => ({ messageId: id(messageId) }));
+  }
+
+  trustedSenders(): Promise<Reply> {
+    return this.call("mail_trusted_senders", () => ({}));
+  }
+
+  removeTrustedSender(senderId: string): Promise<Reply> {
+    return this.call("mail_remove_trusted_sender", () => ({ senderId: id(senderId) }));
+  }
+
+  // Signatures and templates (D24, D25): kept on this computer, not synced with a server.
+
+  signatures(op: SignatureOp): Promise<Reply> {
+    const command = signatureCommand(op);
+    return this.call(command.name, () => command.args as Record<string, unknown>);
+  }
+
+  // Send Later and Snooze (D9, D10): sent and woken by this app while it runs.
+
+  later(op: LaterOp): Promise<Reply> {
+    // Nothing is ever Held For Your Check in the desktop app: Resume All resumes nothing.
+    if (op.op === "resumeHeld") return Promise.resolve(reply(200, { items: [] }));
+    const command = laterCommand(op);
+    return this.call(command.name, () => command.args);
+  }
+
+  // Tags (D5): the list is kept on this computer, not synced with a linked server.
+
+  tags(): Promise<Reply> {
+    return this.call("mail_tags", () => ({}));
+  }
+
+  createTag(request: { name: string; color?: TagColorWire }): Promise<Reply> {
+    return this.call("mail_tag_create", () => ({ request }));
+  }
+
+  changeTag(tagId: string, request: { name?: string; color?: TagColorWire }): Promise<Reply> {
+    return this.call("mail_tag_change", () => ({ tagId: id(tagId), request }));
+  }
+
+  removeTag(tagId: string): Promise<Reply> {
+    return this.call("mail_tag_remove", () => ({ tagId: id(tagId) }));
+  }
+
+  restoreTag(tagId: string): Promise<Reply> {
+    return this.call("mail_tag_restore", () => ({ tagId: id(tagId) }));
+  }
+
+  adoptTag(request: { keyword: string; color?: TagColorWire }): Promise<Reply> {
+    return this.call("mail_tag_adopt", () => ({ request }));
+  }
+
+  addCommonTags(): Promise<Reply> {
+    return this.call("mail_tags_common", () => ({}));
+  }
+
+  tagMail(folderId: string, request: TagMailRequestWire): Promise<Reply> {
+    return this.call("mail_tag_mail", () => ({
+      folderId: id(folderId),
+      request: {
+        messageIds: ids(request.messageIds) ?? [],
+        conversationIds: ids(request.conversationIds) ?? [],
+        tagId: id(request.tagId),
+        add: request.add,
+      },
+    }));
+  }
+
+  folderTagRules(folderId: string): Promise<Reply> {
+    return this.call("mail_folder_tag_rules", () => ({ folderId: id(folderId) }));
+  }
+
+  tagConversations(tagId: string, page: { offset: number; limit: number }): Promise<Reply> {
+    return this.call("mail_tag_conversations", () => ({
+      tagId: id(tagId),
+      offset: page.offset,
+      limit: page.limit,
+    }));
+  }
+
+  tagPlaces(tagId: string): Promise<Reply> {
+    return this.call("mail_tag_places", () => ({ tagId: id(tagId) }));
   }
 
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply> {
@@ -257,6 +507,9 @@ export class TauriMailExchange implements MailExchange {
                   messageId: linkId(request.draft.messageId),
                   draftId: request.draft.draftId,
                   keptAttachments: request.draft.keptAttachments,
+                  ...(request.draft.keptPictures
+                    ? { keptPictures: request.draft.keptPictures }
+                    : {}),
                 },
               }
             : {}),
@@ -307,6 +560,27 @@ export class TauriMailExchange implements MailExchange {
 
   openDraft(messageId: string): Promise<Reply> {
     return this.call("mail_open_draft", () => ({ messageId: id(messageId) }));
+  }
+
+  chooseDraftCopy(messageId: string, request: ChooseDraftCopyRequestWire): Promise<Reply> {
+    return this.call("mail_choose_draft_copy", () => ({
+      messageId: id(messageId),
+      request: {
+        draftId: request.draftId,
+        // An unreadable id is the server's "not found" (id 0 is never found).
+        otherCopyId: linkId(request.otherCopyId),
+        keep: request.keep,
+      },
+    }));
+  }
+
+  /** Throws when the app did not answer, so the same key is tried again. */
+  saveDraftToSent(messageId: string, idempotencyKey: string): Promise<Reply> {
+    return this.call(
+      "mail_save_draft_to_sent",
+      () => ({ messageId: id(messageId), request: { idempotencyKey } }),
+      true,
+    );
   }
 
   syncAccount(accountId: string): Promise<Reply> {
@@ -451,6 +725,109 @@ export class TauriMailExchange implements MailExchange {
     }));
   }
 
+  createList(
+    bookId: string,
+    request: { name: string; members: ListMemberRequestWire[] },
+  ): Promise<Reply> {
+    return this.call("mail_list_create", () => ({
+      bookId: id(bookId),
+      request: { name: request.name, members: request.members.map(memberArg) },
+    }));
+  }
+
+  updateList(listId: string, request: ListChangeWire): Promise<Reply> {
+    return this.call("mail_list_update", () => {
+      const out: Record<string, unknown> = {};
+      if (request.revision !== undefined && request.revision !== null)
+        out.revision = request.revision;
+      if (request.name !== undefined && request.name !== null) out.name = request.name;
+      if (request.add !== undefined) out.add = request.add.map(memberArg);
+      if (request.remove !== undefined) out.remove = request.remove;
+      return { listId: id(listId), request: out };
+    });
+  }
+
+  undoListChange(undoId: string): Promise<Reply> {
+    return this.call("mail_list_undo", () => ({ changeId: id(undoId) }));
+  }
+
+  copyList(listId: string, request: { bookId: string }): Promise<Reply> {
+    return this.call("mail_list_copy", () => ({
+      listId: id(listId),
+      request: { bookId: id(request.bookId) },
+    }));
+  }
+
+  contactLists(contactId: string): Promise<Reply> {
+    return this.call("mail_contact_lists", () => ({ contactId: id(contactId) }));
+  }
+
+  contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    _options?: unknown,
+    contactId?: string,
+  ): Promise<Reply> {
+    return this.call("mail_contact_duplicates", () =>
+      contactId === undefined
+        ? { accountId: id(accountId), hidden }
+        : { accountId: id(accountId), hidden, contactId: id(contactId) },
+    );
+  }
+
+  hideDuplicates(request: { contactIds: string[]; hide: boolean }): Promise<Reply> {
+    return this.call("mail_hide_duplicates", () => ({
+      request: { contactIds: request.contactIds.map(id), hide: request.hide },
+    }));
+  }
+
+  mergePreview(request: { contactIds: string[] }): Promise<Reply> {
+    return this.call("mail_merge_preview", () => ({
+      request: { contactIds: request.contactIds.map(id) },
+    }));
+  }
+
+  mergeContacts(request: MergeRequestWire): Promise<Reply> {
+    return this.call("mail_merge_contacts", () => {
+      const c = request.choices ?? {};
+      const choice = (v: string | null | undefined) =>
+        v === undefined || v === null ? undefined : id(v);
+      const choices: Record<string, unknown> = {};
+      for (const [key, value] of [
+        ["nameId", c.nameId],
+        ["nicknameId", c.nicknameId],
+        ["companyId", c.companyId],
+        ["birthdayId", c.birthdayId],
+        ["noteId", c.noteId],
+        ["photoId", c.photoId],
+      ] as const) {
+        const v = choice(value);
+        if (v !== undefined) choices[key] = v;
+      }
+      if (c.bothNotes) choices.bothNotes = true;
+      return {
+        request: {
+          keepId: id(request.keepId),
+          otherIds: request.otherIds.map(id),
+          revisions: request.revisions.map((r) => ({
+            contactId: id(r.contactId),
+            revision: r.revision,
+          })),
+          choices,
+          copyOnly: request.copyOnly === true,
+        },
+      };
+    });
+  }
+
+  finishMerge(mergeId: string): Promise<Reply> {
+    return this.call("mail_merge_finish", () => ({ mergeId: id(mergeId) }));
+  }
+
+  undoMerge(mergeId: string): Promise<Reply> {
+    return this.call("mail_merge_undo", () => ({ mergeId: id(mergeId) }));
+  }
+
   calendars(): Promise<Reply> {
     return this.call("mail_calendars", () => ({}));
   }
@@ -482,6 +859,25 @@ export class TauriMailExchange implements MailExchange {
 
   event(eventId: string): Promise<Reply> {
     return this.call("mail_calendar_event", () => ({ eventId: id(eventId) }));
+  }
+
+  async searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply> {
+    const signal = options?.signal;
+    const stop = () => {
+      if (signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
+    };
+    stop();
+    const reply = await this.call("mail_calendar_search", () => ({
+      request: {
+        q: request.q,
+        timeZone: request.timeZone,
+        ...(request.showDeclined === true ? { showDeclined: true } : {}),
+      },
+    }));
+    // A command cannot be stopped from here: the answer of a search replaced by a newer one
+    // is dropped, as an aborted request is.
+    stop();
+    return reply;
   }
 
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
@@ -522,6 +918,42 @@ export class TauriMailExchange implements MailExchange {
     }));
   }
 
+  transferEvent(eventId: string, request: EventTransferRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_event_transfer", () => ({
+      eventId: id(eventId),
+      request: {
+        calendarId: id(request.calendarId),
+        mode: request.mode,
+        ...(request.revision === undefined || request.revision === null
+          ? {}
+          : { revision: request.revision }),
+      },
+    }));
+  }
+
+  splitSeries(eventId: string, request: SeriesSplitRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_event_split", () => ({
+      eventId: id(eventId),
+      request: {
+        occurrence: request.occurrence,
+        revision: request.revision,
+        base: request.base,
+        fields: request.fields,
+      },
+    }));
+  }
+
+  openTransfers(): Promise<Reply> {
+    return this.call("mail_calendar_transfers", () => ({}));
+  }
+
+  resolveTransfer(transferId: string, request: { choice: TransferChoice }): Promise<Reply> {
+    return this.call("mail_calendar_transfer_resolve", () => ({
+      transferId: id(transferId),
+      request: { choice: request.choice },
+    }));
+  }
+
   answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply> {
     return this.call("mail_calendar_event_answer", () => ({
       eventId: id(eventId),
@@ -529,8 +961,30 @@ export class TauriMailExchange implements MailExchange {
         answer: request.answer,
         revision: request.revision,
         sendReply: request.sendReply,
+        // Answer As (Meetings D3, review M1): only when the person chose it.
+        ...(request.answerAsSelf === true ? { answerAsSelf: true } : {}),
       },
     }));
+  }
+
+  async freeBusy(
+    calendarId: string,
+    request: FreeBusyRequestWire,
+    options?: ReadOptions,
+  ): Promise<Reply> {
+    const signal = options?.signal;
+    const stop = () => {
+      if (signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
+    };
+    stop();
+    const reply = await this.call("mail_calendar_free_busy", () => ({
+      calendarId: id(calendarId),
+      request: { people: request.people, from: request.from, to: request.to },
+    }));
+    // A command cannot be stopped from here: the answer of a question replaced by a newer
+    // one is dropped, as an aborted request is.
+    stop();
+    return reply;
   }
 
   messageInvitation(messageId: string, timeZone?: string): Promise<Reply> {
@@ -550,7 +1004,15 @@ export class TauriMailExchange implements MailExchange {
         // Ids in a command's body are whole numbers too (as `restoreEvents`).
         calendarId: request.calendarId === null ? null : id(request.calendarId),
         revision: request.revision,
+        ...(request.answerAsSelf === true ? { answerAsSelf: true } : {}),
       },
+    }));
+  }
+
+  addInvitation(messageId: string, request: InvitationAddRequestWire): Promise<Reply> {
+    return this.call("mail_message_invitation_add", () => ({
+      messageId: id(messageId),
+      request: { calendarId: id(request.calendarId) },
     }));
   }
 
@@ -572,8 +1034,13 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_calendar_deleted", () => ({}));
   }
 
-  restoreEvents(request: { ids: string[] }): Promise<Reply> {
-    return this.call("mail_calendar_restore", () => ({ request: { ids: request.ids.map(id) } }));
+  restoreEvents(request: { ids: string[]; inviteAgain?: boolean }): Promise<Reply> {
+    return this.call("mail_calendar_restore", () => ({
+      request: {
+        ids: request.ids.map(id),
+        ...(request.inviteAgain === true ? { inviteAgain: true } : {}),
+      },
+    }));
   }
 
   calendarSettings(): Promise<Reply> {
@@ -602,6 +1069,80 @@ export class TauriMailExchange implements MailExchange {
       },
     }));
   }
+
+  subscribeCalendar(accountId: string, request: SubscribeRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_subscribe", () => ({
+      accountId: id(accountId),
+      request: {
+        address: request.address,
+        ...(request.name === undefined ? {} : { name: request.name }),
+        ...(request.refresh === undefined ? {} : { refresh: request.refresh }),
+      },
+    }));
+  }
+
+  refreshSubscription(calendarId: string): Promise<Reply> {
+    return this.call("mail_calendar_subscription_refresh", () => ({ calendarId: id(calendarId) }));
+  }
+
+  updateSubscription(
+    calendarId: string,
+    request: { name?: string | null; refresh?: SubscriptionRefresh | null },
+  ): Promise<Reply> {
+    return this.call("mail_calendar_subscription_update", () => ({
+      calendarId: id(calendarId),
+      request: {
+        ...(request.name === undefined ? {} : { name: request.name }),
+        ...(request.refresh === undefined ? {} : { refresh: request.refresh }),
+      },
+    }));
+  }
+
+  removeSubscription(calendarId: string): Promise<Reply> {
+    return this.call("mail_calendar_subscription_remove", () => ({ calendarId: id(calendarId) }));
+  }
+
+  restoreSubscription(calendarId: string): Promise<Reply> {
+    return this.call("mail_calendar_subscription_restore", () => ({ calendarId: id(calendarId) }));
+  }
+
+  removedSubscriptions(): Promise<Reply> {
+    return this.call("mail_calendar_subscriptions_removed", () => ({}));
+  }
+
+  readCalendarFile(calendarId: string, fileName: string, text: string): Promise<Reply> {
+    return this.call("mail_calendar_import_read", () => ({
+      calendarId: id(calendarId),
+      fileName,
+      text,
+    }));
+  }
+
+  previewImport(token: string, request: { calendarId: string }): Promise<Reply> {
+    return this.call("mail_calendar_import_preview", () => ({
+      token,
+      request: { calendarId: id(request.calendarId) },
+    }));
+  }
+
+  importEvents(token: string, request: { calendarId: string; uids: string[] }): Promise<Reply> {
+    return this.call("mail_calendar_import_events", () => ({
+      token,
+      request: { calendarId: id(request.calendarId), uids: request.uids },
+    }));
+  }
+
+  forgetImport(token: string): Promise<Reply> {
+    return this.call("mail_calendar_import_forget", () => ({ token }));
+  }
+
+  /**
+   * Made from this computer's copy (works offline); the app asks where to save with its own
+   * Save dialog and writes the file.
+   */
+  exportCalendar(calendarId: string, request: CalendarExportRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_export", () => ({ calendarId: id(calendarId), request }));
+  }
 }
 
 function linkId(value: string): number {
@@ -626,18 +1167,25 @@ function tauriConvertFileSrc(): ConvertFileSrc | undefined {
 /**
  * The address of a message's frame document on the app's scheme, from its id only: null
  * for an id that is not a positive whole number, or outside the app (the text is shown).
- * `withImages`: the document with the pictures Load Images fetched (`{id}-images`).
+ * `withImages`: the document with the pictures Load Images fetched (`{id}-images`);
+ * `options.large`: Show Large Pictures (`-large`); `options.inside`: Show Pictures Sent
+ * Inside, in Junk (`-inside`). The suffixes come in that order (`apps/desktop/src-tauri/
+ * src/mail_frame.rs` accepts no other).
  */
 export function mailFrameUrl(
   messageId: string,
   convert: ConvertFileSrc | undefined = tauriConvertFileSrc(),
   withImages = false,
+  options?: FrameOptions,
 ): string | null {
   if (!/^[1-9][0-9]{0,15}$/.test(messageId) || !Number.isSafeInteger(Number(messageId)))
     return null;
-  return convert
-    ? convert(withImages ? `${messageId}-images` : messageId, MAIL_FRAME_SCHEME)
-    : null;
+  const path =
+    messageId +
+    (withImages ? "-images" : "") +
+    (options?.large === true ? "-large" : "") +
+    (options?.inside === true ? "-inside" : "");
+  return convert ? convert(path, MAIL_FRAME_SCHEME) : null;
 }
 
 /** The mail client of the desktop app (see the module docs). */
@@ -648,8 +1196,10 @@ export class TauriMailClient extends ReplyMailClient {
   constructor(invoke: Invoke = tauriInvoke, convert?: ConvertFileSrc) {
     const exchange = new TauriMailExchange(invoke);
     super(exchange, {
-      htmlUrl: (messageId, withImages) => mailFrameUrl(messageId, convert, withImages),
+      htmlUrl: (messageId, withImages, options) =>
+        mailFrameUrl(messageId, convert, withImages, options),
       texts: DESKTOP_MAIL_TEXTS,
+      keptOn: "computer",
     });
     this.desktop = exchange;
   }
@@ -767,6 +1317,11 @@ export interface DesktopHost {
    * (`window_request_attention`). Never throws.
    */
   requestAttention?: (() => Promise<void>) | undefined;
+  /**
+   * The link to a WeMailIt server (`tauriLink.ts`): Settings → WeMailIt Server and the
+   * lock screens. Left out: the app is used standalone only.
+   */
+  link?: DesktopLinkClient | undefined;
 }
 
 const NO_ANSWER: StartupStatusWire = {
@@ -802,6 +1357,7 @@ export function createDesktopHost(invoke: Invoke = tauriInvoke): DesktopHost {
     mail: new TauriMailClient(invoke),
     accounts: new TauriAccountsClient(invoke),
     windowClose: createWindowCloseGuard(invoke),
+    link: new TauriLinkClient(invoke),
     async requestAttention() {
       try {
         await invoke("window_request_attention", {});

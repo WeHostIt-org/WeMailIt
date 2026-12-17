@@ -35,7 +35,7 @@ async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
                 Ok(c.query_row(
                     "SELECT ciphertext FROM encrypted_secrets WHERE name = ?1",
                     [name],
-                    |r| r.get::<_, Vec<u8>>(0),
+                    |r| r.get::<Vec<u8>>(0),
                 )?)
             })
             .await
@@ -110,7 +110,7 @@ async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
             Ok(c.query_row(
                 "SELECT COUNT(*) FROM encrypted_secrets WHERE name LIKE ?1",
                 [format!("%{second_id}%")],
-                |r| r.get::<_, i64>(0),
+                |r| r.get::<i64>(0),
             )?)
         })
         .await
@@ -506,18 +506,18 @@ async fn general_settings_and_audit_paging() {
     let mut a = s.set_up().await;
     assert_eq!(
         a.get("/api/v1/admin/settings/general").await.json(),
-        json!({ "language": "en-US", "theme": "system" })
+        json!({ "language": "en-US", "theme": "system", "sendWhileAway": true })
     );
     let r = a
         .put(
             "/api/v1/admin/settings/general",
-            &json!({ "language": "de", "theme": "dark" }),
+            &json!({ "language": "de", "theme": "dark", "sendWhileAway": false }),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(
         a.get("/api/v1/admin/settings/general").await.json(),
-        json!({ "language": "de", "theme": "dark" })
+        json!({ "language": "de", "theme": "dark", "sendWhileAway": false })
     );
     assert_eq!(
         a.put(

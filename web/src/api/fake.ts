@@ -13,16 +13,29 @@
  * of a production build: `main.tsx` only imports it in Vite dev mode.
  */
 
+import { sniffPictureType } from "../mail/pictures.ts";
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
 import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
+import { FakeSignatures } from "./fakeSignatures.ts";
+import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
+import type { MailcowClient } from "./mailcow.ts";
+import { FakeLinks } from "./fakeLinks.ts";
+import { FakePasswordLinks, type PasswordLinkCaller } from "./fakePasswordLinks.ts";
+import type { PasswordLinksClient } from "./passwordLinks.ts";
+import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
+import type { PeopleClient } from "./peopleTypes.ts";
+import { FAKE_MAX_KEYS, FakePasskeys, type FakeKey } from "./fakePasskeys.ts";
+import type { KeyUse, PasskeysClient } from "./passkeyTypes.ts";
+import type { AssertionJSON, RegistrationJSON } from "../passkeys/wire.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
   AccountClient,
   AdminClient,
+  DraftSentWire,
   ApiClients,
   AuthClient,
   DetectFinding,
@@ -34,6 +47,7 @@ import type {
   MadeElsewhereWire,
   MailClient,
   MailLimits,
+  MailSettingsLookup,
   NewPeoplePolicy,
   SecondStep,
   SessionMethod,
@@ -115,13 +129,18 @@ export const FAKE_LIMITS: MailLimits = {
   maxRecipients: 100,
   maxRequestBytes: 51 * MIB,
   maxActionMessages: 1000,
+  maxPictureBytes: 10 * MIB,
+  maxPictures: 50,
 };
 
 /** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
 export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 
-/** See `FakeServer.nextDownloads`. */
-export type FakeDownloadTrouble = "busy" | "unavailable";
+/**
+ * See `FakeServer.nextDownloads`. `too_large`: the administrator's limit is lower than the
+ * page knows (Save All's ZIP answers 413 whatever the sizes).
+ */
+export type FakeDownloadTrouble = "busy" | "unavailable" | "too_large";
 
 /**
  * See `FakeServer.nextFilterSaves`: what the next filter saves meet. The outcomes are the
@@ -425,6 +444,18 @@ export interface FakeOptions {
    * server serves frame documents to the fake, so the reading pane shows the text.
    */
   htmlFrames?: boolean;
+  /**
+   * Administration · Mailcow: by default not set up. `readWrite` saves a read-write key
+   * with changes on, `changesOff` a read-write key with changes off, `readOnly` a
+   * read-only key, `keyRefused` a key Mailcow stopped accepting.
+   */
+  mailcow?: "notSetUp" | "readWrite" | "changesOff" | "readOnly" | "keyRefused";
+  /**
+   * Passkeys and security keys: `available` false is a server without an https public
+   * address; `signIn` and `secondStep` are the administrator's two switches (default on).
+   * Keys are added with `FakeServer.seedPasskey` (tests) or through the screens.
+   */
+  passkeys?: { available?: boolean; signIn?: boolean; secondStep?: boolean };
 }
 
 export interface FakeTwoStep {
@@ -560,6 +591,11 @@ interface TwoStepState {
   recoveryCodes: string[];
   resetAt: number | null;
   resetBy: string | null;
+  /**
+   * Turned on by a key (passkeys D9): on as a stored fact without an app. Two-step
+   * verification is on when this is true or `secret` is set.
+   */
+  keysOn: boolean;
 }
 
 interface Account {
@@ -573,6 +609,10 @@ interface Account {
   twoStepAtFirstSignIn: boolean;
   passwordChangedAt: number | null;
   twoStep: TwoStepState;
+  /** Blocked by an administrator (Block Person): every sign-in is refused. */
+  blocked?: boolean;
+  /** Stopped by a password link (Reset WeMailIt Password): the password signs nobody in. */
+  passwordStoppedAt?: number | null;
 }
 
 interface Session {
@@ -588,6 +628,12 @@ interface Session {
   lastSeenAt: number;
   /** "Confirm It Is You" proof, bound to this session. */
   confirmedUntil: number;
+  /** Signed in with this passkey (its public id). */
+  passkeyId?: string | null;
+  /** This key was the second step (its public id). */
+  keyStepId?: string | null;
+  /** The password change opened this session: its key review is allowed until then (D28). */
+  reviewUntil?: number;
 }
 
 interface Pending {
@@ -598,6 +644,12 @@ interface Pending {
   requiredFor: "administrators" | "everyone" | "you" | null;
   codesReason: "set_up" | "none_left" | null;
   expiresAt: number;
+  /** The first step was this passkey. */
+  passkeyId?: string | null;
+  /** A key passed (or was added as) the second step. */
+  keyId?: string | null;
+  /** The session's second step when stage `codes` finishes, when not the usual one. */
+  second?: SecondStep;
 }
 
 interface Trusted {
@@ -622,7 +674,13 @@ function freshTwoStep(): TwoStepState {
     recoveryCodes: [],
     resetAt: null,
     resetBy: null,
+    keysOn: false,
   };
+}
+
+/** Two-step verification is on: an app, or turned on by a key (D9). */
+function isOn(a: Account): boolean {
+  return a.twoStep.secret !== null || a.twoStep.keysOn;
 }
 
 /** "abcde12345" → "ABCDE-12345"; anything else unchanged. */
@@ -815,6 +873,55 @@ function refusedAddress(host: string, privateNetwork: boolean): DetectOutcome | 
 }
 
 /**
+ * A lookup's answer by domain: `nothing.*` publishes nothing; `elsewhere.*` has its file on
+ * its web site, naming servers of another provider; any other domain publishes
+ * `mail.<domain>` on `autoconfig.<domain>` (Mailcow's layout).
+ */
+export function fakeLookup(domain: string): MailSettingsLookup {
+  if (domain.startsWith("nothing."))
+    return {
+      domain,
+      found: null,
+      tried: [
+        { source: "autoconfig_host", problem: "not_published" },
+        { source: "well_known", problem: "not_published" },
+      ],
+    };
+  const elsewhere = domain.startsWith("elsewhere.");
+  const server = (host: string, port: number, security: "tls" | "starttls") => ({
+    host,
+    port,
+    security,
+    place: elsewhere ? ("elsewhere" as const) : ("in_domain" as const),
+    addresses: "public" as const,
+    username: null,
+  });
+  return elsewhere
+    ? {
+        domain,
+        found: {
+          source: "well_known",
+          sourceAddress: `https://${domain}/.well-known/autoconfig/mail/config-v1.1.xml`,
+          imap: server("imap.mailhost.example", 993, "tls"),
+          smtp: server("smtp.mailhost.example", 587, "starttls"),
+          refused: 0,
+        },
+        tried: [{ source: "autoconfig_host", problem: "not_published" }],
+      }
+    : {
+        domain,
+        found: {
+          source: "autoconfig_host",
+          sourceAddress: `https://autoconfig.${domain}/mail/config-v1.1.xml`,
+          imap: server(`mail.${domain}`, 993, "tls"),
+          smtp: server(`mail.${domain}`, 587, "starttls"),
+          refused: 0,
+        },
+        tried: [],
+      };
+}
+
+/**
  * What the fake "finds" for a host, by convention (names are not looked up):
  * `unknown.*` or `*.invalid` → name not found; `nothing.*` → nothing answers;
  * `partial.*` → IMAP and SMTP only; `badcert.*` → every certificate fails;
@@ -960,6 +1067,20 @@ export class FakeServer implements ApiClients {
   readonly twoStep: TwoStepClient;
   readonly account: AccountClient;
   readonly admin: AdminClient;
+  readonly mailcow: MailcowClient;
+  /** The pretend Mailcow behind Administration · Mailcow (tests set its troubles). */
+  readonly mailcowServer: FakeMailcow;
+  readonly people: PeopleClient;
+  readonly passkeys: PasskeysClient;
+  /** Passkeys and security keys: the keys and the switches (tests change it directly). */
+  readonly passkeyState: FakePasskeys = new FakePasskeys(() => this.now);
+  /** Administration · People and Devices, and link requests (tests change it directly). */
+  readonly peopleState: FakePeople;
+  /** Your own links: Link Mailbox and the single sign-on self-link (tests change it). */
+  readonly linksState: FakeLinks = new FakeLinks(() => this.now);
+  readonly passwordLinks: PasswordLinksClient;
+  /** Reset WeMailIt Password's links (tests read and change them directly). */
+  readonly passwordLinkState: FakePasswordLinks;
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -1024,6 +1145,11 @@ export class FakeServer implements ApiClients {
    */
   readonly nextDownloads: FakeDownloadTrouble[] = [];
   /**
+   * Attachments (`messageId/index`) Save All's ZIP cannot read: left out and named in
+   * `x-attachments-left-out`, as the server does.
+   */
+  readonly unreadableAttachments = new Set<string>();
+  /**
    * What the next flag changes and moves meet, one entry per request: `refused` is
    * `422 mail_action_refused` (a read-only folder), `busy` `429 mail_busy`, `unavailable`
    * `502`, `partial` changes every message but the first (its outcome is `failed`), `cut`
@@ -1041,6 +1167,40 @@ export class FakeServer implements ApiClients {
   conversationHold: Promise<void> | null = null;
   /** Tests: every search answers `429 mail_busy` (the error state of the search results). */
   failingSearch = false;
+  /** Tests: the bodies of the searches asked (`POST /mail/search`). */
+  readonly searchRequests: Record<string, unknown>[] = [];
+  /** Tests: the account's last sync outcome in search answers (D19). */
+  searchSyncState: string | null = "connected";
+  /** Tests: what Search On The Mail Server finds. */
+  serverSearchHits: Record<string, unknown>[] = [];
+  /** Tests: whether every folder was searched on the mail server. */
+  serverSearchComplete = true;
+  /** Tests: Search On The Mail Server answers this error status (null: it works). */
+  serverSearchFails: number | null = null;
+  /** Tests: the bodies of the mail server searches asked. */
+  readonly serverSearchRequests: Record<string, unknown>[] = [];
+  /** Tests: how many messages the mail server holds in search answers (D20; null: unknown). */
+  searchServerMessages: number | null = null;
+  /**
+   * Tests: what opening a mail-server hit answers (D22): the stored message and its
+   * conversation; a string is the refusal's message (422 `refused`).
+   */
+  serverHitOpens: { messageId: string; conversationId: string } | string | null = null;
+  /** Tests: the bodies of the mail-server hits opened. */
+  readonly serverHitOpenRequests: Record<string, unknown>[] = [];
+  /** Saved searches, per signed-in person's email (D24). */
+  private readonly savedSearches = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      query: Record<string, unknown>;
+      createdAt: number;
+      updatedAt: number;
+      removedAt: number | null;
+    }[]
+  >();
+  private nextSavedSearch = 0;
   /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
   readonly failingBodies = new Set<string>();
   /**
@@ -1052,6 +1212,26 @@ export class FakeServer implements ApiClients {
   readonly imagesAnswers: (number | Record<string, unknown>)[] = [];
   /** Tests: Load Images waits for this before it answers. */
   imagesHold: Promise<void> | null = null;
+  /**
+   * Tests: the pictures sent inside a message (`GET /mail/messages/{id}/pictures`), by
+   * message id: each a `PictureView` without `label`, and the sender as the server judged
+   * it (its own Authentication-Results). A message not listed has no pictures and no
+   * verified sender. The bytes are `pictureBytes` (`messageId/index`), else zeros.
+   */
+  readonly pictureLists = new Map<
+    string,
+    { pictures: FakePicture[]; sender: { address: string | null; verified: boolean } }
+  >();
+  /** Tests: the bytes of a picture, by `messageId/index`. */
+  readonly pictureBytes = new Map<string, Uint8Array<ArrayBuffer>>();
+  /** Tests: the next picture downloads answer this status (413, 429…), one per request. */
+  readonly pictureTroubles: number[] = [];
+  /** The senders each person always loads images from, by email (as the engine keeps them). */
+  private readonly imageSenders = new Map<
+    string,
+    { id: string; accountId: string; address: string; addedAt: number }[]
+  >();
+  private imageSenderSeq = 0;
   /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
   readonly failingConversations = new Set<string>();
   /** Tests: folder conversation lists wait for this before they are answered. */
@@ -1069,10 +1249,400 @@ export class FakeServer implements ApiClients {
    * WeMailIt server cannot be reached) or an HTTP status the client does not expect.
    */
   nextDetectTrouble: "network" | number | null = null;
+  /** Tests: looking up mail settings waits for this (aborted like {@link detectHold}). */
+  lookupHold: Promise<void> | null = null;
+  /** Tests: the next lookup answers this instead of {@link fakeLookup}'s. */
+  nextLookup: MailSettingsLookup | null = null;
+  /**
+   * Tests: the next lookup is refused as the server refuses one while another lookup or
+   * detection of the setup session runs (`429 rate_limited`, a few seconds).
+   */
+  nextLookupBusy = false;
+  /** Lookups per setup session (the server allows 10 in 15 minutes). */
+  private readonly lookupsBySession = new Map<string, number>();
   /** Tests: every folder's conversation list answers `502 mail_server_unavailable`. */
   failingLists = false;
   /** Tests: conversation ids whose message lists come back empty. */
   readonly emptyConversations = new Set<string>();
+  /**
+   * Tests: folders whose mail server keeps no new keywords (a Dovecot folder whose list of
+   * keywords is full, D8): putting on a tag not used there yet is refused.
+   */
+  readonly fullKeywordFolders = new Set<string>();
+  /**
+   * Tests: folders the mail server opens read-only, known as such at once (as after a
+   * sync): `tag-rules` says `readOnly`, a tag change is refused with `folder_read_only`
+   * and every other change with `mail_action_refused`.
+   */
+  readonly readOnlyFolders = new Set<string>();
+  /** Folders opened to change tags, whose keyword rules are known (`tag-rules`). */
+  private readonly tagRulesKnown = new Set<string>();
+  /** Each person's tag list, by email (`mail_tags`). */
+  private readonly tagLists = new Map<string, FakeTag[]>();
+  private tagSeq = 0;
+  /** Tests: the next tag list change answers `502` (the server cannot be reached). */
+  failNextTagChange = false;
+  /**
+   * Tests: the most messages one `places` answer lists; past it the answer says `more`
+   * (the server's limit, made small).
+   */
+  tagPlacesLimit: number | null = null;
+
+  /** The tag list of `email` (made empty on first use). */
+  private tagsOf(email: string): FakeTag[] {
+    let list = this.tagLists.get(email);
+    if (!list) {
+      list = [];
+      this.tagLists.set(email, list);
+    }
+    return list;
+  }
+
+  /** Tests: puts IMAP keywords on a stored message, as another mail program would. */
+  setKeywords(email: string, messageId: string, keywords: string[]): void {
+    const box = this.mailboxes.get(email);
+    const m = box?.conversations.flatMap((c) => c.messages).find((x) => x.meta.id === messageId);
+    if (!m) throw new Error(`no message ${messageId}`);
+    (m.meta.flags as { keywords?: string[] }).keywords = [...keywords];
+  }
+
+  /** `TagListView`: the list with counts over the person's mail outside Junk and Trash. */
+  private tagListView(email: string): Record<string, unknown> {
+    const box = this.mailboxes.get(email);
+    const counted = new Map<string, { keyword: string; conversations: number; messages: number }>();
+    if (box?.synced)
+      for (const c of box.conversations) {
+        const role = box.folders.find((f) => f.id === c.folderId)?.role;
+        if (role === "junk" || role === "trash") continue;
+        const inConv = new Set<string>();
+        for (const m of c.messages)
+          for (const k of fakeKeywords(m.meta)) {
+            if (fakeSystemKeyword(k)) continue;
+            const key = k.toLowerCase();
+            const entry = counted.get(key) ?? { keyword: k, conversations: 0, messages: 0 };
+            entry.messages += 1;
+            if (!inConv.has(key)) {
+              entry.conversations += 1;
+              inConv.add(key);
+            }
+            counted.set(key, entry);
+          }
+      }
+    const now = this.now;
+    const list = this.tagsOf(email).filter(
+      (t) => t.removedAt === null || t.removedAt > now - 30 * 86_400,
+    );
+    const count = (k: string) => counted.get(k.toLowerCase());
+    return {
+      tags: list
+        .filter((t) => t.removedAt === null)
+        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          color: t.color,
+          keyword: t.keyword,
+          conversationCount: count(t.keyword)?.conversations ?? 0,
+          messageCount: count(t.keyword)?.messages ?? 0,
+        })),
+      recentlyRemoved: list
+        .filter((t) => t.removedAt !== null)
+        .sort((a, b) => (b.removedAt ?? 0) - (a.removedAt ?? 0))
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          color: t.color,
+          keyword: t.keyword,
+          removedAt: t.removedAt ?? 0,
+          restoreUntil: (t.removedAt ?? 0) + 30 * 86_400,
+        })),
+      found: [...counted.values()]
+        .filter((c) => fakeTagKeyword(c.keyword))
+        .filter((c) => !list.some((t) => sameKeyword(t.keyword, c.keyword)))
+        .sort((a, b) => b.conversations - a.conversations)
+        .slice(0, 50)
+        .map((c) => ({
+          keyword: c.keyword,
+          name: fakeNameForKeyword(c.keyword),
+          conversationCount: c.conversations,
+          messageCount: c.messages,
+        })),
+      maxTags: 20,
+      maxNameLength: 40,
+    };
+  }
+
+  /** The `/mail/tags` routes, like the server's (`api/mail_tags.rs`). */
+  private tagsRoute(
+    email: string,
+    method: string,
+    parts: string[],
+    body: unknown,
+    query: string,
+  ): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const invalid = err(
+      400,
+      "invalid_body",
+      "The request body is not valid JSON or is missing fields.",
+    );
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    const list = this.tagsOf(email);
+    const listed = () => list.filter((t) => t.removedAt === null);
+    const holderOf = (name: string, except?: string) =>
+      listed().find((t) => t.id !== except && t.name.toLowerCase() === name.trim().toLowerCase());
+    const nameTaken = (name: string, except?: string) => holderOf(name, except) !== undefined;
+    const takenProblem = (name: string, except?: string) =>
+      problem(
+        "name",
+        "taken",
+        `You already have a tag called ${holderOf(name, except)?.name ?? name.trim()} (upper and lower case do not count).`,
+      );
+    // Every row counts, removed ones included, until it leaves after its 30 days.
+    // A removed tag's row is deleted 30 days after it was removed; the mail keeps the
+    // keyword.
+    const dropOld = () => {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const removedAt = list[i]?.removedAt ?? null;
+        if (removedAt !== null && removedAt <= now - 30 * 86_400) list.splice(i, 1);
+      }
+    };
+    const keptRows = () =>
+      list.filter((t) => t.removedAt === null || t.removedAt > now - 30 * 86_400).length;
+    const tooManyKept = () =>
+      problem(
+        "name",
+        "too_many_kept",
+        "You have made 200 tags in the last 30 days, counting the ones you removed. Restore one under Recently Removed, or give the new tag the name of a removed one. Removed tags leave your list 30 days after you removed them.",
+      );
+    const full = () =>
+      problem(
+        "name",
+        "too_many",
+        "You have 20 tags, the most there can be. Remove one in Settings → Tags first.",
+      );
+    const colors = ["cyan", "green", "blue", "amber", "pink", "grey"];
+    const colorOf = (v: unknown): FakeTag["color"] | null | undefined =>
+      v === undefined || v === null
+        ? null
+        : typeof v === "string" && colors.includes(v)
+          ? (v as FakeTag["color"])
+          : undefined;
+    const nextColor = (): FakeTag["color"] => {
+      const used = listed().map((t) => t.color);
+      let best = colors[0] as FakeTag["color"];
+      let fewest = Infinity;
+      for (const c of colors) {
+        const n = used.filter((u) => u === c).length;
+        if (n < fewest) {
+          fewest = n;
+          best = c as FakeTag["color"];
+        }
+      }
+      return best;
+    };
+    const change = (tagId: string | null, added: number) =>
+      ok({ ...(tagId === null ? {} : { tagId }), added, list: this.tagListView(email) });
+    const unavailable = () => {
+      this.failNextTagChange = false;
+      return err(
+        502,
+        "mail_server_unavailable",
+        "The WeMailIt server cannot be reached right now.",
+      );
+    };
+    const now = this.now;
+    const id = parts[1] ? decodeURIComponent(parts[1]) : "";
+
+    if (method === "GET" && parts.length === 1) return ok(this.tagListView(email));
+    if (method === "POST" && parts.length === 1) {
+      if (!isObject(body) || typeof body.name !== "string") return invalid;
+      if (Object.keys(body).some((k) => k !== "name" && k !== "color")) return invalid;
+      const color = colorOf(body.color);
+      if (color === undefined) return invalid;
+      const bad = fakeTagNameProblem(body.name);
+      if (bad) return problem("name", bad.code, bad.message);
+      if (this.failNextTagChange) return unavailable();
+      dropOld();
+      if (listed().length >= 20) return full();
+      const name = body.name.trim();
+      if (nameTaken(name)) return takenProblem(name);
+      const old = list.find(
+        (t) => t.removedAt !== null && t.name.toLowerCase() === name.toLowerCase(),
+      );
+      if (old) {
+        old.removedAt = null;
+        old.color = color ?? nextColor();
+        return change(old.id, 1);
+      }
+      if (keptRows() >= 200) return tooManyKept();
+      this.tagSeq += 1;
+      const tag: FakeTag = {
+        id: `tag-${String(this.tagSeq)}`,
+        name,
+        color: color ?? nextColor(),
+        keyword: fakeKeywordFor(
+          name,
+          list.map((t) => t.keyword),
+        ),
+        removedAt: null,
+      };
+      list.push(tag);
+      return change(tag.id, 1);
+    }
+    if (method === "POST" && parts[0] === "tags" && parts[1] === "adopt" && parts.length === 2) {
+      if (!isObject(body) || typeof body.keyword !== "string") return invalid;
+      if (Object.keys(body).some((k) => k !== "keyword" && k !== "color")) return invalid;
+      const color = colorOf(body.color);
+      if (color === undefined) return invalid;
+      const found = (this.tagListView(email).found as { keyword: string }[]).find((f) =>
+        sameKeyword(f.keyword, String(body.keyword)),
+      );
+      const keyword = body.keyword;
+      if (list.some((t) => t.removedAt === null && sameKeyword(t.keyword, keyword)))
+        return problem("keyword", "already_listed", "This is one of your tags already.");
+      if (!found)
+        return problem(
+          "keyword",
+          "not_found",
+          "This keyword is not on your mail, or it cannot be a tag.",
+        );
+      dropOld();
+      if (listed().length >= 20) return full();
+      const name = fakeNameForKeyword(found.keyword);
+      if (nameTaken(name)) return takenProblem(name);
+      if (keptRows() >= 200) return tooManyKept();
+      this.tagSeq += 1;
+      const tag: FakeTag = {
+        id: `tag-${String(this.tagSeq)}`,
+        name,
+        color: color ?? nextColor(),
+        keyword: found.keyword,
+        removedAt: null,
+      };
+      list.push(tag);
+      return change(tag.id, 1);
+    }
+    if (method === "POST" && parts[1] === "common" && parts.length === 2) {
+      if (this.failNextTagChange) return unavailable();
+      let added = 0;
+      for (const c of FAKE_COMMON_TAGS) {
+        if (listed().length >= 20) break;
+        const existing = list.find((t) => sameKeyword(t.keyword, c.keyword));
+        if (existing?.removedAt === null) continue;
+        if (nameTaken(existing?.name ?? c.name)) continue;
+        if (existing) {
+          existing.removedAt = null;
+          existing.color = c.color;
+        } else {
+          this.tagSeq += 1;
+          list.push({ id: `tag-${String(this.tagSeq)}`, ...c, removedAt: null });
+        }
+        added += 1;
+      }
+      return change(null, added);
+    }
+    const tag = list.find((t) => t.id === id);
+    const sub = parts[2] ?? "";
+    if (!tag) return notFound;
+    if (method === "PUT" && parts.length === 2) {
+      if (tag.removedAt !== null) return notFound;
+      if (!isObject(body) || Object.keys(body).some((k) => k !== "name" && k !== "color"))
+        return invalid;
+      const color = colorOf(body.color);
+      if (
+        color === undefined ||
+        (body.name !== undefined && body.name !== null && typeof body.name !== "string")
+      )
+        return invalid;
+      const name = typeof body.name === "string" ? body.name : null;
+      if (name !== null) {
+        const bad = fakeTagNameProblem(name);
+        if (bad) return problem("name", bad.code, bad.message);
+      }
+      if (name === null && color === null)
+        return problem("name", "required", "Give a new name or colour.");
+      if (this.failNextTagChange) return unavailable();
+      if (name !== null && nameTaken(name, tag.id)) return takenProblem(name, tag.id);
+      if (name !== null) tag.name = name.trim();
+      if (color !== null) tag.color = color;
+      return change(tag.id, 0);
+    }
+    if (method === "POST" && sub === "remove" && parts.length === 3) {
+      if (tag.removedAt !== null) return notFound;
+      if (this.failNextTagChange) return unavailable();
+      tag.removedAt = now;
+      return change(tag.id, 0);
+    }
+    if (method === "POST" && sub === "restore" && parts.length === 3) {
+      if (tag.removedAt !== null && tag.removedAt <= now - 30 * 86_400) return notFound;
+      if (tag.removedAt !== null) {
+        if (listed().length >= 20) return full();
+        if (nameTaken(tag.name, tag.id)) return takenProblem(tag.name, tag.id);
+        tag.removedAt = null;
+      }
+      return change(tag.id, 0);
+    }
+    const box = this.mailboxes.get(email);
+    const carrying = (c: FakeMailbox["conversations"][number]) =>
+      c.messages.filter((m) => fakeKeywords(m.meta).some((k) => sameKeyword(k, tag.keyword)));
+    const roleOf = (folderId: string) => box?.folders.find((f) => f.id === folderId)?.role;
+    if (method === "GET" && sub === "conversations" && parts.length === 3) {
+      const params = new URLSearchParams(query);
+      const offset = Number(params.get("offset") ?? "0");
+      const limit = Number(params.get("limit") ?? "50");
+      const found = (box?.synced ? box.conversations : [])
+        .filter((c) => roleOf(c.folderId) !== "junk" && roleOf(c.folderId) !== "trash")
+        .filter((c) => carrying(c).length > 0)
+        .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
+      return ok({
+        items: found.slice(offset, offset + limit).map((c) => ({
+          ...wireSummary(c),
+          accountId: box?.account.id ?? "",
+          folderId: c.folderId,
+          matchedMessages: carrying(c).length,
+          folderCount: 1,
+        })),
+        total: found.length,
+        offset,
+        limit,
+        // As the server: the tag's list names no searched accounts.
+        accounts: [],
+      });
+    }
+    if (method === "GET" && sub === "places" && parts.length === 3) {
+      const folders = new Map<string, string[]>();
+      let conversations = 0;
+      let messages = 0;
+      let more = false;
+      const room = this.tagPlacesLimit ?? Infinity;
+      for (const c of box?.synced ? box.conversations : []) {
+        if (roleOf(c.folderId) === "trash") continue;
+        const ms = carrying(c);
+        if (ms.length === 0) continue;
+        conversations += 1;
+        messages += ms.length;
+        const listedHere = [...folders.values()].flat().length;
+        const ids = ms.map((m) => m.meta.id).slice(0, Math.max(0, room - listedHere));
+        if (ids.length < ms.length) more = true;
+        if (ids.length > 0) folders.set(c.folderId, [...(folders.get(c.folderId) ?? []), ...ids]);
+      }
+      return ok({
+        folders: [...folders.entries()].map(([folderId, messageIds]) => ({
+          folderId,
+          accountId: box?.account.id ?? "",
+          messageIds,
+        })),
+        conversationCount: conversations,
+        messageCount: messages,
+        more,
+      });
+    }
+    return err(404, "not_found", "No such API endpoint");
+  }
   /**
    * Drafts (round one): the mailbox is made without a Drafts folder (set before signing
    * in), so a save answers `409 drafts_folder_missing` until one is created or chosen.
@@ -1130,6 +1700,19 @@ export class FakeServer implements ApiClients {
    * `forbidden`, `empty`, `throttleNext`).
    */
   readonly contacts = new FakeContacts(() => this.now);
+  /** Signatures and templates (`fakeSignatures.ts`); `failNext` for a refused write. */
+  readonly signatures = new FakeSignatures(() => this.now);
+  /** Send Later and Snooze: scheduled messages (sent by `runScheduled`, not by itself). */
+  readonly scheduledItems: FakeScheduled[] = [];
+  /** The next Send Now of a scheduled message fails as an unreachable mail server would. */
+  failNextSendNow = false;
+  /** Snoozed mail (woken by `runSnoozes`, not by itself). */
+  readonly snoozeItems: FakeSnooze[] = [];
+  /** Each account's Snoozed folder (D19): none until made or chosen. */
+  private readonly snoozedFolders = new Map<string, string>();
+  /** The administrator's switch Send And Wake Mail While People Are Signed Out (D31). */
+  sendWhileAway = true;
+  private laterSeq = 0;
   /**
    * Calendar (round one): every person's calendars, calendar sync, show/hide and the
    * events, with test knobs (`nextOutcomes`, `runningPolls`, `holdRunning`, `forbidden`,
@@ -1183,8 +1766,16 @@ export class FakeServer implements ApiClients {
     html: string | null;
     /** File names attached: uploaded ones, then the original's forwarded along. */
     files: string[];
+    /** Pictures in the text, by Content-ID: sent with their bytes, then kept ones. */
+    pictures?: string[];
   }[] = [];
   private loseResponse = false;
+  /** Save To Sent outcomes by `messageId/key` (the engine's idempotency record). */
+  private readonly savedToSent = new Map<string, Record<string, unknown>>();
+  /** See `failNextSavesToSent`. */
+  private readonly nextSaveToSent: SaveToSentTrouble[] = [];
+  /** See `refuseNextChoice` and `busyNextChoice`. */
+  private chooseTrouble: "refused" | "busy" | null = null;
   private codeFailures = 0;
   private codePausedUntil = 0;
   private setupAttempts = 0;
@@ -1276,6 +1867,137 @@ export class FakeServer implements ApiClients {
     this.twoStep = clients.twoStep;
     this.account = clients.account;
     this.admin = clients.admin;
+    this.mailcow = clients.mailcow;
+    this.people = clients.people;
+    this.passkeys = clients.passkeys;
+    this.passwordLinks = clients.passwordLinks;
+    this.passwordLinkState = new FakePasswordLinks({
+      now: () => this.now,
+      person: (id) => {
+        const a = this.accounts.find((x) => x.id === id);
+        if (!a) return null;
+        return {
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          administrator: a.role === "administrator",
+          hasPassword: a.password !== "" && a.signsInWith === "local_accounts",
+          blocked: a.blocked === true,
+          twoStepOn: isOn(a),
+          passkeys: this.passkeyState.keysOf(a.id).length,
+          linkedApps: this.peopleState.devices
+            .filter((d) => d.personId === a.id && d.unlinkRequestedAt === null)
+            .map((d) => d.name),
+          stoppedAt: a.passwordStoppedAt ?? null,
+        };
+      },
+      mailcowConnected: () => this.peopleState.mailcow !== "not_set_up",
+      stopPassword: (id) => {
+        const a = this.accounts.find((x) => x.id === id);
+        if (!a) return 0;
+        a.passwordStoppedAt = this.now;
+        return this.endSessionsOf(a.email);
+      },
+      setPassword: (id, password) => {
+        const a = this.accounts.find((x) => x.id === id);
+        if (!a) return 0;
+        a.password = password;
+        a.passwordStoppedAt = null;
+        a.passwordChangedAt = this.now;
+        return this.endSessionsOf(a.email);
+      },
+      audit: (actor, action, target) => {
+        this.peopleState.audit.push({ at: this.now, actor, action, target });
+      },
+    });
+    const pk = options.passkeys ?? {};
+    this.passkeyState.available = pk.available ?? true;
+    this.passkeyState.signIn = pk.signIn ?? true;
+    this.passkeyState.secondStep = pk.secondStep ?? true;
+    this.mailcowServer = new FakeMailcow({
+      now: () => this.now,
+      people: () =>
+        this.accounts.map((a) => ({
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          administrator: a.role === "administrator",
+        })),
+      addPerson: (name, email) => {
+        if (this.accounts.some((a) => a.email === email)) return "exists";
+        this.accounts.push({
+          id: `u${String(this.accounts.length + 1)}`,
+          role: "user",
+          name,
+          email,
+          // No password: nothing a person can type matches it.
+          password: "\u0000no-password",
+          signsInWith: "local_accounts",
+          twoStepAtFirstSignIn: false,
+          passwordChangedAt: null,
+          twoStep: freshTwoStep(),
+        });
+        return null;
+      },
+    });
+    const mc = options.mailcow ?? "notSetUp";
+    if (mc !== "notSetUp") {
+      const key = mc === "readOnly" ? "ro-saved-key" : "rw-saved-key";
+      this.mailcowServer.connection = {
+        address: "https://mail.example.test",
+        key,
+        keyAccess: mc === "readOnly" ? "read_only" : "read_write",
+        changesAllowed: mc === "readWrite" || mc === "keyRefused",
+        keySavedAt: this.now - 12 * DAY,
+        keyTestedAt: this.now - 12 * DAY,
+        keyRefused: mc === "keyRefused" ? { at: this.now - 300, reason: "wrong_key" } : null,
+        lastContactAt: this.now - 120,
+        mailcowVersion: "2026-10",
+      };
+    }
+    // People reaches the same pretend Mailcow (as the server's adapter).
+    const mailcow = this.mailcowServer;
+    const asMailcowCaller = (c: PeopleCaller): MailcowCaller => ({
+      email: c.person.email,
+      administrator: c.person.role === "administrator",
+      recovery: c.recovery,
+      proofOk: c.proofFresh,
+      sessionId: c.sessionId,
+    });
+    this.peopleState = new FakePeople(this.peopleHost(), {
+      state: () => mailcow.peopleState(),
+      setState: (s) => {
+        mailcow.setPeopleState(s);
+      },
+      checkedAt: () => mailcow.lastContact(),
+      mailboxes: () => mailcow.peopleMailboxes(),
+      ensureMailbox: (address, name) => {
+        mailcow.ensureMailbox(address, name);
+      },
+      gate: (c) => mailcow.gate(asMailcowCaller(c)),
+      setSignIn: (c, address, block) => mailcow.peopleSetSignIn(asMailcowCaller(c), address, block),
+      withdrawLinks: (c, address, why) =>
+        mailcow.peopleWithdrawLinks(asMailcowCaller(c), address, why),
+    });
+    const [admin, user] = this.peopleState.hostPeople();
+    if (admin && user) this.peopleState.seed(admin, user, FAKE_MAILBOX.email);
+  }
+
+  /** Tests: People's Mailcow changes need no Confirm It Is You in the current session. */
+  confirmMailcowForSession(): void {
+    const session = this.jar.session ? this.sessions.get(this.jar.session) : undefined;
+    if (session) this.mailcowServer.confirmSession(session.id);
+  }
+
+  /** The caller of a Mailcow route, from the session. */
+  private mailcowCaller(session: Session): MailcowCaller {
+    return {
+      email: session.email,
+      administrator: this.accounts.find((a) => a.email === session.email)?.role === "administrator",
+      recovery: session.kind === "recovery",
+      proofOk: session.confirmedUntil > this.now,
+      sessionId: session.id,
+    };
   }
 
   /** The clock in Unix seconds; tests may move it forward. */
@@ -1314,6 +2036,66 @@ export class FakeServer implements ApiClients {
   recoveryCodesOf(email: string): string[] {
     const account = this.accounts.find((a) => a.email === normaliseEmail(email));
     return (account?.twoStep.recoveryCodes ?? []).map(formatRecoveryCode);
+  }
+
+  /**
+   * Tests and development: gives `email` a key as if it had been added, and turns two-step
+   * verification on with it when it was off (`keysOn`, recovery codes made). Returns the
+   * stored key and the person's user handle, for the fake authenticator.
+   */
+  seedPasskey(
+    email: string,
+    key: {
+      credentialId: string;
+      name: string;
+      use?: KeyUse;
+      discoverable?: boolean;
+      synced?: boolean;
+      rpId?: string;
+      paused?: boolean;
+      lastUsedAt?: number | null;
+      /** Leave two-step verification as it is. */
+      leaveTwoStep?: boolean;
+    },
+  ): { key: FakeKey; userHandle: string } {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    if (!account) throw new Error(`No account ${email}`);
+    const use = key.use ?? (account.signsInWith === "local_accounts" ? "sign_in" : "second_step");
+    const stored = this.passkeyState.add({
+      userId: account.id,
+      credentialId: key.credentialId,
+      name: key.name,
+      use,
+      discoverable: key.discoverable ?? use === "sign_in",
+      synced: key.synced ?? false,
+      createdAt: this.now - 30 * DAY,
+      lastUsedAt: key.lastUsedAt === undefined ? this.now - DAY : key.lastUsedAt,
+      counter: 0,
+      rpId: key.rpId ?? this.passkeyState.rpId,
+      pausedAt: key.paused === true ? this.now - 2 * DAY : null,
+      addedBy: account.signsInWith,
+      removedAt: null,
+      removedBy: null,
+      removedReason: null,
+    });
+    if (key.leaveTwoStep !== true && !isOn(account)) {
+      account.twoStep.keysOn = true;
+      account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+    }
+    return { key: stored, userHandle: this.passkeyState.handleOf(account.id) };
+  }
+
+  /** Tests: the person's user handle (what their passkeys carry). */
+  userHandleOf(email: string): string {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    if (!account) throw new Error(`No account ${email}`);
+    return this.passkeyState.handleOf(account.id);
+  }
+
+  /** Tests: the person's recovery codes are all used up. */
+  useUpRecoveryCodes(email: string): void {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    if (account) account.twoStep.recoveryCodes = [];
   }
 
   /** A deterministic base32 key (32 characters): fictional, like every value here. */
@@ -1358,6 +2140,22 @@ export class FakeServer implements ApiClients {
   /** Tests: the open sessions count as signed in with the first provider. */
   sessionsFromSingleSignOn(): void {
     for (const s of this.sessions.values()) s.method = "single_sign_on";
+  }
+
+  /** Tests: the open sessions count as signed in with this key (`FakeKey.id`). */
+  sessionsFromPasskey(keyId: string): void {
+    for (const s of this.sessions.values()) s.passkeyId = keyId;
+  }
+
+  /** Tests: the open sessions count as recovery sign-ins. */
+  sessionsFromRecovery(): void {
+    for (const s of this.sessions.values()) s.kind = "recovery";
+  }
+
+  /** Tests: makes a person (by address) an administrator. */
+  makeAdministrator(email: string): void {
+    const a = this.accounts.find((x) => x.email === email);
+    if (a) a.role = "administrator";
   }
 
   /** Tests: a person (by name) links to the first provider, as after a sign-in. */
@@ -1426,6 +2224,8 @@ export class FakeServer implements ApiClients {
         });
       if (this.detectHold) await this.heldUnlessAborted(this.detectHold, init.signal);
     }
+    if (method === "POST" && path === "/setup/mail-server/look-up" && this.lookupHold)
+      await this.heldUnlessAborted(this.lookupHold, init.signal);
     if (method === "POST" && /^\/mail\/accounts\/[^/]+\/drafts$/.test(path)) {
       this.draftSaveStarts += 1;
       if (this.draftHold) await this.draftHold;
@@ -1437,15 +2237,35 @@ export class FakeServer implements ApiClients {
     const headers = new Headers(init.headers);
     let request: unknown = undefined;
     let answer: Answer;
+    // A calendar file for an import is sent as text, never read as JSON.
+    const calendarFile =
+      method === "POST" &&
+      /^\/mail\/calendars\/[^/]+\/import(\?|$)/.test(path) &&
+      (headers.get("Content-Type") ?? "").split(";")[0]?.trim() === "text/calendar";
     if (typeof init.body === "string") {
-      try {
-        request = JSON.parse(init.body);
-      } catch {
-        request = init.body;
-      }
+      if (calendarFile) {
+        // Its name comes in a header, percent-encoded (never in the address).
+        const named = headers.get("X-File-Name") ?? "";
+        let fileName: string;
+        try {
+          fileName = decodeURIComponent(named);
+        } catch {
+          fileName = named;
+        }
+        request = { calendarFile: init.body, fileName };
+      } else
+        try {
+          request = JSON.parse(init.body);
+        } catch {
+          request = init.body;
+        }
     }
     this.loseResponse = false;
-    if (init.body !== undefined && headers.get("Content-Type") !== "application/json") {
+    if (
+      init.body !== undefined &&
+      !calendarFile &&
+      headers.get("Content-Type") !== "application/json"
+    ) {
       answer = err(415, "unsupported_media_type", "Send the body as application/json.");
     } else {
       answer = this.handle(method, path, headers.get("X-CSRF-Token"), request);
@@ -1486,6 +2306,8 @@ export class FakeServer implements ApiClients {
         );
       case "POST /setup/mail-server/detect":
         return this.withSetup(csrf, true, (token) => this.detect(token, body));
+      case "POST /setup/mail-server/look-up":
+        return this.withSetup(csrf, true, (token) => this.lookUp(token, body));
       case "POST /setup/sso/test":
         return this.withSetup(csrf, true, () => this.testSso(body));
       case "POST /setup/complete":
@@ -1507,12 +2329,81 @@ export class FakeServer implements ApiClients {
         });
       case "POST /auth/password":
         return this.withSession(csrf, true, (_token, s) => this.changePassword(s, body));
+      case "POST /auth/passkey/begin":
+        return this.passkeySignInBegin();
+      case "POST /auth/passkey/finish":
+        return this.passkeySignInFinish(body);
       default:
         if (path === "/auth/two-step" || path.startsWith("/auth/two-step/"))
           return this.pendingRoute(method, path, csrf, body);
+        if (/^\/admin\/people\/[^/]+\/password-link(\/withdraw)?$/.test(path))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.passwordLinkState.adminRoute(method, path, body, this.passwordLinkCaller(session)),
+          );
+        if (path === "/set-password/check" || path === "/set-password/set")
+          return this.passwordLinkState.publicRoute(method, path, body);
+        if (
+          path === "/account/password-link-notice" ||
+          path === "/account/password-link-notice/dismiss"
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.passwordLinkState.noticeRoute(
+              method,
+              path,
+              this.accounts.find((a) => a.email === session.email)?.id ?? "",
+            ),
+          );
+        if (path === "/admin/passkeys" || /^\/admin\/people\/[^/]+\/passkeys(\/|$)/.test(path))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.passkeyAdminRoute(method, path, session, body),
+          );
+        if (
+          path === "/admin/people" ||
+          path.startsWith("/admin/people/") ||
+          path === "/admin/devices" ||
+          path.startsWith("/admin/devices/")
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.peopleState.adminRoute(method, path, body, this.peopleCaller(session)),
+          );
+        if (path === "/account/devices" && method === "GET")
+          return this.withSession(csrf, false, (_token, session) =>
+            this.peopleState.ownDevices(this.peopleCaller(session)),
+          );
+        // The desktop app's side of linking (POST /device-links, …/poll) is public on the
+        // server, authenticated by its poll token, not a session. The fake does not play
+        // the desktop app: it answers 404 there before any session check, so a later test
+        // against it fails plainly instead of with a misleading 401.
+        if (path === "/device-links" || /^\/device-links\/[^/]+\/poll$/.test(path))
+          return err(404, "not_found", "No such API endpoint");
+        if (path.startsWith("/device-links/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),
+          );
+        if (
+          path === "/account/mailbox" ||
+          path.startsWith("/account/mailbox/") ||
+          path === "/account/sign-in-methods" ||
+          path.startsWith("/account/sso/")
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.linksRoute(method, path, body, session),
+          );
+        if (
+          path === "/account/passkeys" ||
+          path.startsWith("/account/passkeys/") ||
+          path.startsWith("/account/confirm/passkey/")
+        )
+          return this.withSession(csrf, method !== "GET", (token, session) =>
+            this.passkeyAccountRoute(method, path, token, session, body),
+          );
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>
             this.accountRoute(method, path, token, session, body),
+          );
+        if (path === "/admin/settings/general")
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.generalRoute(method, session, body),
           );
         if (path === "/admin/two-step" || path.startsWith("/admin/two-step/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
@@ -1526,6 +2417,12 @@ export class FakeServer implements ApiClients {
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.mailRoute(method, path, session, body),
           );
+        if (path === "/admin/mailcow" || path.startsWith("/admin/mailcow/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.mailcowServer.adminRoute(method, path, this.mailcowCaller(session), body),
+          );
+        if (path.startsWith("/mailbox-password/"))
+          return this.mailcowServer.publicRoute(method, path, body);
         return err(404, "not_found", "No such API endpoint");
     }
   }
@@ -1657,6 +2554,46 @@ export class FakeServer implements ApiClients {
     this.detectionsFromAddress += 1;
     this.detectionsOnServer += 1;
     return ok(fakeDetection(host, body.privateNetwork === true));
+  }
+
+  /** Like `look_up_mail_settings`: no `privateNetwork`, 10 per setup session. */
+  private lookUp(token: string, body: unknown): Answer {
+    if (!isObject(body) || typeof body.email !== "string" || Object.keys(body).length !== 1)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const email = body.email.trim();
+    const at = email.lastIndexOf("@");
+    const domain = at > 0 ? email.slice(at + 1).toLowerCase() : "";
+    if (!isHost(domain) || !domain.includes(".") || /\s/.test(email))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "email",
+            code: "invalid",
+            message: "Enter a full email address, such as name@example.com.",
+          },
+        ],
+      });
+    if (this.nextLookupBusy) {
+      this.nextLookupBusy = false;
+      return err(
+        429,
+        "rate_limited",
+        "A lookup or detection is already running. Wait for it to finish.",
+        { retryAfterSeconds: 5 },
+      );
+    }
+    const count = this.lookupsBySession.get(token) ?? 0;
+    if (count >= 10)
+      return err(
+        429,
+        "rate_limited",
+        "Too many lookups in a short time. Try again later, or enter the servers yourself.",
+        { retryAfterSeconds: 900 },
+      );
+    this.lookupsBySession.set(token, count + 1);
+    const answer = this.nextLookup ?? fakeLookup(domain);
+    this.nextLookup = null;
+    return ok(answer);
   }
 
   private testSso(body: unknown): Answer {
@@ -1826,7 +2763,7 @@ export class FakeServer implements ApiClients {
         name: account?.name ?? session.email,
         email: session.email,
         role: account?.role ?? "user",
-        twoStepEnabled: account?.twoStep.secret != null,
+        twoStepEnabled: account ? isOn(account) : false,
       },
       session: {
         kind: session.kind,
@@ -1864,9 +2801,12 @@ export class FakeServer implements ApiClients {
   private afterPassword(email: string, kind: Session["kind"], method: SessionMethod): Answer {
     const account = this.accounts.find((a) => a.email === email);
     if (!account) return err(500, "internal", "Lost account.");
+    // A blocked person gets the same answer as a wrong password (decision 10).
+    if (account.blocked === true)
+      return err(401, "invalid_credentials", "The email address or password is incorrect.");
     const firstFactor: SessionMethod = kind === "recovery" ? "recovery" : method;
     const asks = kind === "recovery" || this.asksAfter(method);
-    if (account.twoStep.secret && asks) {
+    if (isOn(account) && asks) {
       const trusted = this.trustedFor(email);
       if (kind === "standard" && trusted) {
         trusted.lastUsedAt = this.now;
@@ -1875,9 +2815,19 @@ export class FakeServer implements ApiClients {
       return this.startPending(email, kind, firstFactor, "code", null);
     }
     const required = this.requiredFor(account) ?? (account.twoStepAtFirstSignIn ? "you" : null);
-    if (!account.twoStep.secret && required && asks)
-      return this.startPending(email, kind, firstFactor, "set_up", required);
+    // D9: off but required, with a usable key kept (after Turn Off): the key is asked for
+    // and turns it on; set-up is offered only to people without one.
+    if (!isOn(account) && required && asks)
+      return this.keyStepOffered(account)
+        ? this.startPending(email, kind, firstFactor, "code", required)
+        : this.startPending(email, kind, firstFactor, "set_up", required);
     return this.openSession(email, kind, firstFactor, "none");
+  }
+
+  /** A key is offered as the second step: available, allowed, and one is usable. */
+  private keyStepOffered(account: Account): boolean {
+    const pk = this.passkeyState;
+    return pk.available && pk.secondStep && pk.usableOf(account.id).length > 0;
   }
 
   /** The valid trusted-browser record of this browser for `email`, or null. */
@@ -1923,6 +2873,12 @@ export class FakeServer implements ApiClients {
       trustBrowserOffered: this.allowTrustedBrowsers && p.kind === "standard",
       requiredFor: p.stage === "set_up" ? p.requiredFor : null,
       codesReason: p.stage === "codes" ? p.codesReason : null,
+      securityKeyOffered:
+        p.stage === "code"
+          ? this.keyStepOffered(account)
+          : p.stage === "set_up" && this.passkeyState.available && this.passkeyState.secondStep,
+      codeOffered: p.stage === "code" && isOn(account),
+      appOffered: p.stage === "code" && account.twoStep.secret !== null,
       expiresAt: p.expiresAt,
       csrfToken: this.csrfFor("pending", token),
     };
@@ -2015,7 +2971,7 @@ export class FakeServer implements ApiClients {
         return this.openSession(account.email, p.kind, p.method, "code");
       }
       case "POST /auth/two-step/recovery-code": {
-        if (p.stage !== "code" || !account.twoStep.secret) return this.wrongStep();
+        if (p.stage !== "code" || !isOn(account)) return this.wrongStep();
         const wait = this.codeLockout.retryAfter(account.email, this.now);
         if (wait !== null)
           return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
@@ -2073,16 +3029,28 @@ export class FakeServer implements ApiClients {
               },
             ],
           });
-        // After the last recovery code, new codes must be made first.
-        if (p.codesReason === "none_left" && account.twoStep.recoveryCodes.length === 0)
-          return this.wrongStep();
+        // New codes must be made first (after the last recovery code, or after a key
+        // turned two-step verification on).
+        if (account.twoStep.recoveryCodes.length === 0) return this.wrongStep();
         this.endPending();
-        const second: SecondStep = p.codesReason === "none_left" ? "recovery_code" : "code";
-        return this.openSession(account.email, p.kind, p.method, second);
+        const second: SecondStep =
+          p.second ?? (p.codesReason === "none_left" ? "recovery_code" : "code");
+        return this.openSession(account.email, p.kind, p.method, second, {
+          passkeyId: p.passkeyId ?? null,
+          keyStepId: p.keyId ?? null,
+        });
       }
       case "POST /auth/two-step/cancel":
         this.endPending();
         return { status: 204 };
+      case "POST /auth/two-step/security-key/begin":
+        return this.keyStepBegin(token, p, account);
+      case "POST /auth/two-step/security-key/finish":
+        return this.keyStepFinish(token, p, account, input);
+      case "POST /auth/two-step/setup/security-key/begin":
+        return this.setUpKeyBegin(token, p, account, input);
+      case "POST /auth/two-step/setup/security-key/finish":
+        return this.setUpKeyFinish(token, p, account, input);
       default:
         return err(404, "not_found", "No such API endpoint");
     }
@@ -2122,6 +3090,7 @@ export class FakeServer implements ApiClients {
         a.email === email &&
         a.password !== "" &&
         a.password === body.password &&
+        (a.passwordStoppedAt ?? null) === null &&
         (kind === "standard" || a.role === "administrator"),
     );
     if (!account) {
@@ -2137,13 +3106,17 @@ export class FakeServer implements ApiClients {
     kind: Session["kind"],
     method: SessionMethod,
     secondStep: SecondStep,
+    keys: { passkeyId?: string | null; keyStepId?: string | null } = {},
   ): Answer {
     if (this.jar.session) this.sessions.delete(this.jar.session);
     this.endPending();
     const token = this.newSession(email, kind, method, secondStep);
     this.jar.session = token;
     const session = this.sessions.get(token);
-    return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
+    if (!session) return err(500, "internal", "Lost session.");
+    session.passkeyId = keys.passkeyId ?? null;
+    session.keyStepId = keys.keyStepId ?? null;
+    return ok(this.sessionBody(token, session));
   }
 
   /**
@@ -2223,12 +3196,181 @@ export class FakeServer implements ApiClients {
       return err(422, "validation_failed", "Some values need attention.", { fields });
     account.password = next;
     account.passwordChangedAt = this.now;
+    account.passwordStoppedAt = null;
+    // Reset WeMailIt Password D12: the person's own change stops an open link.
+    this.passwordLinkState.withdrawFor(account.id, account.email, "password_changed");
     for (const [t, s] of this.sessions) if (s.email === account.email) this.sessions.delete(t);
     for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
     const fresh = this.newSession(account.email, session.kind, session.method, session.secondStep);
     this.jar.session = fresh;
     const s = this.sessions.get(fresh);
-    return s ? ok(this.sessionBody(fresh, s)) : err(500, "internal", "Lost session.");
+    if (!s) return err(500, "internal", "Lost session.");
+    // D28: this session may review the person's keys once, within 15 minutes.
+    // Never the recovery sign-in: it cannot remove keys.
+    if (s.kind !== "recovery") s.reviewUntil = this.now + 900;
+    return ok(this.sessionBody(fresh, s));
+  }
+
+  // ------------------------------------------------------------ people and devices
+
+  private hostPerson(a: Account): HostPerson {
+    return {
+      id: a.id,
+      name: a.name,
+      email: a.email,
+      role: a.role,
+      hasPassword: a.password !== "",
+      singleSignOn: this.ssoLinks.has(a.id) || a.signsInWith === "single_sign_on",
+      twoStepOn: isOn(a),
+      blocked: a.blocked === true,
+      passkey: this.passkeyState.keysOf(a.id).some((k) => k.use === "sign_in"),
+    };
+  }
+
+  /** Ends every session and trusted browser of the person; how many sessions ended. */
+  private endSessionsOf(email: string): number {
+    let ended = 0;
+    for (const [t, s] of this.sessions)
+      if (s.email === email) {
+        this.sessions.delete(t);
+        ended += 1;
+      }
+    for (const [t, b] of this.trusted) if (b.email === email) this.trusted.delete(t);
+    if (this.jar.session && !this.sessions.has(this.jar.session)) this.jar.session = null;
+    return ended;
+  }
+
+  /** The caller of a Reset WeMailIt Password route, from the session. */
+  private passwordLinkCaller(session: Session): PasswordLinkCaller {
+    const a = this.accounts.find((x) => x.email === session.email);
+    return {
+      id: a?.id ?? "",
+      name: a?.name ?? session.email,
+      email: session.email,
+      administrator: a?.role === "administrator" && a.blocked !== true,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+    };
+  }
+
+  private peopleHost(): PeopleHost {
+    return {
+      now: () => this.now,
+      people: () => this.accounts.map((a) => this.hostPerson(a)),
+      addPerson: (name, email) => {
+        if (this.accounts.some((a) => a.email === email)) return null;
+        const account: Account = {
+          id: `u${String(this.accounts.length + 1)}`,
+          role: "user",
+          name,
+          email,
+          password: "",
+          signsInWith: "mailbox_login",
+          twoStepAtFirstSignIn: false,
+          passwordChangedAt: null,
+          twoStep: freshTwoStep(),
+        };
+        this.accounts.push(account);
+        return this.hostPerson(account);
+      },
+      setBlocked: (id, blocked) => {
+        const account = this.accounts.find((a) => a.id === id);
+        if (!account) return 0;
+        account.blocked = blocked;
+        if (!blocked) return 0;
+        // Reset WeMailIt Password D9: Block Person withdraws an open password link.
+        const by = this.jar.session ? this.sessions.get(this.jar.session)?.email : undefined;
+        this.passwordLinkState.withdrawFor(account.id, by ?? "system", "blocked");
+        return this.endSessionsOf(account.email);
+      },
+      sessionsOf: (email) =>
+        [...this.sessions.values()]
+          .filter((s) => s.email === email)
+          .map((s) => ({ label: s.label, method: s.method, lastSeenAt: s.lastSeenAt })),
+    };
+  }
+
+  /** `/account/mailbox*`, `/account/sign-in-methods`, `/account/sso/*` (see fakeLinks.ts). */
+  private linksRoute(method: string, path: string, body: unknown, session: Session): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    return this.linksState.route(method, path, body, {
+      email: account.email,
+      administrator: account.role === "administrator",
+      method: session.method,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+      hasPassword: account.password !== "",
+      passwordSignInOn: this.signIn.local,
+      mailboxLoginOn: this.signIn.mailbox,
+      // As the server: Mailbox Login's domains apply even while it is off.
+      allowedDomains: this.signIn.mailboxDomains,
+      // The fake keeps no separate switch: single sign-on is off when no provider is set.
+      ssoOn: this.signIn.sso.length > 0,
+      ssoProviders: this.signIn.sso.map((p) => ({ id: p.slug, name: p.buttonName })),
+      administratorsMayUseSso: this.ssoAllowAdministrators,
+      otherAddresses: this.accounts.filter((a) => a !== account).map((a) => a.email),
+      checkLinkProof: (password, code) => this.linkProofProblem(account, password, code),
+    });
+  }
+
+  /**
+   * Confirm It Is You for linking single sign-on, as the server checks it: the WeMailIt
+   * password, and the code (or a recovery code) when two-step verification is on.
+   */
+  private linkProofProblem(account: Account, password: unknown, code: unknown): Answer | null {
+    const invalid = (name: string, reason: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: name, code: reason, message }],
+      });
+    if (typeof password !== "string" || password === "")
+      return invalid("password", "required", "Enter your WeMailIt password to confirm it is you.");
+    const secret = account.twoStep.secret;
+    if (secret && (typeof code !== "string" || code === ""))
+      return invalid(
+        "code",
+        "required",
+        "Enter a code from your authenticator app to confirm it is you.",
+      );
+    const wait = this.loginLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    if (password !== account.password) {
+      this.loginLockout.fail(account.email, this.now);
+      return invalid("password", "incorrect", "The password is incorrect.");
+    }
+    this.loginLockout.succeed(account.email);
+    if (secret && typeof code === "string") {
+      const recovery = normaliseRecoveryCode(code);
+      const index = account.twoStep.recoveryCodes.indexOf(recovery);
+      if (recovery.length === 10 && index >= 0) account.twoStep.recoveryCodes.splice(index, 1);
+      else return this.checkCode(account, secret, code);
+    }
+    return null;
+  }
+
+  private peopleCaller(session: Session): PeopleCaller {
+    const account = this.accounts.find((a) => a.email === session.email);
+    const person: HostPerson = account
+      ? this.hostPerson(account)
+      : {
+          id: "",
+          name: "",
+          email: session.email,
+          role: "user",
+          hasPassword: false,
+          singleSignOn: false,
+          twoStepOn: false,
+          blocked: true,
+        };
+    return {
+      person,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+      sessionId: session.id,
+    };
   }
 
   // ------------------------------------------------------------ account security
@@ -2250,7 +3392,7 @@ export class FakeServer implements ApiClients {
     account: Account,
     session: Session,
   ): "password" | "code" | "mailbox_password" | "unavailable" {
-    if (account.twoStep.secret) return "code";
+    if (isOn(account)) return "code";
     if (session.method === "local_accounts" || session.kind === "recovery") return "password";
     if (session.method === "mailbox_login")
       return account.password ? "password" : "mailbox_password";
@@ -2275,6 +3417,7 @@ export class FakeServer implements ApiClients {
         kind: s.kind,
         method: s.method,
         secondStep: s.secondStep,
+        passkey: s.passkeyId != null,
         createdAt: s.createdAt,
         lastSeenAt: s.lastSeenAt,
         clientIp: s.clientIp,
@@ -2298,12 +3441,13 @@ export class FakeServer implements ApiClients {
       session: { method: session.method, kind: session.kind },
       policy: this.twoStepPolicy,
       twoStep: {
-        enabled: two.secret !== null,
-        enabledAt: two.enabledAt,
-        lastUsedAt: two.lastUsedAt,
+        enabled: isOn(account),
+        // The app's dates: null when the person has no app (on with keys only).
+        enabledAt: two.secret ? two.enabledAt : null,
+        lastUsedAt: two.secret ? two.lastUsedAt : null,
         required: this.requiredFor(account) !== null,
         askedAfterThisSignIn: session.kind === "recovery" || this.asksAfter(session.method),
-        recoveryCodesLeft: two.secret ? two.recoveryCodes.length : null,
+        recoveryCodesLeft: isOn(account) ? two.recoveryCodes.length : null,
         trustedBrowsersAllowed: this.allowTrustedBrowsers,
         trustedBrowsers: browsers,
       },
@@ -2320,6 +3464,7 @@ export class FakeServer implements ApiClients {
       confirm: {
         kind: this.confirmKind(account, session),
         confirmedUntil: this.proofOk(session) ? session.confirmedUntil : null,
+        passkeyOffered: this.keyStepOffered(account),
       },
     };
   }
@@ -2368,15 +3513,19 @@ export class FakeServer implements ApiClients {
             fields: [{ field: "code", code: "required", message: "Enter a code." }],
           });
         if (typeof input.code === "string") {
-          if (!account.twoStep.secret) return this.wrongStep();
+          if (!isOn(account)) return this.wrongStep();
           const recovery = normaliseRecoveryCode(input.code);
           const index = account.twoStep.recoveryCodes.indexOf(recovery);
           if (recovery.length === 10 && index >= 0) {
             // A recovery code confirms too (and is used up).
             account.twoStep.recoveryCodes.splice(index, 1);
-          } else {
+          } else if (account.twoStep.secret) {
             const problem = this.checkCode(account, account.twoStep.secret, input.code);
             if (problem) return problem;
+          } else {
+            // On with keys only: no app, so only a recovery code (or a key) confirms.
+            this.codeLockout.fail(account.email, this.now);
+            return err(422, "invalid_code", "That code is not right.");
           }
         } else {
           const wait = this.loginLockout.retryAfter(account.email, this.now);
@@ -2417,17 +3566,33 @@ export class FakeServer implements ApiClients {
         return ok({ recoveryCodes: turningOn ? this.recoveryCodesOf(account.email) : null });
       }
       case "POST /account/two-step/recovery-codes": {
-        if (!account.twoStep.secret) return this.wrongStep();
+        if (!isOn(account)) return this.wrongStep();
         if (!this.proofOk(session)) return this.confirmRequired();
         account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
         return ok({ codes: this.recoveryCodesOf(account.email) });
       }
       case "POST /account/two-step/disable": {
+        // As the server: checked first; turning it off alone stays allowed.
+        if (input.alsoRemovePasskeys === true && session.kind === "recovery")
+          return err(
+            403,
+            "forbidden",
+            "The recovery sign-in cannot remove passkeys. Sign in normally to do this.",
+          );
         if (!this.proofOk(session)) return this.confirmRequired();
         if (this.requiredFor(account))
           return err(403, "two_step_required", "This server requires two-step verification.");
+        if (!isOn(account)) return this.wrongStep();
         account.twoStep = { ...freshTwoStep(), lastStep: account.twoStep.lastStep };
         for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        // D32: second-step-only keys go with it; passkeys that sign in stay unless asked.
+        const also = input.alsoRemovePasskeys === true;
+        const gone = this.passkeyState
+          .keysOf(account.id)
+          .filter((k) => also || k.use === "second_step");
+        for (const k of gone)
+          this.passkeyState.markRemoved(k, account.email, "two_step_turned_off");
+        this.endKeySessions(gone.map((k) => k.id));
         return { status: 204 };
       }
       case "DELETE /account/trusted-browsers": {
@@ -2469,14 +3634,35 @@ export class FakeServer implements ApiClients {
         email: a.email,
         role: a.role,
         signsInWith: a.signsInWith,
-        enabled: a.twoStep.secret !== null,
-        enabledAt: a.twoStep.enabledAt,
+        enabled: isOn(a),
+        enabledAt: a.twoStep.secret ? a.twoStep.enabledAt : null,
         required: this.requiredFor(a) !== null,
         resetAt: a.twoStep.resetAt,
         resetBy: a.twoStep.resetBy,
+        passkeys: this.passkeyState.keysOf(a.id).length,
         you: a.id === you.id,
       })),
     };
+  }
+
+  /** `/admin/settings/general` (administrators only): language, theme, Send While Away. */
+  private generalRoute(method: string, session: Session, body: unknown): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    const view = () => ({ language: "en-US", theme: "system", sendWhileAway: this.sendWhileAway });
+    if (method === "GET") return ok(view());
+    if (method !== "PUT") return err(405, "method_not_allowed", "Method not allowed.");
+    const known = ["language", "theme", "sendWhileAway"];
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => !known.includes(k)) ||
+      (body.sendWhileAway !== undefined && typeof body.sendWhileAway !== "boolean")
+    )
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    // Left out: the stored value is kept (security review L4).
+    if (typeof body.sendWhileAway === "boolean") this.sendWhileAway = body.sendWhileAway;
+    return ok(view());
   }
 
   /** `/admin/two-step*` (administrators only; changes need a fresh proof). */
@@ -2486,6 +3672,8 @@ export class FakeServer implements ApiClients {
       return err(403, "forbidden", "Only administrators can do this.");
     const parts = path.split("/").slice(3); // ["people", "u2", "reset"]
     if (method === "POST" && parts[0] === "people" && parts[2] === "reset" && parts.length === 3) {
+      // As the server: an administrator can always recover another person's account,
+      // from the recovery sign-in too (owner's decision, 2026-12-05).
       const input = isObject(body) ? body : {};
       const reason = input.reason;
       if (
@@ -2507,6 +3695,9 @@ export class FakeServer implements ApiClients {
         resetAt: this.now,
         resetBy: you.name,
       };
+      // D20: Reset also removes every passkey and security key of the person.
+      for (const k of this.passkeyState.keysOf(target.id))
+        this.passkeyState.markRemoved(k, you.email, "two_step_reset");
       for (const [t, s] of this.sessions) if (s.email === target.email) this.sessions.delete(t);
       for (const [t, b] of this.trusted) if (b.email === target.email) this.trusted.delete(t);
       return { status: 204 };
@@ -2534,6 +3725,691 @@ export class FakeServer implements ApiClients {
       default:
         return err(404, "not_found", "No such API endpoint");
     }
+  }
+
+  // ------------------------------------------------------------ passkeys and security keys
+
+  private passkeysUnavailable(): Answer {
+    return err(409, "passkeys_unavailable", "Passkeys are not available on this server.");
+  }
+
+  private challengeExpired(): Answer {
+    return err(409, "challenge_expired", "That took too long. Start again.");
+  }
+
+  private keyRefused(): Answer {
+    return err(422, "key_refused", "This key cannot be used.");
+  }
+
+  private nameProblem(name: unknown): Answer | null {
+    const value = typeof name === "string" ? name.trim() : "";
+    if (value.length >= 1 && charCount(value) <= 64) return null;
+    return err(422, "validation_failed", "Some values need attention.", {
+      fields: [
+        {
+          field: "name",
+          code: value.length === 0 ? "required" : "too_long",
+          message: value.length === 0 ? "Enter a name." : "Use at most 64 characters.",
+        },
+      ],
+    });
+  }
+
+  private credentialOf(body: unknown): Record<string, unknown> | null {
+    return isObject(body) && isObject(body.credential) ? body.credential : null;
+  }
+
+  /**
+   * Ends every session and pending sign-in where one of these keys was the first or the
+   * second step (D15). Returns how many sessions ended.
+   */
+  private endKeySessions(keyIds: string[]): number {
+    if (keyIds.length === 0) return 0;
+    let ended = 0;
+    for (const [t, s] of this.sessions)
+      if (keyIds.includes(s.passkeyId ?? "") || keyIds.includes(s.keyStepId ?? "")) {
+        this.sessions.delete(t);
+        this.passkeyState.forgetOwner(t);
+        ended += 1;
+      }
+    for (const [t, p] of this.pendings)
+      if (keyIds.includes(p.passkeyId ?? "") || keyIds.includes(p.keyId ?? ""))
+        this.pendings.delete(t);
+    return ended;
+  }
+
+  /** Every other session and pending sign-in of the person ends (two-step turned on). */
+  private endOtherSessions(email: string, keepSession: string | null, keepPending: string | null) {
+    for (const [t, s] of this.sessions)
+      if (s.email === email && t !== keepSession) this.sessions.delete(t);
+    for (const [t, p] of this.pendings)
+      if (p.email === email && t !== keepPending) this.pendings.delete(t);
+    for (const [t, b] of this.trusted) if (b.email === email) this.trusted.delete(t);
+  }
+
+  /** Removing these would take the last usable second step with no codes left (D15). */
+  private lastSecondStepWithoutCodes(account: Account, removing: string[]): boolean {
+    if (!isOn(account) || account.twoStep.recoveryCodes.length > 0 || account.twoStep.secret)
+      return false;
+    const usable = this.passkeyState.usableOf(account.id).map((k) => k.id);
+    const others = usable.some((id) => !removing.includes(id));
+    const takes = usable.some((id) => removing.includes(id));
+    return takes && !others;
+  }
+
+  /** A pending sign-in at stage `codes`, the session waiting for new recovery codes. */
+  private startCodesPending(
+    email: string,
+    kind: Pending["kind"],
+    method: SessionMethod,
+    reason: "set_up" | "none_left",
+    extra: { passkeyId?: string; keyId?: string; second: SecondStep },
+  ): Answer {
+    if (this.jar.pending) this.pendings.delete(this.jar.pending);
+    const token = this.token();
+    this.pendings.set(token, {
+      email,
+      kind,
+      method,
+      stage: "codes",
+      requiredFor: null,
+      codesReason: reason,
+      expiresAt: this.now + SET_UP_LIFETIME,
+      passkeyId: extra.passkeyId ?? null,
+      keyId: extra.keyId ?? null,
+      second: extra.second,
+    });
+    this.jar.pending = token;
+    return { status: 202, body: this.pendingBody(token) };
+  }
+
+  /** Passkey sign-in is possible: https, Local Accounts on, and the switch on. */
+  private passkeySignInOn(): boolean {
+    const pk = this.passkeyState;
+    return !this.setupRequired && pk.available && this.signIn.local && pk.signIn;
+  }
+
+  private passkeyThrottle(): Answer | null {
+    const wait = this.loginLockout.retryAfter(`passkey:${THIS_IP}`, this.now);
+    return wait === null
+      ? null
+      : err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+          retryAfterSeconds: wait,
+        });
+  }
+
+  /** `POST /auth/passkey/begin` (public): the options for the button and autofill. */
+  private passkeySignInBegin(): Answer {
+    if (!this.passkeySignInOn()) return this.passkeysUnavailable();
+    const busy = this.passkeyThrottle();
+    if (busy) return busy;
+    const challenge = this.passkeyState.issue("sign_in", "public");
+    return ok(this.passkeyState.requestOptions(challenge, []));
+  }
+
+  /**
+   * `POST /auth/passkey/finish` (public). Every refusal is the same `401` (D18): unknown,
+   * removed, paused or old-address key, a second-step-only key, a person without a
+   * WeMailIt password, a blocked person, a wrong user handle or signature.
+   */
+  private passkeySignInFinish(body: unknown): Answer {
+    const credential = this.credentialOf(body);
+    if (!credential)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (!this.passkeySignInOn()) return this.passkeysUnavailable();
+    const busy = this.passkeyThrottle();
+    if (busy) return busy;
+    const pk = this.passkeyState;
+    const taken = pk.take(credential, "sign_in", "public", "webauthn.get");
+    if (taken.kind === "expired") return this.challengeExpired();
+    const refuse = () => {
+      this.loginLockout.fail(`passkey:${THIS_IP}`, this.now);
+      return err(401, "invalid_credentials", "This passkey cannot sign you in.");
+    };
+    if (taken.kind !== "taken") return refuse();
+    const answer = credential as unknown as AssertionJSON;
+    const id = pk.credentialIdOf(credential);
+    const key = id === null ? undefined : pk.byCredential(id);
+    const account = key ? this.accounts.find((a) => a.id === key.userId) : undefined;
+    if (
+      !key ||
+      !account ||
+      account.blocked === true ||
+      answer.response.userHandle !== pk.handleOf(account.id) ||
+      key.use !== "sign_in" ||
+      !pk.usable(key) ||
+      account.signsInWith !== "local_accounts" ||
+      account.password === "" ||
+      !pk.checkAssertion(answer, key, taken.challenge)
+    )
+      return refuse();
+    this.loginLockout.succeed(`passkey:${THIS_IP}`);
+    const required = this.requiredFor(account) ?? (account.twoStepAtFirstSignIn ? "you" : null);
+    if (isOn(account) && account.twoStep.recoveryCodes.length === 0)
+      return this.startCodesPending(account.email, "standard", "local_accounts", "none_left", {
+        passkeyId: key.id,
+        second: "passkey",
+      });
+    if (!isOn(account) && required) {
+      // D9: a passkey sign-in counts as both steps; two-step verification is turned on
+      // now and the session opens once new recovery codes are saved.
+      account.twoStep.keysOn = true;
+      account.twoStepAtFirstSignIn = false;
+      const answerPending = this.startCodesPending(
+        account.email,
+        "standard",
+        "local_accounts",
+        "set_up",
+        { passkeyId: key.id, second: "passkey" },
+      );
+      this.endOtherSessions(account.email, null, this.jar.pending);
+      return answerPending;
+    }
+    return this.openSession(account.email, "standard", "local_accounts", "passkey", {
+      passkeyId: key.id,
+    });
+  }
+
+  /** `POST /auth/two-step/security-key/begin` (pending sign-in, stage `code`). */
+  private keyStepBegin(token: string, p: Pending, account: Account): Answer {
+    const pk = this.passkeyState;
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    if (p.stage !== "code") return this.wrongStep();
+    const usable = pk.usableOf(account.id);
+    if (usable.length === 0) return this.passkeysUnavailable();
+    const wait = this.codeLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    return ok(pk.requestOptions(pk.issue("second_step", token), usable));
+  }
+
+  /**
+   * `POST /auth/two-step/security-key/finish`. A wrong key counts with wrong codes. While
+   * two-step verification is off (and required) the key turns it on; with no recovery
+   * codes left, new ones are made before the session (both: `session: null`).
+   */
+  private keyStepFinish(
+    token: string,
+    p: Pending,
+    account: Account,
+    input: Record<string, unknown>,
+  ): Answer {
+    const credential = this.credentialOf(input);
+    if (!credential)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const pk = this.passkeyState;
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    if (p.stage !== "code") return this.wrongStep();
+    const wait = this.codeLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const taken = pk.take(credential, "second_step", token, "webauthn.get");
+    if (taken.kind === "expired") return this.challengeExpired();
+    const id = pk.credentialIdOf(credential);
+    const key = id === null ? undefined : pk.byCredential(id);
+    if (
+      taken.kind !== "taken" ||
+      !key ||
+      key.userId !== account.id ||
+      !pk.usable(key) ||
+      !pk.checkAssertion(credential as unknown as AssertionJSON, key, taken.challenge)
+    ) {
+      this.codeLockout.fail(account.email, this.now);
+      return this.keyRefused();
+    }
+    this.codeLockout.succeed(account.email);
+    if (!isOn(account) || account.twoStep.recoveryCodes.length === 0) {
+      const turningOn = !isOn(account);
+      account.twoStep.keysOn = true;
+      p.stage = "codes";
+      p.codesReason = turningOn ? "set_up" : "none_left";
+      p.keyId = key.id;
+      p.second = "security_key";
+      p.expiresAt = this.now + SET_UP_LIFETIME;
+      if (turningOn) this.endOtherSessions(account.email, null, token);
+      return ok({ session: null });
+    }
+    if (input.trustBrowser === true && this.allowTrustedBrowsers && p.kind === "standard") {
+      const t = this.token();
+      this.trusted.set(t, {
+        id: `b-${t}`,
+        email: account.email,
+        label: THIS_BROWSER,
+        createdAt: this.now,
+        expiresAt: this.now + TRUSTED_LIFETIME,
+        lastUsedAt: null,
+      });
+      this.jar.trusted = t;
+    }
+    const opened = this.openSession(account.email, p.kind, p.method, "security_key", {
+      keyStepId: key.id,
+    });
+    return ok({ session: opened.body });
+  }
+
+  /** `POST /auth/two-step/setup/security-key/begin` (stage `set_up`, D30). */
+  private setUpKeyBegin(
+    token: string,
+    p: Pending,
+    account: Account,
+    input: Record<string, unknown>,
+  ): Answer {
+    const pk = this.passkeyState;
+    if (p.stage !== "set_up") return this.wrongStep();
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    const problem = this.nameProblem(input.name);
+    if (problem) return problem;
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const challenge = pk.issue("set_up", token, {
+      use: "second_step",
+      name,
+      replaces: null,
+      addedBy: p.method,
+    });
+    return ok(pk.creationOptions(challenge, account, "second_step"));
+  }
+
+  /** `POST /auth/two-step/setup/security-key/finish`: 204, then stage `codes`. */
+  private setUpKeyFinish(
+    token: string,
+    p: Pending,
+    account: Account,
+    input: Record<string, unknown>,
+  ): Answer {
+    const credential = this.credentialOf(input);
+    if (!credential)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const pk = this.passkeyState;
+    if (!pk.available || !pk.secondStep) return this.passkeysUnavailable();
+    if (p.stage !== "set_up") return this.wrongStep();
+    const taken = pk.take(credential, "set_up", token, "webauthn.create");
+    if (taken.kind === "expired") return this.challengeExpired();
+    if (taken.kind !== "taken") return this.keyRefused();
+    const reg = pk.readRegistration(credential as unknown as RegistrationJSON);
+    if (
+      !reg ||
+      !taken.intent ||
+      pk.byCredential(reg.credentialId) ||
+      pk.keysOf(account.id).length >= FAKE_MAX_KEYS
+    )
+      return this.keyRefused();
+    const key = pk.add({
+      userId: account.id,
+      credentialId: reg.credentialId,
+      name: taken.intent.name,
+      use: "second_step",
+      discoverable: reg.discoverable,
+      synced: reg.synced,
+      createdAt: this.now,
+      lastUsedAt: null,
+      counter: reg.counter,
+      rpId: pk.rpId,
+      pausedAt: null,
+      addedBy: p.method,
+      removedAt: null,
+      removedBy: null,
+      removedReason: null,
+    });
+    account.twoStep.keysOn = true;
+    account.twoStepAtFirstSignIn = false;
+    p.stage = "codes";
+    p.codesReason = "set_up";
+    p.keyId = key.id;
+    p.second = "security_key";
+    p.expiresAt = this.now + SET_UP_LIFETIME;
+    this.endOtherSessions(account.email, null, token);
+    return { status: 204 };
+  }
+
+  /** What a key added from this session may do (D10 to D12); null: the recovery sign-in. */
+  private addUseOf(session: Session): KeyUse | null {
+    if (session.kind === "recovery" || session.method === "recovery") return null;
+    return session.method === "local_accounts" ? "sign_in" : "second_step";
+  }
+
+  private passkeyList(account: Account, session: Session): unknown {
+    const pk = this.passkeyState;
+    const keys = pk.keysOf(account.id);
+    const add = this.addUseOf(session);
+    const canConfirm = isOn(account) || session.method !== "single_sign_on";
+    const useless = !pk.secondStep && (add === "second_step" || !isOn(account));
+    const addBlocked =
+      !pk.available || !(pk.signIn || pk.secondStep) || useless
+        ? "unavailable"
+        : add === null
+          ? "recovery_session"
+          : keys.length >= FAKE_MAX_KEYS
+            ? "limit"
+            : !canConfirm
+              ? this.asksAfter(session.method)
+                ? "no_second_step_yet"
+                : "second_step_never_asked"
+              : null;
+    return {
+      keys: keys.map((k) => pk.view(k)),
+      maxKeys: FAKE_MAX_KEYS,
+      addUse: add ?? "second_step",
+      addBlocked,
+      signInAllowed: pk.signIn,
+      secondStepAllowed: pk.secondStep,
+      twoStepOn: isOn(account),
+      recoveryCodesLeft: account.twoStep.recoveryCodes.length,
+    };
+  }
+
+  /** `/account/passkeys*` and `/account/confirm/passkey/*` (access class SignedIn). */
+  private passkeyAccountRoute(
+    method: string,
+    path: string,
+    token: string,
+    session: Session,
+    body: unknown,
+  ): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    const pk = this.passkeyState;
+    const input = isObject(body) ? body : {};
+    const route = `${method} ${path}`;
+    if (route === "GET /account/passkeys") return ok(this.passkeyList(account, session));
+    if (route === "POST /account/passkeys/register/begin") {
+      if (typeof input.name !== "string")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!pk.available) return this.passkeysUnavailable();
+      const use = this.addUseOf(session);
+      if (use === null) return err(403, "forbidden", "The recovery sign-in cannot add a key.");
+      const problem = this.nameProblem(input.name);
+      if (problem) return problem;
+      if (!this.proofOk(session)) return this.confirmRequired();
+      if (!(pk.signIn || pk.secondStep)) return this.passkeysUnavailable();
+      if (!pk.secondStep && (use === "second_step" || !isOn(account)))
+        return this.passkeysUnavailable();
+      let replaces: string | null = null;
+      if (typeof input.replaces === "string") {
+        const old = pk.keysOf(account.id).find((k) => k.id === input.replaces);
+        if (!old) return err(404, "not_found", "No such key.");
+        replaces = old.id;
+      }
+      if (pk.keysOf(account.id).length - (replaces ? 1 : 0) >= FAKE_MAX_KEYS)
+        return err(
+          409,
+          "conflict",
+          "You have 10 keys, the most allowed. Remove one to add another.",
+        );
+      // D29: starting a registration uses up the proof.
+      session.confirmedUntil = 0;
+      const challenge = pk.issue("register", token, {
+        use,
+        name: input.name.trim(),
+        replaces,
+        addedBy: session.method,
+      });
+      return ok(pk.creationOptions(challenge, account, use));
+    }
+    if (route === "POST /account/passkeys/register/finish") {
+      const credential = this.credentialOf(input);
+      if (!credential)
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!pk.available) return this.passkeysUnavailable();
+      const taken = pk.take(credential, "register", token, "webauthn.create");
+      if (taken.kind === "expired" || (taken.kind === "taken" && !taken.intent))
+        return this.challengeExpired();
+      const intent = taken.kind === "taken" ? taken.intent : null;
+      if (!pk.secondStep && (!pk.signIn || intent?.use === "second_step" || !isOn(account)))
+        return this.passkeysUnavailable();
+      const reg =
+        taken.kind === "taken"
+          ? pk.readRegistration(credential as unknown as RegistrationJSON)
+          : null;
+      const replacing = intent?.replaces ?? null;
+      if (
+        !reg ||
+        !intent ||
+        pk.byCredential(reg.credentialId) ||
+        pk.keysOf(account.id).length - (replacing ? 1 : 0) >= FAKE_MAX_KEYS
+      )
+        return this.keyRefused();
+      const key = pk.add({
+        userId: account.id,
+        credentialId: reg.credentialId,
+        name: intent.name,
+        use: intent.use,
+        discoverable: reg.discoverable,
+        synced: reg.synced,
+        createdAt: this.now,
+        lastUsedAt: null,
+        counter: reg.counter,
+        rpId: pk.rpId,
+        pausedAt: null,
+        addedBy: intent.addedBy,
+        removedAt: null,
+        removedBy: null,
+        removedReason: null,
+      });
+      if (replacing) {
+        const old = pk.keysOf(account.id).find((k) => k.id === replacing);
+        if (old) {
+          pk.markRemoved(old, account.email, "replaced");
+          this.endKeySessions([old.id]);
+        }
+      }
+      let codes: string[] | null = null;
+      if (!isOn(account)) {
+        // D9: the first second step turns two-step verification on.
+        account.twoStep.keysOn = true;
+        account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+        codes = this.recoveryCodesOf(account.email);
+        this.endOtherSessions(account.email, token, null);
+      }
+      return ok({ key: pk.view(key), recoveryCodes: codes });
+    }
+    if (route === "POST /account/passkeys/password-change-review") {
+      if (session.kind === "recovery")
+        return err(
+          403,
+          "forbidden",
+          "The recovery sign-in cannot change passkeys or security keys. Sign in normally to do this.",
+        );
+      if (!(session.reviewUntil !== undefined && session.reviewUntil > this.now)) {
+        delete session.reviewUntil;
+        return this.confirmRequired();
+      }
+      const keys = pk.keysOf(account.id);
+      const asked = Array.isArray(input.remove) ? input.remove : [];
+      let chosen: FakeKey[] = [];
+      for (const id of asked) {
+        const k = keys.find((x) => x.id === id);
+        if (!k) return err(404, "not_found", "No such key.");
+        if (!chosen.includes(k)) chosen.push(k);
+      }
+      if (input.removeAll === true) chosen = keys;
+      if (
+        this.lastSecondStepWithoutCodes(
+          account,
+          chosen.map((k) => k.id),
+        )
+      )
+        return err(
+          409,
+          "conflict",
+          "This would remove your last second step and no recovery codes are left. Make new recovery codes first.",
+        );
+      delete session.reviewUntil;
+      for (const k of chosen) pk.markRemoved(k, account.email, "password_changed");
+      this.endKeySessions(chosen.map((k) => k.id));
+      if (chosen.length > 0)
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+      return ok({ kept: keys.length - chosen.length, removed: chosen.length });
+    }
+    if (route === "POST /account/confirm/passkey/begin") {
+      if (!pk.available) return this.passkeysUnavailable();
+      const keys = pk.secondStep ? pk.usableOf(account.id) : [];
+      if (keys.length === 0) return this.passkeysUnavailable();
+      return ok(pk.requestOptions(pk.issue("confirm", token), keys));
+    }
+    if (route === "POST /account/confirm/passkey/finish") {
+      const credential = this.credentialOf(input);
+      if (!credential)
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!pk.available) return this.passkeysUnavailable();
+      const taken = pk.take(credential, "confirm", token, "webauthn.get");
+      if (taken.kind === "expired") return this.challengeExpired();
+      const id = pk.credentialIdOf(credential);
+      const key = id === null ? undefined : pk.byCredential(id);
+      if (
+        taken.kind !== "taken" ||
+        !pk.secondStep ||
+        !key ||
+        key.userId !== account.id ||
+        !pk.usable(key) ||
+        !pk.checkAssertion(credential as unknown as AssertionJSON, key, taken.challenge)
+      )
+        return this.keyRefused();
+      session.confirmedUntil = this.now + PROOF_LIFETIME;
+      return ok({ confirmedUntil: session.confirmedUntil });
+    }
+    const parts = path.split("/").slice(3); // ["pk-1"] or ["pk-1", "remove"]
+    const key = pk.keysOf(account.id).find((k) => k.id === decodeURIComponent(parts[0] ?? ""));
+    if (session.kind === "recovery" && (method === "PUT" || parts[1] === "remove"))
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot change passkeys or security keys. Sign in normally to do this.",
+      );
+    if (method === "PUT" && parts.length === 1) {
+      if (typeof input.name !== "string")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      const problem = this.nameProblem(input.name);
+      if (problem) return problem;
+      if (!key) return err(404, "not_found", "No such key.");
+      key.name = input.name.trim();
+      return { status: 204 };
+    }
+    if (method === "POST" && parts.length === 2 && parts[1] === "remove") {
+      if (!this.proofOk(session)) return this.confirmRequired();
+      if (!key) return err(404, "not_found", "No such key.");
+      if (this.lastSecondStepWithoutCodes(account, [key.id]))
+        return err(
+          409,
+          "conflict",
+          "This is your last second step and no recovery codes are left. Replace it, or ask an administrator.",
+        );
+      pk.markRemoved(key, account.email, "removed");
+      const ended = this.endKeySessions([key.id]);
+      return ok({ recoveryCodesLeft: account.twoStep.recoveryCodes.length, sessionsEnded: ended });
+    }
+    return err(404, "not_found", "No such API endpoint");
+  }
+
+  private passkeyAdminView(): unknown {
+    const pk = this.passkeyState;
+    const live = pk.keys.filter((k) => k.removedAt === null);
+    const keysOnly = this.accounts.filter(
+      (a) => isOn(a) && a.twoStep.secret === null && pk.usableOf(a.id).length > 0,
+    );
+    return {
+      available: pk.available,
+      rpId: pk.available ? pk.rpId : null,
+      signIn: pk.signIn,
+      secondStep: pk.secondStep,
+      peopleWithKeys: new Set(live.map((k) => k.userId)).size,
+      keys: live.length,
+      keysOnlyPeople: keysOnly.length,
+      keysOnlyWithoutCodes: keysOnly.filter((a) => a.twoStep.recoveryCodes.length === 0).length,
+      oldAddressKeys: live.filter((k) => k.rpId !== pk.rpId).length,
+    };
+  }
+
+  /** `/admin/passkeys` and `/admin/people/{id}/passkeys*` (administrators only). */
+  private passkeyAdminRoute(method: string, path: string, session: Session, body: unknown): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    const pk = this.passkeyState;
+    const input = isObject(body) ? body : {};
+    // As the server (passkeysweb-sec L1): the recovery sign-in reads the settings, and
+    // reads and removes another person's keys (owner's decision, 2026-12-05: an
+    // administrator can always recover another person's account); nothing else.
+    if (session.kind === "recovery" && path === "/admin/passkeys" && method !== "GET")
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot change passkeys or security keys. Sign in normally to do this.",
+      );
+    if (path === "/admin/passkeys") {
+      if (method === "GET") return ok(this.passkeyAdminView());
+      if (method !== "PUT") return err(404, "not_found", "No such API endpoint");
+      if (
+        (input.signIn !== undefined && typeof input.signIn !== "boolean") ||
+        (input.secondStep !== undefined && typeof input.secondStep !== "boolean") ||
+        (input.acknowledgeKeysOnly !== undefined && typeof input.acknowledgeKeysOnly !== "boolean")
+      )
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (!this.proofOk(session)) return this.confirmRequired();
+      // A switch left out keeps its stored value (passkeysweb-sec L5).
+      const nextSignIn = typeof input.signIn === "boolean" ? input.signIn : pk.signIn;
+      const nextSecond = typeof input.secondStep === "boolean" ? input.secondStep : pk.secondStep;
+      const view = this.passkeyAdminView() as { keysOnlyPeople: number };
+      if (
+        pk.secondStep &&
+        !nextSecond &&
+        view.keysOnlyPeople > 0 &&
+        input.acknowledgeKeysOnly !== true
+      )
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [
+            {
+              field: "acknowledgeKeysOnly",
+              code: "required",
+              message: "Some people have only keys as their second step.",
+            },
+          ],
+        });
+      const signInOff = pk.signIn && !nextSignIn;
+      const secondOff = pk.secondStep && !nextSecond;
+      pk.signIn = nextSignIn;
+      pk.secondStep = nextSecond;
+      for (const [t, s] of this.sessions)
+        if ((signInOff && s.passkeyId) || (secondOff && s.keyStepId)) this.sessions.delete(t);
+      return ok(this.passkeyAdminView());
+    }
+    const parts = path.split("/").slice(3); // ["u2", "passkeys"] or [..., "pk-1", "remove"]
+    const target = this.accounts.find((a) => a.id === decodeURIComponent(parts[0] ?? ""));
+    if (method === "GET" && parts.length === 2) {
+      if (!target) return err(404, "not_found", "Not found.");
+      return ok({ keys: pk.keysOf(target.id, true).map((k) => pk.view(k, true)) });
+    }
+    if (method === "POST" && parts.length === 4 && parts[3] === "remove") {
+      const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+      if (reason === "" || charCount(reason) > 200)
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [
+            {
+              field: "reason",
+              code: reason === "" ? "required" : "too_long",
+              message: reason === "" ? "Enter a reason." : "Use at most 200 characters.",
+            },
+          ],
+        });
+      if (!this.proofOk(session)) return this.confirmRequired();
+      if (session.kind === "recovery" && target?.id === you.id)
+        return err(
+          409,
+          "conflict",
+          "You cannot remove your own keys from the recovery sign-in. Sign in normally to do this.",
+        );
+      const key = target
+        ? pk.keysOf(target.id).find((k) => k.id === decodeURIComponent(parts[2] ?? ""))
+        : undefined;
+      if (!target || !key) return err(404, "not_found", "No such key.");
+      pk.markRemoved(key, you.email, reason);
+      this.endKeySessions([key.id]);
+      return { status: 204 };
+    }
+    return err(404, "not_found", "No such API endpoint");
   }
 
   // ------------------------------------------------------------ single sign-on page
@@ -2778,6 +4654,20 @@ export class FakeServer implements ApiClients {
     const parts = path.split("/").slice(3).map(decodeURIComponent);
     if (parts[0] !== "providers") return err(404, "not_found", "No such API endpoint");
     const known = this.ssoFirstPresent && parts[1] === FAKE_SSO_PROVIDER_ID;
+    // As on the server (security review H1): from the recovery sign-in nothing that
+    // decides who signs in as whom may change.
+    const recoveryRefused =
+      session.kind === "recovery" &&
+      ((method === "PUT" && parts.length === 2) ||
+        (method === "POST" &&
+          ((parts.length === 3 && (parts[2] === "remove" || parts[2] === "allow-relink-all")) ||
+            (parts.length === 5 && parts[2] === "people" && parts[4] === "remove-link"))));
+    if (recoveryRefused)
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot change single sign-on. Sign in normally with your WeMailIt password to change it.",
+      );
     if (method === "PUT" && parts.length === 2) {
       if (!known) return err(404, "not_found", "No such provider.");
       return this.ssoChangeProvider(session, body, false);
@@ -2869,6 +4759,12 @@ export class FakeServer implements ApiClients {
       });
       return ok(this.ssoBody());
     }
+    if (session.kind === "recovery" && target.role === "administrator")
+      return err(
+        409,
+        "conflict",
+        "You cannot allow an administrator to re-link from the recovery sign-in. Sign in normally to do this.",
+      );
     const refusal = this.relinkRefusal(target);
     if (refusal !== null) return err(409, "conflict", refusal);
     this.allowRelinkFor(target, you);
@@ -3291,13 +5187,32 @@ export class FakeServer implements ApiClients {
       attachments.length + forwarded.length + sentKept.length > this.limits.maxAttachments
     )
       add("attachments", "too_many", "Too many attachments.");
+    // Pictures in the text: with their bytes, or kept from the saved draft by index.
+    const keptPictures: unknown = draftRef?.keptPictures;
+    if (Array.isArray(keptPictures) && keptPictures.length > 0 && sentDraftId === null)
+      add("draft.keptPictures", "not_allowed", "Pictures can only be kept from a saved draft.");
+    const pictures = fakePictures(
+      body,
+      typeof body.html === "string" ? body.html : null,
+      sentDraftGone ? [] : (sentDraft?.files ?? []),
+      "draft.keptPictures",
+      keptPictures,
+    );
+    if (pictures.invalid)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (pictures.tooLarge)
+      return err(413, "message_too_large", "A picture is larger than WeMailIt sends.", {
+        fields: pictures.problems.filter((p) => p.code === "too_large" || p.code === "too_many"),
+      });
+    problems.push(...pictures.problems);
+    size += pictures.bytes;
     if (problems.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields: problems });
     size += keptFiles.reduce((n, f) => n + f.size, 0);
     if (tooLarge || size > this.limits.maxMessageBytes)
       return err(413, "message_too_large", "The message is too large.");
-    // The engine's check: the original's forwardable files only (not an inline part with a
-    // Content-ID), each within the attachment limit, all within the message limit.
+    // The engine's check: the original's forwardable parts (every part, pictures in its text
+    // too since decision 17), each within the attachment limit, all within the message limit.
     const forwardedFiles: FakeAttachment[] = [];
     if (original && link?.kind === "forward" && forwarded.length > 0) {
       const files =
@@ -3362,6 +5277,9 @@ export class FakeServer implements ApiClients {
         ...forwardedFiles.map((f) => f.filename ?? "attachment"),
         ...keptFiles.map((f) => f.filename ?? "attachment"),
       ],
+      ...(pictures.parts.length > 0
+        ? { pictures: pictures.parts.map((p) => p.contentId ?? "") }
+        : {}),
     });
     if (accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME)) {
       box.sends.set(key, { kind: "unknown" });
@@ -3411,6 +5329,13 @@ export class FakeServer implements ApiClients {
         }
       } else if (this.sentCopyMode !== "pending") {
         sentDraft.sent = "kept_here";
+        // As the engine: the message as it was sent is kept for Save To Sent.
+        sentDraft.sentCopy = {
+          stored,
+          subject,
+          text: body.text,
+          to: accepted.map((r) => r.address),
+        };
         draftRemoval = "kept_here";
       }
       if (draftRemoval !== "removed") this.changedMail(box.account.email);
@@ -3584,6 +5509,8 @@ export class FakeServer implements ApiClients {
       "link",
       "forwardAttachments",
       "manual",
+      "keptPictures",
+      "pictures",
     ];
     if (!isObject(body) || Object.keys(body).some((k) => !known.includes(k))) return invalid;
     if (body.manual !== undefined && body.manual !== null && typeof body.manual !== "boolean")
@@ -3709,6 +5636,23 @@ export class FakeServer implements ApiClients {
         "not_found",
         "The message you are replying to or forwarding was not found.",
       );
+    // Pictures in the text: new ones checked now, kept ones once the saved copy is known.
+    const fresh = fakePictures(body, html, null, "keptPictures", undefined, false);
+    if (fresh.invalid) return invalid;
+    const keptPictures: unknown = body.keptPictures;
+    if (keptPictures !== undefined && !Array.isArray(keptPictures)) return invalid;
+    if (Array.isArray(keptPictures) && keptPictures.length > 0 && savedCopyId === null)
+      add(
+        "keptPictures",
+        "not_allowed",
+        "Pictures can only be kept from a saved copy of the draft.",
+      );
+    problems.push(...fresh.problems);
+    size += fresh.bytes;
+    if (fresh.tooLarge)
+      return err(413, "message_too_large", "A picture is larger than WeMailIt sends.", {
+        fields: fresh.problems.filter((p) => p.code === "too_large" || p.code === "too_many"),
+      });
     if (problems.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields: problems });
     if (tooLarge || size > this.limits.maxMessageBytes)
@@ -3787,6 +5731,18 @@ export class FakeServer implements ApiClients {
     }
     if (missing.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields: missing });
+    // As the engine: kept pictures come from the saved copy itself, by index.
+    const pictures = fakePictures(
+      { pictures: body.pictures },
+      html,
+      old?.files ?? [],
+      "keptPictures",
+      body.keptPictures,
+    );
+    if (pictures.problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: pictures.problems,
+      });
     const forwardedFiles: FakeAttachment[] = [];
     if (original && link?.kind === "forward") {
       const files =
@@ -3806,7 +5762,11 @@ export class FakeServer implements ApiClients {
         forwardedFiles.push(file);
       }
     }
-    const total = size + [...keptFiles, ...forwardedFiles].reduce((n, f) => n + f.size, 0);
+    const total =
+      size -
+      fresh.bytes +
+      pictures.bytes +
+      [...keptFiles, ...forwardedFiles].reduce((n, f) => n + f.size, 0);
     // As the engine: only the direct predecessor is ever removed. Any other copy of the
     // same draft in the folder (another tab, browser or device) means it was changed
     // elsewhere: that copy is kept and this one is saved as a new draft.
@@ -3873,10 +5833,10 @@ export class FakeServer implements ApiClients {
         box.bigSaves.set("manual:account", this.now);
       }
     }
-    const files = [...keptFiles, ...forwardedFiles, ...uploaded].map((f, index) => ({
-      ...f,
-      index,
-    }));
+    // The engine's order: the text's pictures (multipart/related), then the files.
+    const files = [...pictures.parts, ...keptFiles, ...forwardedFiles, ...uploaded].map(
+      (f, index) => ({ ...f, index }),
+    );
     const revision = old && !elsewhere ? old.revision + 1 : 1;
     const record: FakeDraft = {
       draftId: newId,
@@ -4024,7 +5984,254 @@ export class FakeServer implements ApiClients {
         ? { kind: record.link.kind, messageId: original ? record.link.messageId : null }
         : null,
       editable: record.editable,
+      savedAt: typeof message.meta.date === "number" ? message.meta.date : null,
     });
+  }
+
+  /**
+   * `POST /mail/messages/{id}/draft/choose` like the engine's: this copy and the other must
+   * still be those copies, and neither draft may have a newer copy (the fence); otherwise
+   * nothing moves (`changed_again`, with the other draft's newest copy). The copy not kept
+   * goes to Trash (never removed), with the other draft's older copies saved here.
+   */
+  private chooseDraftCopy(box: FakeMailbox, messageId: string, body: unknown): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const all = box.conversations.flatMap((c) => c.messages);
+    // The owner-scoped lookup first, as the server's: before the body is looked at.
+    if (!box.synced || !all.some((m) => m.meta.id === messageId)) return notFound;
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => !["draftId", "otherCopyId", "keep"].includes(k)) ||
+      typeof body.draftId !== "string" ||
+      typeof body.otherCopyId !== "string" ||
+      (body.keep !== "mine" && body.keep !== "other")
+    )
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const otherId = body.otherCopyId;
+    const invalid = (field: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code: "invalid", message }],
+      });
+    if (!/^[0-9a-f]{32}$/.test(body.draftId))
+      return invalid("draftId", "This is not a WeMailIt draft id.");
+    if (otherId === messageId)
+      return invalid("otherCopyId", "The other copy must be another message.");
+    const folder = this.draftsFolderOf(box);
+    const stored = (id: string) =>
+      folder !== undefined && all.some((m) => m.meta.id === id && m.meta.folderId === folder.id);
+    const inDrafts = (id: string) => stored(id) && box.drafts.has(id);
+    // As the server and the desktop app: no Drafts folder is its own answer (nothing moved).
+    if (!folder)
+      return err(
+        409,
+        "drafts_folder_missing",
+        "This account has no Drafts folder, so no copy can be chosen.",
+      );
+    const mine = box.drafts.get(messageId);
+    if (!mine || !inDrafts(messageId) || mine.draftId !== body.draftId) return notFound;
+    const changed = (otherCopyId: string | null) =>
+      ok({
+        outcome: "changed_again",
+        keptId: null,
+        draftsFolderId: folder.id,
+        trashFolderId: null,
+        trashed: [],
+        otherCopyId,
+      });
+    // As the engine: any message stored in this Drafts folder can be the other copy
+    // (another program's draft too, with no record here and so no draft id).
+    if (!stored(otherId)) return changed(null);
+    const other = box.drafts.get(otherId);
+    const otherDraftId = other?.draftId ?? null;
+    // As the engine: another of the person's changes, or a save of this draft, is running.
+    if (this.chooseTrouble === "busy") {
+      this.chooseTrouble = null;
+      return err(
+        429,
+        "mail_busy",
+        "This draft is being saved, or your mail is being synced. Try again in a moment.",
+      );
+    }
+    const copiesOf = (draftId: string | null) =>
+      draftId === null
+        ? []
+        : [...box.drafts.entries()]
+            .filter(([id, d]) => d.draftId === draftId && inDrafts(id))
+            .map(([id]) => id);
+    const newestOf = (draftId: string | null) =>
+      copiesOf(draftId).reduce<string | null>(
+        (best, id) => (best === null || draftSeq(id) > draftSeq(best) ? id : best),
+        null,
+      );
+    const mineNewer = copiesOf(mine.draftId).some(
+      (id) => id !== messageId && id !== otherId && draftSeq(id) > draftSeq(messageId),
+    );
+    const otherNewer = copiesOf(otherDraftId).some(
+      (id) => id !== otherId && draftSeq(id) > draftSeq(otherId),
+    );
+    if (mineNewer || otherNewer || other?.changedAgain === true) {
+      if (other) other.changedAgain = false;
+      return changed(otherDraftId === mine.draftId ? otherId : newestOf(otherDraftId));
+    }
+    const trash = box.folders.find((f) => f.role === "trash");
+    if (!trash) return err(422, "mail_action_refused", "This account has no Trash folder.");
+    if (this.chooseTrouble === "refused") {
+      this.chooseTrouble = null;
+      return err(
+        422,
+        "mail_action_refused",
+        "The mail server cannot move messages safely (it supports neither MOVE nor UIDPLUS).",
+      );
+    }
+    const discarded = body.keep === "mine" ? otherId : messageId;
+    // The other draft's older copies saved here (not changed elsewhere) go with it.
+    const older =
+      otherDraftId === mine.draftId
+        ? []
+        : copiesOf(otherDraftId).filter(
+            (id) =>
+              id !== otherId &&
+              draftSeq(id) < draftSeq(otherId) &&
+              box.drafts.get(id)?.changedElsewhere !== true,
+          );
+    const moved = this.mailAction(box, folder, "move", {
+      messageIds: [discarded, ...older],
+      target: "trash",
+    });
+    const results =
+      (moved.body as { results?: { messageId: string; movedToMessageId?: string }[] } | undefined)
+        ?.results ?? [];
+    // As the engine: the copy kept saves on without a conflict (it is the newest there is).
+    if (body.keep === "other" && other) other.changedElsewhere = false;
+    this.changedMail(box.account.email);
+    return ok({
+      outcome: "done",
+      keptId: body.keep === "mine" ? messageId : otherId,
+      draftsFolderId: folder.id,
+      trashFolderId: trash.id,
+      trashed: results.map((r) => ({
+        messageId: r.messageId,
+        trashMessageId: r.movedToMessageId ?? null,
+      })),
+      otherCopyId: null,
+    });
+  }
+
+  /**
+   * `POST /mail/messages/{id}/draft/save-to-sent` like the engine's: for a draft kept for a
+   * failed copy in Sent, the message as it was sent goes to Sent, then the draft goes. A
+   * failure leaves the draft; a repeat with the same key answers the first outcome.
+   */
+  private saveDraftToSent(box: FakeMailbox, messageId: string, body: unknown): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    // The owner-scoped lookup first, as the server's. A draft that is gone may still have
+    // been saved to Sent with this key (answered from the record below); with an unknown
+    // draft every problem with the body is not found too.
+    const all = box.conversations.flatMap((c) => c.messages);
+    const known = box.synced && all.some((m) => m.meta.id === messageId);
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => k !== "idempotencyKey") ||
+      typeof body.idempotencyKey !== "string"
+    )
+      return known
+        ? err(400, "invalid_body", "The request body is not valid JSON or is missing fields.")
+        : notFound;
+    const key = body.idempotencyKey;
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key))
+      return known
+        ? err(422, "validation_failed", "Some values need attention.", {
+            fields: [
+              {
+                field: "idempotencyKey",
+                code: "invalid",
+                message: "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.",
+              },
+            ],
+          })
+        : notFound;
+    const recordKey = `${box.account.id}/${messageId}/${key}`;
+    const stored = this.savedToSent.get(recordKey);
+    if (stored) return ok({ ...stored, replayed: true });
+    if (!known) return notFound;
+    const draft = box.drafts.get(messageId);
+    const waiting = draft?.sent === "kept_here" ? draft.sentCopy : undefined;
+    if (!draft || !waiting)
+      return err(
+        422,
+        "mail_action_refused",
+        "This draft has no copy waiting to be saved to Sent. It was saved there already, or it was not sent from here.",
+      );
+    const trouble = this.nextSaveToSent.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "This draft is being saved to Sent. Try again in a moment.");
+    if (trouble === "rate_limited")
+      return err(429, "rate_limited", "Too many requests. Try again in a moment.");
+    if (trouble === "full")
+      return err(
+        507,
+        "mailbox_full",
+        "The mailbox is full, so the copy was not saved in Sent. The draft stays.",
+      );
+    if (trouble === "refused")
+      return err(422, "mail_action_refused", "The Sent folder is read-only on the mail server.");
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    const sent = box.folders.find((f) => f.role === "sent");
+    if (!sent)
+      return err(
+        422,
+        "mail_action_refused",
+        "This account has no Sent folder, so the copy cannot be saved there.",
+      );
+    const already = all.some((m) => m.meta.id === waiting.stored);
+    if (!already)
+      this.storeSentCopy(box, waiting.stored, waiting.subject, waiting.text, waiting.to);
+    // Exception (b): the draft goes only now that the copy is in Sent; one that changed
+    // elsewhere stays, listed as in Sent (never kept here, no Save To Sent).
+    const stays = trouble === "not_removed";
+    if (stays) {
+      draft.sent = "in_sent";
+      delete draft.sentCopy;
+    } else this.removeStored(box, messageId);
+    this.changedMail(box.account.email);
+    const saved = {
+      sentFolderId: sent.id,
+      sentMessageId: waiting.stored,
+      alreadySaved: already,
+      draft: stays ? "not_removed" : "removed",
+      replayed: false,
+    };
+    this.savedToSent.set(recordKey, saved);
+    if (trouble === "lost") this.loseResponse = true;
+    return ok(saved);
+  }
+
+  /** Tests: the draft `messageId` was saved again on another device while being compared. */
+  changeDraftAgain(email: string, messageId: string): void {
+    const draft = this.mailboxes.get(email)?.drafts.get(messageId);
+    if (!draft) throw new Error(`no draft ${messageId}`);
+    draft.changedAgain = true;
+  }
+
+  /** Tests: the next choice of a copy is refused by the mail server (nothing moves). */
+  refuseNextChoice(): void {
+    this.chooseTrouble = "refused";
+  }
+
+  /** Tests: the next choice of a copy finds the draft busy (`429 mail_busy`; nothing moves). */
+  busyNextChoice(): void {
+    this.chooseTrouble = "busy";
+  }
+
+  /**
+   * Tests: what the next Save To Sent runs into, in order. `not_removed`: the copy goes to
+   * Sent but the draft stays (changed elsewhere), listed as `in_sent`; `rate_limited`:
+   * WeMailIt's own limit (`429 rate_limited`), `busy`: the draft is being saved
+   * (`429 mail_busy`).
+   */
+  failNextSavesToSent(...troubles: SaveToSentTrouble[]): void {
+    this.nextSaveToSent.push(...troubles);
   }
 
   /** Tests: the drafts in `email`'s Drafts folder, by message id (content included). */
@@ -4156,6 +6363,140 @@ export class FakeServer implements ApiClients {
     return ok({ total, loaded: total, failed: 0, leftOut: 0, reasons: [], asked: total > 0 });
   }
 
+  /** A synced message of `box` and whether it is in Junk, or null (as the server's 404). */
+  private messageOf(box: FakeMailbox, messageId: string) {
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    if (!message) return null;
+    const folder = box.folders.find((f) => f.id === message.meta.folderId);
+    return { message, inJunk: folder?.role === "junk" };
+  }
+
+  /** The always-load record of `email` for the sender `address` (ignoring case), if any. */
+  private imageSenderFor(email: string, address: string | null) {
+    if (!address) return undefined;
+    const key = address.toLowerCase();
+    return this.imageSenders.get(email)?.find((s) => s.address.toLowerCase() === key);
+  }
+
+  /**
+   * The pictures routes like the server's: `GET messages/{id}/pictures` (the list),
+   * `…/pictures/{index}` (the bytes as a download), `…/picture-archive` (a ZIP),
+   * `GET trusted-senders` and `DELETE trusted-senders/{id}`. The same 404 for a missing
+   * message, another person's and a picture not listed.
+   */
+  private picturesRoute(box: FakeMailbox, email: string, method: string, parts: string[]): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    if (parts[0] === "trusted-senders") {
+      const mine = this.imageSenders.get(email) ?? [];
+      if (method === "GET" && parts.length === 1) return ok({ senders: [...mine].reverse() });
+      if (method === "DELETE" && parts.length === 2) {
+        const id = decodeURIComponent(parts[1] ?? "");
+        const at = mine.findIndex((s) => s.id === id);
+        if (at < 0) return notFound;
+        mine.splice(at, 1);
+        return { status: 204 };
+      }
+      return err(404, "not_found", "No such API endpoint");
+    }
+    const messageId = decodeURIComponent(parts[1] ?? "");
+    const found = this.messageOf(box, messageId);
+    if (!found || method !== "GET") return notFound;
+    const seeded = this.pictureLists.get(messageId);
+    const pictures = seeded?.pictures ?? [];
+    if (parts[2] === "pictures" && parts.length === 3) {
+      const verified = seeded?.sender.verified === true && seeded.sender.address !== null;
+      const trusted = verified ? this.imageSenderFor(email, seeded.sender.address) : undefined;
+      return ok({
+        messageId,
+        inJunk: found.inJunk,
+        pictures: pictures.map((p) => ({ ...p, label: FAKE_PICTURE_LABELS[p.kind] })),
+        sender: {
+          address: verified ? seeded.sender.address : null,
+          verified,
+          canAlwaysLoad: verified && !found.inJunk && !trusted,
+          alwaysLoad: verified && !found.inJunk && trusted !== undefined,
+          trustedId: trusted?.id ?? null,
+        },
+      });
+    }
+    const trouble = this.pictureTroubles.shift();
+    if (trouble === 429)
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === 413)
+      return err(413, "message_too_large", "This is larger than this server downloads.");
+    if (trouble !== undefined) return err(trouble, "internal", "Something went wrong.");
+    const headers = (type: string, name: string) => ({
+      "Content-Type": type,
+      "Content-Disposition": `attachment; filename="${name}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+      "Cross-Origin-Resource-Policy": "same-origin",
+    });
+    if (parts[2] === "pictures" && parts.length === 4) {
+      const index = parts[3] ?? "";
+      const picture = /^\d{1,10}$/.test(index)
+        ? pictures.find((p) => p.index === Number(index))
+        : undefined;
+      if (!picture) return notFound;
+      const file = this.pictureBytes.get(`${messageId}/${index}`) ?? new Uint8Array(picture.size);
+      // As the server: the type from the bytes only, and only for what the list shows as a
+      // picture (never the declared kind).
+      const sniffed =
+        picture.state === "not_picture" || picture.state === "unreadable"
+          ? null
+          : fakeRasterType(file);
+      return {
+        status: 200,
+        file,
+        headers: headers(sniffed ?? "application/octet-stream", picture.filename),
+      };
+    }
+    if (parts[2] === "picture-archive" && parts.length === 3) {
+      // Every listed picture, as the server's Save All.
+      if (pictures.length === 0) return notFound;
+      // Not a real ZIP: the page only hands the bytes to the browser.
+      const file = new TextEncoder().encode(`PK\u0003\u0004${String(pictures.length)}`);
+      return { status: 200, file, headers: headers("application/zip", "pictures.zip") };
+    }
+    return err(404, "not_found", "No such API endpoint");
+  }
+
+  /**
+   * POST /mail/messages/{id}/trusted-sender like the server's: `409 conflict` in Junk or
+   * for a sender the server did not verify (nothing added), else the record (once).
+   */
+  private trustSender(box: FakeMailbox, email: string, messageId: string): Answer {
+    const found = this.messageOf(box, messageId);
+    if (!found) return err(404, "not_found", "Not found.");
+    const sender = this.pictureLists.get(messageId)?.sender;
+    if (found.inJunk) return err(409, "conflict", "Images are never loaded in Junk.");
+    if (!sender?.verified || !sender.address)
+      return err(
+        409,
+        "conflict",
+        "WeMailIt cannot confirm who sent this message, so images cannot always be loaded from this sender.",
+      );
+    const known = this.imageSenderFor(email, sender.address);
+    if (known) return ok(known);
+    this.imageSenderSeq += 1;
+    const record = {
+      id: String(this.imageSenderSeq),
+      accountId: box.account.id,
+      // As it was shown; only the lookup ignores case (the server's `address_key`).
+      address: sender.address,
+      addedAt: this.now,
+    };
+    const mine = this.imageSenders.get(email) ?? [];
+    mine.push(record);
+    this.imageSenders.set(email, mine);
+    return ok(record);
+  }
+
   private download(box: FakeMailbox, messageId: string, index: string): Answer {
     const notFound = err(404, "not_found", "Not found.");
     if (!/^\d{1,10}$/.test(index)) return notFound;
@@ -4172,7 +6513,7 @@ export class FakeServer implements ApiClients {
       });
     if (trouble === "unavailable")
       return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
-    if (meta.size > FAKE_MAX_DOWNLOAD_BYTES)
+    if (trouble === "too_large" || meta.size > FAKE_MAX_DOWNLOAD_BYTES)
       return err(413, "message_too_large", "This attachment is larger than this server downloads.");
     const file = box.files.get(`${messageId}/${index}`) ?? new Uint8Array(meta.size);
     return {
@@ -4190,6 +6531,75 @@ export class FakeServer implements ApiClients {
   }
 
   /**
+   * GET /mail/messages/{id}/attachment-archive like the server's Save All: the listed
+   * attachments (not the pictures shown in the text) as one `attachments.zip`; 404 with none
+   * (or another person's message), 413 above 40 MB together or 100 files. Attachments named
+   * in `unreadableAttachments` (`messageId/index`) are left out and named in
+   * `x-attachments-left-out`. `nextDownloads` applies as for one attachment.
+   */
+  private attachmentArchive(box: FakeMailbox, messageId: string): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    const body = message?.body as
+      | {
+          attachments?: {
+            index: number;
+            size: number;
+            inline?: boolean;
+            contentType?: string;
+            contentId?: string | null;
+          }[];
+        }
+      | undefined;
+    const listed = (body?.attachments ?? []).filter(
+      (a) =>
+        !(
+          a.inline === true &&
+          (a.contentType ?? "").toLowerCase().startsWith("image/") &&
+          typeof a.contentId === "string" &&
+          a.contentId !== ""
+        ),
+    );
+    if (listed.length === 0) return notFound;
+    const trouble = this.nextDownloads.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    const total = listed.reduce((sum, a) => sum + a.size, 0);
+    if (trouble === "too_large" || listed.length > 100 || total > FAKE_MAX_DOWNLOAD_BYTES)
+      return err(
+        413,
+        "message_too_large",
+        "These attachments are larger together than this server hands out at once.",
+      );
+    const leftOut = listed
+      .filter((a) => this.unreadableAttachments.has(`${messageId}/${String(a.index)}`))
+      .map((a) => a.index);
+    // Not a real ZIP: the page only hands the bytes to the browser.
+    const file = new TextEncoder().encode(
+      `PK\u0003\u0004${String(listed.length - leftOut.length)}`,
+    );
+    return {
+      status: 200,
+      file,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="attachments.zip"`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        ...(leftOut.length > 0 ? { "x-attachments-left-out": leftOut.join(",") } : {}),
+      },
+    };
+  }
+
+  /**
    * POST /mail/search like the server's: a JSON body with no unknown fields, the
    * same validation, ids that are not the person's are `404`, Junk and Trash only when
    * asked for by folder, newest match first. Searches subject, people, snippets and
@@ -4202,7 +6612,25 @@ export class FakeServer implements ApiClients {
       "The request body is not valid JSON or is missing fields.",
     );
     if (!isObject(body)) return invalid;
-    const known = ["q", "accountId", "folderId", "offset", "limit"];
+    const known = [
+      "q",
+      "accountId",
+      "folderId",
+      "offset",
+      "limit",
+      "includeJunkAndTrash",
+      "from",
+      "sentTo",
+      "subject",
+      "after",
+      "before",
+      "hasAttachment",
+      "unread",
+      "flagged",
+      "keywords",
+      "folderIds",
+      "sort",
+    ];
     if (Object.keys(body).some((k) => !known.includes(k))) return invalid;
     const text = (v: unknown) =>
       v === undefined || v === null ? null : typeof v === "string" ? v : undefined;
@@ -4212,74 +6640,712 @@ export class FakeServer implements ApiClients {
         : typeof v === "number" && Number.isInteger(v) && v >= 0
           ? v
           : undefined;
+    const flag = (v: unknown) =>
+      v === undefined || v === null ? false : typeof v === "boolean" ? v : undefined;
+    const time = (v: unknown) =>
+      v === undefined || v === null ? null : typeof v === "number" ? v : undefined;
+    const strings = (v: unknown) =>
+      v === undefined || v === null
+        ? []
+        : Array.isArray(v) && v.every((s) => typeof s === "string")
+          ? v
+          : undefined;
     const q = text(body.q) ?? "";
     const accountId = text(body.accountId);
     const folderId = text(body.folderId);
     const offset = whole(body.offset, 0);
     const limit = whole(body.limit, 50);
+    const from = text(body.from);
+    const sentTo = text(body.sentTo);
+    const subject = text(body.subject);
+    const after = time(body.after);
+    const before = time(body.before);
+    const withJunk = flag(body.includeJunkAndTrash);
+    const hasAttachment = flag(body.hasAttachment);
+    const unread = flag(body.unread);
+    const flagged = flag(body.flagged);
+    const keywords = strings(body.keywords);
+    const folderIds = strings(body.folderIds);
+    const sort = body.sort ?? "newest";
     if (
       text(body.q) === undefined ||
       accountId === undefined ||
       folderId === undefined ||
       offset === undefined ||
-      limit === undefined
+      limit === undefined ||
+      from === undefined ||
+      sentTo === undefined ||
+      subject === undefined ||
+      after === undefined ||
+      before === undefined ||
+      withJunk === undefined ||
+      hasAttachment === undefined ||
+      unread === undefined ||
+      flagged === undefined ||
+      keywords === undefined ||
+      folderIds === undefined ||
+      (sort !== "newest" && sort !== "oldest")
     )
       return invalid;
     if (this.failingSearch)
       return err(429, "mail_busy", "Other searches of yours are still running.");
+    this.searchRequests.push({ ...body });
     const problem = (field: string, code: string, message: string) =>
       err(422, "validation_failed", "Some values need attention.", {
         fields: [{ field, code, message }],
       });
     if (limit < 1 || limit > 100)
       return problem("limit", "invalid", "Use a whole number (limit: 1 to 100).");
-    if (q.trim() === "") return problem("q", "required", "Enter something to search for.");
+    if (offset >= 1000)
+      return problem(
+        "offset",
+        "too_far",
+        "Only the first 1,000 results can be shown. Add words or filters.",
+      );
+    const anyFilter =
+      [from, sentTo, subject].some((t) => (t ?? "").trim() !== "") ||
+      after !== null ||
+      before !== null ||
+      hasAttachment ||
+      unread ||
+      flagged ||
+      keywords.length > 0 ||
+      folderIds.length > 0;
+    if (q.trim() === "" && !anyFilter)
+      return problem("q", "required", "Enter something to search for.");
+    if (keywords.length > 100)
+      return problem("keywords", "too_many", "This filter names too many things.");
+    if (folderIds.length > 50)
+      return problem("folderIds", "too_many", "This filter names too many things.");
+    for (const [field, value] of [
+      ["from", from],
+      ["sentTo", sentTo],
+      ["subject", subject],
+    ] as const) {
+      const long = value ? searchProblem(value) : null;
+      if (long) return problem(field, "too_long", long);
+    }
+    if (after !== null && before !== null && after >= before)
+      return problem("after", "invalid", "The first day must come before the last day.");
     const notFound = err(404, "not_found", "Not found.");
     if (accountId !== null && accountId !== box?.account.id) return notFound;
     const folder = folderId === null ? undefined : box?.folders.find((f) => f.id === folderId);
     if (folderId !== null && !folder) return notFound;
-    const tooLong = searchProblem(q);
+    if (folderIds.some((id) => !box?.folders.some((f) => f.id === id))) return notFound;
+    const tooLong = q.trim() === "" ? null : searchProblem(q);
     if (tooLong) return problem("q", "too_long", tooLong);
-    const terms = parseSearch(q);
+    const terms = q.trim() === "" ? null : parseSearch(q);
     const role = (id: string) => box?.folders.find((f) => f.id === id)?.role ?? null;
+    type Person = { name?: string | null; address: string };
+    type Meta = {
+      date?: number | null;
+      subject?: string | null;
+      snippet?: string | null;
+      from: Person[];
+      to: Person[];
+      cc: Person[];
+      hasAttachments?: boolean;
+      flags?: { seen?: boolean; flagged?: boolean; keywords?: string[] };
+    };
+    const holds = (people: Person[], value: string) =>
+      people.some((p) =>
+        `${p.name ?? ""} ${p.address}`.toLowerCase().includes(value.trim().toLowerCase()),
+      );
+    const messageMatches = (m: FakeMailbox["conversations"][number]["messages"][number]) => {
+      const meta = m.meta as unknown as Meta;
+      const body = m.body as { text?: string | null };
+      if (
+        terms &&
+        !matches(
+          [
+            meta.subject ?? "",
+            ...[...meta.from, ...meta.to, ...meta.cc].flatMap((p) => [p.name ?? "", p.address]),
+            meta.snippet ?? "",
+            body.text ?? "",
+          ],
+          terms,
+        )
+      )
+        return false;
+      if (from && from.trim() !== "" && !holds(meta.from, from)) return false;
+      if (sentTo && sentTo.trim() !== "" && !holds([...meta.to, ...meta.cc], sentTo)) return false;
+      if (subject && subject.trim() !== "") {
+        const words = subject.toLowerCase().split(/\s+/).filter(Boolean);
+        const s = (meta.subject ?? "").toLowerCase();
+        if (!words.every((w) => s.includes(w))) return false;
+      }
+      const date = meta.date ?? 0;
+      if (after !== null && date < after) return false;
+      if (before !== null && date >= before) return false;
+      if (hasAttachment && !meta.hasAttachments) return false;
+      if (unread && meta.flags?.seen !== false) return false;
+      if (flagged && meta.flags?.flagged !== true) return false;
+      if (
+        keywords.length > 0 &&
+        !(meta.flags?.keywords ?? []).some((k) =>
+          keywords.some((w) => w.toLowerCase() === k.toLowerCase()),
+        )
+      )
+        return false;
+      return true;
+    };
     const found = (box?.synced ? box.conversations : [])
       .filter((c) =>
-        folder
-          ? c.folderId === folder.id
-          : role(c.folderId) !== "junk" && role(c.folderId) !== "trash",
+        folderIds.length > 0
+          ? folderIds.includes(c.folderId)
+          : folder
+            ? c.folderId === folder.id
+            : withJunk || (role(c.folderId) !== "junk" && role(c.folderId) !== "trash"),
       )
-      .filter((c) =>
-        c.messages.some((m) => {
-          const meta = m.meta as unknown as {
-            subject?: string | null;
-            snippet?: string | null;
-            from: { name?: string | null; address: string }[];
-            to: { name?: string | null; address: string }[];
-            cc: { name?: string | null; address: string }[];
-          };
-          const body = m.body as { text?: string | null };
-          return matches(
-            [
-              meta.subject ?? "",
-              ...[...meta.from, ...meta.to, ...meta.cc].flatMap((p) => [p.name ?? "", p.address]),
-              meta.snippet ?? "",
-              body.text ?? "",
-            ],
-            terms,
-          );
-        }),
-      )
-      .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
+      .map((c) => ({ c, matched: c.messages.filter(messageMatches).length }))
+      .filter((x) => x.matched > 0)
+      .sort((a, b) => {
+        const d = Number(b.c.summary.latestDate ?? 0) - Number(a.c.summary.latestDate ?? 0);
+        return sort === "oldest" ? -d : d;
+      });
+    const synced = box?.folders.filter((f) => f.selectable) ?? [];
+    const times = synced.flatMap((f) => (f.lastSyncedAt === null ? [] : [f.lastSyncedAt]));
     return ok({
-      items: found.slice(offset, offset + limit).map((c) => ({
+      items: found.slice(offset, offset + limit).map(({ c, matched }) => ({
         ...wireSummary(c),
         accountId: box?.account.id ?? "",
         folderId: c.folderId,
+        matchedMessages: matched,
+        folderCount: 1,
       })),
       total: found.length,
       offset,
       limit,
+      accounts: box
+        ? [
+            {
+              accountId: box.account.id,
+              folders: synced.length,
+              unsyncedFolders: synced.filter((f) => f.lastSyncedAt === null).length,
+              syncedUpTo: times.length ? Math.min(...times) : null,
+              lastSynced: times.length ? Math.max(...times) : null,
+              syncState: this.searchSyncState,
+              syncStateAt: null,
+              storedMessages: box.conversations.reduce((n, c) => n + c.messages.length, 0),
+              serverMessages: this.searchServerMessages,
+            },
+          ]
+        : [],
     });
+  }
+
+  // ------------------------------------------------------------ Send Later and Snooze
+
+  private scheduledView(s: FakeScheduled): Record<string, unknown> {
+    const view: Partial<FakeScheduled> = { ...s };
+    delete view.owner;
+    delete view.request;
+    return view;
+  }
+
+  private snoozedView(s: FakeSnooze): Record<string, unknown> {
+    const view: Partial<FakeSnooze> = { ...s };
+    delete view.owner;
+    delete view.originId;
+    return { ...view, count: s.messageIds.length, folderMissing: s.folderMissing ?? false };
+  }
+
+  /** The routes of `crates/wemailit-server/src/api/later.rs`; null for any other path. */
+  private laterRoute(
+    owner: string,
+    box: FakeMailbox | undefined,
+    method: string,
+    parts: string[],
+    body: unknown,
+    query = "",
+  ): Answer | null {
+    const head = parts[0];
+    const notFound = err(404, "not_found", "Not found.");
+    const field = (name: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: name, code, message }],
+      });
+    const off = () =>
+      err(
+        403,
+        "method_disabled",
+        "Your administrator has switched off Send Later and Snooze on this server.",
+      );
+    const now = this.now;
+    const mine = (id: string | undefined) =>
+      this.scheduledItems.find((s) => s.id === id && s.owner === owner);
+    const listed = ["waiting", "paused", "sending", "not_sent", "maybe_sent", "held"];
+    const twice = () =>
+      field(
+        "maySendTwice",
+        "confirm_required",
+        "It may have been sent already. Confirm that it may go out twice.",
+      );
+    if (method === "POST" && head === "scheduled" && parts[1] === "resume-held") {
+      if (!this.sendWhileAway) return off();
+      const resumed = this.scheduledItems.filter((s) => s.owner === owner && s.state === "held");
+      for (const s of resumed) Object.assign(s, { state: "waiting", problem: null });
+      return ok({ items: resumed.map((s) => this.scheduledView(s)) });
+    }
+    if (method === "GET" && head === "scheduled" && parts.length === 1)
+      return ok({
+        items: this.scheduledItems
+          .filter((s) => s.owner === owner && listed.includes(s.state))
+          .map((s) => this.scheduledView(s)),
+        accounts: box
+          ? [
+              {
+                accountId: box.account.id,
+                canSchedule: this.sendWhileAway,
+                canSnooze: this.sendWhileAway,
+                reason: this.sendWhileAway ? null : "paused_by_administrator",
+              },
+            ]
+          : [],
+        pausedByAdministrator: !this.sendWhileAway,
+      });
+    if (method === "POST" && head === "accounts" && parts[2] === "scheduled") {
+      if (!box || parts[1] !== box.account.id) return notFound;
+      if (!this.sendWhileAway) return off();
+      if (!isObject(body) || !isObject(body.draft) || typeof body.sendAt !== "number")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (body.sendAt < now + 120 || body.sendAt > now + 366 * 86_400)
+        return field(
+          "sendAt",
+          "out_of_range",
+          "Choose a time at least 2 minutes and at most a year ahead.",
+        );
+      const draft = body.draft;
+      const existing = this.scheduledItems.find(
+        (s) => s.owner === owner && s.draftId === draft.draftId && listed.includes(s.state),
+      );
+      const saved = this.saveDraft(box, draft);
+      if (saved.status !== 200 || !isObject(saved.body)) return saved;
+      const to = Array.isArray(draft.to) ? (draft.to as { address: string }[]) : [];
+      const item: FakeScheduled = existing ?? {
+        id: String(++this.laterSeq),
+        owner,
+        accountId: box.account.id,
+        messageId: "",
+        messageStored: true,
+        draftId: "",
+        sendAt: 0,
+        timeZone: "UTC",
+        state: "waiting",
+        problem: null,
+        attempts: 0,
+        nextTryAt: 0,
+        sentAt: null,
+        refused: [],
+        subject: "",
+        to: [],
+        request: {},
+      };
+      Object.assign(item, {
+        messageId: String(saved.body.messageId),
+        draftId: String(saved.body.draftId),
+        sendAt: body.sendAt,
+        nextTryAt: body.sendAt,
+        timeZone: typeof body.timeZone === "string" && body.timeZone ? body.timeZone : "UTC",
+        state: "waiting",
+        problem: null,
+        subject: typeof draft.subject === "string" ? draft.subject : "",
+        to: to.map((a) => ({ name: null, address: a.address })),
+        request: draft,
+      });
+      if (!existing) this.scheduledItems.push(item);
+      return ok({ saved: saved.body, item: this.scheduledView(item) });
+    }
+    if (head === "scheduled" && parts.length === 3) {
+      const item = mine(parts[1]);
+      if (!item || item.state === "sent") return notFound;
+      const action = `${method} ${parts[2] ?? ""}`;
+      if (item.state === "sending") return err(429, "mail_busy", "It is being sent now.");
+      if (action === "POST pause") {
+        if (item.state === "kept") return notFound;
+        item.state = "paused";
+        return ok(this.scheduledView(item));
+      }
+      if (action === "PUT time") {
+        if (!this.sendWhileAway) return off();
+        if (!isObject(body) || typeof body.sendAt !== "number")
+          return err(
+            400,
+            "invalid_body",
+            "The request body is not valid JSON or is missing fields.",
+          );
+        if (body.sendAt < now + 120 || body.sendAt > now + 366 * 86_400)
+          return field(
+            "sendAt",
+            "out_of_range",
+            "Choose a time at least 2 minutes and at most a year ahead.",
+          );
+        if (item.state === "maybe_sent" && body.maySendTwice !== true) return twice();
+        Object.assign(item, {
+          sendAt: body.sendAt,
+          nextTryAt: body.sendAt,
+          state: "waiting",
+          problem: null,
+        });
+        return ok(this.scheduledView(item));
+      }
+      if (action === "POST keep-as-draft") {
+        item.state = "kept";
+        item.problem = null;
+        return ok(this.scheduledView(item));
+      }
+      if (action === "POST send-now") {
+        if (this.failNextSendNow) {
+          this.failNextSendNow = false;
+          return err(502, "mail_server_unavailable", "The mail server could not be reached.");
+        }
+        if (item.state === "kept") return err(429, "mail_busy", "It is being sent now.");
+        if (query !== "" && query !== "maySendTwice=true" && query !== "maySendTwice=false")
+          return field("maySendTwice", "invalid", "Give maySendTwice=true or nothing.");
+        if (item.state === "maybe_sent" && query !== "maySendTwice=true") return twice();
+        item.state = "sent";
+        item.sentAt = now;
+        item.problem = null;
+        return ok({ outcome: "sent", item: this.scheduledView(item) });
+      }
+      return null;
+    }
+    if (method === "GET" && head === "snoozed" && parts.length === 1)
+      return ok({
+        items: this.snoozeItems
+          .filter(
+            (s) =>
+              s.owner === owner &&
+              (s.state === "snoozed" || (s.wokeAt !== null && s.wokeAt > now - 7 * 86_400)),
+          )
+          .map((s) => this.snoozedView(s)),
+        pausedByAdministrator: !this.sendWhileAway,
+      });
+    if (head === "accounts" && parts[2] === "snoozed-folder" && parts.length === 3) {
+      if (!box || parts[1] !== box.account.id) return notFound;
+      const suggested = box.folders.find((f) => f.name.toLowerCase() === "snoozed")?.id ?? null;
+      if (method === "GET")
+        return ok({
+          folderId: this.snoozedFolders.get(box.account.id) ?? null,
+          suggestedFolderId: suggested,
+        });
+      if (method !== "PUT") return null;
+      if (!isObject(body))
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      let chosen: string;
+      if (body.create === true) {
+        chosen =
+          suggested ??
+          (() => {
+            const id = `snoozed-${box.account.id}`;
+            box.folders.push({
+              id,
+              accountId: box.account.id,
+              name: "Snoozed",
+              delimiter: "/",
+              role: null,
+              selectable: true,
+              totalCount: 0,
+              unreadCount: 0,
+              lastSyncedAt: now,
+            });
+            return id;
+          })();
+      } else {
+        const f = box.folders.find((x) => x.id === body.folderId);
+        if (!f) return notFound;
+        if (f.role !== null && f.role !== "archive")
+          return field("folderId", "not_allowed", "Snoozed mail cannot be kept in that folder.");
+        chosen = f.id;
+      }
+      this.snoozedFolders.set(box.account.id, chosen);
+      return ok({ folderId: chosen, suggestedFolderId: suggested });
+    }
+    if (method === "POST" && head === "folders" && parts[2] === "snooze" && parts.length === 3) {
+      const folder = box?.folders.find((f) => f.id === parts[1]);
+      if (!box || !folder) return notFound;
+      if (!this.sendWhileAway) return off();
+      if (!isObject(body) || typeof body.wakeAt !== "number")
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+      if (body.wakeAt <= now || body.wakeAt > now + 366 * 86_400)
+        return field(
+          "wakeAt",
+          "out_of_range",
+          "Choose a time in the future, at most a year ahead.",
+        );
+      const snoozedId = this.snoozedFolders.get(box.account.id);
+      if (!snoozedId)
+        return field("snoozedFolder", "required", "Create a Snoozed folder or choose one first.");
+      if (
+        ["drafts", "sent", "trash", "junk"].includes(folder.role ?? "") ||
+        folder.id === snoozedId
+      )
+        return field("folderId", "not_allowed", "Mail in this folder cannot be snoozed.");
+      const moved = this.mailAction(box, folder, "move", {
+        messageIds: body.messageIds ?? [],
+        conversationIds: body.conversationIds ?? [],
+        targetFolderId: snoozedId,
+      });
+      if (moved.status !== 200 || !isObject(moved.body)) return moved;
+      const results = (moved.body.results ?? []) as {
+        messageId: string;
+        outcome: string;
+        movedToMessageId?: string;
+      }[];
+      const ids = results.flatMap((r) => (r.movedToMessageId ? [r.movedToMessageId] : []));
+      const conv = box.conversations.find((c) => c.messages.some((m) => ids.includes(m.meta.id)));
+      const snooze: FakeSnooze = {
+        id: String(++this.laterSeq),
+        owner,
+        accountId: box.account.id,
+        wakeAt: body.wakeAt,
+        timeZone: typeof body.timeZone === "string" && body.timeZone ? body.timeZone : "UTC",
+        state: "snoozed",
+        originName: folder.name,
+        originId: folder.id,
+        wokeBecause: null,
+        wokeAt: null,
+        backInFolderId: null,
+        messageIds: ids,
+        conversationId: conv?.summary.id ?? null,
+        subject: typeof conv?.summary.subject === "string" ? conv.summary.subject : "",
+        from: null,
+      };
+      if (ids.length > 0) this.snoozeItems.push(snooze);
+      return ok({
+        snoozed: ids.length > 0 ? [this.snoozedView(snooze)] : [],
+        failed: results.filter((r) => !r.movedToMessageId).map((r) => r.messageId),
+      });
+    }
+    if (head === "snoozed" && parts.length === 3) {
+      const item = this.snoozeItems.find((s) => s.id === parts[1] && s.owner === owner);
+      if (!item || !box || item.state !== "snoozed") return notFound;
+      if (method === "PUT" && parts[2] === "time") {
+        if (!isObject(body) || typeof body.wakeAt !== "number")
+          return err(
+            400,
+            "invalid_body",
+            "The request body is not valid JSON or is missing fields.",
+          );
+        if (body.wakeAt <= now || body.wakeAt > now + 366 * 86_400)
+          return field(
+            "wakeAt",
+            "out_of_range",
+            "Choose a time in the future, at most a year ahead.",
+          );
+        item.wakeAt = body.wakeAt;
+        return ok(this.snoozedView(item));
+      }
+      if (method === "POST" && parts[2] === "wake")
+        return ok(this.wakeSnooze(box, item, "by_hand"));
+    }
+    return null;
+  }
+
+  /** Brings snooze `item` back to its folder (or the Inbox), unread. */
+  private wakeSnooze(
+    box: FakeMailbox,
+    item: FakeSnooze,
+    because: "time" | "by_hand" | "new_reply",
+  ): Record<string, unknown> {
+    const snoozed = box.folders.find((f) => f.id === this.snoozedFolders.get(item.accountId));
+    const origin = box.folders.find((f) => f.id === item.originId);
+    const back = origin ?? box.folders.find((f) => f.role === "inbox");
+    const moved = this.mailAction(box, snoozed, "move", {
+      messageIds: item.messageIds,
+      targetFolderId: back?.id,
+    });
+    const results =
+      isObject(moved.body) && Array.isArray(moved.body.results)
+        ? (moved.body.results as { movedToMessageId?: string }[])
+        : [];
+    item.messageIds = results.flatMap((r) => (r.movedToMessageId ? [r.movedToMessageId] : []));
+    for (const c of box.conversations)
+      for (const m of c.messages)
+        if (item.messageIds.includes(m.meta.id)) (m.meta.flags as { seen: boolean }).seen = false;
+    for (const c of box.conversations) refreshSummary(c);
+    recount(box);
+    Object.assign(item, {
+      state: "woken",
+      wokeBecause: because,
+      wokeAt: this.now,
+      backInFolderId: back?.id ?? null,
+    });
+    return { item: this.snoozedView(item), toInboxInstead: origin === undefined };
+  }
+
+  /** Tests: sends the scheduled messages whose time came (the server's worker). */
+  runScheduled(): void {
+    for (const s of this.scheduledItems)
+      if (s.state === "waiting" && s.sendAt <= this.now) {
+        // Switched off: it waits, and goes once switched on again (L8).
+        if (!this.sendWhileAway) continue;
+        s.state = "sent";
+        s.sentAt = this.now;
+      }
+  }
+
+  /** Tests: wakes the snoozes whose time came. */
+  runSnoozes(): void {
+    for (const s of this.snoozeItems) {
+      const box = [...this.mailboxes.values()].find((b) => b.account.id === s.accountId);
+      if (box && s.state === "snoozed" && s.wakeAt <= this.now) this.wakeSnooze(box, s, "time");
+    }
+  }
+
+  /**
+   * POST /mail/search/server like the server's: the account is required and must be the
+   * person's; the words or a condition; what it finds is `serverSearchHits` (tests).
+   */
+  private searchServer(box: FakeMailbox | undefined, body: unknown): Answer {
+    if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+    this.serverSearchRequests.push(body);
+    if (this.serverSearchFails !== null)
+      return err(
+        this.serverSearchFails,
+        "mail_unavailable",
+        "The mail server could not be reached.",
+      );
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    if (typeof body.accountId !== "string")
+      return problem("accountId", "required", "Choose an account.");
+    if (!box || body.accountId !== box.account.id) return err(404, "not_found", "Not found.");
+    const words = ["q", "from", "sentTo", "subject"].some((k) => {
+      const v = body[k];
+      return typeof v === "string" && v.trim() !== "";
+    });
+    if (!words && body.unread !== true && body.flagged !== true && !body.since && !body.before)
+      return problem("q", "required", "Enter something to search for.");
+    const hits = this.serverSearchHits;
+    return ok({
+      hits,
+      matched: hits.length,
+      more: false,
+      complete: this.serverSearchComplete,
+      folders: box.folders
+        .filter((f) => f.selectable)
+        .map((f, i) => ({
+          folderId: f.id,
+          outcome: this.serverSearchComplete || i === 0 ? "searched" : "timed_out",
+          matched: i === 0 ? hits.length : null,
+        })),
+    });
+  }
+
+  /**
+   * POST /mail/search/server/open like the server's: the folder must be the person's
+   * (404 otherwise); answers `serverHitOpens` (tests).
+   */
+  private openServerHit(box: FakeMailbox | undefined, body: unknown): Answer {
+    if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+    this.serverHitOpenRequests.push(body);
+    if (!box?.folders.some((f) => f.id === body.folderId))
+      return err(404, "not_found", "Not found.");
+    const opens = this.serverHitOpens;
+    if (typeof opens === "string") return err(422, "refused", opens);
+    if (opens === null) return err(422, "refused", "This message is no longer on the mail server.");
+    return ok(opens);
+  }
+
+  /** The saved searches routes, like the server's (kept per signed-in person). */
+  private savedSearchRoute(
+    email: string,
+    box: FakeMailbox | undefined,
+    method: string,
+    parts: string[],
+    body: unknown,
+  ): Answer | null {
+    const list = this.savedSearches.get(email) ?? [];
+    this.savedSearches.set(email, list);
+    const now = this.now;
+    const view = (s: (typeof list)[number]) => ({ ...s, query: { ...s.query } });
+    const route = parts.length === 1 ? `${method} saved-searches/` : "";
+    if (route === "GET saved-searches/")
+      return ok({
+        items: list.filter((s) => s.removedAt === null).map(view),
+        removed: list.filter((s) => s.removedAt !== null).map(view),
+        max: 20,
+      });
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    const checkName = (name: unknown) =>
+      typeof name !== "string" || name.trim() === "" || name.trim().length > 60
+        ? problem("name", "invalid", "Give the search a name of 1 to 60 characters.")
+        : null;
+    const checkQuery = (query: unknown) => {
+      if (!isObject(query)) return err(400, "invalid_body", "The request body is not valid JSON.");
+      const own = (id: unknown) =>
+        id === undefined || id === null || box?.folders.some((f) => f.id === id);
+      if (
+        query.accountId !== undefined &&
+        query.accountId !== null &&
+        query.accountId !== box?.account.id
+      )
+        return err(404, "not_found", "Not found.");
+      if (!own(query.folderId)) return err(404, "not_found", "Not found.");
+      if (Array.isArray(query.folders) && !query.folders.every(own))
+        return err(404, "not_found", "Not found.");
+      return null;
+    };
+    if (route === "POST saved-searches/") {
+      if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+      const refused = checkName(body.name) ?? checkQuery(body.query);
+      if (refused) return refused;
+      if (list.filter((s) => s.removedAt === null).length >= 20)
+        return problem(
+          "name",
+          "too_many",
+          "You have 20 saved searches, the most there can be. Remove one first.",
+        );
+      this.nextSavedSearch += 1;
+      const saved = {
+        id: String(this.nextSavedSearch),
+        name: (body.name as string).trim(),
+        query: body.query as Record<string, unknown>,
+        createdAt: now,
+        updatedAt: now,
+        removedAt: null as number | null,
+      };
+      list.push(saved);
+      return ok(view(saved));
+    }
+    if (parts.length < 2 || parts.length > 3) return null;
+    const saved = list.find((s) => s.id === parts[1]);
+    const action = parts[2];
+    if (method === "PUT" && action === undefined) {
+      if (!saved || saved.removedAt !== null) return err(404, "not_found", "Not found.");
+      if (!isObject(body)) return err(400, "invalid_body", "The request body is not valid JSON.");
+      const refused =
+        (body.name === undefined ? null : checkName(body.name)) ??
+        (body.query === undefined ? null : checkQuery(body.query));
+      if (refused) return refused;
+      if (typeof body.name === "string") saved.name = body.name.trim();
+      if (isObject(body.query)) saved.query = body.query;
+      saved.updatedAt = now;
+      return ok(view(saved));
+    }
+    if (method === "POST" && action === "remove") {
+      if (!saved || saved.removedAt !== null) return err(404, "not_found", "Not found.");
+      saved.removedAt = now;
+      return ok(view(saved));
+    }
+    if (method === "POST" && action === "restore") {
+      if (!saved || saved.removedAt === null) return err(404, "not_found", "Not found.");
+      if (list.filter((s) => s.removedAt === null).length >= 20)
+        return problem(
+          "name",
+          "too_many",
+          "You have 20 saved searches, the most there can be. Remove one first.",
+        );
+      saved.removedAt = null;
+      return ok(view(saved));
+    }
+    return null;
   }
 
   /**
@@ -4291,8 +7357,9 @@ export class FakeServer implements ApiClients {
   private mailAction(
     box: FakeMailbox,
     folder: FakeMailbox["folders"][number] | undefined,
-    kind: "flags" | "move",
+    kind: "flags" | "move" | "tags",
     body: unknown,
+    email = "",
   ): Answer {
     const notFound = err(404, "not_found", "Not found.");
     if (!folder) return notFound;
@@ -4305,8 +7372,17 @@ export class FakeServer implements ApiClients {
     const known =
       kind === "flags"
         ? ["messageIds", "conversationIds", "seen", "flagged"]
-        : ["messageIds", "conversationIds", "target", "targetFolderId"];
+        : kind === "tags"
+          ? ["messageIds", "conversationIds", "tagId", "add"]
+          : ["messageIds", "conversationIds", "target", "targetFolderId"];
     if (Object.keys(body).some((k) => !known.includes(k))) return invalid;
+    // Tags: the tag by id from the person's own list (never a keyword), before the ids.
+    let tag: FakeTag | undefined;
+    if (kind === "tags") {
+      if (typeof body.tagId !== "string" || typeof body.add !== "boolean") return invalid;
+      tag = this.tagsOf(email).find((t) => t.id === body.tagId);
+      if (!tag || (body.add && tag.removedAt !== null)) return notFound;
+    }
     const ids = (v: unknown): string[] | undefined =>
       v === undefined || v === null
         ? []
@@ -4340,6 +7416,10 @@ export class FakeServer implements ApiClients {
       for (const m of conv.messages) chosen.add(m.meta.id);
     }
 
+    // A folder the mail server opens read-only: refused before anything changes, once the
+    // request itself is in order.
+    const readOnly = this.readOnlyFolders.has(folder.id);
+
     let target: FakeMailbox["folders"][number] | undefined;
     let seen: boolean | null = null;
     let flagged: boolean | null = null;
@@ -4351,6 +7431,25 @@ export class FakeServer implements ApiClients {
         return problem("seen", "required", "Say what to change: seen or flagged.");
       seen = s;
       flagged = f;
+    } else if (kind === "tags") {
+      if (readOnly)
+        return err(
+          422,
+          "folder_read_only",
+          "This folder is read-only, so tags cannot be changed here.",
+        );
+      // The folder is opened to change tags: what it keeps is known from now on (D8).
+      this.tagRulesKnown.add(folder.id);
+      const keyword = tag?.keyword ?? "";
+      const used = inFolder.some((c) =>
+        c.messages.some((m) => fakeKeywords(m.meta).some((k) => sameKeyword(k, keyword))),
+      );
+      if (body.add === true && this.fullKeywordFolders.has(folder.id) && !used)
+        return err(
+          422,
+          "mail_action_refused",
+          "This folder does not accept new tags: the mail server keeps a limited number of different tags in each folder, and this one is full. Tags already used here still work.",
+        );
     } else {
       const role = body.target;
       const targetId = body.targetFolderId;
@@ -4384,6 +7483,8 @@ export class FakeServer implements ApiClients {
             : "These messages are already in this folder.",
         );
     }
+    if (readOnly)
+      return err(422, "mail_action_refused", "This folder is read-only on the mail server.");
 
     const trouble = this.nextActions.shift();
     if (trouble === "refused")
@@ -4416,7 +7517,14 @@ export class FakeServer implements ApiClients {
       });
     }
 
-    const results: { messageId: string; outcome: string; movedToMessageId?: string }[] = [];
+    const results: {
+      messageId: string;
+      outcome: string;
+      movedToMessageId?: string;
+      wasSeen?: boolean;
+      wasFlagged?: boolean;
+      wasTagged?: boolean;
+    }[] = [];
     for (const conv of inFolder) {
       const moving: typeof conv.messages = [];
       const copying: typeof conv.messages = [];
@@ -4435,9 +7543,28 @@ export class FakeServer implements ApiClients {
         }
         if (kind === "flags") {
           const f = m.meta.flags as { seen: boolean; flagged: boolean };
+          // What each was before, for Undo (as the server reports it).
+          results.push({
+            messageId: m.meta.id,
+            outcome: "done",
+            wasSeen: f.seen,
+            wasFlagged: f.flagged,
+          });
           if (seen !== null) f.seen = seen;
           if (flagged !== null) f.flagged = flagged;
-          results.push({ messageId: m.meta.id, outcome: "done" });
+        } else if (kind === "tags" && tag) {
+          const f = m.meta.flags as { keywords?: string[] };
+          const before = fakeKeywords(m.meta);
+          const had = before.some((k) => sameKeyword(k, tag.keyword));
+          const rest = before.filter((k) => !sameKeyword(k, tag.keyword));
+          f.keywords = body.add === true ? [...rest, tag.keyword] : rest;
+          results.push({
+            messageId: m.meta.id,
+            outcome: "done",
+            wasSeen: (m.meta.flags as { seen: boolean }).seen,
+            wasFlagged: (m.meta.flags as { flagged: boolean }).flagged,
+            wasTagged: had,
+          });
         } else moving.push(m);
       }
       if ((moving.length === 0 && copying.length === 0) || !target) continue;
@@ -4483,6 +7610,26 @@ export class FakeServer implements ApiClients {
       unknown,
       results,
     });
+  }
+
+  /**
+   * Tests: replaces the attachments of a synced message (by its id) and the bytes each
+   * download answers (`files`, by index; zeros of the listed size otherwise).
+   */
+  setAttachments(
+    email: string,
+    messageId: string,
+    attachments: FakeAttachment[],
+    files: Record<number, Uint8Array<ArrayBuffer>> = {},
+  ): void {
+    const box = this.mailboxes.get(email);
+    const message = box?.conversations
+      .flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!box || !message) throw new Error(`no message ${messageId} for ${email}`);
+    (message.body as { attachments: FakeAttachment[] }).attachments = attachments;
+    for (const [index, bytes] of Object.entries(files))
+      box.files.set(`${messageId}/${index}`, bytes);
   }
 
   /**
@@ -4594,7 +7741,8 @@ export class FakeServer implements ApiClients {
 
   /**
    * Tests: `messageId` of `email` gets one more attachment; `contentId` says whether the
-   * part has a Content-ID (only an inline part with one cannot be forwarded). Returns its index.
+   * part has a Content-ID (an inline part with one is a picture in the text: listed by its
+   * `contentId`, forwarded as a file since decision 17). Returns its index.
    */
   addAttachment(
     email: string,
@@ -4609,7 +7757,12 @@ export class FakeServer implements ApiClients {
     if (!message) throw new Error(`no message ${messageId}`);
     const body = message.body as { attachments: FakeAttachment[] };
     const index = body.attachments.length;
-    body.attachments.push({ ...file, index, forwardable: !(file.inline && contentId) });
+    body.attachments.push({
+      ...file,
+      index,
+      forwardable: true,
+      contentId: file.inline && contentId ? `part${String(index)}@example.org` : null,
+    });
     return index;
   }
 
@@ -5132,6 +8285,9 @@ export class FakeServer implements ApiClients {
       (parts[0] === "contacts" ||
         parts[0] === "address-books" ||
         parts[2] === "contacts" ||
+        parts[2] === "contact-duplicates" ||
+        parts[0] === "contact-duplicates" ||
+        parts[0] === "contact-merges" ||
         parts[0] === "calendars" ||
         parts[0] === "calendar-settings" ||
         parts[2] === "calendars")
@@ -5143,6 +8299,7 @@ export class FakeServer implements ApiClients {
       body,
       session.email,
       box ? box.account.id : null,
+      query,
     );
     if (contacts) return contacts;
     if (parts[0] === "messages" && parts[2] === "invitation" && parts.length <= 4) {
@@ -5172,8 +8329,32 @@ export class FakeServer implements ApiClients {
     );
     if (calendar) return calendar;
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
+    if (parts[0] === "tags") return this.tagsRoute(session.email, method, parts, body, query);
+    const signatures = this.signatures.route(
+      method,
+      parts,
+      body,
+      session.email,
+      box ? [box.account.id] : [],
+    );
+    if (signatures) return signatures;
+    const later = this.laterRoute(session.email, box, method, parts, body, query);
+    if (later) return later;
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
+    if (route === "POST search/{id}" && id === "server") return this.searchServer(box, body);
+    if (
+      method === "POST" &&
+      parts.length === 3 &&
+      parts[0] === "search" &&
+      parts[1] === "server" &&
+      parts[2] === "open"
+    )
+      return this.openServerHit(box, body);
+    if (parts[0] === "saved-searches") {
+      const answer = this.savedSearchRoute(session.email, box, method, parts, body);
+      if (answer) return answer;
+    }
     if (route === "GET sync-settings/") return ok(this.syncSettingsOf(session.email));
     if (route === "PUT sync-settings/" && this.partialMailAccess)
       return err(
@@ -5273,6 +8454,18 @@ export class FakeServer implements ApiClients {
     if (route === "POST accounts/{id}/send")
       return id === box.account.id ? this.sendMessage(box, body) : notFound;
     if (
+      route === "POST messages/{id}/draft" &&
+      parts.length === 4 &&
+      (parts[3] === "choose" || parts[3] === "save-to-sent")
+    ) {
+      // As the server: counted towards `mail_drafts` before anything is looked at.
+      const limited = this.countDraftRequest(box);
+      if (limited) return limited;
+      return parts[3] === "choose"
+        ? this.chooseDraftCopy(box, id, body)
+        : this.saveDraftToSent(box, id, body);
+    }
+    if (
       route === "GET accounts/{id}/drafts-folder" ||
       route === "POST accounts/{id}/drafts-folder" ||
       route === "POST accounts/{id}/drafts" ||
@@ -5294,6 +8487,15 @@ export class FakeServer implements ApiClients {
       parts[2] === "attachments"
     )
       return this.download(box, id, parts[3] ?? "");
+    if (method === "GET" && parts.length === 3 && route === "GET messages/{id}/attachment-archive")
+      return this.attachmentArchive(box, id);
+    if (
+      parts[0] === "trusted-senders" ||
+      (parts[0] === "messages" && parts[2]?.startsWith("pictur"))
+    )
+      return this.picturesRoute(box, session.email, method, parts);
+    if (route === "POST messages/{id}/trusted-sender")
+      return this.trustSender(box, session.email, id);
     const folder = box.folders.find((f) => f.id === id);
     switch (route) {
       case "GET accounts/{id}/folders":
@@ -5347,13 +8549,46 @@ export class FakeServer implements ApiClients {
         return ok({
           id: conv.summary.id,
           accountId: box.account.id,
-          messages: this.emptyConversations.has(id) ? [] : conv.messages.map((m) => m.meta),
+          messages: this.emptyConversations.has(id)
+            ? []
+            : conv.messages.map((m) => ({
+                ...m.meta,
+                flags: {
+                  ...(m.meta.flags as object),
+                  keywords: fakeKeywords(m.meta).filter((k) => !fakeSystemKeyword(k)),
+                },
+              })),
         });
       }
       case "POST folders/{id}/flags":
         return this.mailAction(box, folder, "flags", body);
       case "POST folders/{id}/move":
         return this.mailAction(box, folder, "move", body);
+      case "POST folders/{id}/tags":
+        return this.mailAction(box, folder, "tags", body, session.email);
+      case "GET folders/{id}/tag-rules": {
+        if (!folder) return notFound;
+        if (this.readOnlyFolders.has(folder.id))
+          return ok({ known: true, readOnly: true, anyNew: true, notAcceptedTagIds: [] });
+        const known = this.tagRulesKnown.has(folder.id);
+        const full = known && this.fullKeywordFolders.has(folder.id);
+        const used = new Set(
+          box.conversations
+            .filter((c) => c.folderId === folder.id)
+            .flatMap((c) => c.messages.flatMap((m) => fakeKeywords(m.meta)))
+            .map((k) => k.toLowerCase()),
+        );
+        return ok({
+          known,
+          readOnly: false,
+          anyNew: !full,
+          notAcceptedTagIds: full
+            ? this.tagsOf(session.email)
+                .filter((t) => t.removedAt === null && !used.has(t.keyword.toLowerCase()))
+                .map((t) => t.id)
+            : [],
+        });
+      }
       case "POST messages/{id}/images":
         return this.loadImages(box, id);
       case "GET messages/{id}/body": {
@@ -5383,6 +8618,38 @@ interface FakeMeta {
   size: number;
 }
 
+/** A picture sent inside a message, as the pictures route lists it (`PictureView`). */
+/** The server's short names of the picture kinds (`PictureKind::label`). */
+const FAKE_PICTURE_LABELS: Record<FakePicture["kind"], string> = {
+  png: "PNG",
+  jpeg: "JPEG",
+  gif: "GIF",
+  webp: "WebP",
+  svg: "SVG",
+  other: "Other",
+};
+
+/** The raster type of `bytes` by their signature, as the server's `raster_type`. */
+function fakeRasterType(bytes: Uint8Array): string | null {
+  const starts = (sig: readonly number[], from = 0) => sig.every((b, i) => bytes[from + i] === b);
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (starts([0x47, 0x49, 0x46, 0x38])) return "image/gif";
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
+  return null;
+}
+
+export interface FakePicture {
+  index: number;
+  filename: string;
+  kind: "png" | "jpeg" | "gif" | "webp" | "svg" | "other";
+  size: number;
+  width: number | null;
+  height: number | null;
+  description: string | null;
+  state: "shown" | "large" | "too_large" | "too_big" | "not_picture" | "unreadable";
+}
+
 /** A stored message's attachment as the body route lists it (`MailAttachmentWire`). */
 interface FakeAttachment {
   index: number;
@@ -5390,8 +8657,180 @@ interface FakeAttachment {
   contentType: string;
   size: number;
   inline: boolean;
-  /** The engine's rule (`forwardable`): every file except an inline part with a Content-ID. */
+  /** The engine's rule (`forwardable`): every part now, pictures in the text too. */
   forwardable: boolean;
+  /** An inline part's Content-ID (a picture the HTML shows by `cid:`). */
+  contentId?: string | null;
+}
+
+/** The engine's picture limits (`MAX_PICTURE_BYTES`, `MAX_PICTURES_IN_TEXT`). */
+const FAKE_MAX_PICTURE_BYTES = 10 * 1024 * 1024;
+const FAKE_MAX_PICTURES = 50;
+
+/**
+ * The engine's checks of a request's pictures in the text (`pictures`, and the kept ones
+ * by index from the saved copy, `keptField`: `keptPictures` or `draft.keptPictures`): the
+ * type from the bytes (PNG, JPEG, GIF or WebP), at most 10 MB each and 50 in all, a new
+ * Content-ID of 32 hex digits at `wemailit`, named by the HTML, never twice. Returns the
+ * parts as the saved copy lists them (inline, with their Content-ID), or the problems.
+ */
+function fakePictures(
+  body: Record<string, unknown>,
+  html: string | null,
+  saved: FakeAttachment[] | null,
+  keptField: string,
+  keptValue: unknown,
+  /** false for a first look at the new pictures alone (the kept ones come later). */
+  whole = true,
+): {
+  problems: FieldProblem[];
+  parts: FakeAttachment[];
+  bytes: number;
+  tooLarge: boolean;
+  invalid: boolean;
+} {
+  const problems: FieldProblem[] = [];
+  const parts: FakeAttachment[] = [];
+  let bytes = 0;
+  let tooLarge = false;
+  const list: unknown = body.pictures;
+  const kept: unknown = keptValue;
+  if ((list !== undefined && !Array.isArray(list)) || (kept !== undefined && !Array.isArray(kept)))
+    return { problems, parts, bytes, tooLarge, invalid: true };
+  const given: unknown[] = Array.isArray(list) ? list : [];
+  const keptList: unknown[] = Array.isArray(kept) ? kept : [];
+  const add = (field: string, code: string, message: string) => {
+    problems.push({ field, code, message });
+  };
+  // The engine's `Missing`: the text shows a picture of WeMailIt's own that the request
+  // does not carry, so a save or a send would lose it.
+  const missing = (carried: Set<string>) => {
+    if (whole && fakeOwnPictures(html).some((id) => !carried.has(id)))
+      add(
+        "pictures",
+        "not_found",
+        "A picture shown in the text was not sent with the message, so nothing was saved or sent. Insert it again, or remove it.",
+      );
+  };
+  if (given.length + keptList.length === 0) {
+    missing(new Set());
+    return { problems, parts, bytes, tooLarge, invalid: false };
+  }
+  // The engine's order: the count first, answered with 413 like the other limits.
+  if (given.length + keptList.length > FAKE_MAX_PICTURES) {
+    add("pictures", "too_many", "A message can have at most 50 pictures in the text.");
+    return { problems, parts, bytes, tooLarge: true, invalid: false };
+  }
+  if (html === null) add("pictures", "not_allowed", "Pictures in the text need the HTML part.");
+  const seen = new Set<string>();
+  for (const [i, k] of keptList.entries()) {
+    const index = isObject(k) && Number.isInteger(k.index) ? (k.index as number) : -1;
+    const part = saved?.find((f) => f.index === index && f.inline && f.contentId);
+    if (!part?.contentId) {
+      add(
+        `${keptField}[${String(i)}]`,
+        "kept_file_missing",
+        "This picture of the saved draft could not be found. Add it again, or remove it.",
+      );
+      continue;
+    }
+    if (seen.has(part.contentId))
+      add(`${keptField}[${String(i)}]`, "duplicate", "This picture is listed twice.");
+    seen.add(part.contentId);
+    if (html !== null && !html.includes(`cid:${part.contentId}`))
+      add(
+        `${keptField}[${String(i)}]`,
+        "not_in_text",
+        "This picture is not in the text of the message.",
+      );
+    bytes += part.size;
+    parts.push({ ...part });
+  }
+  for (const [i, p] of given.entries()) {
+    const field = `pictures[${String(i)}]`;
+    if (!isObject(p)) return { problems, parts, bytes, tooLarge, invalid: true };
+    const contentId = typeof p.contentId === "string" ? p.contentId : "";
+    const b64 = typeof p.contentBase64 === "string" ? p.contentBase64 : "";
+    if (!/^[0-9a-f]{32}@wemailit$/.test(contentId)) {
+      add(
+        `${field}.contentId`,
+        "invalid",
+        "Use 32 lowercase hexadecimal characters, then @wemailit.",
+      );
+      continue;
+    }
+    if (seen.has(contentId)) add(field, "duplicate", "This picture is listed twice.");
+    seen.add(contentId);
+    const filename = typeof p.filename === "string" ? p.filename.trim() : "";
+    // eslint-disable-next-line no-control-regex
+    const hasControl = /[\u0000-\u001f\u007f]/.test(filename);
+    if (filename === "" || Array.from(filename).length > 255 || hasControl)
+      add(`${field}.filename`, "invalid", "Use a file name of 1 to 255 characters.");
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) {
+      add(`${field}.contentBase64`, "invalid", "The picture is not valid base64.");
+      continue;
+    }
+    const size = (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+    if (size > FAKE_MAX_PICTURE_BYTES) {
+      tooLarge = true;
+      add(
+        field,
+        "too_large",
+        "Each picture in the text can be at most 10485760 bytes. Make it smaller, or attach it as a file.",
+      );
+      continue;
+    }
+    const head = Uint8Array.from(atob(b64.slice(0, 64)), (c) => c.charCodeAt(0));
+    const type = sniffPictureType(head);
+    if (!type) {
+      add(
+        field,
+        "not_allowed",
+        "Only PNG, JPEG, GIF and WebP pictures can be put in the text. Attach this one as a file instead.",
+      );
+      continue;
+    }
+    if (fakeMovingWebp(head)) {
+      add(
+        field,
+        "not_allowed",
+        "Moving WebP pictures cannot be put in the text. Attach this one as a file instead.",
+      );
+      continue;
+    }
+    if (html !== null && !html.includes(`cid:${contentId}`))
+      add(field, "not_in_text", "This picture is not in the text of the message.");
+    bytes += size;
+    parts.push({
+      index: 0,
+      filename: filename === "" ? null : filename,
+      contentType: type,
+      size,
+      inline: true,
+      forwardable: true,
+      contentId,
+    });
+  }
+  if (problems.length === 0) missing(seen);
+  return { problems, parts, bytes, tooLarge, invalid: false };
+}
+
+/** The engine's `own_pictures_shown`: every `cid:` of WeMailIt's own the HTML shows. */
+function fakeOwnPictures(html: string | null): string[] {
+  if (html === null) return [];
+  return Array.from(html.matchAll(/cid:([0-9a-f]{32}@wemailit)/g), (m) => m[1] ?? "");
+}
+
+/** The engine's `moving_webp`: a WebP whose VP8X header says it is animated. */
+function fakeMovingWebp(head: Uint8Array): boolean {
+  const text = (from: number, to: number) => String.fromCharCode(...head.slice(from, to));
+  return (
+    head.length > 20 &&
+    text(0, 4) === "RIFF" &&
+    text(8, 12) === "WEBP" &&
+    text(12, 16) === "VP8X" &&
+    ((head[20] ?? 0) & 0x02) !== 0
+  );
 }
 
 /** Sieve's `:matches` (`*`, `?`, `\` escapes) as a whole-text pattern, ignoring case. */
@@ -5447,6 +8886,48 @@ function fakeRuleMatches(rule: FilterRuleWire, m: FakeMeta): boolean {
     }
   };
   return rule.match === "all" ? rule.conditions.every(one) : rule.conditions.some(one);
+}
+
+/** A scheduled message of the fake (the server's `ScheduledView`, with its owner). */
+interface FakeScheduled {
+  id: string;
+  owner: string;
+  accountId: string;
+  messageId: string;
+  messageStored: boolean;
+  draftId: string;
+  sendAt: number;
+  timeZone: string;
+  state: string;
+  problem: string | null;
+  attempts: number;
+  nextTryAt: number;
+  sentAt: number | null;
+  refused: string[];
+  subject: string;
+  to: { name: string | null; address: string }[];
+  request: unknown;
+}
+
+/** Snoozed mail of the fake (the server's `SnoozedView`, with its owner). */
+interface FakeSnooze {
+  id: string;
+  owner: string;
+  accountId: string;
+  wakeAt: number;
+  timeZone: string;
+  state: string;
+  originName: string;
+  originId: string;
+  wokeBecause: string | null;
+  wokeAt: number | null;
+  backInFolderId: string | null;
+  messageIds: string[];
+  conversationId: string | null;
+  subject: string;
+  from: { name: string | null; address: string } | null;
+  /** Tests: its Snoozed folder is gone. */
+  folderMissing?: boolean;
 }
 
 interface FakeMailbox {
@@ -5514,10 +8995,25 @@ interface FakeDraft {
   /** false: an encrypted or signed draft that opens to read only. */
   editable: boolean;
   /**
-   * Its message was sent: `kept_here` (the copy in Sent failed, so it stays as the copy)
-   * or `removing` (not removed yet; the next sync tries again).
+   * Its message was sent: `kept_here` (the copy in Sent failed, so it stays as the copy),
+   * `removing` (not removed yet; the next sync tries again) or `in_sent` (Save To Sent put
+   * it in Sent; the draft stays as it changed elsewhere).
    */
-  sent?: "kept_here" | "removing" | null;
+  sent?: DraftSentWire | null;
+  /** With `kept_here`: the message as it was sent, for Save To Sent. */
+  sentCopy?: { stored: string; subject: string; text: string; to: string[] };
+  /** Tests: saved again elsewhere while being compared (`changeDraftAgain`). */
+  changedAgain?: boolean;
+}
+
+/** What a fake Save To Sent can run into (`FakeServer.failNextSavesToSent`). */
+type SaveToSentTrouble =
+  "full" | "refused" | "unavailable" | "lost" | "busy" | "rate_limited" | "not_removed";
+
+/** The order a fake draft copy was stored in (`m-draft-7`, also once moved): 0 for others. */
+function draftSeq(messageId: string): number {
+  const found = /^m-draft-(\d+)/.exec(messageId);
+  return found ? Number(found[1]) : 0;
 }
 
 /** A conversation's summary after its messages changed (counts, flag, newest message). */
@@ -5549,11 +9045,122 @@ function wireSummary(conv: FakeMailbox["conversations"][number]): Record<string,
   const flags = conv.messages.map(
     (m) => m.meta.flags as { answered?: boolean; forwarded?: boolean } | undefined,
   );
+  // As the server: the keywords of its messages in this folder, once each (no case),
+  // without system flags and marks, sorted.
+  const keywords = new Map<string, string>();
+  for (const m of conv.messages)
+    for (const k of fakeKeywords(m.meta))
+      if (!fakeSystemKeyword(k) && !keywords.has(k.toLowerCase())) keywords.set(k.toLowerCase(), k);
   return {
     ...conv.summary,
     answered: flags.some((f) => f?.answered === true),
     forwarded: flags.some((f) => f?.forwarded === true),
+    keywords: [...keywords.values()].sort(),
   };
+}
+
+/** A tag on the fake's list of one person (`mail_tags`). */
+interface FakeTag {
+  id: string;
+  name: string;
+  color: "cyan" | "green" | "blue" | "amber" | "pink" | "grey";
+  keyword: string;
+  removedAt: number | null;
+}
+
+/** A stored message's IMAP keywords (kept in its flags; none when not set). */
+function fakeKeywords(meta: Record<string, unknown>): string[] {
+  const k = (meta.flags as { keywords?: unknown } | undefined)?.keywords;
+  return Array.isArray(k) ? k.filter((x): x is string => typeof x === "string") : [];
+}
+
+/** Keywords compare without case, as IMAP servers keep them. */
+function sameKeyword(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/** The engine's system keywords and marks that are never tags (`is_system_keyword`). */
+function fakeSystemKeyword(k: string): boolean {
+  return (
+    k.startsWith("\\") ||
+    [
+      "$forwarded",
+      "$junk",
+      "$notjunk",
+      "junk",
+      "nonjunk",
+      "notjunk",
+      "$mdnsent",
+      "$phishing",
+      "$submitpending",
+      "$submitted",
+      "$mailflagbit0",
+      "$mailflagbit1",
+      "$mailflagbit2",
+    ].includes(k.toLowerCase())
+  );
+}
+
+/** Whether a keyword could be a tag (`Keyword::new`). */
+function fakeTagKeyword(k: string): boolean {
+  return (
+    k.length > 0 &&
+    k.length <= 50 &&
+    /^[!#$&'+,\-./0-9:;<=>?@A-Z^_`a-z|~]+$/.test(k) &&
+    !fakeSystemKeyword(k) &&
+    (!k.startsWith("$") || /^\$label[1-5]$/i.test(k))
+  );
+}
+
+/** The five common tags (D3). */
+const FAKE_COMMON_TAGS: { keyword: string; name: string; color: FakeTag["color"] }[] = [
+  { keyword: "$label1", name: "Important", color: "pink" },
+  { keyword: "$label2", name: "Work", color: "amber" },
+  { keyword: "$label3", name: "Personal", color: "green" },
+  { keyword: "$label4", name: "To Do", color: "blue" },
+  { keyword: "$label5", name: "Later", color: "grey" },
+];
+
+/** The name a found keyword gets (`name_for_keyword`, without modified UTF-7). */
+function fakeNameForKeyword(k: string): string {
+  const common = FAKE_COMMON_TAGS.find((c) => sameKeyword(c.keyword, k));
+  if (common) return common.name;
+  return k.replace(/_/g, " ").trim().slice(0, 40) || k.slice(0, 40);
+}
+
+/** The keyword of a new tag (`Keyword::for_name`; other letters as `_` in the fake). */
+function fakeKeywordFor(name: string, taken: string[]): string {
+  const base =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "_")
+      .slice(0, 50) || "tag";
+  const free = (k: string) => fakeTagKeyword(k) && !taken.some((t) => sameKeyword(t, k));
+  if (free(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = `_${String(n)}`;
+    const candidate = base.slice(0, 50 - suffix.length) + suffix;
+    if (free(candidate)) return candidate;
+  }
+}
+
+/** A tag name's problem (D7), as the server words it; null when it can be used. */
+function fakeTagNameProblem(name: string): { code: string; message: string } | null {
+  const trimmed = name.trim();
+  if (trimmed === "") return { code: "required", message: "Type a name for the tag." };
+  if (/[\p{Cc}\u{2028}\u{2029}\u0085]/u.test(trimmed))
+    return {
+      code: "invalid",
+      message: "A tag name cannot have line breaks or control characters.",
+    };
+  const n = Array.from(trimmed).length;
+  if (n > 40)
+    return {
+      code: "too_long",
+      message: `Use at most 40 characters. This name has ${String(n)}.`,
+    };
+  return null;
 }
 
 /** A Drafts folder row's `draft`: its newest message, with its first five recipients. */
@@ -5571,6 +9178,9 @@ function draftEntry(
     subject: typeof newest.meta.subject === "string" ? newest.meta.subject : null,
     to: to.slice(0, 5),
     sent: drafts.get(newest.meta.id)?.sent ?? null,
+    sentCopyMissing:
+      drafts.get(newest.meta.id)?.sent === "kept_here" &&
+      drafts.get(newest.meta.id)?.sentCopy !== undefined,
   };
 }
 

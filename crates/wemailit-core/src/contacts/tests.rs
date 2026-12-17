@@ -608,6 +608,12 @@ fn folding_ignores_case_accents_spaces_and_hidden_characters() {
     assert_eq!(name_key("Zoë Adler"), name_key("zoe adler"));
     // Other alphabets are kept: a Cyrillic "а" is not a Latin "a".
     assert_ne!(name_key("P\u{0430}ypal"), name_key("Paypal"));
+    // Cut so PostgreSQL can always index it, at a character boundary.
+    let long = name_key(&"é".repeat(1500));
+    assert!(long.len() <= crate::store::MAX_INDEXED_TEXT_BYTES);
+    assert_eq!(long, "e".repeat(1500));
+    let wide = name_key(&"ж".repeat(1500));
+    assert_eq!(wide.len(), crate::store::MAX_INDEXED_TEXT_BYTES);
     assert_eq!(address_key("  Mira@Okafor.Example "), "mira@okafor.example");
     // ASCII only: a Kelvin sign or a Turkish dotted capital I is not "k"/"i".
     assert_ne!(address_key("\u{212A}im@example.org"), "kim@example.org");
@@ -864,6 +870,7 @@ async fn env() -> Env {
                         book("team", "Team", true),
                         book("hidden", "Hidden", false),
                     ],
+                    caps().account,
                 )?
                 .unwrap();
             let by = |slug: &str| {
@@ -1145,7 +1152,7 @@ async fn pages_and_limits_are_bounded() {
 }
 
 #[tokio::test]
-async fn one_contact_is_read_with_its_card_and_lists_are_read_only() {
+async fn one_contact_is_read_with_its_card_and_its_lists() {
     let env = env().await;
     let mira = env.id_of("mira").await;
     let contact = env.handle.contact(mira).await.unwrap();
@@ -1154,8 +1161,9 @@ async fn one_contact_is_read_with_its_card_and_lists_are_read_only() {
     assert!(!contact.summary.list);
     let card = contact.card.unwrap();
     assert_eq!(card.emails.len(), 2);
-    // Lists are read (round three), never editable; hidden books' contacts
-    // are "not found", like missing ones.
+    // Lists are read (round three); stored without a version here, they
+    // cannot be changed; hidden books' contacts are "not found", like
+    // missing ones.
     let (personal, hidden) = (env.personal, env.hidden);
     let (lists, hidden_ids): (Vec<DavItemId>, Vec<DavItemId>) = env
         .engine
@@ -1180,7 +1188,10 @@ async fn one_contact_is_read_with_its_card_and_lists_are_read_only() {
     for id in lists {
         let list = env.handle.contact(id).await.unwrap();
         assert!(list.summary.list);
-        assert_eq!(list.editable, Err(crate::contacts::edit::NotEditable::List));
+        assert_eq!(
+            list.editable,
+            Err(crate::contacts::edit::NotEditable::NoVersion)
+        );
         assert!(list.list.is_some());
     }
     assert_eq!(hidden_ids.len(), 1);

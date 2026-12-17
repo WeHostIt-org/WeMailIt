@@ -1,0 +1,1240 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Calendar Export And Save All Attachments Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite"), calendar-next.html and pictures-in-mail.html, trimmed to
+   what this mockup uses. Tokens added for these screens are grouped under
+   "Export And Save All (new)"; "Mockup-only" ones belong to the review
+   strip, the notes, the drawn phones and the drawn Windows dialogs.
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-tooltip-bg: #172027;
+  --color-tooltip-text: #ffffff;
+  --color-meter-track: #cbd2d9;
+  --color-meter-fill: #00788c;
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --cal-1-bg: var(--tag-cyan-bg);  --cal-1-fg: var(--tag-cyan-fg);
+  --cal-2-bg: var(--tag-green-bg); --cal-2-fg: var(--tag-green-fg);
+  --cal-3-bg: var(--tag-blue-bg);  --cal-3-fg: var(--tag-blue-fg);
+  --cal-4-bg: var(--tag-amber-bg); --cal-4-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg); --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0; --space-1: 2px; --space-2: 4px; --space-3: 6px; --space-4: 8px;
+  --space-5: 10px; --space-6: 12px; --space-7: 16px; --space-8: 20px; --space-9: 24px; --space-10: 32px;
+  --folder-pad-y: 5px;
+
+  --radius-xs: 6px; --radius-sm: 7px; --radius-md: 8px; --radius-lg: 12px; --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --row-menu-w: 232px;
+  --field-max: 440px;
+  --dialog-w: 420px;
+  --dialog-wide-w: 560px;
+  --toast-w: 460px;
+  --attach-w: 196px;
+  --spin: 900ms linear infinite;
+  --z-toast: 6;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --transition-fast: 120ms ease;
+
+  /* Calendar (as tokens.css) */
+  --cal-pane-w: 236px;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --gutter-touch: 16px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+  --z-scrim: 19;
+  --z-sheet: 20;
+
+  /* Export And Save All (new) */
+  --progress-h: 6px;                    /* the Save All progress bar */
+  --save-list-max-h: 220px;             /* the list of files under Save All, scroll beyond */
+  --date-field-w: 150px;                /* From and To in the export dialog */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-win-w: 520px;                  /* a drawn Windows dialog */
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-tooltip-bg: #f3f5f7;
+  --color-tooltip-text: #171b1f;
+  --color-meter-track: #30373f;
+  --color-meter-fill: #00cbea;
+  --color-account-1: #00cbea;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; text-align: inherit; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+input, select { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: var(--space-1); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); }
+.link-btn:hover { text-decoration: underline; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.input { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input:disabled { background: var(--color-surface-sunken); border-color: var(--color-border); color: var(--color-text-faint); }
+.input:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout b { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon { color: var(--color-danger); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon { color: var(--color-success); }
+.menu { position: absolute; z-index: var(--z-menu); min-width: var(--row-menu-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.menu-item .icon { color: var(--color-text-muted); }
+.menu-item:hover, .menu-item.hl { background: var(--color-surface-hover); }
+.menu-item .k { margin-left: auto; font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-item.danger { color: var(--color-danger); }
+.menu-item.danger .icon { color: var(--color-danger); }
+.menu-item[aria-disabled="true"] { color: var(--color-text-faint); cursor: not-allowed; }
+.menu-item[aria-disabled="true"] .icon { color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { position: relative; margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dlg-body { display: grid; gap: var(--space-6); margin-top: var(--space-6); }
+.radio-list { display: grid; gap: var(--space-4); font-size: var(--font-size-sm); }
+.radio-list label { display: flex; gap: var(--space-4); align-items: flex-start; line-height: var(--line-height-body); }
+.radio-list input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); }
+.radio-list .d { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.range { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-6); padding-left: calc(var(--icon-md) + var(--space-4)); }
+.range .field { width: var(--date-field-w); }
+.range .field-l { font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.file-line { display: flex; align-items: center; gap: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.file-line b { color: var(--color-text); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.acts { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.toast { position: absolute; left: var(--space-8); right: var(--space-8); bottom: calc(var(--statusbar-h) + var(--space-7)); z-index: var(--z-toast); max-width: var(--toast-w); margin: var(--space-0) auto; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6); border-radius: var(--radius-md); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast span { flex: 1; }
+.toast .icon-btn { color: inherit; }
+
+/* =====================================================================
+   STRIP, STAGE, VIEWS AND NOTES (as the other mockups)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented + .ctl-l { margin-top: var(--space-5); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: "D" counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions.from-12 { counter-reset: d 11; }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); padding: var(--space-4) var(--space-6); }
+.mock-note:empty { display: none; }
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.tbl-wrap { overflow-x: auto; }
+
+/* =====================================================================
+   WINDOW SHELL: rail, top bar, status bar (as calendar.html / main-window.html)
+   ===================================================================== */
+.cshell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) var(--cal-pane-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top top" "rail pane main" "status status status"; overflow: hidden; background: var(--color-bg-app); }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: 0; }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.win-cap { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.sync-chip.off .icon { color: var(--color-warning-text); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; }
+.statusbar .dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+.statusbar .dot.off { background: var(--color-warning-text); }
+
+/* Calendar pane */
+.cal-pane { grid-area: pane; min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-4); background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; gap: var(--space-2); position: relative; }
+.pane-head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-2) var(--space-0) var(--space-4); }
+.cal-acct { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-6) var(--space-0) var(--space-2); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted); }
+.acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; display: inline-block; background: var(--color-account-1); }
+.cal-row-wrap { position: relative; display: flex; align-items: center; border-radius: var(--radius-sm); }
+.cal-row-wrap:hover, .cal-row-wrap.open { background: var(--color-surface-hover); }
+.cal-row { display: flex; align-items: center; gap: var(--space-4); flex: 1; min-width: 0; min-height: var(--control-h); padding: var(--folder-pad-y) var(--space-4); font-size: var(--font-size-sm); text-align: left; }
+.cal-row .sw { width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg); flex: none; }
+.cal-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-row .ro { color: var(--color-text-faint); display: inline-flex; }
+.cal-row-wrap .icon-btn { width: var(--avatar-sm); height: var(--avatar-sm); }
+.c1 { --ev-bg: var(--cal-1-bg); --ev-fg: var(--cal-1-fg); }
+.c2 { --ev-bg: var(--cal-2-bg); --ev-fg: var(--cal-2-fg); }
+.c3 { --ev-bg: var(--cal-3-bg); --ev-fg: var(--cal-3-fg); }
+.c4 { --ev-bg: var(--cal-4-bg); --ev-fg: var(--cal-4-fg); }
+.cal-pane .menu { top: 100%; left: var(--space-0); right: var(--space-0); min-width: var(--space-0); margin-top: var(--space-1); }
+.cal-pane .menu-item { flex-wrap: wrap; padding-top: var(--space-2); padding-bottom: var(--space-2); }
+.cal-pane .menu-item .k { margin-left: calc(var(--icon-md) + var(--space-4)); width: 100%; }
+.cal-main { grid-area: main; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-surface); }
+.cal-tools { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-bottom: var(--border-width) solid var(--color-border); }
+.cal-tools h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.cal-tools .spacer { flex: 1; }
+.month { flex: 1; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); min-height: 0; }
+.month > div { border-right: var(--border-width) solid var(--color-divider); border-bottom: var(--border-width) solid var(--color-divider); padding: var(--space-2) var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.month .ev { display: block; padding: var(--space-0) var(--space-3); border-radius: var(--radius-xs); background: var(--ev-bg); color: var(--ev-fg); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Mail reading pane (as main-window.html, trimmed) */
+.mshell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top" "rail main" "status status"; overflow: hidden; background: var(--color-bg-app); }
+.reader { grid-area: main; overflow-y: auto; background: var(--color-surface); position: relative; }
+.reader-in { max-width: var(--reader-max); padding: var(--space-8) var(--space-10) var(--space-10); }
+.msg-subject { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.msg-head { display: flex; align-items: center; gap: var(--space-5); margin-top: var(--space-6); }
+.msg-from b { font-weight: var(--font-weight-semibold); }
+.msg-from span { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.msg-body { margin-top: var(--space-7); padding-left: calc(var(--avatar-md) + var(--space-5)); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.msg-body p + p { margin-top: var(--space-5); }
+
+/* Attachments (as web/src/mail/mail.css) */
+.attachments { margin-top: var(--space-7); padding-left: calc(var(--avatar-md) + var(--space-5)); }
+.attachments-head { display: flex; align-items: center; gap: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.attachments-head .spacer { flex: 1; }
+.attach-strip { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.attach { display: flex; align-items: center; gap: var(--space-4); width: var(--attach-w); max-width: 100%; padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); text-align: left; }
+.attach:hover { border-color: var(--color-border-strong); background: var(--color-surface-hover); }
+.file-badge { width: var(--avatar-md); height: var(--avatar-md); flex: none; display: grid; place-items: center; border-radius: var(--radius-sm); font-size: var(--font-size-2xs); font-weight: var(--font-weight-bold); letter-spacing: var(--letter-spacing-caps); }
+.file-amber { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.file-green { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.file-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.file-neutral { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.attach .finfo { min-width: var(--space-0); }
+.attach .fname { display: block; font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach .fsize { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+
+/* ---------- Save All (new) ---------- */
+.save-status { margin-top: var(--space-5); }
+.progress { height: var(--progress-h); border-radius: var(--radius-pill); background: var(--color-meter-track); overflow: hidden; margin-top: var(--space-4); }
+.progress > span { display: block; height: 100%; background: var(--color-meter-fill); border-radius: var(--radius-pill); }
+.save-list { display: grid; gap: var(--space-1); margin-top: var(--space-4); max-height: var(--save-list-max-h); overflow-y: auto; }
+.save-list li { display: grid; grid-template-columns: var(--icon-md) minmax(0, 1fr) auto; gap: var(--space-4); align-items: start; padding: var(--space-2) var(--space-0); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.save-list .icon { margin-top: var(--space-1); }
+.save-list .st-ok { color: var(--color-success); }
+.save-list .st-bad { color: var(--color-danger); }
+.save-list .st-wait { color: var(--color-text-faint); }
+.save-list .nm { overflow-wrap: anywhere; }
+.save-list .why { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.save-list .sz { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+
+/* Drawn Windows dialog (mockup-only: the native dialog belongs to Windows) */
+.win-dlg { position: relative; margin: auto; width: var(--mock-win-w); max-width: 100%; background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }
+.win-title { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6); background: var(--color-surface-sunken); font-size: var(--font-size-xs); border-bottom: var(--border-width) solid var(--color-divider); }
+.win-body { padding: var(--space-7); display: grid; gap: var(--space-5); font-size: var(--font-size-sm); }
+.win-path { padding: var(--space-3) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-xs); color: var(--color-text-muted); }
+.win-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-5); align-items: center; }
+.win-foot { display: flex; justify-content: flex-end; gap: var(--space-4); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.win-cap-note { margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-tooltip-text); text-align: center; }
+
+/* Phones */
+.phones { display: flex; flex-wrap: wrap; gap: var(--space-10); padding: var(--space-9); align-items: flex-start; }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.tap.txt { padding: var(--space-0) var(--space-5); font-size: var(--font-size-touch-md); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.primary { background: var(--color-action); border-color: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: 0; padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.ph-pad { padding: var(--gutter-touch); display: grid; gap: var(--space-7); }
+.ph-pad .ti { width: 100%; height: var(--touch-min); padding: var(--space-0) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-touch-input); color: var(--color-text); }
+.ph-pad .radio-list { font-size: var(--font-size-touch-sm); }
+.ph-pad .radio-list label { min-height: var(--touch-min); align-items: center; }
+.ph-pad .callout { font-size: var(--font-size-touch-xs); }
+.ph-list { display: grid; }
+.ph-row { display: flex; align-items: center; gap: var(--space-6); min-height: var(--sheet-item-h); padding: var(--space-0) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-touch-md); }
+.ph-row .sw { width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-xs); background: var(--ev-fg); flex: none; }
+.ph-row .nm { flex: 1; min-width: 0; }
+.ph-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-sheet); display: flex; flex-direction: column; background: var(--color-surface-raised); border-top: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0); }
+.sheet-handle { align-self: center; width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) var(--space-0) var(--space-2); }
+.sheet-head { padding: var(--space-3) var(--gutter-touch) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.sheet-head h3 { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.sheet-body { padding: var(--space-2) var(--space-0) var(--space-4); }
+.sheet-item { width: 100%; min-height: var(--sheet-item-h); display: flex; align-items: center; gap: var(--space-7); padding: var(--space-0) var(--gutter-touch); font-size: var(--font-size-touch-md); text-align: left; }
+.sheet-item .icon { color: var(--color-text-muted); }
+.ph-mail { padding: var(--gutter-touch); display: grid; gap: var(--space-6); }
+.ph-mail .msg-subject { font-size: var(--font-size-touch-lg); }
+.ph-mail .msg-body, .ph-mail .attachments { padding-left: var(--space-0); margin-top: var(--space-0); font-size: var(--font-size-touch-sm); }
+.ph-mail .attach { width: 100%; min-height: var(--touch-min); }
+.ph-mail .attach-strip { display: grid; }
+.ph-mail .attachments-head { font-size: var(--font-size-touch-xs); }
+.ph-mail .callout { font-size: var(--font-size-touch-xs); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+    <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 19.5h14"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4.5 19.5 5.5 15 15.5 5a2.1 2.1 0 0 1 3 3l-10 10z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><path d="M3.5 18.5c.8-2.8 2.8-4.2 5.5-4.2s4.7 1.4 5.5 4.2"/><circle cx="16.5" cy="8.5" r="2.5"/><path d="M15.5 13.5c2.4 0 4.2 1.3 5 3.8"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7 18.5h10a4 4 0 0 0 1-7.9A6 6 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18.5z"/><path d="M4 4l16 16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.1M12 12h.1M18 12h.1"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7.2 7.2a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.2 4.2l-7.5 7.5a1.5 1.5 0 0 1-2.1-2.1l6.8-6.8"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10.5a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5z"/><path d="M13.5 3.5V8h4"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 7 4.5 12 10 17M5 12h9a5.5 5.5 0 0 1 5.5 5.5"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="menu" aria-pressed="true">1 Export: Where</button>
+    <button type="button" data-view="export" aria-pressed="false">2 Export: Dialog And States</button>
+    <button type="button" data-view="webzip" aria-pressed="false">3 Save All: Web</button>
+    <button type="button" data-view="desk" aria-pressed="false">4 Save All: Desktop</button>
+    <button type="button" data-view="phone" aria-pressed="false">5 Phone</button>
+    <button type="button" data-view="exists" aria-pressed="false">6 What Exists</button>
+    <button type="button" data-view="decisions" aria-pressed="false">7 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is saved or downloaded; all names are fictional. "Today" is Friday 4 December 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Export: Where ===================== -->
+  <section class="view fill" data-view="menu" aria-label="Export: Where It Sits" hidden>
+    <div class="view-main" data-host="menu"></div>
+    <aside class="notes" aria-labelledby="n-mn-h">
+      <h2 class="notes-h" id="n-mn-h">About This View</h2>
+      <p class="notes-p">The Calendar window, web client or desktop app (they look the same). Export is one new item in a calendar's <b>…</b> menu in the left pane, below Import From File (D1). Press <b>…</b> on any row to open its menu.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-mn">Menu Of</span>
+        <div class="segmented" role="group" aria-labelledby="c-mn" data-ctl="menu">
+          <button type="button" data-v="own">Your Calendar</button>
+          <button type="button" data-v="shared">Shared With You (Read Only)</button>
+          <button type="button" data-v="sub">Subscribed</button>
+          <button type="button" data-v="offline">Web, Offline</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Your calendars:</b> Import From File… (as today), then <b>Export As Calendar File…</b>, worded like Contacts' Export As vCard File….</li>
+          <li><b>Shared with you, read only:</b> today these rows have no <b>…</b> at all. They get one, holding only Export (D2).</li>
+          <li><b>Subscribed calendars:</b> unchanged (Refresh Now, Change, Remove). No Export: the site already publishes the file, and WeMailIt's copy reads times by the site's own zone, which a copy would lose (D2).</li>
+          <li><b>Recently Deleted</b> is never exported (D2).</li>
+          <li><b>Web, offline:</b> greyed with "Needs A Connection", like Import. The desktop app exports from its own copy while offline (view 2, Offline).</li>
+          <li>Not in the pane's <b>+</b> menu: that menu adds calendars; Export belongs to one calendar.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The <b>…</b> button is named "More For Work" (calendar name); the menu is a <code>menu</code> with <code>menuitem</code>s, arrow keys move, Escape closes and returns focus to <b>…</b>.</li>
+          <li>A greyed item keeps focus and is read with its reason ("Needs A Connection").</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>D1</b>, <b>D2</b>, <b>D10</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Export: Dialog ===================== -->
+  <section class="view fill" data-view="export" aria-label="Export: Dialog And States" hidden>
+    <div class="view-main" data-host="export"></div>
+    <aside class="notes" aria-labelledby="n-ex-h">
+      <h2 class="notes-h" id="n-ex-h">About This View</h2>
+      <p class="notes-p">The Export dialog for the calendar <b>Work</b>, with every state. Choose the client and the state below.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-ex-c">Client</span>
+        <div class="segmented" role="group" aria-labelledby="c-ex-c" data-ctl="client">
+          <button type="button" data-v="web">Web Client</button>
+          <button type="button" data-v="desk">Desktop App</button>
+        </div>
+        <span class="ctl-l" id="c-ex">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-ex" data-ctl="export">
+          <button type="button" data-v="ready">Ready</button>
+          <button type="button" data-v="range">Only These Dates</button>
+          <button type="button" data-v="working">Exporting</button>
+          <button type="button" data-v="savedlg">Desktop: Save Dialog</button>
+          <button type="button" data-v="done">Done</button>
+          <button type="button" data-v="skipped">Done, Some Left Out</button>
+          <button type="button" data-v="empty">No Events</button>
+          <button type="button" data-v="large">Too Large</button>
+          <button type="button" data-v="offline">Desktop, Offline</button>
+          <button type="button" data-v="failed">Failed</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>What is exported:</b> the events of this one calendar, all of them or only those with a day between From and To (a repeating event comes whole, with all its days, if any of its days falls between them) (D3).</li>
+          <li><b>The file:</b> one <code>.ics</code> file; each event exactly as stored, byte for byte; each time zone once; WeMailIt's own <code>X-WEMAILIT-</code> lines left out (D4). Named after the calendar, with the dates when chosen (D5).</li>
+          <li><b>The warning is always shown</b> (D7): the file holds everything in the events, people's addresses included, and is not protected.</li>
+          <li><b>Web:</b> Export → the browser downloads the file; the dialog closes; a toast says how many events. <b>Desktop:</b> Export… → Windows' Save dialog, the name filled in, usually in Downloads; Cancel there returns to this dialog, nothing written (D9).</li>
+          <li><b>Nothing is asked of the mail server:</b> the file is made from WeMailIt's synced copy, and the dialog says when that was (D8).</li>
+          <li><b>Limits:</b> 16 MB of events at most, counted with the calendar changes (60 a minute) and as one download (two at once) (D6).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>Focus starts on <b>All Events</b>. Choosing Only These Dates moves nothing; From and To follow it in the tab order.</li>
+          <li>While exporting, the button is busy (<code>aria-busy</code>) and the line "Making the file…" is a polite status. An error is an alert and takes focus to its first button.</li>
+          <li>The warning is part of the dialog's description (<code>aria-describedby</code>), so it is read when the dialog opens.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>D3</b> to <b>D11</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Save All: Web ===================== -->
+  <section class="view fill" data-view="webzip" aria-label="Save All: Web Client" hidden>
+    <div class="view-main" data-host="webzip"></div>
+    <aside class="notes" aria-labelledby="n-wz-h">
+      <h2 class="notes-h" id="n-wz-h">About This View</h2>
+      <p class="notes-p">Web client, a message with five attachments (two of them both called <code>photo.jpg</code>). <b>Save All</b> replaces today's inert button and downloads one ZIP file made by the server (D13).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-wz">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-wz" data-ctl="webzip">
+          <button type="button" data-v="ready">Ready</button>
+          <button type="button" data-v="working">Preparing</button>
+          <button type="button" data-v="done">Downloaded</button>
+          <button type="button" data-v="leftout">Some Left Out</button>
+          <button type="button" data-v="large">Too Large For One ZIP</button>
+          <button type="button" data-v="failed">Failed</button>
+          <button type="button" data-v="offline">Offline</button>
+          <button type="button" data-v="one">One Attachment</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Shown only with two or more attachments</b> (the same list as the chips; pictures shown in the text have their own Save All) (D12).</li>
+          <li><b>One ZIP, <code>attachments.zip</code></b>, as Save All for pictures makes <code>pictures.zip</code> (D16). The server only stores the files in it, never compresses or unpacks anything (D14).</li>
+          <li><b>Names in the ZIP</b> are cleaned as for one attachment, and made unique: the second <code>photo.jpg</code> becomes <code>photo (2).jpg</code>. No folders, no <code>..</code>, nothing that unpacks outside the folder chosen (D14).</li>
+          <li><b>Limits:</b> at most 40 MB together (the one-attachment limit the administrator sets) and 100 files; above, Save All is greyed and says so, and the chips still download one at a time (D15).</li>
+          <li><b>An attachment that cannot be read</b> is left out; the ZIP still downloads and the line names what is missing (D17).</li>
+          <li>Counts as one download (two at once, 60 a minute), does not mark the message read.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>Save All is named "Save All 5 Attachments As One ZIP File"; greyed, it keeps focus and is described by its reason.</li>
+          <li>The line under the attachments is a polite status; a failure is an alert with Try Again focused.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>D12</b> to <b>D17</b>, <b>D24</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Save All: Desktop ===================== -->
+  <section class="view fill" data-view="desk" aria-label="Save All: Desktop App" hidden>
+    <div class="view-main" data-host="desk"></div>
+    <aside class="notes" aria-labelledby="n-dk-h">
+      <h2 class="notes-h" id="n-dk-h">About This View</h2>
+      <p class="notes-p">Desktop app, the same message. <b>Save All…</b> asks for a folder once (Windows' own folder dialog), then saves each attachment into it as its own file (D18).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-dk">State</span>
+        <div class="segmented" role="group" aria-labelledby="c-dk" data-ctl="desk">
+          <button type="button" data-v="ready">Ready</button>
+          <button type="button" data-v="folder">Choose A Folder</button>
+          <button type="button" data-v="saving">Saving</button>
+          <button type="button" data-v="done">All Saved</button>
+          <button type="button" data-v="partial">Partly Saved</button>
+          <button type="button" data-v="retry">After Try Again</button>
+          <button type="button" data-v="nothing">Nothing Saved</button>
+          <button type="button" data-v="stopped">Stopped</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Never replaces a file.</b> A name already in the folder gets <code> (2)</code>, <code> (3)</code>…; the list says which (D18).</li>
+          <li><b>Each file is whole or absent:</b> written to a <code>.wemailit-….part</code> file first, then renamed; marked as coming from the internet (as one saved attachment is today).</li>
+          <li><b>The window gives only the message.</b> Names and the folder never come from the page; Rust cleans every name and writes only plain names inside the folder chosen (D18).</li>
+          <li><b>Failure of one file</b> (too large, could not be read) does not stop the rest; a <b>folder</b> failure (full, gone, not allowed) stops at once. <b>Try Again For The Other 2</b> saves only those, into the same folder, without asking again (D19).</li>
+          <li><b>Stop</b> finishes the file being written and stops; what is saved stays (D20).</li>
+          <li>No new warning for program files, as today for one attachment (D21). No Show In Folder yet (D22).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li>The progress bar is a <code>progressbar</code> with "2 of 5 saved"; updates are announced at most every few seconds and at the end.</li>
+          <li>The result list is a list; each row's state is in words ("Saved as", "Not saved:"), never by colour or icon alone.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>D18</b> to <b>D23</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The web client on a phone (390 wide). The desktop app has no phone layout.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Export:</b> a calendar's <b>…</b> in the calendar list opens a sheet; <b>Export As Calendar File…</b> opens a full-screen form, like Import and Subscribe today (D11). The browser saves the file where the phone keeps downloads.</li>
+          <li><b>Save All:</b> the attachments stack one per row; <b>Save All</b> is a full-width button under them, and its line appears under it (D25).</li>
+          <li>Every target is at least 44 × 44.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>D11</b>, <b>D25</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. What Exists ===================== -->
+  <section class="view" data-view="exists" aria-label="What Exists Today" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>What Exists Today, And The Real Gaps</h1>
+        <p class="lede">Read from the code on <code>claude/next-wave</code> (4 December 2026). Most of what both features need is already built and tested for other features; the mockup designs only the gaps.</p>
+        <div class="ref-block">
+          <h2>Calendar Export</h2>
+          <div class="tbl-wrap"><table class="ref-t">
+            <thead><tr><th>Piece</th><th>Today</th><th>Gap</th></tr></thead>
+            <tbody>
+              <tr><td>Docs</td><td><code>docs/calendar.md</code> says "Export (.ics) is not offered yet" and lists it under Not Supported Yet.</td><td>Docs to update when built.</td></tr>
+              <tr><td>Stored events</td><td>Each event is stored as its whole iCalendar item (<code>dav_items.raw</code>, up to 2 MB each, 50,000 and 256 MB per calendar); subscribed calendars' events too. Recently Deleted is a separate table (<code>calendar_deleted</code>).</td><td>Joining items into one file (one <code>VCALENDAR</code>, each time zone once).</td></tr>
+              <tr><td>Export pattern</td><td>Contacts: <code>POST /mail/contacts/export</code> answers JSON <code>{fileName, vcard, count, skipped}</code>, 500 cards or a whole book, 8 MiB, <code>413</code> above, 60 a minute; the web saves it as a download, the desktop (<code>mail_contacts_export</code>) opens the Save dialog and writes with <code>write_file</code>.</td><td>The same for a calendar: <code>POST /mail/calendars/{calendarId}/export</code> and <code>mail_calendar_export</code>.</td></tr>
+              <tr><td>Calendar menu</td><td><code>CalendarView.tsx</code> <code>calendarMenu</code>: Import From File… for your writable calendars; Refresh Now, Change and Remove Subscription for subscribed ones; nothing (no <b>…</b>) for read-only shared calendars.</td><td>One item; a <b>…</b> for read-only shared calendars.</td></tr>
+              <tr><td>File names</td><td><code>wemailit_core::file_name::safe_filename</code>, the same on server, desktop and web (<code>api/file-name-vectors.json</code>).</td><td>None.</td></tr>
+              <tr><td>Import side</td><td>5 MB and 2,000 events per file, 20 MB once split; <code>X-File-Name</code> header keeps names out of logs; audit without names.</td><td>None; a large export cannot be imported back into WeMailIt in one go (see D6).</td></tr>
+            </tbody>
+          </table></div>
+        </div>
+        <div class="ref-block">
+          <h2>Save All Attachments</h2>
+          <div class="tbl-wrap"><table class="ref-t">
+            <thead><tr><th>Piece</th><th>Today</th><th>Gap</th></tr></thead>
+            <tbody>
+              <tr><td>Button</td><td><code>ReadingPane.tsx</code> shows an inert <b>Save All</b> on every message with attachments, even one; docs say Save All is not available yet.</td><td>Make it work; show it only for 2+.</td></tr>
+              <tr><td>One attachment, web</td><td><code>GET /mail/messages/{messageId}/attachments/{index}</code>: <code>application/octet-stream</code>, <code>attachment</code> with the cleaned name, <code>nosniff</code>, <code>no-store</code>, same-origin only, 40 MB (<code>WEMAILIT_MAIL_MAX_ATTACHMENT_MB</code>), 2 at once per person and 4 on the server, 60 a minute, send deadline, <code>HEAD</code> <code>405</code>. Tests in <code>attachments.rs</code>, <code>mail.rs</code>, <code>mail_security.rs</code>.</td><td>None.</td></tr>
+              <tr><td>ZIP building</td><td><b>Already exists</b> for Save All of pictures: <code>wemailit_core::pictures::store_zip</code> (stored, no compression, no times, UTF-8 names), <code>unique_names</code> (cleaned, unique ignoring case, <code> (2)</code>), 256 entries and 40 MiB; route <code>GET …/picture-archive</code> sends <code>pictures.zip</code> through the download path (slot, rate, deadline).</td><td>A route <code>GET /mail/messages/{messageId}/attachment-archive</code> using the same ZIP code with the attachments (fallback name <code>attachment-N</code> instead of <code>picture-N</code>).</td></tr>
+              <tr><td>One attachment, desktop</td><td><code>mail_save_attachment</code>: message id and index only from the window; Rust opens Windows' Save dialog, cleans the name, writes a <code>.part</code> file, marks it from the internet (<code>Zone.Identifier</code>, ZoneId 3), renames; never opened or run; 40 MB, 2 at once, 60 a minute.</td><td>None.</td></tr>
+              <tr><td>Folder save, desktop</td><td><b>Already exists</b> for pictures: <code>mail_save_pictures</code> with <code>FolderDialog</code>, <code>write_new_file</code> (never replaces: <code>persist_noclobber</code>, then <code> (2)</code>…; plain names only inside the folder; marked from the internet). Stops at the first failure and says how many were saved.</td><td><code>mail_save_attachments</code>, which goes on past one file's failure and reports each file, with Try Again for the rest.</td></tr>
+              <tr><td>Program-file warning</td><td><b>None exists.</b> Protection today: the file is never opened, names are cleaned (so <code>fdp.exe</code> cannot pose as <code>exe.pdf</code>), Mark of the Web on desktop, browsers' own checks on web.</td><td>None proposed (D21).</td></tr>
+              <tr><td>Previews</td><td>Not built; docs say so.</td><td>Not designed here; later.</td></tr>
+            </tbody>
+          </table></div>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-xs-h">
+      <h2 class="notes-h" id="n-xs-h">About This View</h2>
+      <p class="notes-p">A reference for review, not a screen in the app.</p>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with a reason. Approve by number ("all as recommended", or "all except D16: the subject as the name"). Items marked Security change what is read, written, or where.</p>
+
+        <div class="ref-block">
+          <h2>Calendar Export</h2>
+          <ol class="decisions">
+            <li><b>Where Export sits.</b><span class="opts">Options: a calendar's <b>…</b> menu in the left pane, "Export As Calendar File…" below Import From File…; the pane's <b>+</b> menu with a calendar picker; Settings → Calendar.</span><span class="rec">The calendar's <b>…</b> menu. Export is about one calendar, like Import From File… on the same row, and the words match Contacts' "Export As vCard File…".</span></li>
+            <li><b>Which calendars can be exported.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: your calendars and calendars shared with you (read only), not subscribed calendars, never Recently Deleted; also subscribed calendars; only your own.</span><span class="rec">Yours and shared-with-you, not subscribed, never Recently Deleted. A shared calendar is exported only as your mail server gave it to you (nothing more than you can already read). A subscribed calendar's site already publishes the file, WeMailIt's copy may be partial ("no room"), and its times are read by the site's own zone, which a copy would lose. Deleted events are deleted.</span></li>
+            <li><b>Whole calendar or dates.</b><span class="opts">Options: All Events (default) or Only These Dates (From, To; a repeating event comes whole if any of its days falls between them); the whole calendar only; dates that cut repeating events into single days.</span><span class="rec">All Events or Only These Dates, repeating events whole. Cutting a series would change the events; whole series keep them exactly as stored. Dates are days in your calendar time zone, From before To, at most 10 years apart.</span><span class="unsure">To check when building: whether the stored event index reaches far enough back and ahead for every repeating event (search covers two years each way); if not, the dates are matched from each item's own rules.</span></li>
+            <li><b>What the file holds.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: one <code>VCALENDAR</code> (<code>VERSION:2.0</code>, WeMailIt's <code>PRODID</code>, the calendar's cleaned name as <code>X-WR-CALNAME</code>), each event's parts byte for byte as stored, each time zone once, WeMailIt's own <code>X-WEMAILIT-</code> lines left out; the same but every line as stored; events rebuilt from WeMailIt's reading of them.</span><span class="rec">The first. Byte for byte keeps everything another program needs, as Contacts' export does; the <code>X-WEMAILIT-</code> lines are WeMailIt's own bookkeeping (where a meeting was added from) and mean nothing elsewhere. An item that is not UTF-8 text or cannot be split is left out and counted, as for contacts.</span></li>
+            <li><b>The file name.</b><span class="opts">Options: the calendar's name cleaned with the shared file-name rule plus <code>.ics</code> (<code>Work.ics</code>), with the dates when chosen (<code>Work 2026-01-01 to 2026-12-31.ics</code>); also the account's address; a fixed <code>calendar.ics</code>.</span><span class="rec">Calendar name, plus dates when chosen. The name is what the person sees in the pane; adding the address would put it in file names that travel; the shared rule keeps the name safe on Windows.</span></li>
+            <li><b>Size and time limits.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: at most 16 MB of events per file, built within the usual 30 seconds, counted with the calendar changes (60 a minute) and as one download (two at once per person, four on the server); the contacts' 8 MB; no limit.</span><span class="rec">16 MB, counted as a download. The server holds the whole file in memory while sending it, so it must share the download slots that bound that memory; 16 MB holds about 20,000 ordinary events, more than nearly any calendar. Above it, the dialog says to choose fewer dates.</span><span class="unsure">WeMailIt's own Import takes 5 MB and 2,000 events per file, so a large export goes back into WeMailIt only in parts (choose dates). Other programs take larger files.</span></li>
+            <li><b>The private-details warning.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: a warning box in the dialog every time ("The file holds everything in these events: titles, places, notes, the people invited and their addresses, and meeting links. Anyone who has the file can read it."); a box that can be hidden for good; also a choice to leave out people and notes.</span><span class="rec">The box every time, no choice to leave things out yet. The file may hold other people's addresses and meeting links; a choice to strip details changes the events and is a feature of its own (later, if asked for).</span></li>
+            <li><b>How the server answers.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: <code>POST /mail/calendars/{calendarId}/export</code> with <code>{from?, to?}</code>, answering JSON <code>{fileName, ics, count, skipped}</code> like contacts; a <code>GET</code> that answers the file as a download; a check-first route that says the size before exporting.</span><span class="rec">The <code>POST</code> like contacts: the same CSRF, same-origin and session rules, <code>404</code> for a calendar not yours, nothing asked of the mail server, nothing changed. No check-first route: one route fewer, and the too-large answer is enough. The audit records the calendar and the count, never names. Entries in the server tests <code>mail</code> and <code>mail_security</code>.</span></li>
+            <li><b>Web download and desktop save.</b><span class="opts">Options: web: the browser downloads, the dialog closes, a toast says how many events; desktop: Windows' Save dialog with the name filled in, Cancel returns to the Export dialog, the file written whole or not at all and marked from the internet; desktop writes without asking where.</span><span class="rec">As described: it is exactly how Contacts' export and attachments work today. Cancel keeps the Export dialog so the dates can be changed.</span></li>
+            <li><b>States.</b><span class="opts">Options: No events: "Work has no events to export." (with dates: "No events between these dates."), Export stays, the file is not made; Too large: an error in the dialog with Only These Dates chosen for the person; Offline: web greyed "Needs A Connection", desktop exports from its copy and says when it was synced; Failed: an error with Try Again. Or: greying Export ahead of time (needs a size check first).</span><span class="rec">As listed. An empty file helps nobody, and WeMailIt's own Import refuses one; the desktop has the whole calendar on the computer, so it can export offline and says which copy.</span></li>
+            <li><b>Phone.</b><span class="opts">Options: a full-screen form, like Import and Subscribe; a sheet; not on phones.</span><span class="rec">A full-screen form, opened from the calendar's sheet: the same as the other calendar forms on phones.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Save All Attachments</h2>
+          <ol class="decisions from-12">
+            <li><b>When Save All is shown.</b><span class="opts">Options: only with two or more attachments in the list (the chips); always, as today's inert button; also counting pictures shown in the text.</span><span class="rec">Two or more listed attachments. With one, its chip already saves it; pictures in the text have their own Save All under Pictures In This Message.</span></li>
+            <li><b>Web: one ZIP or several downloads.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: one ZIP made by the server (<code>GET /mail/messages/{messageId}/attachment-archive</code>); the page downloads each file one after another; the page builds a ZIP itself.</span><span class="rec">One ZIP from the server, as Save All for pictures does. Browsers ask or block when a page starts many downloads, the server allows two at once and 60 a minute, and a ZIP made in the page would hold every file in the page's memory. The server already has the code, tested.</span></li>
+            <li><b>How the ZIP is built.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: reuse <code>store_zip</code> and <code>unique_names</code>: files only stored (nothing compressed, nothing unpacked on the server), no folders, names cleaned by the shared rule (no <code>/</code>, <code>\</code>, <code>..</code>, control or direction characters, Windows device names), unique ignoring case, no times; sent like one attachment (<code>attachment</code>, <code>nosniff</code>, <code>no-store</code>, same-origin only, <code>HEAD</code> <code>405</code>); or a ZIP library with compression.</span><span class="rec">Reuse what exists. Nothing in the ZIP can unpack outside the folder the person picks, nothing is compressed so a small request cannot make a large job, and the code is already tested against the file-name cases. Tests in <code>mail</code> and <code>mail_security</code>.</span></li>
+            <li><b>ZIP limits.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: at most the one-attachment limit (40 MB, <code>WEMAILIT_MAIL_MAX_ATTACHMENT_MB</code>) together and 100 files, counted as one download; 64 MB (the largest message); no total limit.</span><span class="rec">The one-attachment limit and 100 files. The server then never holds more for a ZIP than for one large attachment, so its memory bound stays as documented. Above it, Save All is greyed with the reason (worked out from the listed sizes) and the server refuses with <code>413</code> anyway; the chips still work.</span></li>
+            <li><b>The ZIP's name.</b><span class="opts">Options: <code>attachments.zip</code>; the message's subject cleaned (<code>Q4 Planning.zip</code>); the sender and date.</span><span class="rec"><code>attachments.zip</code>, like <code>pictures.zip</code>. The subject is the sender's words; a fixed name keeps sender text out of the outer file name (the browser adds <code> (1)</code> for repeats).</span></li>
+            <li><b>An attachment that cannot be read.</b><span class="opts">Options: leave it out, send the ZIP, and name what is missing (the response says which, by position, in a header); refuse the whole ZIP.</span><span class="rec">Leave it out and say so. The rest is still useful, and the chip of the missing one stays to try on its own.</span></li>
+            <li><b>Desktop: folder, names, safety.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: a new command <code>mail_save_attachments</code> that takes only the message id; Rust asks for the folder once (Windows' folder dialog, starting in Downloads), cleans every name, and writes each with <code>write_new_file</code> (never replacing, <code> (2)</code> names, a <code>.part</code> file first, marked from the internet, plain names inside the folder only); or a Save dialog per file; or overwrite after asking.</span><span class="rec">The new command reusing <code>write_new_file</code>. Nothing from the page decides a path or a name, nothing is ever replaced, and each file is whole or absent.</span></li>
+            <li><b>Desktop: when some fail.</b><span class="opts">Options: go on past one file's failure (too large, cannot be read), stop at once on a folder failure (full, gone, not allowed); the result lists each file ("Saved as …", "Not saved: …"); <b>Try Again For The Other N</b> saves only those into the same folder without asking again; <b>Choose Another Folder…</b> asks again for them. Or: stop at the first failure (as pictures do).</span><span class="rec">Go on, then Try Again for the rest. A single oversized file should not cost the others; a folder failure would fail every file the same way, so it stops.</span></li>
+            <li><b>Desktop: progress and Stop.</b><span class="opts">Options: a bar with "Saving 2 of 5…" and the list filling in, with Stop (finishes the file being written, keeps what is saved); a spinner only; no Stop.</span><span class="rec">Bar, list and Stop. Saving 40 MB to a slow drive can take a while; Stop never leaves half a file. Closing the window also finishes the file being written first (as today).</span></li>
+            <li><b>Program files (.exe, .js, .bat…).</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: no new warning, as today for one attachment (never opened, names cleaned, Mark of the Web, browsers' checks); a line naming program files before saving; refuse to save them.</span><span class="rec">No new warning, consistent with one attachment. The protections that matter (WeMailIt never opens the file, Windows and Office treat it as from the internet) apply already; a warning in Save All only would be inconsistent. If the owner wants warnings, they belong to both one attachment and Save All, as a decision of its own.</span></li>
+            <li><b>Show In Folder.</b><span class="opts">Options: a button that opens the folder in Explorer after saving; nothing.</span><span class="rec">Nothing yet. Opening Explorer is a new thing the app would do on the computer; the result names the folder, so the person can find it.</span></li>
+            <li><b>Desktop limits.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: one Save All counts as one save towards 60 a minute and holds one of the two slots; each file at most 40 MB; at most 100 files; no total limit since files are written one at a time; or the web's 40 MB total.</span><span class="rec">As listed. The desktop writes one file at a time from the message it already holds, so a total limit protects nothing; per-file and count limits keep a strange message in bounds.</span></li>
+            <li><b>Previews.</b><span class="opts">Options: not designed here; designed with this.</span><span class="rec">Later, as asked. Saving does not depend on them.</span></li>
+            <li><b>Phone.</b><span class="opts">Options: Save All as a full-width button under the stacked attachments, its line under it; in a sheet of the message's menu.</span><span class="rec">The full-width button: visible where the attachments are, and large enough to press.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>How far the stored event index reaches for repeating events (D3).</li>
+            <li>Whether every Mailcow (SOGo) calendar item survives being joined into one file byte for byte without a clash of time zone names with different rules; the plan keeps the first definition of a name and counts nothing as lost, which a real Mailcow test should confirm.</li>
+            <li>Nothing was built or run; sizes follow the existing mockups' tokens.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>Nothing is deleted and nothing in Mailcow changes: both features only read.</li>
+          <li>No secret on any screen; a subscribed calendar's address is never exported (subscribed calendars are not exported at all).</li>
+          <li>Names and paths never come from the page in the desktop app.</li>
+          <li>Title Case for titles and buttons; meaning never by colour alone.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var ME = { n: 'Priya Natarajan', a: 'priya@example.com' };
+  var CALS = [
+    { id: 'personal', n: 'Personal', c: 'c1', kind: 'own' },
+    { id: 'work', n: 'Work', c: 'c3', kind: 'own' },
+    { id: 'team', n: 'Team Holidays', c: 'c2', kind: 'shared', by: 'Sam Okafor' },
+    { id: 'bank', n: 'UK Bank Holidays', c: 'c4', kind: 'sub' }
+  ];
+  var FILES = [
+    { n: 'Q4 Planning.pdf', s: '2.4 MB', b: 'PDF', t: 'amber' },
+    { n: 'Budget 2027.xlsx', s: '840 KB', b: 'XLS', t: 'green' },
+    { n: 'photo.jpg', s: '3.1 MB', b: 'JPG', t: 'blue' },
+    { n: 'photo.jpg', s: '2.9 MB', b: 'JPG', t: 'blue' },
+    { n: 'notes.txt', s: '4 KB', b: 'TXT', t: 'neutral' }
+  ];
+
+  /* =====================================================================
+     SHARED PIECES
+     ===================================================================== */
+  var NOOP = ' data-act="noop"';
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="btn ' + cls + '"' + (attrs || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  function callout(kind, ic, html, role) { return '<div class="callout ' + (kind || '') + '"' + (role ? ' role="' + role + '"' : '') + '>' + icon(ic) + '<div>' + html + '</div></div>'; }
+  function railHtml(active) {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m) { return '<li><button type="button" class="rail-btn" aria-label="' + m[0] + '" title="' + m[0] + '"' + (m[0] === active ? ' aria-current="page"' : '') + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul></aside>';
+  }
+  function topbar(title, desk, offline) {
+    return '<header class="topbar"><span class="title">' + title + '</span>' +
+      (desk ? '<span class="win-cap">' + icon('i-laptop', 'sm') + 'Desktop App</span>' : '<span class="win-cap">' + icon('i-globe', 'sm') + 'Web Client</span>') +
+      '<span class="spacer"></span><span class="sync-chip' + (offline ? ' off' : '') + '">' + icon(offline ? 'i-cloud-off' : 'i-check-circle', 'sm') + (offline ? 'Offline' : 'Synced 09:12') + '</span>' +
+      '<span class="avatar" aria-label="' + ME.n + '">PN</span></header>';
+  }
+  function statusbar(offline, text) {
+    return '<footer class="statusbar"><span><span class="dot' + (offline ? ' off' : '') + '"></span>' + (offline ? 'Not connected · showing the copy on this computer' : 'Connected') + '</span><span>' + (text || '') + '</span></footer>';
+  }
+
+  /* ---------- Calendar window ---------- */
+  function calMenu(cal, mode) {
+    var items = [];
+    var off = mode === 'offline';
+    var why = '<span class="k">Needs A Connection</span>';
+    if (cal.kind === 'own') {
+      items.push('<button type="button" class="menu-item" role="menuitem"' + (off ? ' aria-disabled="true"' : NOOP) + '>' + icon('i-upload') + 'Import From File…' + (off ? why : '') + '</button>');
+      items.push('<button type="button" class="menu-item is-new hl" role="menuitem"' + (off ? ' aria-disabled="true"' : ' data-goto="export"') + '>' + icon('i-download') + 'Export As Calendar File…' + (off ? why : '') + '</button>');
+    } else if (cal.kind === 'shared') {
+      items.push('<button type="button" class="menu-item is-new hl" role="menuitem" data-goto="export">' + icon('i-download') + 'Export As Calendar File…</button>');
+    } else {
+      items.push('<button type="button" class="menu-item" role="menuitem"' + NOOP + '>' + icon('i-refresh') + 'Refresh Now</button>');
+      items.push('<button type="button" class="menu-item" role="menuitem"' + NOOP + '>' + icon('i-pen') + 'Change Subscription…</button>');
+      items.push('<div class="menu-sep" role="separator"></div>');
+      items.push('<button type="button" class="menu-item danger" role="menuitem"' + NOOP + '>' + icon('i-trash') + 'Remove Subscription…</button>');
+    }
+    return '<div class="menu" role="menu" aria-label="More For ' + cal.n + '">' + items.join('') + '</div>';
+  }
+  function calRow(cal, openId, mode) {
+    var open = cal.id === openId;
+    /* Every row has a "…"; read-only shared rows get theirs new (D2). */
+    var moreNew = cal.kind === 'shared' ? ' is-new' : '';
+    return '<div class="cal-row-wrap' + (open ? ' open' : '') + '" style="' + (open ? 'z-index:var(--z-menu)' : '') + '">' +
+      '<button type="button" class="cal-row ' + cal.c + '"' + NOOP + '><span class="sw" aria-hidden="true"></span><span class="nm">' + cal.n + '</span>' +
+      (cal.kind === 'shared' ? '<span class="ro" title="Read Only, shared by ' + cal.by + '">' + icon('i-lock', 'sm') + '<span class="visually-hidden">Read Only</span></span>' : '') +
+      (cal.kind === 'sub' ? '<span class="ro" title="Subscribed">' + icon('i-link', 'sm') + '<span class="visually-hidden">Subscribed</span></span>' : '') + '</button>' +
+      '<button type="button" class="icon-btn' + moreNew + '" aria-label="More For ' + cal.n + '" aria-haspopup="menu" aria-expanded="' + open + '" data-menu="' + cal.id + '">' + icon('i-more', 'sm') + '</button>' +
+      (open ? calMenu(cal, mode) : '') + '</div>';
+  }
+  function calPane(openId, mode) {
+    return '<nav class="cal-pane" aria-label="Calendars"><div class="pane-head"><span class="sub-head" style="margin:0">Calendars</span><button type="button" class="icon-btn" aria-label="Add A Calendar"' + NOOP + '>' + icon('i-plus', 'sm') + '</button></div>' +
+      '<div class="cal-acct"><span class="acct-dot" aria-hidden="true"></span>' + ME.a + '</div>' +
+      CALS.map(function (c) { return calRow(c, openId, mode); }).join('') + '</nav>';
+  }
+  function month() {
+    var days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    var evs = { 2: ['c3', 'Design Review'], 4: ['c1', 'Dentist'], 8: ['c3', 'Planning'], 11: ['c2', 'Office Closed'], 15: ['c3', 'Q4 Review'], 18: ['c4', 'Christmas Day'], 22: ['c1', 'Gym'], 25: ['c3', 'Retro'] };
+    var cells = days.map(function (d) { return '<div><b>' + d + '</b></div>'; }).join('');
+    for (var i = 0; i < 28; i++) {
+      var e = evs[i];
+      cells += '<div><span>' + ((i % 31) + 1) + '</span>' + (e ? '<span class="ev ' + e[0] + '">' + e[1] + '</span>' : '') + '</div>';
+    }
+    return '<div class="month" aria-hidden="true">' + cells + '</div>';
+  }
+  function calShell(paneHtml, overlay, opt) {
+    opt = opt || {};
+    return '<div class="cshell">' + railHtml('Calendar') + topbar('Calendar', opt.desk, opt.offline) + paneHtml +
+      '<section class="cal-main"><div class="cal-tools"><h2>December 2026</h2><span class="spacer"></span>' + btn('Today', 'btn-secondary', NOOP) + '</div>' + month() + (overlay || '') + '</section>' +
+      statusbar(opt.offline, '') + '<p class="mock-note" data-note style="position:absolute;bottom:var(--statusbar-h);left:var(--rail-w)"></p></div>';
+  }
+
+  /* ---------- 1. Menu ---------- */
+  function renderMenu(s) {
+    var open = s === 'shared' ? 'team' : s === 'sub' ? 'bank' : 'work';
+    return calShell(calPane(open, s), '', { offline: s === 'offline' });
+  }
+
+  /* ---------- 2. Export dialog ---------- */
+  var WARN = '<p><b>The file holds everything in these events:</b> titles, places, notes, the people invited and their addresses, and meeting links. Anyone who has the file can read it; it is not protected.</p>';
+  function exportDialog(s, client) {
+    var desk = client === 'desk';
+    var range = s === 'range' || s === 'large';
+    var working = s === 'working';
+    var source = (desk && s === 'offline') ?
+      'From the copy on this computer, last synced today at 09:12. You are not connected, so changes made since on other devices are not in it.' :
+      'Made from WeMailIt’s copy, synced today at 09:12. Recently Deleted events and other calendars are not included.';
+    var name = range ? 'Work 2026-01-01 to 2026-12-31.ics' : 'Work.ics';
+    var err = '';
+    if (s === 'empty') err = callout('', 'i-info', '<p><b>Work has no events to export.</b> Nothing was saved.</p>', 'status');
+    if (s === 'large') err = callout('bad', 'i-alert', '<p><b>These events are more than WeMailIt exports at once (16 MB).</b> Choose fewer dates and export again; you can export the rest as a second file.</p>', 'alert');
+    if (s === 'failed') err = callout('bad', 'i-alert', '<p><b>The file could not be made.</b> The WeMailIt server did not answer in time. Nothing was saved.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary is-new', NOOP, 'i-refresh') + '</div>', 'alert');
+    var radios = '<div class="field"><span class="field-l" id="ex-ev">Events</span><div class="radio-list" role="radiogroup" aria-labelledby="ex-ev">' +
+      '<label><input type="radio" name="exr-' + client + '"' + (range ? '' : ' checked') + (working ? ' disabled' : '') + '><span>All Events<span class="d">Every event in Work, past and future.</span></span></label>' +
+      '<label><input type="radio" name="exr-' + client + '"' + (range ? ' checked' : '') + (working ? ' disabled' : '') + '><span>Only These Dates<span class="d">Events with a day between these dates. A repeating event comes whole, with all its days.</span></span></label></div>' +
+      '<div class="range"><div class="field"><label class="field-l" for="ex-f-' + client + '">From</label><input class="input" id="ex-f-' + client + '" type="text" value="1 Jan 2026"' + (range && !working ? '' : ' disabled') + '></div>' +
+      '<div class="field"><label class="field-l" for="ex-t-' + client + '">To</label><input class="input" id="ex-t-' + client + '" type="text" value="31 Dec 2026"' + (range && !working ? '' : ' disabled') + '></div></div></div>';
+    var primaryLabel = working ? 'Exporting…' : (desk ? 'Export…' : 'Export');
+    return '<div class="scrim"><div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="ex-h" aria-describedby="ex-warn">' +
+      '<h2 class="dlg-title" id="ex-h">Export “Work”</h2>' +
+      '<p class="dlg-text">Saves the events of this calendar as one calendar file (<code>.ics</code>) that other calendar programs can open.</p>' +
+      '<div class="dlg-body">' + radios +
+        '<div class="file-line">' + icon('i-file', 'sm') + '<span>File: <b>' + name + '</b>' + (desk ? ' · you choose where to save it' : ' · saved by your browser') + '</span></div>' +
+        '<div id="ex-warn">' + callout('warn', 'i-alert', WARN) + '</div>' +
+        '<p class="help">' + (desk && s === 'offline' ? icon('i-cloud-off', 'sm') + ' ' : '') + source + '</p>' +
+        (working ? '<p class="help" role="status">' + icon('i-loader', 'sm spin') + ' Making the file…</p>' : '') +
+        err + '</div>' +
+      '<div class="acts">' + btn('Cancel', 'btn-ghost', NOOP) + btn(primaryLabel, 'btn-primary', (working ? ' disabled aria-busy="true"' : NOOP), working ? null : 'i-download') + '</div>' +
+      '</div></div>';
+  }
+  function saveDialogDrawn() {
+    return '<div class="scrim"><div><div class="win-dlg" role="img" aria-label="Drawing of Windows’ own Save As dialog">' +
+      '<div class="win-title">' + icon('i-file', 'sm') + 'Save As</div>' +
+      '<div class="win-body"><div class="win-path">This PC › Downloads</div>' +
+      '<div class="win-row"><span>File name:</span><span class="input" style="display:flex;align-items:center">Work.ics</span></div>' +
+      '<div class="win-row"><span>Save as type:</span><span class="input" style="display:flex;align-items:center">Calendar File (*.ics)</span></div></div>' +
+      '<div class="win-foot"><span class="btn btn-secondary">Save</span><span class="btn btn-secondary">Cancel</span></div></div>' +
+      '<p class="win-cap-note">Windows’ own dialog, opened by the app (not drawn by WeMailIt). Cancel returns to Export “Work”, nothing written. Windows asks before replacing a file of the same name.</p></div></div>';
+  }
+  function toast(text) {
+    return '<div class="toast" role="status">' + icon('i-check-circle', 'sm') + '<span>' + text + '</span><button type="button" class="icon-btn" aria-label="Dismiss"' + NOOP + '>' + icon('i-x', 'sm') + '</button></div>';
+  }
+  function renderExport(s) {
+    var client = CTL.client, desk = client === 'desk';
+    var overlay;
+    if (s === 'savedlg') overlay = desk ? saveDialogDrawn() : exportDialog('ready', client) ;
+    else if (s === 'done') overlay = toast(desk ? '<b>Work.ics saved</b> in Downloads: 412 events.' : '<b>Work.ics downloaded:</b> 412 events.');
+    else if (s === 'skipped') overlay = toast((desk ? '<b>Work.ics saved</b> in Downloads: 410 events.' : '<b>Work.ics downloaded:</b> 410 events.') + ' 2 events could not be read and were left out.');
+    else overlay = exportDialog(s, client);
+    var html = calShell(calPane(null, ''), overlay, { desk: desk, offline: desk && s === 'offline' });
+    if (s === 'savedlg' && !desk) html = html.replace('<p class="mock-note" data-note', '<p class="mock-note" data-note data-init="The web client has no Save dialog: the browser saves the download. Switch Client to Desktop App."');
+    return html;
+  }
+
+  /* ---------- Mail reading pane ---------- */
+  function chip(f, i, state) {
+    var sz = state === 'downloading' ? 'Downloading…' : f.s;
+    return '<button type="button" class="attach" aria-label="Download ' + f.n + ', ' + f.s + '"' + NOOP + '><span class="file-badge file-' + f.t + '">' + f.b + '</span><span class="finfo"><span class="fname">' + f.n + '</span><span class="fsize">' + sz + '</span></span></button>';
+  }
+  function attachBlock(files, saveBtn, status, phone, total) {
+    total = files.length === 1 ? files[0].s : (total || '9.2 MB');
+    var head = '<div class="attachments-head">' + icon('i-clip', 'sm') + '<span>' + files.length + ' ' + (files.length === 1 ? 'Attachment' : 'Attachments') + ' · ' + total + '</span><span class="spacer"></span>' + (phone ? '' : (saveBtn || '')) + '</div>';
+    return '<div class="attachments">' + head + '<div class="attach-strip">' + files.map(function (f, i) { return chip(f, i); }).join('') + '</div>' +
+      (phone && saveBtn ? '<div style="margin-top:var(--space-6)">' + saveBtn + '</div>' : '') +
+      (status ? '<div class="save-status">' + status + '</div>' : '') + '</div>';
+  }
+  function message(blockHtml) {
+    return '<h1 class="msg-subject">Q4 Planning Pack</h1>' +
+      '<div class="msg-head"><span class="avatar">SO</span><div class="msg-from"><b>Sam Okafor</b> &lt;sam@example.com&gt;<span>To: ' + ME.n + ' · Thursday 3 December 2026, 16:40</span></div></div>' +
+      '<div class="msg-body"><p>Hi Priya,</p><p>Here is everything for Monday: the plan, the budget sheet, two photos of the whiteboard and my notes.</p><p>Sam</p></div>' + blockHtml;
+  }
+  function mailShell(inner, opt) {
+    opt = opt || {};
+    return '<div class="mshell">' + railHtml('Mail') + topbar('Mail · Inbox', opt.desk, opt.offline) +
+      '<section class="reader"><div class="reader-in">' + inner + '</div><p class="mock-note" data-note></p></section>' + statusbar(opt.offline, '') + '</div>';
+  }
+
+  /* ---------- 3. Web Save All ---------- */
+  function webSaveAll(s, phone) {
+    var files = s === 'one' ? [FILES[0]] : FILES;
+    var cls = phone ? 'btn-touch block is-new' : 'btn btn-ghost is-new';
+    var label = 'Save All';
+    var attrs = ' aria-label="Save All 5 Attachments As One ZIP File"' + NOOP;
+    var ic = 'i-download';
+    if (s === 'working') { label = 'Preparing ZIP…'; attrs = ' aria-busy="true" disabled'; ic = 'i-loader'; }
+    if (s === 'large') attrs = ' disabled aria-describedby="sa-why"';
+    if (s === 'offline') attrs = ' disabled aria-describedby="sa-why"';
+    var save = s === 'one' ? '' : '<button type="button" class="' + cls + '"' + attrs + '>' + icon(ic, 'sm' + (s === 'working' ? ' spin' : '')) + label + '</button>';
+    var st = '';
+    if (s === 'working') st = '<p class="help" role="status">Putting 5 attachments in one ZIP file. Your browser saves it when it is ready.</p>';
+    if (s === 'done') st = callout('ok', 'i-check-circle', '<p><b>attachments.zip downloaded:</b> 5 files, 9.2 MB.</p><p>Two attachments were both named photo.jpg; in the ZIP the second is <b>photo (2).jpg</b>.</p>', 'status');
+    if (s === 'leftout') st = callout('warn', 'i-alert', '<p><b>attachments.zip downloaded with 4 of 5 files.</b> notes.txt could not be read from the message and is not in it. Press its chip above to try it on its own.</p>', 'status');
+    if (s === 'large') st = '<p class="help" id="sa-why">' + icon('i-info', 'sm') + ' These attachments are 52.4 MB together, more than one ZIP holds (40 MB). Download them one at a time above.</p>';
+    if (s === 'failed') st = callout('bad', 'i-alert', '<p><b>The ZIP could not be prepared.</b> The mail server did not answer in time. Nothing was downloaded.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary is-new', NOOP, 'i-refresh') + '</div>', 'alert');
+    if (s === 'offline') st = '<p class="help" id="sa-why">' + icon('i-cloud-off', 'sm') + ' Needs A Connection: attachments come from the WeMailIt server.</p>';
+    if (s === 'one') st = '<p class="help">With one attachment there is no Save All: its chip saves it (D12).</p>';
+    return attachBlock(files, save, st, phone, s === 'large' ? '52.4 MB' : null);
+  }
+  function renderWeb(s) { return mailShell(message(webSaveAll(s, false)), { offline: s === 'offline' }); }
+
+  /* ---------- 4. Desktop Save All ---------- */
+  function row(stateIcon, cls, name, why, size) {
+    return '<li><span class="' + cls + '">' + icon(stateIcon, 'sm') + '</span><span class="nm">' + name + (why ? '<span class="why">' + why + '</span>' : '') + '</span><span class="sz">' + (size || '') + '</span></li>';
+  }
+  function folderDialogDrawn() {
+    return '<div class="scrim"><div><div class="win-dlg" role="img" aria-label="Drawing of Windows’ own Select Folder dialog">' +
+      '<div class="win-title">' + icon('i-folder', 'sm') + 'Choose A Folder For 5 Attachments</div>' +
+      '<div class="win-body"><div class="win-path">This PC › Downloads</div>' +
+      '<div class="win-row"><span>Folder:</span><span class="input" style="display:flex;align-items:center">Downloads</span></div></div>' +
+      '<div class="win-foot"><span class="btn btn-secondary">Select Folder</span><span class="btn btn-secondary">Cancel</span></div></div>' +
+      '<p class="win-cap-note">Windows’ own folder dialog, opened by the app. Cancel saves nothing and shows nothing (not an error).</p></div></div>';
+  }
+  function deskSaveAll(s) {
+    var busy = s === 'saving';
+    var save = '<button type="button" class="btn btn-ghost is-new"' + (busy ? ' disabled aria-busy="true"' : NOOP) + '>' + icon(busy ? 'i-loader' : 'i-download', 'sm' + (busy ? ' spin' : '')) + (busy ? 'Saving…' : 'Save All…') + '</button>';
+    var st = '';
+    if (s === 'saving') {
+      st = '<div class="is-new"><p class="help" role="status"><b>Saving 2 of 5 to Downloads…</b></p>' +
+        '<div class="progress" role="progressbar" aria-label="Saving attachments" aria-valuemin="0" aria-valuemax="5" aria-valuenow="2" aria-valuetext="2 of 5 saved"><span style="width:40%"></span></div>' +
+        '<ul class="save-list" aria-label="Attachments">' +
+        row('i-check-circle', 'st-ok', 'Q4 Planning (2).pdf', 'Saved as Q4 Planning (2).pdf: Q4 Planning.pdf was already there.', '2.4 MB') +
+        row('i-check-circle', 'st-ok', 'Budget 2027.xlsx', 'Saved', '840 KB') +
+        row('i-loader', 'st-wait', 'photo.jpg', 'Saving…', '3.1 MB') +
+        row('i-dot', 'st-wait', 'photo.jpg', 'Waiting', '2.9 MB') +
+        row('i-dot', 'st-wait', 'notes.txt', 'Waiting', '4 KB') + '</ul>' +
+        '<div class="acts-row" style="display:flex;gap:var(--space-4);margin-top:var(--space-5)">' + btn('Stop', 'btn-secondary', NOOP, 'i-x') + '</div></div>';
+    }
+    if (s === 'done') st = callout('ok', 'i-check-circle', '<p><b>5 attachments saved to Downloads.</b></p>' +
+      '<ul class="save-list">' +
+      row('i-check-circle', 'st-ok', 'Q4 Planning (2).pdf', 'Saved as Q4 Planning (2).pdf: Q4 Planning.pdf was already there.') +
+      row('i-check-circle', 'st-ok', 'Budget 2027.xlsx', 'Saved') +
+      row('i-check-circle', 'st-ok', 'photo.jpg', 'Saved') +
+      row('i-check-circle', 'st-ok', 'photo (2).jpg', 'Saved as photo (2).jpg: two attachments are named photo.jpg.') +
+      row('i-check-circle', 'st-ok', 'notes.txt', 'Saved') + '</ul>', 'status');
+    if (s === 'partial') st = callout('bad', 'i-alert', '<p><b>3 of 5 attachments saved to Projects.</b> 2 could not be saved.</p>' +
+      '<ul class="save-list">' +
+      row('i-check-circle', 'st-ok', 'Q4 Planning.pdf', 'Saved') +
+      row('i-x-circle', 'st-bad', 'Budget 2027.xlsx', 'Not saved: it could not be read from the message.') +
+      row('i-check-circle', 'st-ok', 'photo.jpg', 'Saved') +
+      row('i-check-circle', 'st-ok', 'photo (2).jpg', 'Saved as photo (2).jpg: two attachments are named photo.jpg.') +
+      row('i-x-circle', 'st-bad', 'notes.txt', 'Not saved: saving took too long.') + '</ul>' +
+      '<div class="acts-row">' + btn('Try Again For The Other 2', 'btn-secondary is-new', NOOP, 'i-refresh') + btn('Choose Another Folder…', 'btn-ghost is-new', NOOP, 'i-folder') + '</div>', 'alert');
+    if (s === 'retry') st = callout('ok', 'i-check-circle', '<p><b>All 5 attachments are now in Projects.</b> The 2 that failed were saved on the second try; the other 3 were not saved again.</p>', 'status');
+    if (s === 'nothing') st = callout('bad', 'i-alert', '<p><b>Nothing was saved.</b> WeMailIt cannot write to the folder Projects (it may be full, read only, or no longer there). Choose another folder and try again.</p><div class="acts-row">' + btn('Choose Another Folder…', 'btn-secondary is-new', NOOP, 'i-folder') + '</div>', 'alert');
+    if (s === 'stopped') st = callout('', 'i-info', '<p><b>Stopped: 2 of 5 attachments saved to Downloads.</b> The other 3 were not saved; no half-written file is left.</p><div class="acts-row">' + btn('Save The Other 3', 'btn-secondary is-new', NOOP, 'i-download') + '</div>', 'status');
+    return attachBlock(FILES, save, st, false) + (s === 'folder' ? folderDialogDrawn() : '');
+  }
+  function renderDesk(s) { return mailShell(message(deskSaveAll(s)), { desk: true }); }
+
+  /* ---------- 5. Phones ---------- */
+  function phone(cap, sub, screenHtml) {
+    return '<div class="device"><div class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></div><div class="phone"><div class="sys-top"><span>9:41</span><span>●●●</span></div><div class="screen">' + screenHtml + '</div><div class="sys-bottom"><span class="home-ind"></span></div></div></div>';
+  }
+  function phoneCalSheet() {
+    return '<header class="appbar"><button type="button" class="tap" aria-label="Back"' + NOOP + '>' + icon('i-chevron-left') + '</button><div class="ab-title"><h2>Calendars</h2></div></header>' +
+      '<div class="scroll"><div class="ph-list">' + CALS.map(function (c) {
+        return '<div class="ph-row ' + c.c + '"><span class="sw" aria-hidden="true"></span><span class="nm">' + c.n + '</span><button type="button" class="tap" aria-label="More For ' + c.n + '"' + NOOP + '>' + icon('i-more') + '</button></div>';
+      }).join('') + '</div></div>' +
+      '<div class="ph-scrim"></div><div class="sheet" role="dialog" aria-label="Work"><span class="sheet-handle"></span><div class="sheet-head"><h3>Work</h3></div><div class="sheet-body">' +
+      '<button type="button" class="sheet-item"' + NOOP + '>' + icon('i-upload') + 'Import From File…</button>' +
+      '<button type="button" class="sheet-item is-new">' + icon('i-download') + 'Export As Calendar File…</button></div></div>';
+  }
+  function phoneExportForm() {
+    return '<header class="appbar"><button type="button" class="tap txt"' + NOOP + '>Cancel</button><div class="ab-title"><h2>Export “Work”</h2></div><button type="button" class="tap txt is-new"' + NOOP + '>Export</button></header>' +
+      '<div class="scroll"><div class="ph-pad">' +
+      '<p class="help">Saves the events of this calendar as one calendar file (.ics) that other calendar programs can open.</p>' +
+      '<div class="radio-list" role="radiogroup" aria-label="Events"><label><input type="radio" name="phr" checked><span>All Events</span></label><label><input type="radio" name="phr"><span>Only These Dates</span></label></div>' +
+      '<div class="field"><label class="field-l" for="ph-f">From</label><input class="ti" id="ph-f" value="1 Jan 2026" disabled></div>' +
+      '<div class="field"><label class="field-l" for="ph-t">To</label><input class="ti" id="ph-t" value="31 Dec 2026" disabled></div>' +
+      '<div class="file-line">' + icon('i-file', 'sm') + '<span>File: <b>Work.ics</b> · saved by your browser</span></div>' +
+      callout('warn', 'i-alert', WARN) +
+      '<p class="help">Made from WeMailIt’s copy, synced today at 09:12.</p></div></div>';
+  }
+  function phoneMail(state) {
+    return '<header class="appbar"><button type="button" class="tap" aria-label="Back To Inbox"' + NOOP + '>' + icon('i-chevron-left') + '</button><div class="ab-title"><h2>Q4 Planning Pack</h2><span class="sub">Sam Okafor</span></div><button type="button" class="tap" aria-label="Reply"' + NOOP + '>' + icon('i-reply') + '</button></header>' +
+      '<div class="scroll"><div class="ph-mail"><div class="msg-body"><p>Hi Priya, here is everything for Monday.</p></div>' + webSaveAll(state, true) + '</div></div>';
+  }
+  function renderPhone() {
+    return '<div class="phones">' +
+      phone('Export: The Calendar’s Sheet', 'Calendar list, … on Work', phoneCalSheet()) +
+      phone('Export: Full-Screen Form', 'Export As Calendar File…', phoneExportForm()) +
+      phone('Save All: Ready', 'Attachments stacked', phoneMail('ready')) +
+      phone('Save All: Downloaded', 'The line under the button', phoneMail('done')) +
+      '</div><p class="mock-note" data-note></p>';
+  }
+
+  /* =====================================================================
+     VIEWS AND STATE
+     ===================================================================== */
+  var CTL = { menu: 'own', client: 'web', export: 'ready', webzip: 'ready', desk: 'ready' };
+  var RENDER = {
+    menu: function () { return renderMenu(CTL.menu); },
+    export: function () { return renderExport(CTL.export); },
+    webzip: function () { return renderWeb(CTL.webzip); },
+    desk: function () { return renderDesk(CTL.desk); },
+    phone: function () { return renderPhone(); }
+  };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) {
+    var host = hostOf(v); if (!host || !RENDER[v]) return;
+    host.innerHTML = RENDER[v]();
+    var n = $('[data-note][data-init]', host); if (n) n.textContent = n.getAttribute('data-init');
+  }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+  var VIEW_OF_CTL = { menu: 'menu', client: 'export', export: 'export', webzip: 'webzip', desk: 'desk' };
+  function setState(name, s) { CTL[name] = s; pressCtl(name); render(VIEW_OF_CTL[name]); }
+
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var m = e.target.closest('[data-menu]');
+    if (m && v === 'menu') {
+      var id = m.getAttribute('data-menu');
+      var cal = CALS.filter(function (c) { return c.id === id; })[0];
+      setState('menu', cal.kind === 'shared' ? 'shared' : cal.kind === 'sub' ? 'sub' : (CTL.menu === 'offline' ? 'offline' : 'own'));
+      if (cal.kind === 'own' && id === 'personal') note('menu', 'Personal has the same menu as Work.');
+      return;
+    }
+    var g = e.target.closest('[data-goto]');
+    if (g) { CTL.export = 'ready'; setView('export'); return; }
+    var a = e.target.closest('[data-act="noop"]');
+    if (a && !a.disabled) note(v, 'Not part of this mockup.');
+  });
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (b) setState(g.getAttribute('data-ctl'), b.getAttribute('data-v')); });
+  });
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    Object.keys(VIEW_OF_CTL).forEach(function (k) { if (VIEW_OF_CTL[k] === v) pressCtl(k); });
+    render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'menu');
+})();
+</script>
+</body>
+</html>

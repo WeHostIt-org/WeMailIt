@@ -23,6 +23,7 @@ use super::conn::{
     parse_tagged, top_level_uid, Command, Connection, CopyUid, Limits, Tagged, TaggedStatus,
     Untagged, MAX_NESTING,
 };
+use super::search::{Newest, SearchAnswer, SearchProgram};
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
 use crate::error::{server_text, Error, Result};
@@ -168,6 +169,7 @@ impl Connector {
             qresync_enabled: false,
             selected: false,
             unsolicited: Unsolicited::default(),
+            keyword_rules: None,
             permit: None,
             activity: None,
             idled: false,
@@ -345,7 +347,9 @@ impl DraftMarks {
         let message_id = single("message-id").and_then(|v| {
             let v = v.trim();
             let inner = v.strip_prefix('<').and_then(|v| v.strip_suffix('>'))?;
-            (!inner.is_empty() && !inner.contains(['<', '>', ' '])).then(|| inner.to_owned())
+            // No U+0000 either: it cannot be stored ([`crate::nul_text`]), and
+            // WeMailIt's own ids never hold one.
+            (!inner.is_empty() && !inner.contains(['<', '>', ' ', '\0'])).then(|| inner.to_owned())
         });
         Self {
             draft_id,
@@ -401,6 +405,9 @@ pub(crate) struct Fetched {
     pub has_attachments: Option<bool>,
     /// Derived from `BODYSTRUCTURE`: a calendar part is in it.
     pub has_calendar: Option<bool>,
+    /// Derived from `BODYSTRUCTURE`: its parts' file names
+    /// ([`attachment_names`]).
+    pub attachment_names: Option<Vec<String>>,
     /// `BODY[HEADER.FIELDS (...)]` or `BODY[HEADER]`.
     pub header: Option<Vec<u8>>,
     /// `BODY[TEXT]` (possibly partial).
@@ -441,6 +448,9 @@ pub(crate) struct Session {
     /// `FETCH`, `EXISTS`) arriving while none is selected is ignored.
     selected: bool,
     unsolicited: Unsolicited,
+    /// What the selected mailbox's `PERMANENTFLAGS` says about keywords
+    /// (tags, D8): `None` until a mailbox is selected.
+    keyword_rules: Option<crate::tags::KeywordRules>,
     /// The connection's share of the engine's connection limits.
     #[allow(dead_code)] // held for its Drop
     permit: Option<ConnectionPermit>,
@@ -530,10 +540,53 @@ pub(crate) fn credentials_refused(status: TaggedStatus, code: Option<&str>) -> b
     status == TaggedStatus::No && code == Some("AUTHENTICATIONFAILED")
 }
 
+/// Where [`parse_search`] puts the UIDs it reads.
+trait SearchSink {
+    /// One UID.
+    fn uid(&mut self, uid: u32) -> Result<()>;
+    /// The UIDs `a` to `b`, `a <= b`.
+    fn range(&mut self, a: u32, b: u32) -> Result<()>;
+}
+
+/// Every UID, at most [`MAX_SEARCH_RESULTS`].
+impl SearchSink for Vec<u32> {
+    fn uid(&mut self, uid: u32) -> Result<()> {
+        self.push(uid);
+        if self.len() > MAX_SEARCH_RESULTS {
+            return Err(too_many_results());
+        }
+        Ok(())
+    }
+
+    fn range(&mut self, a: u32, b: u32) -> Result<()> {
+        let count = usize::try_from(b - a)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1);
+        if self.len().saturating_add(count) > MAX_SEARCH_RESULTS {
+            return Err(too_many_results());
+        }
+        self.extend(a..=b);
+        Ok(())
+    }
+}
+
+/// Only the newest UIDs and the count ([`crate::imap::search::Newest`]).
+impl SearchSink for Newest {
+    fn uid(&mut self, uid: u32) -> Result<()> {
+        Newest::uid(self, uid);
+        Ok(())
+    }
+
+    fn range(&mut self, a: u32, b: u32) -> Result<()> {
+        Newest::range(self, a, b);
+        Ok(())
+    }
+}
+
 /// Parses an untagged `SEARCH` or `ESEARCH` response that `imap-proto` rejected:
 /// `* SEARCH 2 5 (MODSEQ 917)` (CONDSTORE) and `* ESEARCH (TAG "W3") UID ALL 1:3,7`
 /// (RFC 4731). Returns `Ok(false)` if `raw` is not a search response.
-fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
+fn parse_search(raw: &[u8], out: &mut impl SearchSink) -> Result<bool> {
     let bad = || Error::protocol("could not parse a SEARCH response from the server");
     let text = String::from_utf8_lossy(raw);
     let Some(rest) = text.trim_end().strip_prefix("* ") else {
@@ -554,10 +607,7 @@ fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
                 }
                 break;
             }
-            out.push(token.parse().map_err(|_| bad())?);
-            if out.len() > MAX_SEARCH_RESULTS {
-                return Err(too_many_results());
-            }
+            out.uid(token.parse().map_err(|_| bad())?)?;
         }
         return Ok(true);
     }
@@ -585,14 +635,7 @@ fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
             let (a, b) = part.split_once(':').unwrap_or((part, part));
             let a: u32 = a.parse().map_err(|_| bad())?;
             let b: u32 = b.parse().map_err(|_| bad())?;
-            let (a, b) = (a.min(b), a.max(b));
-            let count = usize::try_from(b - a)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1);
-            if out.len().saturating_add(count) > MAX_SEARCH_RESULTS {
-                return Err(too_many_results());
-            }
-            out.extend(a..=b);
+            out.range(a.min(b), a.max(b))?;
         }
     }
     Ok(true)
@@ -932,6 +975,12 @@ impl Session {
         self.unsolicited = Unsolicited::default();
         let mut selected = Selected::default();
         let mut permanent_flags = false;
+        self.keyword_rules = None;
+        let mut keyword_rules = crate::tags::KeywordRules {
+            read_only: false,
+            any_new: true,
+            keywords: Vec::new(),
+        };
         let done = self
             .run(&cmd, |u| match u {
                 Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
@@ -949,6 +998,7 @@ impl Session {
                         selected.junk_keywords = has("\\*") || (has("$Junk") && has("$NotJunk"));
                         selected.forwarded_keyword = has("\\*") || has("$Forwarded");
                         selected.answered_flag = has("\\Answered");
+                        keyword_rules = permanent_keyword_rules(&flags);
                         permanent_flags = true;
                     }
                     _ => {
@@ -976,6 +1026,12 @@ impl Session {
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
         self.selected = true;
+        // Only a read-write open says what the folder allows: `EXAMINE` is
+        // always read-only and its `PERMANENTFLAGS` is empty by definition.
+        if verb == "SELECT" {
+            keyword_rules.read_only = selected.read_only;
+            self.keyword_rules = Some(keyword_rules);
+        }
         if selected.nomodseq {
             selected.highestmodseq = None;
         }
@@ -1012,6 +1068,66 @@ impl Session {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
+    }
+
+    /// Runs `program` in the selected mailbox (`UID SEARCH`, with
+    /// `RETURN (ALL)` only when the server lists `ESEARCH`) and keeps only the
+    /// newest `keep` UIDs and the number that matched
+    /// ([`crate::imap::search`]). A refusal is an answer, not an error:
+    /// `NO [BADCHARSET]` (also when the server refuses the literal before
+    /// it is sent) is [`SearchAnswer::BadCharset`], any other `NO` / `BAD`
+    /// [`SearchAnswer::Refused`] with its code only. Fails if a `SEARCH` /
+    /// `ESEARCH` response cannot be parsed (after the completion was read,
+    /// so the session stays usable) or the connection fails.
+    pub async fn search_newest(
+        &mut self,
+        program: &SearchProgram,
+        keep: usize,
+    ) -> Result<SearchAnswer> {
+        let cmd = program.command(self.has("ESEARCH"));
+        let mut newest = Newest::new(keep);
+        let mut error = None;
+        let result = self
+            .run(&cmd, |u| match u {
+                Untagged::Parsed(Response::MailboxData(MailboxDatum::Search(found))) => {
+                    for uid in found {
+                        newest.uid(uid);
+                    }
+                }
+                Untagged::Raw(raw) => {
+                    if let Err(e) = parse_search(raw, &mut newest) {
+                        error.get_or_insert(e);
+                    }
+                }
+                Untagged::Parsed(_) => {}
+            })
+            .await;
+        let refused = |code: Option<String>| {
+            if code.as_deref() == Some("BADCHARSET") {
+                SearchAnswer::BadCharset
+            } else {
+                SearchAnswer::Refused { code }
+            }
+        };
+        let done = match result {
+            Ok(done) => done,
+            // The server refused the literal before it was sent: the command
+            // is over (its completion was read).
+            Err(Error::CommandFailed {
+                command: "literal",
+                code,
+                ..
+            }) => return Ok(refused(code)),
+            Err(e) => return Err(e),
+        };
+        if done.status != TaggedStatus::Ok {
+            return Ok(refused(done.code));
+        }
+        if let Some(e) = error {
+            return Err(e);
+        }
+        let (newest, matched) = newest.finish();
+        Ok(SearchAnswer::Found { newest, matched })
     }
 
     /// Which of `uids` (ascending, no duplicates) are still in the selected
@@ -1146,6 +1262,39 @@ impl Session {
         self.run(&cmd, |_| {}).await
     }
 
+    /// `APPEND <path> (\Seen) <message>`: a sent message kept back for Save
+    /// To Sent. Returns the completion, not yet checked (a full mailbox is
+    /// told apart by its code).
+    pub async fn append_sent(&mut self, path: &str, message: &[u8]) -> Result<Tagged> {
+        let cmd = Command::new("APPEND ")
+            .astring(path)
+            .text(" (\\Seen) ")
+            .literal(message);
+        self.run(&cmd, |_| {}).await
+    }
+
+    /// The UIDs in the selected mailbox whose `Message-ID` header holds
+    /// `message_id` (without angle brackets; `UID SEARCH HEADER`, which
+    /// matches a substring: the caller checks each found message exactly with
+    /// [`Self::draft_marks`]). Only a value of letters, digits and
+    /// `. _ - + = @ $ %` is searched for (WeMailIt's own Message-IDs are);
+    /// any other is an error.
+    pub async fn search_message_id(&mut self, message_id: &str) -> Result<Vec<u32>> {
+        let plain = !message_id.is_empty()
+            && message_id.len() <= 250
+            && message_id.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b'_' | b'-' | b'+' | b'=' | b'@' | b'$' | b'%')
+            });
+        if !plain {
+            return Err(Error::Internal(
+                "a Message-ID that cannot be searched for plainly".into(),
+            ));
+        }
+        self.uid_search(&format!("HEADER Message-ID \"{message_id}\""))
+            .await
+    }
+
     /// `UID REPLACE <uid> <path> (\Draft \Seen) <message>` (RFC 8508) in the
     /// selected mailbox: stores the new copy and removes exactly the message
     /// `uid` in one step. Returns the completion (not yet checked) and, in
@@ -1251,6 +1400,35 @@ impl Session {
             .text(if add { " +FLAGS" } else { " -FLAGS" })
             .text(if silent { ".SILENT (" } else { " (" })
             .text(&atoms.join(" "))
+            .text(")");
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// What the selected mailbox's `PERMANENTFLAGS` says about keywords;
+    /// `None` when no mailbox is selected.
+    pub(crate) fn keyword_rules(&self) -> Option<&crate::tags::KeywordRules> {
+        self.keyword_rules.as_ref().filter(|_| self.selected)
+    }
+
+    /// `UID STORE <uids> +FLAGS/-FLAGS[.SILENT] (<keyword>)` for one tag
+    /// keyword (D22): the keyword is a checked [`crate::tags::Keyword`],
+    /// never caller text. Otherwise as [`Self::uid_store`].
+    pub async fn uid_store_keyword(
+        &mut self,
+        uids: &[u32],
+        add: bool,
+        keyword: &crate::tags::Keyword,
+        silent: bool,
+    ) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        // Checked again here: nothing but a keyword atom joins the command.
+        let atom = crate::tags::Keyword::new(keyword.as_str())
+            .map_err(|e| Error::protocol(format!("refused to send a keyword: {e}")))?;
+        let cmd = Command::new("UID STORE ")
+            .text(&set)
+            .text(if add { " +FLAGS" } else { " -FLAGS" })
+            .text(if silent { ".SILENT (" } else { " (" })
+            .text(atom.as_str())
             .text(")");
         self.run_changing(&cmd, &set).await
     }
@@ -1523,6 +1701,7 @@ impl Session {
             qresync_enabled: false,
             selected: false,
             unsolicited: Unsolicited::default(),
+            keyword_rules: None,
             permit: None,
             activity: None,
             idled: false,
@@ -1599,7 +1778,8 @@ fn remote_folder(
     }
     RemoteFolder {
         path: raw_name.to_owned(),
-        name: utf7::decode(raw_name),
+        // `&AAA-` decodes to U+0000 ([`crate::nul_text`]); the name is only shown.
+        name: crate::nul_text::clean(utf7::decode(raw_name)),
         delimiter: delimiter.map(str::to_owned),
         role,
         selectable,
@@ -1687,11 +1867,11 @@ fn addresses(list: Option<&Vec<imap_proto::Address<'_>>>) -> Vec<EmailAddress> {
             // Group start/end markers have no host.
             let mailbox = a.mailbox.as_deref()?;
             let host = a.host.as_deref()?;
-            let address = format!(
+            let address = crate::nul_text::clean(format!(
                 "{}@{}",
                 String::from_utf8_lossy(mailbox),
                 String::from_utf8_lossy(host)
-            );
+            ));
             let name = a
                 .name
                 .as_deref()
@@ -1705,7 +1885,7 @@ fn addresses(list: Option<&Vec<imap_proto::Address<'_>>>) -> Vec<EmailAddress> {
 fn envelope_data(env: &imap_proto::Envelope<'_>) -> EnvelopeData {
     let text = |v: &Option<std::borrow::Cow<'_, [u8]>>| {
         v.as_deref()
-            .map(|b| String::from_utf8_lossy(b).trim().to_owned())
+            .map(|b| crate::nul_text::clean(String::from_utf8_lossy(b).trim().to_owned()))
             .filter(|s| !s.is_empty())
     };
     EnvelopeData {
@@ -1745,6 +1925,109 @@ pub(crate) fn has_attachments(body: &BodyStructure<'_>) -> bool {
             .as_ref()
             .is_some_and(|d| d.ty.eq_ignore_ascii_case("inline")),
     }
+}
+
+/// The most attachment file names kept for one message (design/mockups/
+/// search.html D29).
+pub(crate) const MAX_ATTACHMENT_NAMES: usize = 50;
+/// The most characters of one attachment file name kept.
+pub(crate) const MAX_ATTACHMENT_NAME_CHARS: usize = 255;
+/// The most bytes of all of a message's attachment file names together.
+pub(crate) const MAX_ATTACHMENT_NAMES_BYTES: usize = 4096;
+
+/// Keeps `name` (an attachment's file name, already decoded) in `names`
+/// within the limits above: control characters made spaces, white space
+/// runs one space, cut to 255 characters; blank names and repeats are left
+/// out. Returns `false` once no more fit.
+pub(crate) fn push_attachment_name(names: &mut Vec<String>, name: &str) -> bool {
+    if names.len() >= MAX_ATTACHMENT_NAMES {
+        return false;
+    }
+    let tidy: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_ATTACHMENT_NAME_CHARS)
+        .collect();
+    let tidy = crate::nul_text::clean(tidy);
+    if tidy.is_empty() || names.contains(&tidy) {
+        return true;
+    }
+    let used: usize = names.iter().map(|n| n.len() + 1).sum();
+    if used + tidy.len() > MAX_ATTACHMENT_NAMES_BYTES {
+        return false;
+    }
+    names.push(tidy);
+    true
+}
+
+/// The file names of a `BODYSTRUCTURE`'s parts: a disposition's `filename`
+/// (or `filename*`), else a content type's `name`, RFC 2047 words decoded,
+/// outside attached messages, at most 500 parts deep or wide, within the
+/// limits of [`push_attachment_name`]. Only names: never a part's content.
+pub(crate) fn attachment_names(body: &BodyStructure<'_>) -> Vec<String> {
+    fn param<'p>(params: &'p imap_proto::BodyParams<'_>, key: &str) -> Option<&'p str> {
+        params
+            .as_ref()?
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_ref())
+    }
+    fn name_of(common: &imap_proto::BodyContentCommon<'_>) -> Option<String> {
+        let from_disposition = common
+            .disposition
+            .as_ref()
+            .and_then(|d| param(&d.params, "filename").or_else(|| param(&d.params, "filename*")));
+        let raw = from_disposition.or_else(|| param(&common.ty.params, "name"))?;
+        // `filename*` (RFC 2231): `charset'lang'percent-encoded`.
+        let raw = match raw.splitn(3, '\'').collect::<Vec<_>>()[..] {
+            [charset, _, encoded] if charset.eq_ignore_ascii_case("utf-8") => {
+                percent_decode(encoded).unwrap_or_else(|| raw.to_owned())
+            }
+            _ => raw.to_owned(),
+        };
+        Some(crate::mime::decode_header_text(raw.as_bytes()))
+    }
+    fn percent_decode(s: &str) -> Option<String> {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = s.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+    fn walk(body: &BodyStructure<'_>, budget: &mut usize, names: &mut Vec<String>) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        match body {
+            BodyStructure::Multipart { bodies, .. } => {
+                bodies.iter().all(|b| walk(b, budget, names))
+            }
+            BodyStructure::Text { common, .. }
+            | BodyStructure::Basic { common, .. }
+            | BodyStructure::Message { common, .. } => match name_of(common) {
+                Some(name) => push_attachment_name(names, &name),
+                None => true,
+            },
+        }
+    }
+    let mut names = Vec::new();
+    walk(body, &mut 500, &mut names);
+    names
 }
 
 /// Whether a `BODYSTRUCTURE` holds a calendar part (`text/calendar`,
@@ -1864,6 +2147,7 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
             AttributeValue::BodyStructure(b) => {
                 f.has_attachments = Some(has_attachments(b));
                 f.has_calendar = Some(has_calendar(b));
+                f.attachment_names = Some(attachment_names(b));
             }
             AttributeValue::BodySection { section, data, .. } => {
                 let data = data.as_deref().map(<[u8]>::to_vec);
@@ -1937,6 +2221,11 @@ fn list_folder(raw: &[u8]) -> Option<RemoteFolder> {
         list.name.to_string()
     };
     let delimiter = list.delimiter.as_deref().map(unescape_quoted);
+    // A path with U+0000 cannot be stored ([`crate::nul_text`]), and a replaced
+    // one could name another, real folder: such a folder is left out.
+    if name.contains('\0') || delimiter.as_deref().is_some_and(|d| d.contains('\0')) {
+        return None;
+    }
     Some(remote_folder(
         &name,
         delimiter.as_deref(),
@@ -1963,6 +2252,24 @@ fn unescape_quoted(text: &str) -> String {
         }
     }
     out
+}
+
+/// The keyword rules of a `PERMANENTFLAGS` list (D8): `\*` lets new keywords
+/// be kept; the keywords listed (not `\...` flags) are kept already. Only
+/// keywords that could be tags are remembered (each passes
+/// [`crate::tags::Keyword::new`], so at most 50 bytes), at most 200.
+fn permanent_keyword_rules<S: AsRef<str>>(flags: &[S]) -> crate::tags::KeywordRules {
+    crate::tags::KeywordRules {
+        read_only: false,
+        any_new: flags.iter().any(|f| f.as_ref() == "\\*"),
+        keywords: flags
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|f| f.len() <= MAX_KEYWORD_LEN && crate::tags::Keyword::new(f).is_ok())
+            .take(200)
+            .map(str::to_owned)
+            .collect(),
+    }
 }
 
 /// The set for a changing command: `uids` must be non-empty, ascending and free of
@@ -2105,6 +2412,16 @@ mod tests {
         assert!(list_folder(b"* SEARCH 1\r\n").is_none());
     }
 
+    /// U+0000 cannot be stored: a path holding it is left out (a replaced
+    /// one could name another folder); a shown name decoded to it is cleaned.
+    #[test]
+    fn list_names_with_nul_are_left_out_or_cleaned() {
+        assert!(list_folder(b"* LIST () \"/\" {3}\r\nA\0B\r\n").is_none());
+        let encoded = list_folder(b"* LIST () \"/\" \"A&AAA-B\"\r\n").unwrap();
+        assert_eq!(encoded.path, "A&AAA-B");
+        assert_eq!(encoded.name, "A\u{FFFD}B");
+    }
+
     #[test]
     fn uid_sets() {
         assert_eq!(uid_set(&[1, 2, 3, 7, 9, 10]), "1:3,7,9:10");
@@ -2162,6 +2479,42 @@ mod tests {
             parse_search(b"* ESEARCH UID ALL 1:4294967295", &mut out).is_err(),
             "over the result budget"
         );
+    }
+
+    #[test]
+    fn hostile_search_answers_keep_only_the_newest() {
+        use crate::imap::search::Newest;
+        let mut newest = Newest::new(3);
+        // Every UID there is, then reversed and overlapping ranges with UID
+        // 0, then a plain list with repeats: a few steps each.
+        for line in [
+            &b"* ESEARCH (TAG \"A1\") UID ALL 1:4294967295"[..],
+            b"* ESEARCH UID ALL 9:2,0,5:5,4:6",
+            b"* SEARCH 0 7 7 7",
+            b"* ESEARCH UID ALL 1:4294967295",
+        ] {
+            assert!(parse_search(line, &mut newest).unwrap());
+        }
+        let (uids, matched) = newest.finish();
+        assert_eq!(uids, [4_294_967_293, 4_294_967_294, 4_294_967_295]);
+        // Counted as the server said (the engine caps it at EXISTS).
+        assert_eq!(matched, 2 * 4_294_967_295 + 8 + 1 + 3 + 3);
+        for bad in [
+            &b"* ESEARCH UID ALL *"[..],
+            b"* ESEARCH UID ALL 1:*",
+            b"* ESEARCH UID ALL 4294967296",
+            b"* ESEARCH UID ALL -1",
+            b"* ESEARCH UID ALL",
+            b"* ESEARCH ALL 1:3",
+            b"* SEARCH *",
+        ] {
+            let mut newest = Newest::new(3);
+            assert!(
+                parse_search(bad, &mut newest).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
     }
 
     #[test]
@@ -2389,5 +2742,61 @@ BODY[TEXT]<0> {5}\r\nHello)\r\n";
             structure(&format!("({text}{forwarded} \"MIXED\" NIL NIL NIL NIL)")),
             Some(false)
         );
+    }
+
+    /// Attachment file names come from the disposition's `filename` (also
+    /// RFC 2231 `filename*`), else the type's `name`, RFC 2047 words
+    /// decoded; inside an attached message nothing is read; the limits hold.
+    #[test]
+    fn attachment_names_are_read_from_the_structure() {
+        let names_of = |body: &str| {
+            let raw = format!("* 1 FETCH (UID 7 BODYSTRUCTURE {body})\r\n").into_bytes();
+            let (_, resp) = Response::parse(&raw).unwrap();
+            let Response::Fetch(_, attrs) = resp else {
+                panic!("not a fetch")
+            };
+            fetched_from_attrs(&attrs, 7).attachment_names.unwrap()
+        };
+        let text =
+            "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
+        let pdf = "(\"APPLICATION\" \"PDF\" (\"NAME\" \"ignored.pdf\") NIL NIL \"BASE64\" 10 NIL \
+                   (\"ATTACHMENT\" (\"FILENAME\" \"Contract 2026.pdf\")) NIL NIL)";
+        let named = "(\"IMAGE\" \"PNG\" (\"NAME\" \"=?UTF-8?B?aGFmZW4ucG5n?=\") NIL NIL \"BASE64\" 10 NIL NIL NIL NIL)";
+        let star = "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 10 NIL \
+                    (\"ATTACHMENT\" (\"FILENAME*\" \"utf-8''gr%C3%BC%C3%9Fe.txt\")) NIL NIL)";
+        assert_eq!(names_of(text), Vec::<String>::new());
+        assert_eq!(
+            names_of(&format!(
+                "({text}{pdf}{named}{star} \"MIXED\" NIL NIL NIL NIL)"
+            )),
+            ["Contract 2026.pdf", "hafen.png", "grüße.txt"]
+        );
+        let forwarded = format!(
+            "(\"MESSAGE\" \"RFC822\" NIL NIL NIL \"7BIT\" 100 \
+             (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ({text}{pdf} \"MIXED\" NIL NIL NIL NIL) 5 NIL NIL NIL NIL)"
+        );
+        assert_eq!(
+            names_of(&format!("({text}{forwarded} \"MIXED\" NIL NIL NIL NIL)")),
+            Vec::<String>::new()
+        );
+        // The limits: 50 names, 255 characters each, 4 KiB in all, no
+        // repeats, control characters made spaces.
+        let mut kept = Vec::new();
+        assert!(push_attachment_name(&mut kept, "a\u{7}b.txt"));
+        assert!(push_attachment_name(&mut kept, "a b.txt"));
+        assert_eq!(kept, ["a b.txt"]);
+        assert!(push_attachment_name(&mut kept, &"x".repeat(400)));
+        assert_eq!(kept[1].chars().count(), MAX_ATTACHMENT_NAME_CHARS);
+        let mut many = Vec::new();
+        let mut i = 0;
+        while push_attachment_name(&mut many, &format!("{i}{}", "n".repeat(200))) {
+            i += 1;
+        }
+        assert!(many.iter().map(|n| n.len() + 1).sum::<usize>() <= MAX_ATTACHMENT_NAMES_BYTES);
+        let mut fifty = Vec::new();
+        for i in 0..60 {
+            push_attachment_name(&mut fifty, &format!("{i}.txt"));
+        }
+        assert_eq!(fifty.len(), MAX_ATTACHMENT_NAMES);
     }
 }

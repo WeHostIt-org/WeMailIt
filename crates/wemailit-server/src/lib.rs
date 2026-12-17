@@ -11,8 +11,12 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
+//! - [`mailcow_control`]: Mailcow as the People page sees it (status, mailboxes,
+//!   block or allow mailbox sign-in), served by the adapter over [`mailcow`].
 //! - [`background`]: background mail sync for people who use WeMailIt now.
-//! - [`store`]: the server's own SQLite database (users, sessions, settings, audit log).
+//! - [`store`]: the server's own data in PostgreSQL (users, sessions, settings, audit
+//!   log); [`store_pg_schema`] makes its tables, [`legacy_sqlite`] describes the old
+//!   SQLite file and [`import`] carries an old `server.db` over at start.
 //! - [`crypto`]: master key ring, encryption of stored secrets, tokens.
 //! - [`password`]: Argon2id hashing and the password policy.
 //! - [`settings`]: the configuration types and their validation.
@@ -22,6 +26,9 @@
 //! - [`net`]: client IP resolution and trusted proxies.
 //! - [`oidc`]: single sign-on (`OpenID` Connect): the vetted HTTPS client, discovery,
 //!   signing keys, ID token validation and sign-ins in progress.
+//! - [`mailcow`]: Mailcow control (Administration · Mailcow): the vetted HTTPS
+//!   client to Mailcow's API with fixed add/edit/get routes (no delete), the
+//!   refused-key guard, its settings and what People calls.
 //! - [`headers`]: security headers on every response.
 //! - [`serve`]: the connection loop (header timeout, connection cap).
 
@@ -31,7 +38,12 @@ pub mod clock;
 pub mod config;
 pub mod crypto;
 pub mod headers;
+pub mod import;
+pub mod later;
+pub mod legacy_sqlite;
 pub mod mail;
+pub mod mailcow;
+pub mod mailcow_control;
 pub mod net;
 pub mod oidc;
 pub mod password;
@@ -39,8 +51,10 @@ pub mod serve;
 pub mod settings;
 pub mod setup_code;
 pub mod store;
+pub mod store_pg_schema;
 pub mod throttle;
 pub mod two_step;
+pub mod webauthn;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -71,8 +85,16 @@ use crate::throttle::{Policies, Throttle};
 /// Everything [`AppState::open`] needs besides the key ring.
 #[derive(Clone)]
 pub struct ServerOptions {
-    /// Directory for the server database (and the generated key file).
+    /// Directory for the generated key file (and where an old `server.db` or
+    /// `mail.db` is looked for).
     pub data_dir: PathBuf,
+    /// The PostgreSQL database and schema of the server's own data.
+    pub database: wemailit_sql::PgConfig,
+    /// The schema of the mail engine's store in the same database (default
+    /// [`wemailit_core::DEFAULT_MAIL_SCHEMA`]); never the schema of
+    /// `database`. The engine connects with `database`'s settings and this
+    /// schema.
+    pub mail_schema: String,
     /// Mark cookies `Secure` and send HSTS. Only `false` for local development.
     pub secure_cookies: bool,
     /// Reverse proxies whose `X-Forwarded-For` is believed.
@@ -94,12 +116,24 @@ pub struct ServerOptions {
     pub mail: MailOptions,
     /// Single sign-on limits.
     pub sso: oidc::OidcOptions,
+    /// A stand-in for the Mailcow control People uses (tests only). `None`,
+    /// the default: the connection saved on Administration · Mailcow, through
+    /// [`mailcow::people::PeopleMailcow`].
+    pub people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
+    /// How long Mailcow may take, per call and per request.
+    pub mailcow_limits: mailcow_control::MailcowLimits,
+    /// The administrator's settings for importing the old `server.db` and
+    /// `mail.db` at start (`WEMAILIT_IMPORT_WITHOUT`,
+    /// `WEMAILIT_IMPORT_SQLITE_MINUTES`).
+    pub import: import::StartOptions,
 }
 
 impl std::fmt::Debug for ServerOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServerOptions")
             .field("data_dir", &self.data_dir)
+            .field("database", &self.database)
+            .field("mail_schema", &self.mail_schema)
             .field("secure_cookies", &self.secure_cookies)
             .field("trusted_proxies", &self.trusted_proxies)
             .field("public_origin", &self.public_origin)
@@ -109,10 +143,14 @@ impl std::fmt::Debug for ServerOptions {
 
 impl ServerOptions {
     /// Defaults: secure cookies, no trusted proxies, system clock, default throttling,
-    /// setup codes to the log.
-    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+    /// setup codes to the log, the mail store in the schema
+    /// [`wemailit_core::DEFAULT_MAIL_SCHEMA`]. `database` must name the schema
+    /// (see [`store::DEFAULT_SCHEMA`]).
+    pub fn new(data_dir: impl Into<PathBuf>, database: wemailit_sql::PgConfig) -> Self {
         Self {
             data_dir: data_dir.into(),
+            database,
+            mail_schema: wemailit_core::DEFAULT_MAIL_SCHEMA.to_owned(),
             secure_cookies: true,
             trusted_proxies: TrustedProxies::default(),
             public_origin: None,
@@ -123,7 +161,16 @@ impl ServerOptions {
             audit_limits: AuditLimits::default(),
             mail: MailOptions::default(),
             sso: oidc::OidcOptions::default(),
+            people_mailcow: None,
+            mailcow_limits: mailcow_control::MailcowLimits::default(),
+            import: import::StartOptions::default(),
         }
+    }
+
+    /// The mail store's connection settings: `database`'s (server, database,
+    /// role, password, TLS) with the schema [`Self::mail_schema`].
+    pub fn mail_database(&self) -> wemailit_sql::PgConfig {
+        self.database.clone().with_schema(&self.mail_schema)
     }
 }
 
@@ -145,8 +192,14 @@ struct Inner {
     background: Mutex<Option<background::Running>>,
     /// Users with a send request in progress (one at a time per person).
     sending: Mutex<HashSet<i64>>,
+    /// Mail owners whose own mailbox link is being changed (see `api::links`).
+    linking_mailbox: Arc<Mutex<HashSet<String>>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
     downloading: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Picture lists being worked out, per user (see `api::mail_pictures`).
+    listing_pictures: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Server-wide permits for picture lists being worked out.
+    picture_list_permits: Arc<tokio::sync::Semaphore>,
     /// Mail searches in progress, per user (see `api::mail`).
     searching: Mutex<std::collections::HashMap<i64, usize>>,
     /// Mail actions (flags, moves) in progress, per user (see `api::mail_actions`).
@@ -163,8 +216,21 @@ struct Inner {
     sent_copies: Mutex<api::send::SentCopyRegistry>,
     /// Mailbox Login "add the mailbox automatically" waiting for the second step.
     deferred_mailboxes: api::two_step::DeferredMailboxes,
+    /// Passkey and security key challenges waiting for their answer.
+    passkey_challenges: api::passkeys::Challenges,
     /// Single sign-on: sign-ins in progress, cached provider documents, client.
     oidc: oidc::Oidc,
+    /// Mailcow control: transport, refused-key guard, link throttle.
+    mailcow: mailcow::Runtime,
+    /// A stand-in for People's Mailcow control (tests), see
+    /// [`ServerOptions::people_mailcow`].
+    people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
+    /// How long Mailcow may take.
+    mailcow_limits: mailcow_control::MailcowLimits,
+    /// One Mailcow change at a time per person.
+    mailcow_person_locks: mailcow_control::PersonLocks,
+    /// People's Mailcow changes that run on after their request.
+    mailcow_change_tasks: mailcow_control::ChangeTasks,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -221,19 +287,73 @@ impl AppState {
     ///
     /// Fails if the data directory or database cannot be opened, or a stored secret was
     /// sealed with a key that is not in `keys`.
+    #[allow(clippy::too_many_lines)] // the start-up steps in their order
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
-        let db = Db::open_with(&options.data_dir, options.audit_limits)?;
+        let mail_database = check_mail_store_before_start(&options)?;
         let now = options.clock.now();
+        // A link or an unreadable path at `mail.db` stops the start here,
+        // before the `server.db` import below commits and renames its file.
+        import::mail::check_paths(&options.data_dir)?;
+        // Both old files together, before either import commits: only one
+        // of them next to empty stores refuses to start (the other would be
+        // set up empty and could never be imported later), unless
+        // WEMAILIT_IMPORT_WITHOUT names the missing one.
+        import::check_old_files(
+            &options.data_dir,
+            &options.database,
+            &mail_database,
+            &options.import,
+        )?;
+        let mut server_import = import::server::ImportOptions::default();
+        let mut mail_import = import::mail::ImportOptions::default();
+        if let Some(time) = options.import.sqlite_time() {
+            server_import.limits.sqlite_time = time;
+            mail_import.limits.sqlite_time = time;
+        }
+        // Before anything else touches the schema: an old `server.db` next
+        // to an empty schema is imported, or the server refuses to start
+        // (never a fresh setup next to data that is not imported). A schema
+        // already in use without an import of the file keeps its data and the
+        // file is ignored with a warning; one holding an import of another
+        // state of the file refuses to start (the operator chooses).
+        import::server::import_at_start(&options.data_dir, &options.database, now, &server_import)?;
+        let db = Db::open_with(&options.database, options.audit_limits)?;
+        import::server::remind(&db, &options.data_dir, now);
+        // Then the old mail store, before the engine opens (and would set up)
+        // its schema: an old `mail.db` next to an empty mail schema is
+        // imported, or the server refuses to start (the `server.db` import
+        // above stays committed either way). A mail schema in use without an
+        // import of the file keeps its mail and the file is ignored with a
+        // warning; one holding an import of another state of the file
+        // refuses to start.
+        import::mail::import_at_start(&options.data_dir, &mail_database, now, &mail_import)?;
+        import::mail::remind(&options.data_dir, now);
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;
-        db.call_sync(|conn| store::purge_expired(conn, now))?;
-        db.call_sync(|conn| store::prune_audit(conn, now))?;
+        // Inside the write lock: another process on the same schema must not
+        // see these deletes half done (or change a row they decide on).
+        db.call_sync(|conn| {
+            let tx = store::write_tx(conn)?;
+            store::purge_expired(&tx, now)?;
+            store::prune_audit(&tx, now)?;
+            Ok(tx.commit()?)
+        })?;
 
         let keys = Arc::new(keys);
         let policy = db.call_sync(|c| mail::stored_connect_policy(c))?;
+        let mail_store = format!(
+            "the PostgreSQL schema \"{}\" ({})",
+            options.mail_schema,
+            mail_database.redacted()
+        );
+        // Test builds only: a test that needs a store written by the SQLite
+        // engine may open one instead (always PostgreSQL in a release build).
         let mut engine_options = EngineOptions::new(
-            StoreLocation::File(options.data_dir.join(mail::MAIL_DB_FILE_NAME)),
+            options
+                .mail
+                .test_hooks
+                .store_location(StoreLocation::Postgres(mail_database)),
             Arc::new(MailSecrets::new(
                 db.clone(),
                 keys.clone(),
@@ -248,7 +368,14 @@ impl AppState {
         // Test builds only: the engine's test hooks (never in a release build) may
         // trust a test certificate; the single sign-on client uses the same.
         let sso_tls = options.mail.test_hooks.tls_client_config();
-        let engine = Engine::open(engine_options).context("cannot open the mail store")?;
+        // Opens (creates, migrates) the store now, on a thread of its own, and
+        // takes the schema's one-engine lock: the state, and so every route
+        // (`/health` included), exists only once the mail store is open. The
+        // connection's errors never carry the password or the database's own
+        // message (the adapter's rule).
+        let engine = Engine::open(engine_options)
+            .with_context(|| format!("cannot open the mail store in {mail_store}"))?;
+        tracing::info!(schema = %options.mail_schema, "mail store opened");
 
         let state = Self {
             inner: Arc::new(Inner {
@@ -269,13 +396,24 @@ impl AppState {
                 sync_slots: wemailit_core::background::SyncSlots::new(),
                 background: Mutex::new(None),
                 sending: Mutex::new(HashSet::new()),
+                linking_mailbox: Arc::default(),
                 downloading: Mutex::new(std::collections::HashMap::new()),
+                listing_pictures: Mutex::new(std::collections::HashMap::new()),
+                picture_list_permits: Arc::new(tokio::sync::Semaphore::new(
+                    mail::PICTURE_LISTS_SERVER_WIDE,
+                )),
                 searching: Mutex::new(std::collections::HashMap::new()),
                 acting: Mutex::new(std::collections::HashMap::new()),
                 action_permits: Arc::new(tokio::sync::Semaphore::new(mail::ACTIONS_SERVER_WIDE)),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
+                passkey_challenges: api::passkeys::Challenges::default(),
+                mailcow: mailcow::Runtime::new(sso_tls.clone()),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
+                people_mailcow: options.people_mailcow,
+                mailcow_limits: options.mailcow_limits,
+                mailcow_person_locks: mailcow_control::PersonLocks::default(),
+                mailcow_change_tasks: mailcow_control::ChangeTasks::default(),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -297,13 +435,67 @@ impl AppState {
             let normalized =
                 setup_code::normalize(&code).context("generated setup code failed to normalise")?;
             let hash = state.keys().setup_code_hash(&normalized);
-            state
-                .db()
-                .call_sync(|c| store::set_setup_code(c, &hash, now))?;
+            state.db().call_sync(|c| {
+                let tx = store::write_tx(c)?;
+                store::set_setup_code(&tx, &hash, now)?;
+                Ok(tx.commit()?)
+            })?;
             tracing::info!("this server has not been set up yet; open it in a browser to start");
             state.announce_setup_code(&code);
         }
+        // Passkeys made for another address are kept, but their sessions end
+        // and the log says so (design/mockups/passkeys.html, D4).
+        let rp_id = api::passkeys::relying_party(&state).map(|rp| rp.id);
+        state.db().call_sync(move |c| {
+            let tx = store::write_tx(c)?;
+            api::passkeys::sweep_old_address(&tx, rp_id.as_deref())?;
+            Ok(tx.commit()?)
+        })?;
         Ok(state)
+    }
+
+    /// Mailcow control as People sees it: the adapter over the connection
+    /// saved on Administration · Mailcow (or the stand-in a test put in its
+    /// place). `actor` is the administrator who acts (needed for a change).
+    pub fn people_mailcow(
+        &self,
+        actor: Option<mailcow::Actor>,
+    ) -> Arc<dyn mailcow_control::MailcowControl> {
+        match &self.inner.people_mailcow {
+            Some(m) => m.clone(),
+            None => Arc::new(mailcow::people::PeopleMailcow::new(self.clone(), actor)),
+        }
+    }
+
+    /// A new budget for the Mailcow calls of one request.
+    pub fn mailcow_budget(&self) -> mailcow_control::Budget {
+        mailcow_control::Budget::start(self.inner.mailcow_limits)
+    }
+
+    /// One Mailcow change at a time per person.
+    pub fn mailcow_person_locks(&self) -> &mailcow_control::PersonLocks {
+        &self.inner.mailcow_person_locks
+    }
+
+    /// How long Mailcow may take.
+    pub fn mailcow_limits(&self) -> mailcow_control::MailcowLimits {
+        self.inner.mailcow_limits
+    }
+
+    /// People's Mailcow changes: each runs as its own task, so a request that is
+    /// cut off (its time limit, or the client went away) cannot stop a change
+    /// that may have been sent before its outcome is recorded.
+    pub fn mailcow_change_tasks(&self) -> &mailcow_control::ChangeTasks {
+        &self.inner.mailcow_change_tasks
+    }
+
+    /// At shutdown, after the last request: waits up to `within` for People's
+    /// Mailcow changes still running to record their outcome. `false` when some
+    /// did not finish in time: they are then abandoned, and the person stays
+    /// "asked, outcome not known" (with Try Again), as written before Mailcow
+    /// was asked.
+    pub async fn finish_mailcow_changes(&self, within: std::time::Duration) -> bool {
+        self.inner.mailcow_change_tasks.finish(within).await
     }
 
     /// The server database.
@@ -314,6 +506,11 @@ impl AppState {
     /// The key ring.
     pub fn keys(&self) -> &Keyring {
         &self.inner.keys
+    }
+
+    /// Mailcow control's runtime (transport, guard and the per-mailbox locks).
+    pub fn mailcow(&self) -> &mailcow::Runtime {
+        &self.inner.mailcow
     }
 
     /// The mail engine. Crate-private on purpose: handlers get an owner-scoped
@@ -447,6 +644,16 @@ impl AppState {
         &self.inner.downloading
     }
 
+    /// Picture lists being worked out, per user.
+    pub(crate) fn listing_pictures(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
+        &self.inner.listing_pictures
+    }
+
+    /// Server-wide permits for picture lists being worked out.
+    pub(crate) fn picture_list_permits(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.inner.picture_list_permits
+    }
+
     /// Mail searches in progress, per user.
     pub(crate) fn searching(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
         &self.inner.searching
@@ -498,13 +705,22 @@ impl AppState {
         &self.inner.deferred_mailboxes
     }
 
+    /// Passkey and security key challenges waiting for their answer.
+    pub fn passkey_challenges(&self) -> &api::passkeys::Challenges {
+        &self.inner.passkey_challenges
+    }
+
     /// Starts the background housekeeping of the running server: every minute,
     /// drops the deferred mailboxes (and their passwords) whose pending sign-in
     /// expired or was deleted ([`api::two_step::sweep_deferred_mailboxes`]),
-    /// deletes expired permissions to re-link single sign-on, and deletes
+    /// deletes expired permissions to re-link single sign-on, deletes
     /// provisional people whose first sign-in is gone
-    /// ([`store::delete_orphan_provisional_people`]).
-    /// Call once, inside the Tokio runtime.
+    /// ([`store::delete_orphan_provisional_people`]) and desktop app link
+    /// requests that expired more than a day ago
+    /// ([`store::people::delete_expired_link_requests`]), and the list entries
+    /// of tags removed more than 30 days ago
+    /// ([`store::tags::delete_old_removed`], never mail): one
+    /// [`Self::housekeeping_pass`] a minute. Call once, inside the Tokio runtime.
     pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
         let state = self.clone();
         tokio::spawn(async move {
@@ -512,26 +728,65 @@ impl AppState {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                if let Err(err) = api::two_step::sweep_deferred_mailboxes(&state).await {
-                    tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
-                }
-                let now = state.clock().now();
-                if let Err(err) = state
-                    .db()
-                    .call(move |c| store::delete_expired_relink_allowances(c, now))
-                    .await
-                {
-                    tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
-                }
-                if let Err(err) = state
-                    .db()
-                    .call(move |c| store::delete_orphan_provisional_people(c, now))
-                    .await
-                {
-                    tracing::warn!(error = %err, "cannot sweep abandoned first sign-ins of added people");
-                }
+                state.housekeeping_pass().await;
             }
         })
+    }
+
+    /// One pass of the housekeeping (see [`Self::spawn_housekeeping`]). Each
+    /// sweep runs in its own write transaction; a failed one is logged and the
+    /// others still run.
+    pub async fn housekeeping_pass(&self) {
+        if let Err(err) = api::two_step::sweep_deferred_mailboxes(self).await {
+            tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
+        }
+        let now = self.clock().now();
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::delete_expired_relink_allowances(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
+        }
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::delete_orphan_provisional_people(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep abandoned first sign-ins of added people");
+        }
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::people::delete_expired_link_requests(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep expired desktop app link requests");
+        }
+        // Tags removed from a person's list more than 30 days ago: only the
+        // list entry goes, never mail (the owner's decision).
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::tags::delete_old_removed(&tx, now, None)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep tags removed more than 30 days ago");
+        }
     }
 
     /// Starts background mail sync ([`background`]) with `options`, inside the
@@ -627,6 +882,11 @@ impl AppState {
     /// Throttle state.
     pub fn throttle(&self) -> &Throttle {
         &self.inner.throttle
+    }
+
+    /// The mail owners whose own mailbox link is being changed right now.
+    pub(crate) fn linking_mailbox(&self) -> &Arc<Mutex<HashSet<String>>> {
+        &self.inner.linking_mailbox
     }
 
     /// Time source.
@@ -768,9 +1028,22 @@ fn tighten_existing_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn tighten_existing_dir(_dir: &Path) {}
 
+/// The mail store's checks before anything else at start: its schema name
+/// (never the server's own). They come before the `server.db` import or
+/// anything else creates or migrates in the database, so a refusal leaves both
+/// the database and the files as they were. Returns the mail store's
+/// connection settings. The old `mail.db` is imported later, after the
+/// server's own data is open ([`import::mail`]).
+fn check_mail_store_before_start(options: &ServerOptions) -> Result<wemailit_sql::PgConfig> {
+    if let Some(server_schema) = options.database.schema() {
+        mail::check_mail_schema(&options.mail_schema, server_schema)?;
+    }
+    Ok(options.mail_database())
+}
+
 /// Re-seals authenticator secrets sealed with a previous key (inside the
 /// caller's transaction). Fails on an unknown key id. Returns how many.
-fn rotate_two_step_secrets(conn: &rusqlite::Connection, keys: &Keyring) -> Result<usize> {
+fn rotate_two_step_secrets(conn: &wemailit_sql::Conn, keys: &Keyring) -> Result<usize> {
     let rows = store::two_step_secret_key_ids(conn)?;
     if let Some((_, _, _, id)) = rows.iter().find(|(_, _, _, id)| !keys.knows(id)) {
         anyhow::bail!(
@@ -796,7 +1069,7 @@ fn rotate_two_step_secrets(conn: &rusqlite::Connection, keys: &Keyring) -> Resul
 
 /// Refuses to start if a secret was sealed with an unknown key; re-seals secrets
 /// sealed with a previous key under the current one.
-fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> Result<()> {
+fn rotate_secrets(conn: &wemailit_sql::Conn, keys: &Keyring, now: i64) -> Result<()> {
     let all = store::secret_key_ids(conn)?;
     let unknown: Vec<&str> = all
         .iter()

@@ -1,0 +1,67 @@
+[package]
+name = "wemailit-sql"
+description = "WeMailIt database adapter: one rusqlite-shaped API over SQLite (desktop) and PostgreSQL (server)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The same rusqlite the engine used directly (bundled SQLite,
+# prepared-statement cache, `hooks` for the progress handler behind
+# `Conn::watch`, and `limits` for the server's import of an old SQLite file,
+# which lowers SQLite's limits on that untrusted file).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
+thiserror.workspace = true
+# The database password (feature `postgres`).
+zeroize = { version = "1", optional = true }
+
+# PostgreSQL (feature `postgres`): the synchronous client (it wraps
+# tokio-postgres and runs its own small runtime per connection), TLS through
+# the rustls/ring stack already in the workspace, and the system trust store
+# through rustls-platform-verifier (as the engine and single sign-on do).
+postgres = { version = "0.19.14", default-features = false, optional = true }
+tokio-postgres-rustls = { version = "0.14", default-features = false, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
+# The buffer type of postgres-types' ToSql (already in the lockfile).
+bytes = { version = "1", optional = true }
+# Parsing WEMAILIT_DATABASE_URL (both already in the lockfile).
+url = { version = "2", optional = true }
+percent-encoding = { version = "2", optional = true }
+# Only `Handle::try_current`, to tell whether a connection is being dropped
+# on an async runtime thread (postgres already depends on tokio with `rt`).
+tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
+
+[features]
+# The PostgreSQL back end. The server enables it; the desktop app does not.
+postgres = [
+    "dep:postgres",
+    "dep:tokio-postgres-rustls",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:bytes",
+    "dep:url",
+    "dep:percent-encoding",
+    "dep:zeroize",
+    "dep:tokio",
+]
+# `wemailit_sql::testing::TestDb` for other crates' tests. Enable it ONLY from
+# `[dev-dependencies]`; it refuses to compile in an optimised (release) build.
+test-support = ["postgres"]
+
+[dev-dependencies]
+# This crate itself with `test-support` (and so `postgres`): a plain
+# `cargo test --workspace` or `cargo clippy --workspace --all-targets` then
+# compiles, lints and runs the PostgreSQL half too (it prints SKIPPED without
+# WEMAILIT_TEST_DATABASE_URL). Dev-dependencies never reach the crates that
+# depend on this one, so the desktop build stays without PostgreSQL.
+wemailit-sql = { path = ".", features = ["test-support"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
+# A certificate for the sslrootcert test (already in the lockfile, as the engine's).
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[lints]
+workspace = true

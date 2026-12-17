@@ -13,7 +13,8 @@
  * closing) becomes a 500 `internal` error.
  */
 
-import { ApiError, type FieldProblem } from "./types.ts";
+import { parseMailSettingsLookup } from "./lookup.ts";
+import { ApiError, type FieldProblem, type MailSettingsLookup } from "./types.ts";
 
 /** Calls one command; resolves with its result, rejects with its error. */
 export type AccountInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -73,12 +74,20 @@ export interface AddAccountRequest {
   smtpPassword?: string | null | undefined;
   /** Both or neither: without them the Mailcow layout of the address's domain is used. */
   servers?: { imap: Endpoint; smtp: Endpoint } | undefined;
+  /** A login name other than the email address (Login Name); absent or null: the address. */
+  username?: string | null | undefined;
+  /**
+   * Server hosts that came from a lookup (Use These Settings) and are still in use, even
+   * after other edits (sec N1), and the ones Use A Server On A Private Network named and
+   * freed (sec N5, per host). The desktop app refuses a private address for every other
+   * host in `hosts`, checked at each connection of the add.
+   */
+  lookedUp?: { hosts: string[]; privateHosts: string[] } | undefined;
 }
 
 /** A command's error, with the fields it names. */
 export class AccountError extends ApiError {
   readonly fields: readonly FieldProblem[];
-  readonly retryAfterSeconds: number | undefined;
 
   constructor(
     message: string,
@@ -87,10 +96,9 @@ export class AccountError extends ApiError {
     fields: readonly FieldProblem[] = [],
     retryAfterSeconds?: number,
   ) {
-    super(message, status, code);
+    super(message, status, code, retryAfterSeconds);
     this.name = "AccountError";
     this.fields = fields;
-    this.retryAfterSeconds = retryAfterSeconds;
   }
 
   /** The problem with `field`, if the command named one. */
@@ -102,6 +110,11 @@ export class AccountError extends ApiError {
 export interface DesktopAccountsClient {
   list(): Promise<DesktopAccount[]>;
   detect(email: string): Promise<DetectedSettings>;
+  /**
+   * `account_lookup`: the settings the address's domain publishes, as a suggestion (nothing
+   * is signed in to). Stopped by `cancelAdd` (`409 conflict`). Absent: only `detect` is used.
+   */
+  lookup?(email: string): Promise<MailSettingsLookup>;
   add(request: AddAccountRequest): Promise<DesktopAccount>;
   /** Stops the running check of `add`, while it can still be stopped. */
   cancelAdd(): Promise<void>;
@@ -147,8 +160,8 @@ function fieldProblems(value: unknown): FieldProblem[] {
   );
 }
 
-/** A rejection as an `AccountError`. */
-function toError(err: unknown): AccountError {
+/** A rejection as an `AccountError` (also used by the link commands, `tauriLink.ts`). */
+export function toError(err: unknown): AccountError {
   if (
     isObject(err) &&
     typeof err.status === "number" &&
@@ -257,6 +270,12 @@ export class TauriAccountsClient implements DesktopAccountsClient {
     return { found: value.found, imap: endpoint(value.imap), smtp: endpoint(value.smtp) };
   }
 
+  async lookup(email: string): Promise<MailSettingsLookup> {
+    const lookup = parseMailSettingsLookup(await this.call("account_lookup", { email }));
+    if (!lookup) throw malformed();
+    return lookup;
+  }
+
   async add(request: AddAccountRequest): Promise<DesktopAccount> {
     return account(
       await this.call("account_add", {
@@ -265,6 +284,8 @@ export class TauriAccountsClient implements DesktopAccountsClient {
         password: request.password,
         smtpPassword: request.smtpPassword ?? null,
         ...(request.servers ? { imap: request.servers.imap, smtp: request.servers.smtp } : {}),
+        ...(request.username ? { username: request.username } : {}),
+        ...(request.servers && request.lookedUp ? { lookedUp: request.lookedUp } : {}),
       }),
     );
   }

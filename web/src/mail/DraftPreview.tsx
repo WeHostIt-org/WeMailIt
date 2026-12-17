@@ -7,7 +7,9 @@
 import { useState } from "react";
 
 import { useCompose } from "../compose/composeApi.ts";
+import { savedToSentText } from "../compose/composeState.ts";
 import { hostOf } from "../compose/draftRequest.ts";
+import { newIdempotencyKey } from "../compose/sendFlow.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { clock } from "./format.ts";
 import type { Conversation } from "./model.ts";
@@ -120,7 +122,38 @@ export function DraftCallout({ conversation }: { conversation: Conversation }) {
         </div>
       </div>
     );
+  // Sent holds the message now, so the draft is no longer the copy: the listing says so
+  // (`in_sent`: Save To Sent worked but the draft changed elsewhere and stays), and a Save
+  // To Sent in this tab says it at once, before the lists are loaded again.
+  const inSent =
+    entry?.sent === "in_sent"
+      ? "not_removed"
+      : entry?.sent === "kept_here"
+        ? compose.savedToSent.get(entry.messageId)
+        : undefined;
+  if (inSent !== undefined)
+    return (
+      <div className="callout draft-callout" role="note">
+        <Icon name="send" />
+        <div>
+          <strong>Sent · Now In Sent</strong>
+          <p>
+            The message is in Sent now. {savedToSentText(inSent)}
+            {inSent === "not_removed" ? " Discard Draft moves it to Trash." : ""} Sending this draft
+            again would send it a second time.
+          </p>
+        </div>
+      </div>
+    );
   // Sent already (drafts.html, view 7): it stays only as a copy, or until the next sync.
+  if (entry?.sent === "kept_here" && entry.sentCopyMissing === true && compose.savesDrafts)
+    return (
+      <SaveToSentCallout
+        key={entry.messageId}
+        accountId={conversation.accountId}
+        messageId={entry.messageId}
+      />
+    );
   if (entry?.sent === "kept_here")
     return (
       <div className="callout warn draft-callout" role="note">
@@ -156,6 +189,97 @@ export function DraftCallout({ conversation }: { conversation: Conversation }) {
           Saved to Drafts on {hostOf(account)}, {clock(conversation.lastDate)}. Edit Draft opens it
           in the composer, where it keeps saving as you write.
         </p>
+      </div>
+    </div>
+  );
+}
+
+type SaveToSentState =
+  | { kind: "idle" }
+  | { kind: "saving" }
+  /** In Sent: never offered again (the preview says so until the lists are loaded again). */
+  | { kind: "done" }
+  | { kind: "full" }
+  /** `429`: `throttled` WeMailIt's own limit (`rate_limited`), else `mail_busy`. */
+  | { kind: "busy"; throttled: boolean }
+  | { kind: "network" }
+  | { kind: "failed"; message: string };
+
+/**
+ * Round two (drafts.html, view 7, Copy In Sent Failed): Save To Sent puts the message as
+ * it was sent in Sent, and only then removes the draft. A press makes one key, kept for
+ * its retries, so trying again never makes two copies in Sent.
+ */
+function SaveToSentCallout({ accountId, messageId }: { accountId: string; messageId: string }) {
+  const compose = useCompose();
+  const [state, setState] = useState<SaveToSentState>({ kind: "idle" });
+  // Kept between tries of one press; a new one only after the draft is in Sent.
+  const [key, setKey] = useState<string | null>(null);
+  const saving = state.kind === "saving";
+  const press = () => {
+    if (saving || state.kind === "done") return;
+    const k = key ?? newIdempotencyKey();
+    setKey(k);
+    setState({ kind: "saving" });
+    void compose.saveToSent(accountId, messageId, k).then((result) => {
+      switch (result.kind) {
+        case "saved":
+          setKey(null);
+          setState({ kind: "done" });
+          break;
+        case "mailboxFull":
+          setState({ kind: "full" });
+          break;
+        case "busy":
+          setState({ kind: "busy", throttled: result.throttled });
+          break;
+        case "network":
+          setState({ kind: "network" });
+          break;
+        case "failed":
+          setState({ kind: "failed", message: result.message });
+          break;
+      }
+    });
+  };
+  const problem =
+    state.kind === "full"
+      ? "Your mailbox is full, so the copy was not saved in Sent. Make room on the server, then try again."
+      : state.kind === "busy"
+        ? state.throttled
+          ? "Too many draft requests in a short time, so the copy was not saved in Sent yet. Wait a moment, then try again."
+          : "This draft is being saved, or your mail is being synced, so the copy was not saved in Sent yet. Try again in a moment."
+        : state.kind === "network"
+          ? "The server could not be reached, so the copy was not saved in Sent."
+          : state.kind === "failed"
+            ? state.message
+            : null;
+  const tried = problem !== null;
+  return (
+    <div className="callout warn draft-callout">
+      <Icon name="alert" />
+      <div>
+        <strong>Sent, But The Copy In Sent Is Missing</strong>
+        <p>
+          The draft is kept here as your copy. Save To Sent puts it in Sent and then removes it from
+          Drafts. Sending it again would send it a second time.
+        </p>
+        {problem !== null && (
+          <p className="error" role="alert">
+            {problem} The draft stays here.
+          </p>
+        )}
+        <p className="visually-hidden" role="status">
+          {saving ? "Saving to Sent…" : ""}
+        </p>
+        {state.kind !== "done" && (
+          <div className="acts-row">
+            <button type="button" className="btn btn-secondary" disabled={saving} onClick={press}>
+              <Icon name={tried ? "refresh" : "send"} size="sm" />
+              {saving ? "Saving To Sent…" : tried ? "Try Again" : "Save To Sent"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

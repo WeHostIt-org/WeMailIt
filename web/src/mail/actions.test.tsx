@@ -1,9 +1,34 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { renderApp } from "../test/renderApp.tsx";
 import { READ_DWELL_MS } from "./MailView.tsx";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/**
+ * From here on the app's timers (the moment before a conversation is marked read among
+ * them) wait on a fake clock that only `dwell` moves. Once the timer under test has fired,
+ * `vi.useRealTimers()` hands back to the real clock for the answer that follows, so a busy
+ * machine can neither fire the timer early in the test's eyes nor eat the wait's budget.
+ */
+function holdTime() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+/** Moves the fake clock on by `ms` and lets the promises that follow settle. */
+async function dwell(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  for (let i = 0; i < 5; i += 1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+}
 
 const options = () =>
   within(screen.getByRole("listbox", { name: "Conversations" })).getAllByRole("option");
@@ -19,42 +44,46 @@ describe("mail actions with sample data", () => {
     const archive = action("Archive");
     expect(archive).not.toHaveAttribute("aria-disabled");
     expect(archive).toHaveAttribute("aria-keyshortcuts", "E");
+    // The sample source answers with promises only: the fake clock's turns settle the
+    // whole chain (the move, the list, the next conversation's body), however busy the
+    // machine is, so everything after is checked at once.
+    holdTime();
     fireEvent.click(archive);
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    expect(options()).toHaveLength(13);
     expect(options()[0]).toHaveAttribute("aria-selected", "true");
     expect(options()[0]).toHaveAccessibleName(/Invoice #4471/);
     expect(options()[0]).toHaveFocus();
-    await waitFor(() => {
-      expect(readerTitle()).toHaveTextContent("Invoice #4471");
-    });
+    expect(readerTitle()).toHaveTextContent("Invoice #4471");
     expect(within(reader()).queryByRole("alert")).toBeNull();
     // It is in the work account's Archive folder now.
     fireEvent.click(within(folders()).getByRole("button", { name: /^Archive/ }));
-    expect(
-      await screen.findByRole("option", { name: /Mailcow Cutover Weekend/ }),
-    ).toBeInTheDocument();
+    await dwell(0);
+    expect(screen.getByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeInTheDocument();
+    vi.useRealTimers();
   });
 
   it("moves to Trash with the Delete key, and never deletes from Trash", async () => {
     await renderApp();
     const first = options()[0];
     if (!first) throw new Error("no rows");
+    holdTime();
     fireEvent.click(first);
     first.focus();
     fireEvent.keyDown(first, { key: "Delete" });
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    expect(options()).toHaveLength(13);
     expect(screen.queryByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeNull();
     // In Trash, Delete is refused with a reason; nothing is removed.
     const trash = within(folders()).getAllByRole("button", { name: /^Trash/ })[0];
     if (!trash) throw new Error("no Trash folder");
     fireEvent.click(trash);
-    await screen.findByRole("option", { name: /Mailcow Cutover Weekend/ });
+    await dwell(0);
+    expect(screen.getByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeInTheDocument();
     fireEvent.click(action("Delete"));
-    expect(await within(reader()).findByRole("alert")).toHaveTextContent(
+    await dwell(0);
+    vi.useRealTimers();
+    expect(within(reader()).getByRole("alert")).toHaveTextContent(
       "These messages are already in Trash. WeMailIt does not delete mail permanently.",
     );
     expect(screen.getByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeInTheDocument();
@@ -87,10 +116,11 @@ describe("mail actions with sample data", () => {
     // The focus moves on to another row; Delete still changes the open conversation.
     const build = screen.getByRole("option", { name: /Nightly Build/ });
     build.focus();
+    holdTime();
     fireEvent.keyDown(build, { key: "Delete" });
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    vi.useRealTimers();
+    expect(options()).toHaveLength(13);
     expect(screen.queryByRole("option", { name: /Invoice #4471/ })).toBeNull();
     expect(screen.getByRole("option", { name: /Nightly Build/ })).toBeInTheDocument();
     // The conversation below it opened, with the focus on it.
@@ -126,33 +156,33 @@ describe("mail actions with sample data", () => {
     dialog.remove();
 
     // Chosen, the reading pane's shortcut works.
+    holdTime();
     fireEvent.click(first);
     fireEvent.keyDown(reader(), { key: "Delete" });
-    await waitFor(() => {
-      expect(options()).toHaveLength(13);
-    });
+    await dwell(0);
+    vi.useRealTimers();
+    expect(options()).toHaveLength(13);
     expect(screen.queryByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeNull();
   });
 
   it("does not mark the conversation opened after Archive read until it is chosen", async () => {
     await renderApp();
+    holdTime();
     fireEvent.click(action("Archive"));
-    await waitFor(() => {
-      expect(readerTitle()).toHaveTextContent("Invoice #4471");
-    });
-    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS * 1.5)));
+    await dwell(0);
+    expect(readerTitle()).toHaveTextContent("Invoice #4471");
+    await dwell(READ_DWELL_MS * 1.5);
     const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
     expect(invoice).toHaveAccessibleName(/Unread/);
     // Chosen (Enter on its row), it is marked read after the usual moment.
     fireEvent.keyDown(invoice, { key: "Enter" });
-    await waitFor(
-      () => {
-        expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
-          /Unread/,
-        );
-      },
-      { timeout: READ_DWELL_MS * 3 },
-    );
+    await dwell(READ_DWELL_MS);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
+        /Unread/,
+      );
+    });
   });
 
   it("flags and unflags the open conversation", async () => {
@@ -175,25 +205,26 @@ describe("mail actions with sample data", () => {
     await renderApp();
     const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
     expect(invoice).toHaveAccessibleName(/Unread/);
+    holdTime();
     fireEvent.click(invoice);
     expect(invoice).toHaveAccessibleName(/Unread/);
-    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS / 2)));
+    await dwell(READ_DWELL_MS / 2);
     expect(screen.getByRole("option", { name: /Invoice #4471/ })).toHaveAccessibleName(/Unread/);
-    await waitFor(
-      () => {
-        expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
-          /Unread/,
-        );
-      },
-      { timeout: READ_DWELL_MS * 3 },
-    );
+    await dwell(READ_DWELL_MS / 2);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
+        /Unread/,
+      );
+    });
   });
 
   it("does not mark a conversation read that was opened only briefly", async () => {
     await renderApp();
+    holdTime();
     fireEvent.click(screen.getByRole("option", { name: /Invoice #4471/ }));
     fireEvent.click(screen.getByRole("option", { name: /Nightly Build/ }));
-    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS * 1.5)));
+    await dwell(READ_DWELL_MS * 1.5);
     expect(screen.getByRole("option", { name: /Invoice #4471/ })).toHaveAccessibleName(/Unread/);
   });
 });
@@ -279,25 +310,91 @@ describe("mail actions with server mail", () => {
       .find((o) => /Unread/.test(o.getAttribute("aria-label") ?? ""));
     if (!unread) throw new Error("no unread conversation");
     fake.nextActions.push("unavailable");
+    holdTime();
     fireEvent.click(unread);
-    await waitFor(
-      () => {
-        expect(fake.exchanges.some((e) => e.path.endsWith("/flags") && e.status === 502)).toBe(
-          true,
-        );
-      },
-      { timeout: READ_DWELL_MS * 3 },
-    );
+    await dwell(READ_DWELL_MS);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(fake.exchanges.some((e) => e.path.endsWith("/flags") && e.status === 502)).toBe(true);
+    });
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(within(reader()).queryByRole("alert")).toBeNull();
   });
 
+  it("closes the tag list and gives the focus back when the Tag filter hides its rows", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await fake.mail.syncAccount("a1");
+    const tagId = (await fake.mail.createTag?.("Finance", "blue"))?.tagId ?? "";
+    const inbox = (await fake.mail.folders("a1")).find((f) => f.role === "inbox")?.id ?? "";
+    const ids = (await fake.mail.conversations(inbox, { offset: 0, limit: 50 })).items.map(
+      (c) => c.id,
+    );
+    await fake.mail.tagMail?.(inbox, { conversationIds: ids, tagId, add: true });
+    await renderApp({ source: "server", clients: fake });
+    await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ });
+
+    const chip = screen
+      .getAllByRole("button", { name: "Tag" })
+      .find((b) => b.getAttribute("aria-haspopup") === "listbox");
+    if (!chip) throw new Error("no Tag filter chip");
+    fireEvent.click(chip);
+    fireEvent.click(
+      within(screen.getByRole("listbox", { name: "Show Only One Tag" })).getByRole("option", {
+        name: "Finance",
+      }),
+    );
+    expect(options()).toHaveLength(ids.length);
+    const open = readerTitle().textContent;
+    fireEvent.click(action("Tag"));
+    const field = await screen.findByRole("combobox");
+    // 1 takes Finance off and keeps the list open; the filter hides the row at once.
+    fireEvent.keyDown(field, { key: "1" });
+    await waitFor(() => {
+      expect(screen.queryByRole("combobox")).toBeNull();
+    });
+    expect(options()).toHaveLength(ids.length - 1);
+    expect(readerTitle().textContent).not.toBe(open);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBeNull();
+    // Shortcuts work again: Delete moves the conversation now open to Trash.
+    const row = options()[0];
+    if (!row) throw new Error("no row left");
+    fireEvent.click(row);
+    fireEvent.keyDown(row, { key: "Delete" });
+    await waitFor(() => {
+      expect(fake.exchanges.some((e) => e.path.endsWith("/move"))).toBe(true);
+    });
+  });
+
+  it("sends two quick changes of one tag in the order they were made", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await fake.mail.syncAccount("a1");
+    await fake.mail.createTag?.("Finance", "blue");
+    await renderApp({ source: "server", clients: fake });
+    await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ });
+    fireEvent.click(action("Tag"));
+    const field = await screen.findByRole("combobox");
+    fireEvent.keyDown(field, { key: "1" });
+    fireEvent.keyDown(field, { key: "1" });
+    const tagging = () =>
+      fake.exchanges.filter((e) => e.path.startsWith("/mail/folders/") && e.path.endsWith("/tags"));
+    await waitFor(() => {
+      expect(tagging()).toHaveLength(2);
+    });
+    const sent = tagging().map((e) => (e.request as { add: boolean }).add);
+    expect(sent).toEqual([true, false]);
+  });
+
   it("the actions without a route stay not available", async () => {
     await serverMail();
-    for (const name of ["Tag", "Open in New Window"]) {
+    for (const name of ["Open in New Window"]) {
       expect(action(name), name).toHaveAttribute("aria-disabled", "true");
       expect(action(name), name).toHaveAccessibleDescription("Not Available Yet");
     }
+    // Tag has its routes now (design/mockups/tags.html).
+    expect(action("Tag")).not.toHaveAttribute("aria-disabled", "true");
   });
 
   it("More: Create Rule From This Message saves a rule from the open message", async () => {

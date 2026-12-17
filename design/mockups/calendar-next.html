@@ -1,0 +1,1158 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Calendar: Next Steps Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite") and calendar.html. Tokens added for these screens are
+   grouped under "Calendar Next (new)"; "Mockup-only" ones belong to the
+   review strip, the notes and the drawn phones.
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-tooltip-bg: #172027;
+  --color-tooltip-text: #ffffff;
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --cal-1-bg: var(--tag-cyan-bg);  --cal-1-fg: var(--tag-cyan-fg);
+  --cal-2-bg: var(--tag-green-bg); --cal-2-fg: var(--tag-green-fg);
+  --cal-3-bg: var(--tag-blue-bg);  --cal-3-fg: var(--tag-blue-fg);
+  --cal-4-bg: var(--tag-amber-bg); --cal-4-fg: var(--tag-amber-fg);
+  --cal-5-bg: var(--tag-pink-bg);  --cal-5-fg: var(--tag-pink-fg);
+  --cal-6-bg: #eee8f7;             --cal-6-fg: #5b3d99;
+  --color-cal-now: var(--color-brand);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0; --space-1: 2px; --space-2: 4px; --space-3: 6px; --space-4: 8px;
+  --space-5: 10px; --space-6: 12px; --space-7: 16px; --space-8: 20px; --space-9: 24px; --space-10: 32px;
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --folder-pad-y: 5px;
+
+  --radius-xs: 6px; --radius-sm: 7px; --radius-md: 8px; --radius-lg: 12px; --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --field-max: 440px;
+  --dialog-w: 420px;
+  --dialog-wide-w: 560px;
+  --toast-w: 460px;
+  --row-menu-w: 232px;
+  --skel-h: 10px;
+  --spin: 900ms linear infinite;
+  --z-sticky: 1;
+  --z-toast: 6;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --transition-fast: 120ms ease;
+
+  /* Calendar (as calendar.html / tokens.css) */
+  --cal-pane-w: 236px;
+  --time-gutter-w: 56px;
+  --hour-h: 44px;
+  --allday-row-h: 22px;
+  --mini-cell: 28px;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --gutter-touch: 16px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+  --z-scrim: 19;
+  --z-sheet: 20;
+
+  /* Calendar Next (new) */
+  --drag-ghost-opacity: 0.55;           /* where the event was, while moving */
+  --resize-handle-h: 6px;               /* grab strip at an event's bottom */
+  --fb-row-h: 30px;                     /* one person's row in Scheduling Assistant */
+  --fb-name-w: 220px;                   /* the name column there */
+  --fb-hours: 11;                       /* hours shown there, 8:00 to 19:00 */
+  --search-pane-w: 420px;               /* event search results */
+  --ics-preview-h: 220px;               /* import preview list, scroll beyond */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-tooltip-bg: #f3f5f7;
+  --color-tooltip-text: #171b1f;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --cal-6-bg: #2a2140;     --cal-6-fg: #cdb8ff;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; text-align: inherit; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: var(--space-1); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+.show-focus { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn.sm { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--cal-1-bg); color: var(--cal-1-fg); }
+.av-2 { background: var(--cal-4-bg); color: var(--cal-4-fg); }
+.av-3 { background: var(--cal-3-bg); color: var(--cal-3-fg); }
+.av-4 { background: var(--cal-2-bg); color: var(--cal-2-fg); }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.input, .select { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout b { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon { color: var(--color-danger); }
+.menu { position: absolute; z-index: var(--z-menu); min-width: var(--menu-min-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.menu-item .icon { color: var(--color-text-muted); }
+.menu-item:hover, .menu-item.hl { background: var(--color-surface-hover); }
+.menu-item .k { margin-left: auto; font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { position: relative; margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.radio-list { display: grid; gap: var(--space-4); margin-top: var(--space-6); font-size: var(--font-size-sm); }
+.radio-list label { display: flex; gap: var(--space-4); align-items: flex-start; line-height: var(--line-height-body); }
+.radio-list input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); }
+.radio-list .d { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.acts { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.toast { position: absolute; left: var(--space-8); right: var(--space-8); bottom: calc(var(--statusbar-h) + var(--space-7)); z-index: var(--z-toast); max-width: var(--toast-w); margin: var(--space-0) auto; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6); border-radius: var(--radius-md); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast span { flex: 1; }
+.toast .link-btn { color: inherit; text-decoration: underline; font-weight: var(--font-weight-semibold); }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* Strip, stage, views, notes (as the other mockups) */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .ctl-l + .segmented + .ctl-l { margin-top: var(--space-5); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.tbl-wrap { overflow-x: auto; }
+
+/* =====================================================================
+   CALENDAR WINDOW (as calendar.html)
+   ===================================================================== */
+.cshell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) var(--cal-pane-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top top" "rail pane main" "status status status"; overflow: hidden; background: var(--color-bg-app); }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before { content: ""; position: absolute; left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4); width: var(--stripe-width); border-radius: var(--radius-pill); background: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: 0; position: relative; }
+.topbar .spacer { flex: 1; }
+.search { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); flex: 0 1 var(--search-w); min-width: 0; font-size: var(--font-size-sm); }
+.search.active { border-color: var(--color-focus); box-shadow: var(--shadow-focus); color: var(--color-text); }
+.search .clear { margin-left: auto; }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.sync-chip.off .icon { color: var(--color-warning-text); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; }
+.statusbar .dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+.cal-pane { grid-area: pane; min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-4); background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; gap: var(--space-2); }
+.cal-acct { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-6) var(--space-0) var(--space-2); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted); }
+.acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; display: inline-block; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+.cal-row { position: relative; display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: var(--control-h); padding: var(--folder-pad-y) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.cal-row:hover { background: var(--color-surface-hover); }
+.cal-row .sw { width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg); flex: none; }
+.cal-row .sw.off { background: transparent; border: var(--border-width-strong) solid var(--ev-fg); }
+.cal-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-row .ro { color: var(--color-text-faint); display: inline-flex; }
+.cal-row.drop { background: var(--color-accent-soft); box-shadow: inset 0 0 0 var(--border-width-strong) var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.cal-row.nodrop { color: var(--color-text-faint); }
+.pane-foot { margin-top: auto; padding-top: var(--space-5); border-top: var(--border-width) solid var(--color-divider); display: grid; gap: var(--space-1); }
+.c1 { --ev-bg: var(--cal-1-bg); --ev-fg: var(--cal-1-fg); }
+.c2 { --ev-bg: var(--cal-2-bg); --ev-fg: var(--cal-2-fg); }
+.c3 { --ev-bg: var(--cal-3-bg); --ev-fg: var(--cal-3-fg); }
+.c4 { --ev-bg: var(--cal-4-bg); --ev-fg: var(--cal-4-fg); }
+.c5 { --ev-bg: var(--cal-5-bg); --ev-fg: var(--cal-5-fg); }
+.c6 { --ev-bg: var(--cal-6-bg); --ev-fg: var(--cal-6-fg); }
+.cal-main { grid-area: main; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-surface); }
+.cal-tools { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-bottom: var(--border-width) solid var(--color-border); }
+.cal-tools h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.cal-tools .spacer { flex: 1; }
+.tg-row { display: grid; grid-template-columns: var(--time-gutter-w) repeat(var(--days), minmax(0, 1fr)); }
+.tg-head { border-bottom: var(--border-width) solid var(--color-divider); }
+.tg-dh { padding: var(--space-3) var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); border-left: var(--border-width) solid var(--color-divider); }
+.tg-dh b { display: block; font-size: var(--font-size-lg); color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.tg-dh.today b { color: var(--color-cal-now); }
+.tg-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tg-gutter { display: grid; grid-auto-rows: var(--hour-h); font-size: var(--font-size-2xs); color: var(--color-text-faint); text-align: right; padding-right: var(--space-3); }
+.tg-hour { transform: translateY(calc(-1 * var(--space-3))); }
+.tg-day { position: relative; border-left: var(--border-width) solid var(--color-divider); background-image: linear-gradient(to bottom, var(--color-divider) var(--border-width), transparent var(--border-width)); background-size: 100% var(--hour-h); }
+.ev { position: absolute; left: var(--space-1); right: var(--space-2); padding: var(--space-1) var(--space-3); border-radius: var(--radius-xs); background: var(--ev-bg); color: var(--ev-fg); border-left: var(--stripe-width) solid var(--ev-fg); font-size: var(--font-size-xs); line-height: var(--line-height-tight); overflow: hidden; text-align: left; }
+.ev .ev-t { display: block; font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev .ev-m { display: block; }
+.ev.select, .ev.lifted { overflow: visible; }
+.ev.ghost { opacity: var(--drag-ghost-opacity); border-left-style: dashed; }
+.ev.lifted { z-index: var(--z-menu); box-shadow: 0 0 0 var(--border-width-strong) var(--color-accent); }
+.ev.select { background: var(--color-accent-soft); color: var(--color-accent-text); border: var(--border-width-strong) dashed var(--color-accent); }
+.ev.snapback { box-shadow: 0 0 0 var(--border-width-strong) var(--color-danger); }
+.ev .grip { position: absolute; left: 0; right: 0; bottom: 0; height: var(--resize-handle-h); cursor: ns-resize; background: linear-gradient(to bottom, transparent, var(--ev-fg)); opacity: 0.4; }
+.ev .ro-i { position: absolute; right: var(--space-2); top: var(--space-2); }
+.time-tip { position: absolute; z-index: var(--z-menu); left: calc(100% + var(--space-2)); top: var(--space-0); white-space: nowrap; padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); }
+.now-line { position: absolute; left: 0; right: 0; height: var(--border-width-strong); background: var(--color-cal-now); }
+
+/* Search results (new) */
+.sr-pane { position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--search-pane-w); z-index: var(--z-menu); background: var(--color-surface-raised); border-left: var(--border-width) solid var(--color-border-strong); display: flex; flex-direction: column; }
+.sr-head { padding: var(--space-5) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); display: flex; align-items: center; gap: var(--space-4); }
+.sr-head h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); flex: 1; }
+.sr-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.sr-day { padding: var(--space-2) var(--row-pad-x); background: var(--color-surface-sunken); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.sr-row { display: grid; grid-template-columns: var(--stripe-width) minmax(0, 1fr) auto; gap: var(--space-5); width: 100%; padding: var(--row-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-divider); text-align: left; font-size: var(--font-size-sm); }
+.sr-row:hover { background: var(--color-surface-hover); }
+.sr-row[aria-selected="true"] { background: var(--color-surface-selected); }
+.sr-row .bar { background: var(--ev-fg); border-radius: var(--radius-pill); }
+.sr-row .t { font-weight: var(--font-weight-medium); }
+.sr-row .t mark { background: var(--color-warning-soft); color: inherit; border-radius: var(--space-1); }
+.sr-row .m { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.sr-row .w { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sr-foot { padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.skel { display: grid; gap: var(--space-3); padding: var(--row-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-divider); }
+.skel span { display: block; height: var(--skel-h); border-radius: var(--radius-pill); background: var(--color-surface-sunken); width: 70%; }
+.skel span + span { width: 40%; }
+
+/* Scheduling Assistant (new) */
+.fb { margin-top: var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow-x: auto; background: var(--color-surface); }
+.fb-grid { display: grid; grid-template-columns: var(--fb-name-w) minmax(calc(var(--fb-hours) * var(--space-10) * 2), 1fr); min-width: 0; }
+.fb-name { display: flex; align-items: center; gap: var(--space-4); height: var(--fb-row-h); padding: var(--space-0) var(--space-5); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fb-name .r { margin-left: auto; color: var(--color-text-faint); font-size: var(--font-size-2xs); }
+.fb-name.head, .fb-line.head { border-top: var(--space-0); height: var(--fb-row-h); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.fb-line { position: relative; height: var(--fb-row-h); border-top: var(--border-width) solid var(--color-divider); border-left: var(--border-width) solid var(--color-divider); background-image: linear-gradient(to right, var(--color-divider) var(--border-width), transparent var(--border-width)); background-size: calc(100% / var(--fb-hours)) 100%; }
+.fb-line.head { display: grid; grid-template-columns: repeat(var(--fb-hours), 1fr); align-items: center; background: none; }
+.fb-line.head span { padding-left: var(--space-2); }
+.busy { position: absolute; top: var(--space-2); bottom: var(--space-2); border-radius: var(--space-1); background: var(--color-border-strong); }
+.busy.tent { background: repeating-linear-gradient(135deg, var(--color-border-strong) 0 var(--space-1), transparent var(--space-1) var(--space-3)); border: var(--border-width) solid var(--color-border-strong); }
+.busy.away { background: var(--color-brand); }
+.unk { position: absolute; inset: var(--space-2) var(--space-0); background: repeating-linear-gradient(90deg, var(--color-surface-sunken) 0 var(--space-4), transparent var(--space-4) var(--space-7)); display: flex; align-items: center; padding-left: var(--space-4); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.slot { position: absolute; top: 0; bottom: 0; background: var(--color-accent-soft); border-left: var(--border-width-strong) solid var(--color-accent); border-right: var(--border-width-strong) solid var(--color-accent); opacity: 0.8; }
+.fb-legend { display: flex; flex-wrap: wrap; gap: var(--space-7); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.fb-legend span { display: inline-flex; align-items: center; gap: var(--space-3); }
+.fb-legend i { display: inline-block; width: var(--space-7); height: var(--space-4); border-radius: var(--space-1); }
+.sugg { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
+.sugg .btn[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); }
+.page { padding: var(--space-8) var(--space-9) var(--space-10); overflow-y: auto; min-height: 0; flex: 1; }
+.page h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(var(--field-max) / 2), 1fr)); gap: var(--space-6); margin-top: var(--space-6); max-width: var(--reader-max); }
+
+/* Subscribe and import (new) */
+.ics-list { max-height: var(--ics-preview-h); overflow-y: auto; margin-top: var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); }
+.ics-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-5); align-items: center; padding: var(--space-4) var(--space-5); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); }
+.ics-row:first-child { border-top: var(--space-0); }
+.ics-row input { accent-color: var(--color-accent); margin: var(--space-0); }
+.ics-row .m { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.ics-row.skip { color: var(--color-text-faint); }
+.sum-line { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+
+/* =====================================================================
+   PHONE (frames as phone-layout.html)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.tap.txt { padding: var(--space-0) var(--space-5); font-size: var(--font-size-touch-md); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: 0; padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.ti { width: 100%; height: var(--touch-min); padding: var(--space-0) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-touch-input); color: var(--color-text); }
+.phone .sr-row { font-size: var(--font-size-touch-sm); min-height: var(--touch-min); }
+.phone .tg-day { min-height: calc(var(--hour-h) * 8); }
+.ph-pad { padding: var(--gutter-touch); display: grid; gap: var(--space-6); }
+.ph-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-sheet); display: flex; flex-direction: column; background: var(--color-surface-raised); border-top: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0); }
+.sheet-handle { align-self: center; width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) var(--space-0) var(--space-2); }
+.sheet-head { padding: var(--space-3) var(--gutter-touch) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.sheet-head h3 { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.sheet-body { padding: var(--space-2) var(--space-0) var(--space-4); }
+.sheet-item { width: 100%; min-height: var(--sheet-item-h); display: flex; align-items: center; gap: var(--space-7); padding: var(--space-0) var(--gutter-touch); font-size: var(--font-size-touch-md); text-align: left; }
+.sheet-item .icon { color: var(--color-text-muted); }
+.sheet-item .sw { width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-xs); background: var(--ev-fg); }
+.sheet-note { padding: var(--space-3) var(--gutter-touch) var(--space-5); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="M4.5 12h15M15.5 8l4 4-4 4"/><path d="M4.5 6v12"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 19.5h14"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-recent" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4"/><path d="M12 8v4.5l3 1.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><path d="M3.5 18.5c.8-2.8 2.8-4.2 5.5-4.2s4.7 1.4 5.5 4.2"/><circle cx="16.5" cy="8.5" r="2.5"/><path d="M15.5 13.5c2.4 0 4.2 1.3 5 3.8"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4.5 11V9a3 3 0 0 1 3-3h12M16.5 3l3 3-3 3M19.5 13v2a3 3 0 0 1-3 3h-12M7.5 21l-3-3 3-3"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7 18.5h10a4 4 0 0 0 1-7.9A6 6 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18.5z"/><path d="M4 4l16 16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.1M12 12h.1M18 12h.1"/></symbol>
+  </defs>
+</svg>
+
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="drag" aria-pressed="true">1 Drag To Create And Move</button>
+    <button type="button" data-view="move" aria-pressed="false">2 Move Or Copy To A Calendar</button>
+    <button type="button" data-view="search" aria-pressed="false">3 Search Events</button>
+    <button type="button" data-view="fb" aria-pressed="false">4 Scheduling Assistant</button>
+    <button type="button" data-view="sub" aria-pressed="false">5 Subscribe And Import</button>
+    <button type="button" data-view="phone" aria-pressed="false">6 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">7 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to a mail server; all names are invented.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+</div>
+
+<main class="stage" id="stage">
+
+<!-- ===================== 1. Drag ===================== -->
+<section class="view fill" data-view="drag" aria-label="Drag To Create And Move" >
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="calendar"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="cal-pane" aria-label="Calendars" data-pane></nav>
+      <section class="cal-main" aria-label="Week Of 30 November 2026">
+        <div class="cal-tools"><button type="button" class="btn btn-secondary sm">Today</button><button type="button" class="icon-btn" aria-label="Previous Week"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><button type="button" class="icon-btn" aria-label="Next Week"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button><h2>30 Nov – 4 Dec 2026</h2><span class="spacer"></span><div class="segmented" role="group" aria-label="Calendar View"><button type="button" aria-pressed="false">Day</button><button type="button" aria-pressed="true">Week</button><button type="button" aria-pressed="false">Month</button><button type="button" aria-pressed="false">Agenda</button></div></div>
+        <div class="tg-row tg-head" style="--days: 5"><span></span><div class="tg-dh today">Mon<b>30</b></div><div class="tg-dh">Tue<b>1</b></div><div class="tg-dh">Wed<b>2</b></div><div class="tg-dh">Thu<b>3</b></div><div class="tg-dh">Fri<b>4</b></div></div>
+        <div class="tg-scroll">
+          <div class="tg-row" style="--days: 5">
+            <div class="tg-gutter" aria-hidden="true"><span class="tg-hour">8:00</span><span class="tg-hour">9:00</span><span class="tg-hour">10:00</span><span class="tg-hour">11:00</span><span class="tg-hour">12:00</span><span class="tg-hour">13:00</span><span class="tg-hour">14:00</span><span class="tg-hour">15:00</span><span class="tg-hour">16:00</span><span class="tg-hour">17:00</span></div>
+            <div class="tg-day" aria-label="Monday 30 November">
+              <div class="now-line" style="top: calc(var(--hour-h) * 2.53)" aria-hidden="true"></div>
+              <button type="button" class="ev c1" style="top: calc(var(--hour-h) * 1); height: calc(var(--hour-h) * 1 - var(--space-1))"><span class="ev-t">Stand-Up</span><span class="ev-m">9:00 – 10:00</span></button>
+              <!-- create by dragging -->
+              <div class="ev select is-new" data-for="dg" data-v="create" style="top: calc(var(--hour-h) * 5); height: calc(var(--hour-h) * 1.5)"><span class="ev-t">New Event</span><span class="ev-m">13:00 – 14:30</span><span class="time-tip">13:00 – 14:30 · 1 h 30 min</span></div>
+            </div>
+            <div class="tg-day" aria-label="Tuesday 1 December">
+              <!-- move -->
+              <div class="ev c3 ghost" data-for="dg" data-v="move series meeting failed" style="top: calc(var(--hour-h) * 2); height: calc(var(--hour-h) * 1 - var(--space-1))" aria-hidden="true"><span class="ev-t">Design Review</span><span class="ev-m">10:00 – 11:00</span></div>
+              <button type="button" class="ev c3" data-for="dg" data-v="create resize ro offline keys" style="top: calc(var(--hour-h) * 2); height: calc(var(--hour-h) * 1 - var(--space-1))"><span class="ev-t">Design Review</span><span class="ev-m">10:00 – 11:00</span><span class="grip" aria-hidden="true"></span></button>
+              <div class="ev c3 lifted show-focus" data-for="dg" data-v="keys" style="top: calc(var(--hour-h) * 5); height: calc(var(--hour-h) * 1 - var(--space-1))"><span class="ev-t">Design Review</span><span class="ev-m">Tue 13:00 – 14:00</span></div>
+            </div>
+            <div class="tg-day" aria-label="Wednesday 2 December">
+              <div class="ev c3 lifted is-new" data-for="dg" data-v="move series meeting" style="top: calc(var(--hour-h) * 6.5); height: calc(var(--hour-h) * 1 - var(--space-1))"><span class="ev-t">Design Review</span><span class="ev-m">Wed 14:30 – 15:30</span><span class="time-tip">Wed 2 Dec · 14:30 – 15:30</span></div>
+              <div class="ev c3 snapback" data-for="dg" data-v="failed" style="top: calc(var(--hour-h) * 6.5); height: calc(var(--hour-h) * 1 - var(--space-1))"><span class="ev-t">Design Review</span><span class="ev-m">Saving…</span></div>
+              <button type="button" class="ev c4" style="top: calc(var(--hour-h) * 1.5); height: calc(var(--hour-h) * 2 - var(--space-1))"><span class="ev-t">Supplier Visit</span><span class="ev-m">9:30 – 11:30</span></button>
+            </div>
+            <div class="tg-day" aria-label="Thursday 3 December">
+              <button type="button" class="ev c2" data-for="dg" data-v="create move series meeting failed ro offline keys" style="top: calc(var(--hour-h) * 3); height: calc(var(--hour-h) * 1 - var(--space-1))"><span class="ev-t">Dentist</span><span class="ev-m">11:00 – 12:00</span></button>
+              <div class="ev c2 lifted is-new" data-for="dg" data-v="resize" style="top: calc(var(--hour-h) * 3); height: calc(var(--hour-h) * 1.75 - var(--space-1))"><span class="ev-t">Dentist</span><span class="ev-m">11:00 – 12:45</span><span class="grip" aria-hidden="true"></span><span class="time-tip" style="top: auto; bottom: var(--space-0)">Ends 12:45 · 1 h 45 min</span></div>
+            </div>
+            <div class="tg-day" aria-label="Friday 4 December">
+              <button type="button" class="ev c6" style="top: calc(var(--hour-h) * 2); height: calc(var(--hour-h) * 1.5 - var(--space-1))"><span class="ev-t">Board Meeting</span><span class="ev-m">10:00 – 11:30</span><svg class="icon sm ro-i" aria-label="Read Only"><use href="#i-lock"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <!-- dialogs -->
+        <div class="scrim" data-for="dg" data-v="series"><div class="dialog is-new" role="dialog" aria-modal="true" aria-labelledby="sr-h">
+          <h2 class="dlg-title" id="sr-h">Move A Repeating Event</h2>
+          <p class="dlg-text">"Design Review" repeats every Tuesday. You moved this one to <b>Wednesday 2 December, 14:30</b>.</p>
+          <div class="radio-list" role="radiogroup" aria-label="Which Events">
+            <label><input type="radio" name="sr" checked><span>Only This One<span class="d">The others stay on Tuesdays.</span></span></label>
+            <label><input type="radio" name="sr"><span>This One And All After It<span class="d">From 2 December, every Wednesday at 14:30. Earlier ones stay.</span></span></label>
+            <label><input type="radio" name="sr"><span>All Events In The Series<span class="d">Every Tuesday moves the same way. Days changed on their own keep their own times.</span></span></label>
+          </div>
+          <div class="acts"><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-primary">Move</button></div>
+        </div></div>
+        <div class="scrim" data-for="dg" data-v="meeting"><div class="dialog is-new" role="dialog" aria-modal="true" aria-labelledby="mt-h">
+          <h2 class="dlg-title" id="mt-h">Send The New Time To 4 People?</h2>
+          <p class="dlg-text">You organize "Design Review". Moving it to <b>Wednesday 2 December, 14:30 – 15:30</b> changes it for Ben Castillo, Lee Park, Mira Okafor and Sam Ortiz.</p>
+          <div class="acts"><button type="button" class="btn btn-ghost">Cancel The Move</button><span class="spacer"></span><button type="button" class="btn btn-secondary">Edit The Event First</button><button type="button" class="btn btn-primary">Move And Send</button></div>
+        </div></div>
+        <div class="toast" data-for="dg" data-v="failed" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>"Design Review" could not be moved: the calendar service did not answer. It is back on Tuesday.</span><button type="button" class="link-btn">Try Again</button></div>
+        <div class="toast" data-for="dg" data-v="ro" role="status"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>"Board Meeting" is in a calendar shared with you read only, so it cannot be moved.</span><button type="button" class="link-btn">Copy To My Calendar</button></div>
+        <div class="toast" data-for="dg" data-v="offline" role="status"><svg class="icon" aria-hidden="true"><use href="#i-cloud-off"/></svg><span>You are offline. Events can be moved again when the connection is back.</span></div>
+        <div class="toast" data-for="dg" data-v="keys" role="status"><svg class="icon" aria-hidden="true"><use href="#i-move"/></svg><span>Moving "Design Review": Tuesday 13:00. Arrows move it, Shift with Up or Down changes its length, Enter saves, Escape cancels.</span></div>
+      </section>
+      <footer class="statusbar"><span><span class="dot"></span>Calendars Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-dg-h">
+    <h2 class="notes-h" id="n-dg-h">About This View</h2>
+    <p class="notes-p">Today you make an event with New Event and change its time in the editor; the grid only swipes (CalendarView.tsx, CalendarParts.tsx). eM Client lets you drag across empty time to create, drag an event to move it, and drag its bottom edge to change its length.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-dg">Drag</span>
+      <div class="segmented" role="group" aria-labelledby="c-dg" data-ctl="dg">
+        <button type="button" data-v="create" aria-pressed="true">Drag To Create</button>
+        <button type="button" data-v="move" aria-pressed="false">Moving</button>
+        <button type="button" data-v="resize" aria-pressed="false">Changing Length</button>
+        <button type="button" data-v="series" aria-pressed="false">Repeating</button>
+        <button type="button" data-v="meeting" aria-pressed="false">Meeting</button>
+        <button type="button" data-v="failed" aria-pressed="false">Not Saved</button>
+        <button type="button" data-v="ro" aria-pressed="false">Read Only</button>
+        <button type="button" data-v="offline" aria-pressed="false">Offline</button>
+        <button type="button" data-v="keys" aria-pressed="false">Keyboard</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Drag across empty time</b> in Day or Week: on release the quick-create box opens (title, calendar, More Details), as eM Client. A plain click does nothing, so a stray click does not make events. In Month, drag across days makes an all-day event.</li>
+        <li><b>Times snap to 15 minutes</b>; holding Alt snaps to 5. A label next to the pointer shows the time and length.</li>
+        <li><b>Moving</b> leaves a faded outline where it was. Dropping saves straight away, with Undo on a note for 10 seconds.</li>
+        <li><b>Repeating events</b> ask Only This One / This One And All After It / All Events In The Series (the same choice the editor uses). <b>Meetings you organize</b> ask before sending; Cancel puts it back. <b>Meetings you were invited to</b> cannot be moved (as today in the editor).</li>
+        <li><b>Read-only calendars and offline</b>: the event does not lift; a note says why.</li>
+        <li><b>If saving fails</b> the event slides back and the note offers Try Again; changed on the server meanwhile uses the existing "changed elsewhere" dialog.</li>
+        <li><b>Keyboard and touch.</b> With an event focused, M starts moving (arrows by 15 minutes or a day, Shift+Up/Down for length, Enter, Escape); the same is in the event's "…" menu. On touch, press and hold to lift.</li>
+        <li>Desktop app and web behave the same.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>1</b> to <b>4</b>.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 2. Move or copy to a calendar ===================== -->
+<section class="view fill" data-view="move" aria-label="Move Or Copy To A Calendar" hidden>
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="calendar"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="cal-pane" aria-label="Calendars" data-pane="drop"></nav>
+      <section class="cal-main" aria-label="Event">
+        <div class="page">
+          <h1>Design Review</h1>
+          <p class="help" style="margin-top: var(--space-3)">Tuesday 1 December 2026 · 10:00 – 11:00 · Repeats every Tuesday</p>
+          <div class="form-grid">
+            <div class="field is-new" style="position: relative"><label for="cp">Calendar</label>
+              <button type="button" class="select" id="cp" aria-expanded="true" style="display: flex; align-items: center; gap: var(--space-4); text-align: left"><span class="c3" style="width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg)"></span>Work · dana.reyes@example.com</button>
+              <div class="menu" data-for="mv" data-v="pick" role="listbox" aria-label="Calendar" style="top: calc(100% + var(--space-2)); left: 0; right: 0">
+                <p class="sub-head" style="padding: var(--space-3) var(--space-4) var(--space-0); margin: 0">dana.reyes@example.com</p>
+                <div class="menu-item hl c3" role="option" aria-selected="true"><span class="sw" style="width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg)"></span>Work<span class="k"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span></div>
+                <div class="menu-item c1" role="option"><span style="width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg)"></span>Personal</div>
+                <div class="menu-item c6" role="option" aria-disabled="true" style="color: var(--color-text-faint)"><span style="width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg)"></span>Board (Read Only)</div>
+                <div class="menu-sep"></div>
+                <p class="sub-head" style="padding: var(--space-0) var(--space-4); margin: 0">dana@example.net</p>
+                <div class="menu-item c5" role="option" aria-disabled="true" style="color: var(--color-text-faint)"><span style="width: var(--icon-sm); height: var(--icon-sm); border-radius: var(--radius-xs); background: var(--ev-fg)"></span>Family<span class="k">Not for meetings</span></div>
+              </div>
+            </div>
+            <div class="field"><span class="field-l">Repeats</span><span class="help">Every Tuesday · moving it moves the whole series</span></div>
+          </div>
+          <div class="callout" style="margin-top: var(--space-8); max-width: var(--reader-max)" data-for="mv" data-v="pick"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><p>Moving to another calendar moves the whole series and all its changed occurrences. Other people in the meeting are not told: nothing about the meeting changes for them.</p></div></div>
+          <div class="callout warn" style="margin-top: var(--space-8); max-width: var(--reader-max)" data-for="mv" data-v="half" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>In Personal And Still In Work</b><p>"Design Review" is in both Personal and Work. The mail server did not remove the original. A copy of the original is kept under Recently Deleted until this is settled.</p><div class="acts-row"><button type="button" class="btn btn-ghost sm">Later</button><button type="button" class="btn btn-secondary sm">Check Again</button><button type="button" class="btn btn-secondary sm">Keep Both</button><button type="button" class="btn btn-primary sm">Remove The Original</button></div></div></div>
+          <div class="callout" style="margin-top: var(--space-8); max-width: var(--reader-max)" data-for="mv" data-v="shared"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><div><b>In Board, Shared With You Read Only</b><p>You cannot change it, but you can keep your own copy. The copy does not follow later changes and is not a meeting invitation.</p><div class="acts-row"><button type="button" class="btn btn-primary sm is-new"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg>Copy To My Calendar…</button></div></div></div>
+        </div>
+        <div class="toast" data-for="mv" data-v="drag done" role="status"><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span data-for="mv" data-v="drag">Drop on a calendar: moves "Design Review" there. Hold Ctrl to copy.</span><span data-for="mv" data-v="done">"Design Review" moved to Personal.</span><button type="button" class="link-btn" data-for="mv" data-v="done">Undo</button></div>
+        <div class="scrim" data-for="mv" data-v="cross"><div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="cx-h" aria-describedby="cx-d">
+          <h2 class="dlg-title" id="cx-h">This Meeting Cannot Move To Another Account</h2>
+          <p class="dlg-text" id="cx-d">"Design Review" has 4 people invited by <b>dana.reyes@example.com</b>. In <b>dana@example.net</b> their answers would no longer reach you. You can copy it there as your own event without people instead.</p>
+          <div class="acts"><button type="button" class="btn btn-secondary">Copy Without People</button><button type="button" class="btn btn-primary">Close</button></div>
+        </div></div>
+      </section>
+      <footer class="statusbar"><span><span class="dot"></span>Calendars Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-mv-h">
+    <h2 class="notes-h" id="n-mv-h">About This View</h2>
+    <p class="notes-p">docs/calendar.md lists "moving an event to another calendar" and "Copy To My Calendar" as not supported. The editor's Calendar box is fixed after saving.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-mv">Move</span>
+      <div class="segmented" role="group" aria-labelledby="c-mv" data-ctl="mv">
+        <button type="button" data-v="pick" aria-pressed="true">Choosing A Calendar</button>
+        <button type="button" data-v="drag" aria-pressed="false">Dragging To The List</button>
+        <button type="button" data-v="done" aria-pressed="false">Moved, With Undo</button>
+        <button type="button" data-v="half" aria-pressed="false">Half Done</button>
+        <button type="button" data-v="cross" aria-pressed="false">Meeting, Other Account</button>
+        <button type="button" data-v="shared" aria-pressed="false">Read-Only Event</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Three ways, as eM Client:</b> change the Calendar box in the editor; drag the event onto a calendar in the left list (Ctrl copies); or "…" → Move To Calendar / Copy To Calendar.</li>
+        <li><b>How it is done:</b> copy first, check the copy, then remove the original, with a copy kept under Recently Deleted. If the second step fails, both stay and the note says so.</li>
+        <li><b>Same account:</b> meetings keep their people and answers. <b>Other account:</b> only events without people; a meeting offers Copy Without People.</li>
+        <li><b>Copy To My Calendar</b> for read-only and shared events makes a new event with a new identity, no people, and a line in the notes saying where it came from.</li>
+        <li>Read-only calendars are greyed in the picker with "(Read Only)" in the label, not only by colour.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>5</b> to <b>7</b>.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 3. Search ===================== -->
+<section class="view fill" data-view="search" aria-label="Search Events" hidden>
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="calendar"></aside>
+      <header class="topbar" data-top="search"></header>
+      <nav class="cal-pane" aria-label="Calendars" data-pane></nav>
+      <section class="cal-main" aria-label="Week">
+        <div class="cal-tools"><h2>30 Nov – 4 Dec 2026</h2></div>
+        <div class="tg-row tg-head" style="--days: 5"><span></span><div class="tg-dh today">Mon<b>30</b></div><div class="tg-dh">Tue<b>1</b></div><div class="tg-dh">Wed<b>2</b></div><div class="tg-dh">Thu<b>3</b></div><div class="tg-dh">Fri<b>4</b></div></div>
+        <div class="sr-pane is-new" role="region" aria-labelledby="sr-title">
+          <div class="sr-head"><h2 id="sr-title">Events Matching "review"</h2><button type="button" class="icon-btn" aria-label="Close Search"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+          <div class="sr-scroll" data-for="se" data-v="results offline">
+            <div role="listbox" aria-label="Results">
+              <div class="sr-day">Upcoming</div>
+              <button type="button" class="sr-row c3" role="option" aria-selected="true"><span class="bar"></span><span><span class="t">Design <mark>Review</mark></span><span class="m">Work · Repeats every Tuesday</span></span><span class="w">Tue 1 Dec, 10:00</span></button>
+              <button type="button" class="sr-row c4" role="option"><span class="bar"></span><span><span class="t">Budget <mark>Review</mark> With Finance</span><span class="m">Work · Room 3</span></span><span class="w">Thu 10 Dec, 14:00</span></button>
+              <button type="button" class="sr-row c1" role="option"><span class="bar"></span><span><span class="t">Car Service</span><span class="m">Personal · notes: "annual <mark>review</mark> of tyres"</span></span><span class="w">Mon 4 Jan, 8:30</span></button>
+              <div class="sr-day">Past</div>
+              <button type="button" class="sr-row c3" role="option"><span class="bar"></span><span><span class="t">Quarterly <mark>Review</mark></span><span class="m">Work</span></span><span class="w">Fri 2 Oct, 9:00</span></button>
+            </div>
+          </div>
+          <div class="sr-scroll" data-for="se" data-v="busy" role="status" aria-label="Searching">
+            <div class="skel"><span></span><span></span></div><div class="skel"><span></span><span></span></div><div class="skel"><span></span><span></span></div>
+          </div>
+          <div class="sr-scroll" data-for="se" data-v="none"><div class="empty"><span class="empty-icon"><svg class="icon lg" aria-hidden="true"><use href="#i-search"/></svg></span><h2>No Events Match "reveiw"</h2><p>Searched titles, places, notes and people in 6 calendars, from 2 years back to 2 years ahead.</p></div></div>
+          <div class="sr-foot" data-for="se" data-v="results busy none">Searches titles, places, notes and people in the calendars you show. 1 hidden calendar (Family) is not searched. <button type="button" class="link-btn">Search It Too</button></div>
+          <div class="sr-foot" data-for="se" data-v="offline"><svg class="icon sm" aria-hidden="true" style="vertical-align: middle"><use href="#i-cloud-off"/></svg> Offline: searched the events stored on this computer (synced 10:32).</div>
+        </div>
+      </section>
+      <footer class="statusbar"><span><span class="dot"></span>Calendars Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-se-h">
+    <h2 class="notes-h" id="n-se-h">About This View</h2>
+    <p class="notes-p">The search box in Calendar searches events; today it is not offered (docs/calendar.md "searching events"). eM Client shows matching events as a list and jumps to one on click.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-se">Search</span>
+      <div class="segmented" role="group" aria-labelledby="c-se" data-ctl="se">
+        <button type="button" data-v="results" aria-pressed="true">Results</button>
+        <button type="button" data-v="busy" aria-pressed="false">Searching</button>
+        <button type="button" data-v="none" aria-pressed="false">None Found</button>
+        <button type="button" data-v="offline" aria-pressed="false">Offline</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Searches the stored copy</b> of events (server for web, computer for desktop): title, place, notes, organiser and people. A repeating event shows once, at its next time.</li>
+        <li><b>Results</b> come in a panel over the week: Upcoming first (soonest first), then Past (newest first). Choosing one jumps the calendar to it and opens it; the panel stays until closed.</li>
+        <li><b>Hidden calendars are not searched</b>, and the panel says so with a way to include them.</li>
+        <li>Matched words are marked, and not by colour alone (the mark has its own background and the result says where the match was).</li>
+        <li><b>Keyboard.</b> Ctrl+E or / focuses search; Down moves into results; Enter opens; Escape closes.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>8</b> and <b>9</b>.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 4. Scheduling Assistant ===================== -->
+<section class="view fill" data-view="fb" aria-label="Scheduling Assistant" hidden>
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="calendar"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="cal-pane" aria-label="Calendars" data-pane></nav>
+      <section class="cal-main" aria-label="New Meeting">
+        <div class="page">
+          <div style="display: flex; gap: var(--space-4); align-items: center; flex-wrap: wrap"><h1 style="flex: 1">Planning Session</h1><div class="segmented is-new" role="group" aria-label="Editor Page"><button type="button" aria-pressed="false">Details</button><button type="button" aria-pressed="true">Scheduling Assistant</button></div></div>
+          <p class="help" style="margin-top: var(--space-3)">Thursday 3 December 2026 · <b>14:00 – 15:00</b></p>
+
+          <div class="callout" data-for="fb" data-v="noserver" style="margin-top: var(--space-6); max-width: var(--reader-max)"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><b>Busy Times Are Not Available</b><p>The calendar service of dana@example.net does not share busy times, so WeMailIt cannot show when people are free. You can still invite them and they can answer.</p></div></div>
+
+          <div class="fb is-new" data-for="fb" data-v="normal loading focus">
+            <div class="fb-grid" role="table" aria-label="Busy Times, Thursday 3 December">
+              <div class="fb-name head" role="columnheader">Person</div>
+              <div class="fb-line head" role="columnheader"><span>8</span><span>9</span><span>10</span><span>11</span><span>12</span><span>13</span><span>14</span><span>15</span><span>16</span><span>17</span><span>18</span></div>
+              <div class="fb-name" role="rowheader"><span class="avatar sm av-1">DR</span>You<span class="r">Organiser</span></div>
+              <div class="fb-line" role="cell" aria-label="Busy 9:00 to 10:00, 11:00 to 12:00"><span class="busy" style="left: calc(100% / 11 * 1); width: calc(100% / 11)"></span><span class="busy" style="left: calc(100% / 11 * 3); width: calc(100% / 11)"></span><span class="slot" style="left: calc(100% / 11 * 6); width: calc(100% / 11)"></span></div>
+              <div class="fb-name" role="rowheader"><span class="avatar sm av-3">LP</span>Lee Park<span class="r">Required</span></div>
+              <div class="fb-line" role="cell" aria-label="Busy 13:00 to 14:30"><span class="busy" style="left: calc(100% / 11 * 5); width: calc(100% / 11 * 1.5)" data-for="fb" data-v="normal focus"></span><span class="unk" data-for="fb" data-v="loading"><svg class="icon sm spin" aria-hidden="true"><use href="#i-loader"/></svg>&nbsp;Loading…</span><span class="slot" style="left: calc(100% / 11 * 6); width: calc(100% / 11)"></span></div>
+              <div class="fb-name" role="rowheader"><span class="avatar sm av-4">SO</span>Sam Ortiz<span class="r">Required</span></div>
+              <div class="fb-line" role="cell" aria-label="Tentative 15:00 to 16:00; away from 17:00"><span class="busy tent" style="left: calc(100% / 11 * 7); width: calc(100% / 11)"></span><span class="busy away" style="left: calc(100% / 11 * 9); width: calc(100% / 11 * 2)"></span><span class="slot" style="left: calc(100% / 11 * 6); width: calc(100% / 11)"></span></div>
+              <div class="fb-name" role="rowheader"><span class="avatar sm">MO</span>mira@harbour-hall.example.org<span class="r">Optional</span></div>
+              <div class="fb-line" role="cell" aria-label="Unknown: outside your mail server"><span class="unk">Not known: outside your mail server</span><span class="slot" style="left: calc(100% / 11 * 6); width: calc(100% / 11)"></span></div>
+            </div>
+          </div>
+          <div class="fb-legend" data-for="fb" data-v="normal loading focus"><span><i style="background: var(--color-border-strong)"></i>Busy</span><span><i style="background: repeating-linear-gradient(135deg, var(--color-border-strong) 0 var(--space-1), transparent var(--space-1) var(--space-3)); border: var(--border-width) solid var(--color-border-strong)"></i>Tentative</span><span><i style="background: var(--color-brand)"></i>Away</span><span><i style="background: var(--color-accent-soft); border: var(--border-width-strong) solid var(--color-accent)"></i>This meeting</span></div>
+          <div data-for="fb" data-v="normal focus">
+            <p class="field-l" style="margin-top: var(--space-7)">Free For Everyone Required</p>
+            <div class="sugg" role="group" aria-label="Suggested Times"><button type="button" class="btn btn-secondary sm" aria-pressed="false">Thu 14:30 – 15:30</button><button type="button" class="btn btn-secondary sm" aria-pressed="false">Thu 16:00 – 17:00</button><button type="button" class="btn btn-secondary sm" aria-pressed="false">Fri 9:00 – 10:00</button><button type="button" class="btn btn-secondary sm show-focus" data-for="fb" data-v="focus" aria-pressed="false">Next Day</button></div>
+            <p class="help" style="margin-top: var(--space-4)">14:00 clashes with Lee Park (busy until 14:30).</p>
+          </div>
+          <div class="acts" style="max-width: var(--reader-max)"><button type="button" class="btn btn-secondary">Save Without Sending</button><button type="button" class="btn btn-primary">Send Invitations</button></div>
+        </div>
+      </section>
+      <footer class="statusbar"><span><span class="dot"></span>Calendars Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-fb-h">
+    <h2 class="notes-h" id="n-fb-h">About This View</h2>
+    <p class="notes-p">eM Client's Scheduling tab in the event editor shows people's busy times in rows. docs/calendar.md lists free/busy as not supported.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-fb">Busy Times</span>
+      <div class="segmented" role="group" aria-labelledby="c-fb" data-ctl="fb">
+        <button type="button" data-v="normal" aria-pressed="true">Shown</button>
+        <button type="button" data-v="loading" aria-pressed="false">Loading</button>
+        <button type="button" data-v="focus" aria-pressed="false">Keyboard Focus</button>
+        <button type="button" data-v="noserver" aria-pressed="false">Not Offered</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Only busy, tentative, away or free</b> is shown; never titles or places, even if the server would give them. Your own row is the same, so a screenshot shows nothing private.</li>
+        <li><b>Who can be asked:</b> people on your own mail server (SOGo answers free/busy for its users). Outside people show "Not known", with no request sent outside.</li>
+        <li><b>Suggested times</b> are free for everyone Required, inside 8:00 to 19:00 in your time zone (Settings → Calendar work hours later).</li>
+        <li><b>Accessible:</b> each row has a text summary for screen readers ("Busy 13:00 to 14:30"); tentative uses stripes, not only a lighter colour.</li>
+        <li>Dragging the meeting band in the grid changes the time (decision 1 applies).</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>10</b> and <b>11</b>.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 5. Subscribe and import ===================== -->
+<section class="view fill" data-view="sub" aria-label="Subscribe And Import" hidden>
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="calendar"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="cal-pane" aria-label="Calendars" data-pane="sub"></nav>
+      <section class="cal-main" aria-label="Calendar"><div class="page"><p class="help">Week view behind the dialog.</p></div>
+        <div class="scrim" data-for="sb" data-v="form bad fetching"><div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="sb-h">
+          <h2 class="dlg-title" id="sb-h">Subscribe To A Calendar</h2>
+          <p class="dlg-text">Add a calendar published on the internet, such as public holidays or a team's fixtures. It is read only and refreshed on its own.</p>
+          <div class="field" style="margin-top: var(--space-6)"><label for="sb-u">Calendar Address</label><input class="input" id="sb-u" value="https://holidays.example.org/uk.ics" data-for="sb" data-v="form fetching"><input class="input" id="sb-u2" value="http://192.168.1.20/cal.ics" aria-invalid="true" aria-describedby="sb-e" data-for="sb" data-v="bad" aria-label="Calendar Address">
+            <p class="error" id="sb-e" data-for="sb" data-v="bad"><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>Only https addresses on the internet can be used. This one is on a private network.</p>
+            <p class="help">Addresses starting with webcal:// are accepted and read over https.</p></div>
+          <div class="form-grid" style="grid-template-columns: 1fr 1fr">
+            <div class="field"><label for="sb-n">Name</label><input class="input" id="sb-n" value="UK Holidays"></div>
+            <div class="field"><label for="sb-r">Refresh</label><select class="select" id="sb-r"><option>Every Day</option><option>Every 6 Hours</option><option>Every Week</option></select></div>
+            <div class="field"><label for="sb-a">Account</label><select class="select" id="sb-a"><option>dana.reyes@example.com</option></select></div>
+          </div>
+          <div class="callout" data-for="sb" data-v="fetching" style="margin-top: var(--space-6)" role="status"><svg class="icon spin" aria-hidden="true"><use href="#i-loader"/></svg><div><p>Reading the calendar… (up to 5 MB and 20 seconds)</p></div></div>
+          <p class="help" style="margin-top: var(--space-6)" data-for="sb" data-v="form bad">The address is read by <span data-for="sb" data-v="form bad">your WeMailIt server (web) or this computer (desktop app)</span>, never by the mail server. Links and attachments inside its events are shown as text.</p>
+          <div class="acts"><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-primary" data-for="sb" data-v="form fetching">Subscribe</button><button type="button" class="btn btn-primary" data-for="sb" data-v="bad" disabled>Subscribe</button></div>
+        </div></div>
+        <div class="scrim" data-for="sb" data-v="import"><div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="im-h">
+          <h2 class="dlg-title" id="im-h">Import "conference-2027.ics"</h2>
+          <p class="dlg-text">14 events found. Choose which to add, and to which calendar.</p>
+          <div class="field" style="margin-top: var(--space-6)"><label for="im-c">Add To</label><select class="select" id="im-c"><option>Work · dana.reyes@example.com</option></select></div>
+          <div class="sum-line"><span class="tag tag-accent">12 New</span><span class="tag">2 Already In Work, Skipped</span></div>
+          <div class="ics-list" role="group" aria-label="Events To Import">
+            <label class="ics-row"><input type="checkbox" checked><span>Opening Keynote<span class="m">Tue 9 Mar 2027, 9:00 – 10:30 · Hall A</span></span><span class="tag">New</span></label>
+            <label class="ics-row"><input type="checkbox" checked><span>Workshop: Self-Hosted Mail<span class="m">Tue 9 Mar 2027, 11:00 – 12:30</span></span><span class="tag">New</span></label>
+            <label class="ics-row"><input type="checkbox" checked><span>Speakers' Dinner<span class="m">Tue 9 Mar 2027, 19:00 · 6 people (imported without people)</span></span><span class="tag">New</span></label>
+            <label class="ics-row skip"><input type="checkbox" disabled><span>Registration<span class="m">Mon 8 Mar 2027 · same event already in Work</span></span><span class="tag">Skipped</span></label>
+          </div>
+          <p class="help" style="margin-top: var(--space-5)">Up to 5 MB and 2,000 events per file. Meetings are imported as your own events without people, so nobody is sent anything.</p>
+          <div class="acts"><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-primary">Import 12 Events</button></div>
+        </div></div>
+        <div class="toast" data-for="sb" data-v="failing" role="status"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>"UK Holidays" could not be refreshed since yesterday (the site did not answer). The events from 29 Nov are still shown.</span><button type="button" class="link-btn">Try Now</button></div>
+      </section>
+      <footer class="statusbar"><span><span class="dot"></span>Calendars Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-sb-h">
+    <h2 class="notes-h" id="n-sb-h">About This View</h2>
+    <p class="notes-p">eM Client can add an internet calendar by address and import or export .ics files. docs/calendar.md lists "Subscribe To A Calendar" as not supported; importing a file is also missing.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-sb">Dialog</span>
+      <div class="segmented" role="group" aria-labelledby="c-sb" data-ctl="sb">
+        <button type="button" data-v="form" aria-pressed="true">Subscribe</button>
+        <button type="button" data-v="bad" aria-pressed="false">Address Refused</button>
+        <button type="button" data-v="fetching" aria-pressed="false">Reading</button>
+        <button type="button" data-v="failing" aria-pressed="false">Refresh Failing</button>
+        <button type="button" data-v="import" aria-pressed="false">Import A File</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Subscribe</b> is in the left pane's "+" menu (with New Calendar). The calendar appears under the account with a link mark and is read only.</li>
+        <li><b>Who fetches it:</b> the WeMailIt server for the web client, the app for the desktop. https only; private, loopback and link-local addresses are refused, also after redirects; 5 MB, 20 seconds, at most 3 redirects.</li>
+        <li><b>Where it is kept:</b> by WeMailIt only, not on the mail server, so it does not reach your phone. Remove takes it away; nothing on the mail server changes.</li>
+        <li><b>Import</b> (from "…" on a calendar, or dropping an .ics file on the calendar) shows a preview, skips events already there (same identity), and imports meetings without people. Each imported event can be deleted as usual, to Recently Deleted.</li>
+        <li><b>Export</b> ("…" on a calendar → Export As .ics File) saves the stored events; nothing secret is in them.</li>
+        <li>Event text from the internet is plain text; links are shown, not followed by themselves.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 7: <b>12</b> to <b>15</b>.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 6. Phone ===================== -->
+<section class="view" data-view="phone" aria-label="Phone Layout" hidden>
+  <div class="view-main">
+    <div class="devices">
+      <div class="device">
+        <div class="device-cap"><b>Hold To Move</b><span>Day view, press and hold</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Menu"><svg class="icon lg" aria-hidden="true"><use href="#i-calendar"/></svg></button><div class="ab-title"><h2>Tuesday 1 December</h2></div><button type="button" class="tap" aria-label="Search Events"><svg class="icon lg" aria-hidden="true"><use href="#i-search"/></svg></button></div>
+            <div class="scroll"><div class="tg-row" style="--days: 1">
+              <div class="tg-gutter" aria-hidden="true"><span class="tg-hour">8:00</span><span class="tg-hour">9:00</span><span class="tg-hour">10:00</span><span class="tg-hour">11:00</span><span class="tg-hour">12:00</span><span class="tg-hour">13:00</span><span class="tg-hour">14:00</span><span class="tg-hour">15:00</span></div>
+              <div class="tg-day"><div class="ev c3 ghost" style="top: calc(var(--hour-h) * 2); height: calc(var(--hour-h) - var(--space-1))" aria-hidden="true"><span class="ev-t">Design Review</span></div><div class="ev c3 lifted is-new" style="top: calc(var(--hour-h) * 3.5); height: calc(var(--hour-h) - var(--space-1))"><span class="ev-t">Design Review</span><span class="ev-m">11:30 – 12:30</span></div></div>
+            </div></div>
+            <div class="ph-pad" style="border-top: var(--border-width) solid var(--color-divider)"><p class="help">Drag to the new time and lift your finger. The event's "…" also has Move To Another Time.</p></div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+      <div class="device">
+        <div class="device-cap"><b>Search</b><span>Full screen results</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Back"><svg class="icon lg" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><div class="ab-title"><input class="ti" value="review" aria-label="Search Events"></div></div>
+            <div class="scroll is-new">
+              <div class="sr-day">Upcoming</div>
+              <button type="button" class="sr-row c3"><span class="bar"></span><span><span class="t">Design <mark>Review</mark></span><span class="m">Tue 1 Dec, 10:00 · Work</span></span><span></span></button>
+              <button type="button" class="sr-row c4"><span class="bar"></span><span><span class="t">Budget <mark>Review</mark> With Finance</span><span class="m">Thu 10 Dec, 14:00 · Work</span></span><span></span></button>
+              <div class="sr-day">Past</div>
+              <button type="button" class="sr-row c3"><span class="bar"></span><span><span class="t">Quarterly <mark>Review</mark></span><span class="m">Fri 2 Oct, 9:00 · Work</span></span><span></span></button>
+            </div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+      <div class="device">
+        <div class="device-cap"><b>Move To Calendar</b><span>A sheet from the event's "…"</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Back"><svg class="icon lg" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><div class="ab-title"><h2>Design Review</h2></div></div>
+            <div class="scroll"><div class="ph-pad"><p>Tue 1 Dec, 10:00 – 11:00</p></div></div>
+            <div class="ph-scrim" aria-hidden="true"></div>
+            <div class="sheet is-new" role="dialog" aria-modal="true" aria-labelledby="ph-mv"><span class="sheet-handle" aria-hidden="true"></span><div class="sheet-head"><h3 id="ph-mv">Move To Calendar</h3></div><div class="sheet-body">
+              <button type="button" class="sheet-item c3"><span class="sw"></span>Work (Now)</button>
+              <button type="button" class="sheet-item c1"><span class="sw"></span>Personal</button>
+              <button type="button" class="sheet-item c6" aria-disabled="true" style="color: var(--color-text-faint)"><span class="sw"></span>Board (Read Only)</button>
+              <p class="sheet-note">Only calendars of dana.reyes@example.com: this meeting has people.</p>
+            </div></div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-ph-h">
+    <h2 class="notes-h" id="n-ph-h">About This View</h2>
+    <p class="notes-p">The web client on a phone. Swiping between days stays as today; press and hold lifts an event so it does not fight with swiping.</p>
+    <div class="notes-group"><h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Press and hold</b> (half a second) lifts an event; a short vibration where the browser allows it. Drag-to-create is not offered on phones: the + button stays.</li>
+        <li><b>Search</b> fills the screen, as mail search does.</li>
+        <li><b>Move To Calendar</b> and <b>Copy To My Calendar</b> are sheets from the event's "…".</li>
+        <li><b>Scheduling Assistant</b> on a phone is a list of people with "Free" or "Busy" for the chosen time, not the grid.</li>
+        <li>Subscribe and import are offered on phones too, in full-screen forms.</li>
+      </ul>
+    </div>
+  </aside>
+</section>
+
+<!-- ===================== 7. Decisions ===================== -->
+<section class="view" data-view="decisions" aria-label="Decisions" hidden>
+  <div class="view-main"><div class="ref">
+    <h1>Decisions</h1>
+    <p class="lede">Approve by number ("all as recommended", or "all except 11"). Security and Privacy tags mark items that change what leaves your computer or server.</p>
+    <div class="ref-block"><ol class="decisions">
+      <li><b>What a drag on empty time does.</b><span class="opts">Options: drag makes a selection and opens the quick-create box on release (a single click does nothing); a single click also creates; or no drag to create.</span><span class="rec">Drag, then quick-create; a click does nothing. Like eM Client, and stray clicks do not leave empty events behind.</span></li>
+      <li><b>Saving after a move or a length change.</b><span class="opts">Options: save on drop with Undo for 10 seconds; ask "Save Changes?" every time; or only in the editor.</span><span class="rec">Save on drop with Undo. Asking every time makes dragging pointless; Undo covers mistakes.</span></li>
+      <li><b>Dragging a repeating event.</b><span class="opts">Options: ask Only This One / This One And All After It / All Events In The Series; always only this one; or all of them.</span><span class="rec">Ask, with Only This One preselected. It is the same choice the editor already gives.</span></li>
+      <li><b>Dragging a meeting you organize.</b><span class="opts">Options: ask Move And Send / Edit The Event First / Cancel; move and send without asking; or move without sending.</span><span class="rec">Ask. Sending mail to other people should never happen as a side effect of a drag.</span></li>
+      <li><b>How moving to another calendar is done.</b><span class="opts">Options: copy, check, then remove the original (with a Recently Deleted copy); a server-side move (WebDAV MOVE) when both calendars are on the same server; or not offered.</span><span class="rec">Use MOVE where SOGo supports it within one account, otherwise copy-check-remove; always keep a Recently Deleted copy first. Either way nothing is lost if it stops half way.</span><span class="unsure">Unsure: whether SOGo's CalDAV supports MOVE between calendars; test on a real Mailcow.</span></li>
+      <li><b>Moving meetings between accounts.</b><span class="opts">Options: not allowed, Copy Without People offered; allowed with a warning; or allowed silently.</span><span class="rec">Not allowed; Copy Without People instead. People's answers go to the organiser's address, so moving would break the meeting.</span></li>
+      <li><b>Copy To My Calendar for shared and read-only events.</b><span class="opts">Options: a new event with a new identity and no people, noting where it came from; an exact copy with the same identity; or not offered.</span><span class="rec">New identity, no people. The same identity in two calendars confuses phones and invitations.</span></li>
+      <li><b>Where event search runs.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: the stored copy (server for web, computer for desktop); the calendar server (CalDAV search); or both.</span><span class="rec">The stored copy, from 2 years back to 2 years ahead. Fast, works offline, no extra load on Mailcow; the panel states the range.</span></li>
+      <li><b>Hidden calendars in search.</b><span class="opts">Options: not searched, with a "Search It Too" link; always searched; or never.</span><span class="rec">Not searched, with the link. Hiding a calendar usually means "not now"; the link makes it one click.</span></li>
+      <li><b>What busy times show.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: busy, tentative, away and free only; also titles where the server gives them; or titles for your own row.</span><span class="rec">Only busy, tentative, away and free, for everyone including you. Nothing private lands on a shared screen.</span></li>
+      <li><b>Whose busy times are asked.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: only people on your own mail server; also outside servers that publish free/busy; or nobody (no Scheduling Assistant).</span><span class="rec">Only your own mail server. No request about your meeting leaves your server.</span><span class="unsure">Unsure: which free/busy query SOGo answers for other users (CalDAV schedule-outbox or its own URL); needs a real Mailcow.</span></li>
+      <li><b>Who fetches a subscribed calendar.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the WeMailIt server for web and the app for desktop; always the server; or the browser.</span><span class="rec">Server for web, app for desktop, https only, private networks refused (also after redirects), 5 MB, 20 s, 3 redirects. The browser cannot fetch other sites safely, and the rules stop it being used to reach inside your network.</span></li>
+      <li><b>Where subscriptions are kept.</b><span class="opts">Options: by WeMailIt only; written to the mail server as a SOGo web calendar; or both.</span><span class="rec">By WeMailIt only. Simple, nothing changes on the mail server; the trade-off is that phones do not see it.</span></li>
+      <li><b>Refresh interval.</b><span class="opts">Options: daily by default with 6 hours and weekly to choose; hourly; or manual only.</span><span class="rec">Daily by default, 6 hours at most often. Published calendars rarely change, and it spares the sites.</span></li>
+      <li><b>Importing .ics files.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: preview, skip duplicates, import meetings without people, 5 MB and 2,000 events; import everything as it is; or no import.</span><span class="rec">Preview, skip duplicates, no people, limits. Importing must never send invitations or answers, and a huge file must not stall the server.</span></li>
+    </ol></div>
+
+    <div class="ref-block">
+      <h2>What Exists Today</h2>
+      <ul class="notes-list">
+        <li>Day, Week, Month and Agenda views; New Event and the full editor; repeating events with "only this one / this and after"; meetings with invitations and answers; reminders; time zones; Recently Deleted for events (docs/calendar.md).</li>
+        <li>The grid handles swipes only (web/src/calendar/CalendarParts.tsx); creating starts from New Event (CalendarView.tsx).</li>
+        <li>Not supported yet (docs/calendar.md): moving an event to another calendar, per-occurrence people and answers, counter-proposals, delegating, rooms, free/busy, Copy To My Calendar, Subscribe To A Calendar, searching events. No .ics import was found either.</li>
+      </ul>
+    </div>
+    <div class="ref-block">
+      <h2>What It Needs From The Engine And Server</h2>
+      <ul class="notes-list">
+        <li><b>Engine:</b> a "change time" operation with conditional write (<code>If-Match</code>) used by drag; move/copy between calendars (MOVE or copy-check-remove, with a Recently Deleted copy); event search over the stored copy with an index on title, place, notes and people; free/busy query to SOGo; .ics parsing for import with duplicate check by UID; export.</li>
+        <li><b>Server:</b> routes for the above; a subscription fetcher with the network rules of decision 12 (shared with any other outgoing fetch), a refresh schedule and per-person limits; audit entries (subscribed, imported, moved between calendars).</li>
+        <li><b>Desktop:</b> the same fetcher rules in the app for subscriptions; file pickers for import and export.</li>
+      </ul>
+    </div>
+    <div class="ref-block">
+      <h2>Risks</h2>
+      <ul class="notes-list">
+        <li>Drag on touch can fight with swiping and scrolling; press-and-hold must be tested on real phones.</li>
+        <li>SOGo's support for MOVE and for free/busy of other users is unknown; both need a real Mailcow test first.</li>
+        <li>Subscribed calendars are a way to make the server fetch addresses chosen by a user; the network rules (decision 12) must be tested against redirects and DNS tricks.</li>
+        <li>Large .ics files and odd repeat rules can be slow; the limits must hold before parsing, not after.</li>
+      </ul>
+    </div>
+    <div class="ref-block">
+      <h2>Build Split</h2>
+      <div class="tbl-wrap"><table class="ref-t">
+        <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">Size</th></tr></thead>
+        <tbody>
+          <tr><td>Engine</td><td>Time change, move/copy, event search index, free/busy, .ics import and export.</td><td>L</td></tr>
+          <tr><td>Server</td><td>Routes, safe subscription fetcher and refresh, limits, audit.<span class="why">The fetcher is the security-sensitive part.</span></td><td>M</td></tr>
+          <tr><td>Web</td><td>Drag in Day/Week/Month with keyboard path, Move/Copy UI, search panel, Scheduling Assistant, Subscribe and Import dialogs, phone layouts.</td><td>L</td></tr>
+          <tr><td>Desktop</td><td>Fetcher rules in the app, file pickers.</td><td>S</td></tr>
+        </tbody>
+      </table></div>
+      <p class="help" style="margin-top: var(--space-4)">Suggested order: drag and move/copy (1–7), then search (8–9), then subscribe and import (12–15), then Scheduling Assistant (10–11), which waits on the Mailcow test.</p>
+    </div>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-dc-h">
+    <h2 class="notes-h" id="n-dc-h">About This View</h2>
+    <p class="notes-p">A list for review, not a screen in the app.</p>
+    <div class="notes-group"><h3 class="sub-head">Rules Followed</h3>
+      <ul class="notes-list">
+        <li>Nothing permanently deleted: moves keep a Recently Deleted copy; imports can be deleted as usual.</li>
+        <li>Nothing from an event runs; internet calendars are plain text.</li>
+        <li>No private details of other people are shown (busy times only).</li>
+        <li>Title Case for titles and buttons; meaning never by colour alone.</li>
+      </ul>
+    </div>
+  </aside>
+</section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), mode = 'system', tb = $('#themeToggle');
+  function applyTheme() {
+    var dark = mode === 'dark' || (mode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    tb.setAttribute('aria-pressed', String(dark));
+    tb.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    tb.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    tb.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (mode === 'system') applyTheme(); });
+  tb.addEventListener('click', function () { mode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  var MODS = [['Mail', 'i-mail', 'mail'], ['Calendar', 'i-calendar', 'calendar'], ['Contacts', 'i-contacts', 'contacts'], ['Tasks', 'i-tasks', 'tasks'], ['Notes', 'i-notes', 'notes']];
+  $$('[data-rail]').forEach(function (r) {
+    var cur = r.getAttribute('data-rail');
+    r.innerHTML = '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      MODS.map(function (m) { return '<li><button type="button" class="rail-btn"' + (m[2] === cur ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '">' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button>';
+  });
+  $$('[data-top]').forEach(function (t) {
+    var s = t.getAttribute('data-top') === 'search';
+    t.innerHTML = '<div class="search' + (s ? ' active' : '') + '">' + icon('i-search', 'sm') + (s ? 'review<button type="button" class="icon-btn clear" aria-label="Clear Search">' + icon('i-x', 'sm') + '</button>' : 'Search Events') + '</div><span class="spacer"></span><span class="sync-chip">' + icon('i-check', 'sm') + 'Synced · 10:32</span><span class="avatar av-1" aria-label="Account: Dana Reyes">DR</span>';
+  });
+  function cal(c, nm, extra, cls) { return '<button type="button" class="cal-row ' + c + (cls ? ' ' + cls : '') + '"><span class="sw"></span><span class="nm">' + nm + '</span>' + (extra || '') + '</button>'; }
+  $$('[data-pane]').forEach(function (p) {
+    var k = p.getAttribute('data-pane'), lock = '<span class="ro" title="Read Only">' + icon('i-lock', 'sm') + '</span>';
+    p.innerHTML = '<button type="button" class="btn btn-primary" style="width:100%">' + icon('i-plus', 'sm') + 'New Event</button>' +
+      '<p class="cal-acct"><span class="acct-dot dot-1"></span>dana.reyes@example.com</p>' +
+      cal('c3', 'Work', '', k === 'drop' ? '' : '') + cal('c1', 'Personal', '', k === 'drop' ? 'drop is-new' : '') + cal('c6', 'Board', lock, k === 'drop' ? 'nodrop' : '') +
+      (k === 'sub' ? cal('c2', 'UK Holidays', '<span class="ro" title="Subscribed">' + icon('i-link', 'sm') + '</span>', 'is-new') : '') +
+      '<p class="cal-acct"><span class="acct-dot dot-2"></span>dana@example.net</p>' + cal('c5', 'Family', '<span class="ro">Hidden</span>') +
+      '<div class="pane-foot"><button type="button" class="cal-row is-new">' + icon('i-plus', 'sm') + '<span class="nm">Add Calendar…</span></button><button type="button" class="cal-row">' + icon('i-recent', 'sm') + '<span class="nm">Recently Deleted</span></button></div>';
+  });
+
+  function showView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $('#stage').scrollTop = 0;
+  }
+  $$('#viewSwitch button').forEach(function (b) { b.addEventListener('click', function () { showView(b.getAttribute('data-view')); }); });
+
+  function setState(ctl, v) {
+    $$('[data-ctl="' + ctl + '"] button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === v)); });
+    $$('[data-for="' + ctl + '"]').forEach(function (el) { el.hidden = el.getAttribute('data-v').split(' ').indexOf(v) < 0; });
+  }
+  $$('[data-ctl]').forEach(function (g) {
+    var ctl = g.getAttribute('data-ctl');
+    g.addEventListener('click', function (e) { var b = e.target.closest('button[data-v]'); if (b) setState(ctl, b.getAttribute('data-v')); });
+    var p = g.querySelector('[aria-pressed="true"]'); if (p) setState(ctl, p.getAttribute('data-v'));
+  });
+})();
+</script>
+</body>
+</html>

@@ -45,7 +45,18 @@ impl FakeImap {
     ///
     /// If the listener cannot be bound or the certificate cannot be made.
     pub async fn start() -> Self {
-        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
+        Self::start_for(&["127.0.0.1", "localhost"]).await
+    }
+
+    /// [`FakeImap::start`] with a certificate for `names` (host names or IP
+    /// addresses): a test that connects to it by a name of its own (see
+    /// `TestHooks::with_mail_names`).
+    ///
+    /// # Panics
+    ///
+    /// As [`FakeImap::start`].
+    pub async fn start_for(names: &[&str]) -> Self {
+        let cert = TestCert::new(names);
         let config = FakeConfig {
             tls: FakeTls::Implicit(cert.server_config.clone()),
             // The configured pair is unusable; users come from `add_user`.
@@ -148,6 +159,18 @@ impl FakeImap {
             .with(|s| s.commands.iter().filter(|c| c.starts_with(prefix)).count())
     }
 
+    /// The commands received that start with `prefix`, as received (a
+    /// literal's bytes included after its `{n}` marker).
+    pub fn commands_starting(&self, prefix: &str) -> Vec<String> {
+        self.server.with(|s| {
+            s.commands
+                .iter()
+                .filter(|c| c.starts_with(prefix))
+                .cloned()
+                .collect()
+        })
+    }
+
     /// Removes message `uid` from `mailbox`, as another program's expunge.
     ///
     /// # Panics
@@ -175,9 +198,44 @@ impl FakeImap {
         self.server.flags(mailbox, uid)
     }
 
+    /// Replaces the flags of message `uid` in `mailbox`, as another mail program
+    /// would (WeMailIt sees it at its next sync).
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox or the message does not exist.
+    pub fn set_flags(&self, mailbox: &str, uid: u32, flags: &[&str]) {
+        self.server.set_flags(mailbox, uid, flags);
+    }
+
     /// Adds an empty mailbox, with a SPECIAL-USE attribute such as `\Archive`.
     pub fn add_mailbox(&self, name: &str, special_use: Option<&'static str>) {
         self.server.add_mailbox(name, special_use);
+    }
+
+    /// With `true`, `SELECT` leaves `\*` out of `PERMANENTFLAGS` and lists only
+    /// the keywords the mailbox's messages already have, as a Dovecot folder
+    /// that keeps no new keywords (tags); `false` goes back to keeping all.
+    pub fn refuse_new_keywords(&self, refuse: bool) {
+        self.server.with(|s| {
+            s.permanent_flags = if refuse {
+                crate::imap::fake::PermanentFlags::KeywordsListed
+            } else {
+                crate::imap::fake::PermanentFlags::All
+            };
+        });
+    }
+
+    /// With `true`, `SELECT` of `mailbox` answers `[READ-ONLY]` (a folder
+    /// shared without write access) and every change there is refused;
+    /// `false` makes it writable again.
+    pub fn set_mailbox_read_only(&self, mailbox: &str, read_only: bool) {
+        self.server.with(|s| {
+            s.read_only.retain(|m| m != mailbox);
+            if read_only {
+                s.read_only.push(mailbox.to_owned());
+            }
+        });
     }
 
     /// Answers the next command with this verb (for example `UID MOVE`) with
@@ -224,6 +282,137 @@ impl FakeImap {
     pub fn set_login_reply(&self, reply: Option<&str>) {
         let reply = reply.map(str::to_owned);
         self.server.with(|s| s.login_reply = reply);
+    }
+}
+
+/// A local HTTPS site on `127.0.0.1` that publishes mail settings files (account
+/// setup from an email address, [`crate::autoconfig`]), answering by path (404
+/// otherwise). Its certificate names the hosts given to [`Self::start`].
+///
+/// An engine reaches it only with [`TestHooks::allow_feed_loopback_port`] (its
+/// port) and [`TestHooks::with_feed_names`] (the names pointing at
+/// `127.0.0.1`), and trusts it with [`TestHooks::trust_roots`]
+/// ([`Self::certificate_der`]).
+pub struct FakeSettingsSite {
+    port: u16,
+    cert: Vec<u8>,
+    files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::fmt::Debug for FakeSettingsSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeSettingsSite")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeSettingsSite {
+    /// Starts the site with a certificate for `hosts`.
+    ///
+    /// # Panics
+    ///
+    /// If the listener cannot be bound or the certificate cannot be made.
+    pub async fn start(hosts: &[&str]) -> Self {
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cert = TestCert::new(hosts);
+        let acceptor = tokio_rustls::TlsAcceptor::from(cert.server_config.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let files: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+            Arc::default();
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (served, counted, waiting) = (
+            Arc::clone(&files),
+            Arc::clone(&requests),
+            Arc::clone(&paused),
+        );
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let served = Arc::clone(&served);
+                let counted = Arc::clone(&counted);
+                let waiting = Arc::clone(&waiting);
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match tls.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    if waiting.load(Ordering::SeqCst) {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        return;
+                    }
+                    let head = String::from_utf8_lossy(&head).into_owned();
+                    let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                    let body = served.lock().unwrap().get(&path).cloned();
+                    let out = match body {
+                        Some(body) => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        ),
+                        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\
+                                 Connection: close\r\n\r\n"
+                            .to_owned(),
+                    };
+                    let _ = tls.write_all(out.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        Self {
+            port,
+            cert: cert.cert.to_vec(),
+            files,
+            requests,
+            hold: paused,
+        }
+    }
+
+    /// The TCP port it listens on (on `127.0.0.1`).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The site certificate (DER).
+    pub fn certificate_der(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// Serves `body` at `path` (with its query, exactly as requested).
+    ///
+    /// # Panics
+    ///
+    /// If a previous request panicked while holding the table.
+    pub fn serve(&self, path: &str, body: &str) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), body.to_owned());
+    }
+
+    /// Requests received so far.
+    pub fn requests(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// While `true`, requests are read and then never answered.
+    pub fn hold(&self, hold: bool) {
+        self.hold.store(hold, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -597,6 +786,47 @@ impl FakeContacts {
         });
     }
 
+    /// From now on, every `MOVE` is answered `status` and moves nothing (a
+    /// calendar server that does not move items between calendars); `None`:
+    /// items are moved again.
+    pub fn refuse_moves(&self, status: Option<u16>) {
+        self.dav.with(|s| s.refuse_move = status);
+    }
+
+    /// The calendar service answers busy times for `address` (RFC 6638
+    /// free/busy): `lines` are the content lines of its `VFREEBUSY` (for
+    /// example `FREEBUSY;FBTYPE=BUSY:20261203T090000Z/20261203T100000Z\r\n`),
+    /// and anything else a test wants the answer to carry. People not set
+    /// are answered as unknown to the server.
+    pub fn set_free_busy(&self, address: &str, lines: &str) {
+        let (address, lines) = (address.to_lowercase(), lines.to_owned());
+        self.dav.with(|s| {
+            s.free_busy.insert(address, lines);
+        });
+    }
+
+    /// From now on, busy-time questions are answered `status` (`None`: as
+    /// usual again).
+    pub fn refuse_free_busy(&self, status: Option<u16>) {
+        self.dav.with(|s| s.refuse_free_busy = status);
+    }
+
+    /// From now on, the calendar service names no schedule outbox (it does
+    /// not answer busy-time questions); `true` names it again.
+    pub fn offer_free_busy(&self, offered: bool) {
+        self.dav.with(|s| s.schedule_outbox = offered);
+    }
+
+    /// The busy-time questions received so far (the bodies of the `POST`s).
+    pub fn free_busy_questions(&self) -> Vec<String> {
+        self.dav
+            .log()
+            .into_iter()
+            .filter(|l| l.method == "POST")
+            .map(|l| l.body)
+            .collect()
+    }
+
     /// From now on, no contacts service is found: the well-known address
     /// and the `SOGo` root answer `404`.
     pub fn hide_service(&self) {
@@ -646,13 +876,13 @@ impl FakeContacts {
         })
     }
 
-    /// The writes received so far (`PUT` and `DELETE`), each as its method
-    /// and path.
+    /// The writes received so far (`PUT`, `DELETE` and `MOVE`), each as its
+    /// method and path.
     pub fn writes(&self) -> Vec<(String, String)> {
         self.dav
             .log()
             .into_iter()
-            .filter(|l| matches!(l.method.as_str(), "PUT" | "DELETE"))
+            .filter(|l| matches!(l.method.as_str(), "PUT" | "DELETE" | "MOVE"))
             .map(|l| (l.method, l.path))
             .collect()
     }

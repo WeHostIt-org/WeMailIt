@@ -1,57 +1,25 @@
 /*
- * The sign-in card (sign-in page and the setup preview) and the account menu.
- * Values come from styles/tokens.css only. Follows the sign-in preview in
- * design/mockups/first-time-setup.html.
+ * The sign-in frame (sign-in page, two-step pages, Administrator Recovery, the first and
+ * last step of web First Time Setup), the sign-in card (also the setup preview) and the
+ * account menu. Values come from styles/tokens.css only.
+ *
+ * The frame follows design/mockups/sign-in.html: WeManageIt's sign-in layout
+ * (web/src/styles.css .auth-*, graphite.css there). The card follows the sign-in
+ * preview in design/mockups/first-time-setup.html.
  */
 
-.signin-page {
-  min-height: 100vh;
-  overflow-y: auto;
-  display: grid;
-  place-items: center;
-  padding: var(--space-10) var(--space-7);
-  background: var(--color-bg-app);
+/* The wordmark font (SIL Open Font License 1.1). It lives in public/fonts/press-start-2p/
+ * with its licence (OFL.txt), so both ship in the build. "block" keeps the wordmark
+ * invisible for the short load instead of flashing a different shape. */
+@font-face {
+  font-family: "Press Start 2P";
+  src: url("/fonts/press-start-2p/PressStart2P-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
 }
 
-.signin-page > .signin {
-  width: 100%;
-}
-
-.signin {
-  max-width: var(--preview-lg-w);
-  margin: var(--space-0) auto;
-  background: var(--color-surface);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: var(--space-9) var(--space-8) var(--space-8);
-}
-
-.signin-brand {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  color: var(--color-brand);
-}
-
-.signin-brand span {
-  color: var(--color-text);
-  font-weight: var(--font-weight-bold);
-  font-size: var(--font-size-md);
-}
-
-.signin h1,
-.signin h3 {
-  margin-top: var(--space-7);
-  font-size: var(--font-size-xl);
-  font-weight: var(--font-weight-semibold);
-}
-
-.signin .host {
-  margin-top: var(--space-1);
-  font-size: var(--font-size-sm);
-  color: var(--color-text-muted);
-}
-
+/* ---------- Sign-in form (the page, and its preview on setup's Review step) ---------- */
 .signin form {
   margin-top: var(--space-7);
   display: grid;
@@ -114,6 +82,490 @@
 
 .signin.sso-only .sso-list {
   margin-top: var(--space-7);
+}
+
+/* ---------- Frame ---------- */
+/* The body does not scroll: the frame does, and grows with its taller side. */
+/* A stable gutter: a form that grows past the window (an error, a longer step) does not
+   narrow the columns and make the field jump. */
+.signin-frame {
+  display: grid;
+  grid-template-columns: var(--signin-story-fr) var(--signin-form-fr);
+  height: var(--app-h, 100dvh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  background: var(--color-bg-app);
+}
+
+/* STORY_HIDDEN_QUERY in SignInFrame.tsx: narrow or short windows have no story panel.
+   The component leaves it out; this keeps one column even before it re-renders. */
+.signin-frame--narrow {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 800px), (max-height: 560px) {
+  .signin-frame:not(.signin-frame--preview) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .signin-frame:not(.signin-frame--preview) > .signin-story {
+    display: none;
+  }
+}
+
+/* ---------- The small preview on setup's Review step (SignInFramePreview) ---------- */
+/* The frame is laid out at a fixed size and scaled down as a whole, so it is the page's
+   own layout in miniature; it never scrolls and the story never sticks. */
+.signin-preview {
+  width: calc(var(--signin-preview-w) * var(--signin-preview-scale));
+  height: calc(var(--signin-preview-h) * var(--signin-preview-scale));
+  overflow: hidden;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.signin-preview > .signin-frame {
+  width: var(--signin-preview-w);
+  height: var(--signin-preview-h);
+  overflow: hidden;
+  scrollbar-gutter: auto;
+  transform: scale(var(--signin-preview-scale));
+  transform-origin: 0 0;
+}
+
+.signin-frame--preview .signin-story {
+  position: relative;
+  align-self: stretch;
+  height: auto;
+  padding: var(--signin-story-pad-narrow-y) var(--signin-story-pad-narrow-x);
+}
+
+.signin-frame--preview .signin-story__headline {
+  font-size: var(--signin-h1-min);
+}
+
+/* ---------- Story panel (charcoal in every theme) ---------- */
+/* It stays in view, one window tall, while a long form column (setup's Welcome) scrolls;
+   so the field is not re-made each time the form grows. */
+.signin-story {
+  position: sticky;
+  top: var(--space-0);
+  align-self: start;
+  height: var(--app-h, 100dvh);
+  isolation: isolate;
+  overflow: hidden;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-10);
+  min-width: var(--space-0);
+  padding: var(--signin-story-pad-y) var(--signin-story-pad-x);
+  color: var(--signin-story-text);
+  background: radial-gradient(
+    ellipse at var(--signin-story-glow-at),
+    var(--signin-story-bg-1) 0%,
+    var(--signin-story-bg-2) var(--signin-story-glow-mid),
+    var(--signin-story-bg-3) 100%
+  );
+}
+
+.signin-story__network {
+  position: absolute;
+  inset: var(--space-0);
+  z-index: var(--z-signin-network);
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* A scrim on the left keeps the headline and words readable over the field. */
+.signin-story::before {
+  content: "";
+  position: absolute;
+  inset: var(--space-0);
+  z-index: var(--z-signin-scrim);
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--signin-scrim-0) 0%,
+    var(--signin-scrim-mid) var(--signin-scrim-mid-at),
+    var(--signin-scrim-end) 100%
+  );
+}
+
+.signin-wordmark {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  font-family: var(--font-pixel);
+  font-size: var(--signin-wordmark-size);
+  font-weight: var(--font-weight-regular);
+  font-synthesis: none;
+  line-height: var(--signin-wordmark-lh);
+  letter-spacing: var(--space-0);
+  white-space: nowrap;
+}
+
+.signin-wordmark .icon {
+  width: var(--signin-wordmark-icon);
+  height: var(--signin-wordmark-icon);
+}
+
+.signin-story .signin-wordmark .icon,
+.signin-story .signin-wordmark__it {
+  color: var(--signin-brand-it);
+}
+
+.signin-story .signin-wordmark__mail {
+  color: var(--signin-brand-mail);
+}
+
+.signin-story__headline {
+  margin: var(--signin-h1-mt) var(--space-0) var(--signin-h1-mb);
+  font-size: clamp(var(--signin-h1-min), var(--signin-h1-fluid), var(--signin-h1-max));
+  font-weight: var(--font-weight-regular);
+  line-height: var(--signin-h1-lh);
+  letter-spacing: var(--signin-h1-tracking);
+}
+
+.signin-story__headline em {
+  font-style: normal;
+  color: var(--signin-story-em);
+}
+
+.signin-story__text {
+  max-width: var(--signin-story-p-max);
+  font-size: var(--signin-text);
+  line-height: var(--line-height-body);
+  color: var(--signin-story-muted);
+}
+
+.signin-diagram {
+  display: flex;
+  align-items: stretch;
+  max-width: var(--field-max);
+  margin-top: var(--signin-diagram-mt);
+}
+
+/* Boxes may shrink a little so the diagram is never clipped just above the phone width. */
+.signin-diagram > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 1;
+  min-width: var(--space-0);
+  width: var(--signin-box-w);
+  padding: var(--signin-box-pad-y) var(--signin-box-pad-x);
+  text-align: center;
+  border: var(--border-width) solid var(--signin-box-border);
+  border-radius: var(--signin-box-radius);
+  background: var(--signin-box-bg);
+  color: var(--signin-box-text);
+}
+
+.signin-diagram > div .icon {
+  width: var(--signin-box-icon);
+  height: var(--signin-box-icon);
+}
+
+.signin-diagram > div span {
+  display: block;
+  margin-top: var(--signin-box-label-mt);
+  font-size: var(--signin-text);
+}
+
+.signin-diagram > .signin-diagram__central {
+  background: var(--signin-central-bg);
+  border-color: var(--signin-central-border);
+  color: var(--signin-story-text);
+}
+
+.signin-diagram__line {
+  flex: 1;
+  align-self: center;
+  height: var(--border-width);
+  background: var(--signin-box-border);
+}
+
+/* Three short words in a list; the dots between them are drawn, not read aloud. */
+.signin-story__foot {
+  display: flex;
+  flex-wrap: wrap;
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+  font-size: var(--signin-text);
+  letter-spacing: var(--signin-footer-tracking);
+  text-transform: uppercase;
+  color: var(--signin-story-muted);
+}
+
+.signin-story__foot li + li::before {
+  content: "\2022";
+  content: "\2022" / "";
+  margin: var(--space-0) var(--signin-footer-gap);
+}
+
+@media (max-width: 1150px) {
+  .signin-story {
+    padding: var(--signin-story-pad-narrow-y) var(--signin-story-pad-narrow-x);
+  }
+}
+
+/* ---------- Form column ---------- */
+.signin-frame__main {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  min-width: var(--space-0);
+}
+
+.signin-frame__form {
+  width: 100%;
+  max-width: var(--field-max);
+  padding: var(--signin-form-pad-y) var(--signin-form-pad-x);
+  font-size: var(--signin-text);
+}
+
+.signin-frame__form.wide {
+  max-width: calc(var(--auth-wide-w) + 2 * var(--signin-form-pad-x));
+}
+
+.signin-frame--narrow .signin-frame__main {
+  align-items: start;
+}
+
+.signin-frame--narrow .signin-frame__form {
+  padding: var(--signin-form-pad-y) var(--space-9);
+}
+
+.signin-frame__brand {
+  margin-bottom: var(--signin-mobile-brand-mb);
+}
+
+/* Above the form on a phone the wordmark follows the theme. */
+.signin-frame__brand .signin-wordmark {
+  font-size: var(--signin-mobile-wordmark);
+  color: var(--color-text);
+}
+
+.signin-frame__brand .signin-wordmark__mail {
+  color: var(--color-accent-text);
+}
+
+.signin-frame__brand .signin-wordmark__it,
+.signin-frame__brand .signin-wordmark .icon {
+  color: var(--color-brand);
+}
+
+.signin-step {
+  font-size: var(--signin-text);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--signin-step-tracking);
+  text-transform: uppercase;
+  color: var(--color-text-faint);
+}
+
+.signin-step--warn {
+  color: var(--color-warning-text);
+}
+
+.signin-frame .signin-title {
+  margin: var(--signin-title-mt) var(--space-0) var(--signin-title-mb);
+  font-size: var(--signin-title-size);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--signin-title-tracking);
+  line-height: var(--line-height-tight);
+}
+
+/* Focus moves to the title when a step opens; it is not a control. */
+.signin-title:focus {
+  outline: none;
+}
+
+.signin-frame .host,
+.signin-frame .signin-lead {
+  margin-top: var(--space-0);
+  font-size: var(--signin-text);
+  line-height: var(--line-height-body);
+  color: var(--color-text-muted);
+}
+
+.signin-privacy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  margin-top: var(--signin-privacy-mt);
+  font-size: var(--signin-text);
+  color: var(--color-text-muted);
+}
+
+/* ---------- Controls inside the frame (WeManageIt's sizes) ---------- */
+.signin-frame__form .field > label,
+.signin-frame__form .field > legend,
+.signin-frame__form .kind-hint,
+.signin-frame__form .help,
+.signin-frame__form .error,
+.signin-frame__form .field-ok,
+.signin-frame__form .check label,
+.signin-frame__form .link-btn {
+  font-size: var(--signin-text);
+}
+
+.signin-frame__form .input,
+.signin-frame__form .select {
+  height: var(--signin-control-h);
+  padding: var(--space-0) var(--space-6);
+  font-size: var(--signin-text);
+}
+
+.signin-frame__form .segmented button {
+  height: calc(var(--signin-btn-h) - var(--space-3));
+  font-size: var(--signin-text);
+}
+
+.signin-frame__form .btn-block {
+  height: var(--signin-btn-h);
+  padding: var(--space-0) var(--signin-btn-pad-x);
+  font-size: var(--signin-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.signin-frame__form .btn-primary.btn-block {
+  font-weight: var(--font-weight-bold);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .signin-frame__form .btn {
+    transition:
+      background-color var(--signin-hover),
+      border-color var(--signin-hover);
+  }
+}
+
+.signin-frame__form .btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(var(--signin-press-shift));
+}
+
+/* Greyed as WeManageIt: the same colours at half strength. */
+.signin-frame__form .btn.btn-primary:disabled,
+.signin-frame__form .btn.btn-primary[aria-disabled="true"] {
+  background: var(--color-action);
+  color: var(--color-text-on-accent);
+  opacity: var(--signin-disabled-opacity);
+}
+
+.signin-frame__form .btn.btn-secondary:disabled,
+.signin-frame__form .btn.btn-secondary[aria-disabled="true"] {
+  opacity: var(--signin-disabled-opacity);
+}
+
+/* Busy is not unavailable: the busy words and the spinner keep full contrast. */
+.signin-frame__form .btn.btn-primary[aria-busy="true"] {
+  opacity: 1;
+}
+
+/* The words on the left, the arrow (or the spinner) at the right edge. Two classes:
+   forms.css's .btn-block (centred) loads after this file. */
+.btn.signin-go {
+  justify-content: space-between;
+}
+
+.btn.signin-sso {
+  justify-content: flex-start;
+  gap: var(--space-5);
+}
+
+/* The one movement WeManageIt does not have (decision 4): stopped for reduced motion. */
+.signin-spin {
+  animation: signin-spin var(--spin);
+}
+
+@keyframes signin-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .signin-spin {
+    animation: none;
+  }
+}
+
+/* A finger: every control at least 44 px; 16 px text keeps iOS from zooming in. */
+@media (pointer: coarse) {
+  .signin-frame__form .input,
+  .signin-frame__form .select,
+  .signin-frame__form .btn-block {
+    height: var(--touch-min);
+  }
+
+  .signin-frame__form .input {
+    font-size: var(--font-size-touch-input);
+  }
+}
+
+/* ---------- The sign-in form inside the frame: WeManageIt's spacing ---------- */
+.signin--live form {
+  margin-top: var(--signin-form-mt);
+  gap: var(--signin-field-mb);
+}
+
+.signin--live > .signin-error {
+  margin-top: var(--signin-form-mt);
+}
+
+.signin--live .or {
+  margin: var(--space-9) var(--space-0) var(--space-6);
+  font-size: var(--signin-text);
+}
+
+.signin--live .sso-list {
+  gap: var(--signin-full-mt);
+}
+
+.signin.signin--live.sso-only .sso-list {
+  margin-top: var(--signin-form-mt);
+}
+
+.signin-frame .signin-error {
+  padding: var(--space-5) var(--space-6);
+  font-size: var(--signin-text);
+}
+
+/* A calm note: Administrator Recovery's "for administrators only". */
+.signin-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  line-height: var(--line-height-body);
+}
+
+.signin-note .icon {
+  margin-top: var(--space-1);
+}
+
+/* ---------- The two-step screens inside the frame ---------- */
+.signin-frame .auth-eyebrow {
+  margin-top: var(--space-6);
+  font-size: var(--signin-text);
+}
+
+.signin-frame .auth-eyebrow + .auth-title {
+  margin-top: var(--space-2);
+}
+
+.signin-frame .auth-body {
+  margin-top: var(--signin-form-mt);
 }
 
 /* ---------- Account menu (top bar) ---------- */

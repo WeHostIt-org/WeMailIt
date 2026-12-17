@@ -1,0 +1,1528 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Tags On Mail Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite"), as mail-actions-more.html, trimmed to what this mockup
+   uses. Tokens this mockup proposes are grouped under "Tags (new)";
+   "mockup-only" ones belong to the review strip, the notes and the
+   drawn phone frames, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags (tokens.css) */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --content-max: 780px;
+  --menu-min-w: 176px;
+  --ctx-menu-w: 248px;
+  --toast-w: 460px;
+  --admin-nav-w: 200px;
+  --z-sticky: 1;
+  --z-toast: 6;
+  --z-menu: 10;
+  --z-scrim: 19;
+  --z-sheet: 20;
+
+  /* Phone layout (tokens.css, as phone-layout.html) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --row-touch-pad-y: 12px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* Tags (new) */
+  --tag-grey-bg: #edf1f4;                /* new: the sixth tag colour, = avatar-6 (panel-raised) */
+  --tag-grey-fg: #53606c;                /* new: = avatar-6 (secondary) */
+  --tag-picker-w: 296px;                 /* the Tag list under the button */
+  --tag-picker-list-h: 248px;            /* its tag list, scrolls beyond */
+  --tag-chip-max-w: 128px;               /* a long tag name is cut with an ellipsis in a list row */
+  --tag-swatch-pick: var(--avatar-sm);   /* colour choices in Manage Tags */
+  --dialog-w: 480px;
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-folders-w: 200px;
+  --mock-list-w: 340px;
+  --mock-shell-min-w: 1040px;
+  --mock-shell-min-h: 640px;
+  --mock-phone-w: 375px;
+  --mock-phone-h: 700px;
+  --mock-audit-col-w: 210px;
+  --mock-new-mark: var(--color-brand);
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --tag-grey-bg: #20262c;  --tag-grey-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+input { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.btn-sm { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); }
+.btn-danger-text { color: var(--color-danger); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); border: var(--border-width) solid var(--color-border); color: var(--color-text-faint); white-space: nowrap; }
+
+/* Tags: the existing .tag chip (global.css) and its colours, plus the new grey */
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-cyan { background: var(--tag-cyan-bg); color: var(--tag-cyan-fg); }
+.tag-green { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.tag-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.tag-amber { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.tag-pink { background: var(--tag-pink-bg); color: var(--tag-pink-fg); }
+.tag-grey { background: var(--tag-grey-bg); color: var(--tag-grey-fg); box-shadow: inset 0 0 0 var(--border-width) var(--color-border); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-new { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tag .nm { overflow: hidden; text-overflow: ellipsis; }
+.msg .tag { max-width: var(--tag-chip-max-w); }
+.tag-more { background: var(--color-surface-sunken); color: var(--color-text-muted); border: var(--border-width) solid var(--color-border); }
+/* Swatch: the tag colour's ink (as mail.css .tag-swatch) */
+.sw { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; display: inline-block; }
+.sw-cyan { background: var(--tag-cyan-fg); } .sw-green { background: var(--tag-green-fg); } .sw-blue { background: var(--tag-blue-fg); }
+.sw-amber { background: var(--tag-amber-fg); } .sw-pink { background: var(--tag-pink-fg); } .sw-grey { background: var(--tag-grey-fg); }
+
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); } .av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); } .av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); } .av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+
+.box { width: var(--icon-md); height: var(--icon-md); display: inline-grid; place-items: center; flex: none; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-xs); background: var(--color-surface-raised); color: transparent; }
+.box svg.icon { width: var(--icon-sm); height: var(--icon-sm); stroke-width: var(--border-width-strong); }
+.box.on, .box.mixed { background: var(--color-action); border-color: var(--color-action); color: var(--color-text-on-accent); }
+.box.off-grey { border-color: var(--color-border); background: var(--color-surface-sunken); }
+
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+
+/* Callouts */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as the other mockups)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: "D" counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+
+/* =====================================================================
+   MAIL WINDOW (as mail-actions-more.html and web/src/mail/mail.css)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--mock-shell-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top" "rail main" "status status"; overflow: hidden; }
+.shell.settings { grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail main"; }
+.workspace { grid-area: main; display: grid; min-height: 0; grid-template-columns: var(--mock-folders-w) var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed); }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .new-msg { min-width: calc(var(--mock-folders-w) - var(--space-9)); }
+.topbar .spacer { flex: 1; }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.search { flex: 0 1 var(--search-w); min-width: 0; display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); }
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.sync-chip.off .icon { color: var(--color-warning-text); }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+/* Folder pane */
+.folders { background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); overflow-y: auto; padding: var(--space-5) var(--space-4) var(--space-8); }
+.folder-section + .folder-section { margin-top: var(--space-7); }
+.folder-heading { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-4); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); color: var(--color-text-faint); border-radius: var(--radius-xs); }
+.folder-heading .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; background: var(--color-account-1); }
+.folder-heading .acct-addr { font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: left; }
+.folder { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--folder-pad-y) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); text-align: left; }
+.folder .icon { color: var(--color-text-muted); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected-strong); font-weight: var(--font-weight-semibold); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+.folder .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder .sw { margin: var(--space-0) var(--space-1); }
+.folder.manage { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+
+/* Message list */
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-2); display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-toolbar { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x); border-bottom: var(--border-width) solid var(--color-border); }
+.list-toolbar .spacer { flex: 1; }
+.chip-filter { display: inline-flex; align-items: center; gap: var(--space-2); height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border-strong); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.chip-filter:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.chip-filter[aria-pressed="true"], .chip-filter.on { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.sel-bar { gap: var(--space-4); background: var(--color-accent-soft); }
+.sel-bar .sel-count { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.date-group { position: sticky; top: var(--space-0); z-index: var(--z-sticky); padding: var(--space-3) var(--row-pad-x); background: var(--color-surface-sunken); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; color: var(--color-text-muted); }
+.msg { position: relative; display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); width: 100%; padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width)); text-align: left; border-bottom: var(--border-width) solid var(--color-divider); }
+.msg:hover { background: var(--color-surface-hover); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.msg.acct-2::before { background: var(--color-account-2); }
+.msg.menu-target { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.msg .avatar, .msg .row-check { grid-row: 1 / span 3; grid-column: 1; align-self: start; margin-top: var(--space-1); }
+.msg .row-check { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.msg .ind { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg .ind .flag { color: var(--color-flag); }
+.msg .where { font-size: var(--font-size-2xs); color: var(--color-text-faint); white-space: nowrap; }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.msg.unread .subject { font-weight: var(--font-weight-semibold); }
+.msg.unread .time { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.msg.pending { opacity: 0.999; }
+.msg .tag.pending { box-shadow: inset 0 0 0 var(--border-width) currentColor; }
+.list-empty { padding: var(--space-10) var(--space-8); text-align: center; color: var(--color-text-muted); font-size: var(--font-size-sm); line-height: var(--line-height-body); display: grid; justify-items: center; gap: var(--space-3); }
+.list-empty h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+
+/* Reading pane */
+.reader { position: relative; container: reader / inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar { position: relative; display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); flex-wrap: nowrap; }
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-toolbar .btn:disabled { color: var(--color-text-faint); }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.action-error { display: flex; align-items: flex-start; gap: var(--space-4); padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-danger); }
+.action-error .msgs { flex: 1; padding-top: var(--space-1); }
+.action-error .strip-acts { display: flex; gap: var(--space-2); margin-top: var(--space-3); margin-left: calc(-1 * var(--space-5)); }
+.action-error .strip-acts .btn { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.conv-head { margin-bottom: var(--space-7); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.conv-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.conv-tags { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-4); }
+.conv-tags .tag { padding-right: var(--space-1); }
+.tag-x { display: inline-grid; place-items: center; width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-xs); color: inherit; }
+.tag-x:hover { background: var(--color-surface-hover); }
+.tag-x svg.icon { width: var(--space-6); height: var(--space-6); }
+.add-tag { display: inline-flex; align-items: center; gap: var(--space-2); height: calc(var(--control-h) - var(--space-5)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); border: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.add-tag:hover { color: var(--color-text); background: var(--color-surface-hover); }
+.card { background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail { padding: var(--msg-card-pad); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: 0; }
+.mail-head .name { display: block; font-weight: var(--font-weight-semibold); }
+.mail-head .to { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); line-height: var(--line-height-body); }
+.mail-body p + p { margin-top: var(--space-5); }
+.summary { max-width: var(--dialog-w); margin: var(--space-10) auto var(--space-0); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); }
+.summary-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); }
+.summary h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.summary-meta { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.sidebar { background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; align-items: center; padding: var(--toolbar-pad-y) var(--space-0); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.statusbar .item { display: inline-flex; align-items: center; gap: var(--space-3); }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); }
+.statusbar .ok.off { background: var(--color-warning-text); }
+.statusbar .spacer { flex: 1; }
+
+/* Menus (as web/src/App.css .menu) */
+.menu { position: absolute; z-index: var(--z-menu); min-width: var(--menu-min-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); }
+.ctx-menu { width: var(--ctx-menu-w); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.menu-item svg.icon { color: var(--color-text-muted); }
+.menu-item:hover:not(:disabled), .menu-item.hot { background: var(--color-surface-hover); }
+.menu-item:disabled, .menu-item:disabled svg.icon { color: var(--color-text-faint); }
+.menu-item__label { flex: 1; }
+.menu-kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+
+/* Tag picker (new; the Move To picker's frame, mail-actions-more.html) */
+.picker { position: absolute; z-index: var(--z-menu); width: var(--tag-picker-w); display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.picker-h { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); padding: var(--space-0) var(--space-1); }
+.picker-h span { display: block; font-weight: var(--font-weight-regular); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.picker .search { flex: none; }
+.picker .search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.picker-list { max-height: var(--tag-picker-list-h); overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-1); }
+.picker-opt { display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: var(--control-h); padding: var(--space-2) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.picker-opt .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-opt .nm b { font-weight: var(--font-weight-bold); color: var(--color-accent-text); }
+.picker-opt .hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); white-space: nowrap; }
+.picker-opt:hover:not(:disabled), .picker-opt.hot { background: var(--color-surface-hover); }
+.picker-opt:disabled { color: var(--color-text-faint); }
+.picker-opt:disabled .sw { opacity: 0.5; }
+.picker-opt.create .icon { color: var(--color-accent-text); }
+.picker-opt.create:disabled .icon { color: var(--color-text-faint); }
+.picker-empty { padding: var(--space-6) var(--space-4); text-align: center; font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.picker-empty b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.picker-note { font-size: var(--font-size-xs); line-height: var(--line-height-body); color: var(--color-warning-text); background: var(--color-warning-soft); border-radius: var(--radius-xs); padding: var(--space-3) var(--space-4); }
+.picker-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.picker-foot .spacer { flex: 1; }
+
+/* Undo note (as mail-actions-more.html .toast) */
+.toast { position: absolute; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: calc(var(--statusbar-h) + var(--space-8)); margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-8)); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: start; padding: var(--space-5) var(--space-4) var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+.toast.busy > .icon { color: var(--color-text-muted); animation: spin 900ms linear infinite; }
+.toast.err > .icon { color: var(--color-danger); }
+.toast strong { font-weight: var(--font-weight-semibold); display: block; }
+.toast p { color: var(--color-text-muted); }
+.toast .acts { display: flex; gap: var(--space-2); margin-top: var(--space-3); margin-left: calc(-1 * var(--space-5)); }
+.toast .btn-undo { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Dialog (as FilterDialogs.tsx .dialog) */
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); display: grid; place-items: center; padding: var(--space-9); }
+.dialog { width: var(--dialog-w); max-width: 100%; background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); display: grid; gap: var(--space-6); padding: var(--space-8); }
+.dialog h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dialog .help b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); cursor: pointer; }
+.choice.on { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.choice input { margin: var(--space-1) var(--space-0) var(--space-0); accent-color: var(--color-accent); }
+.choice b { font-weight: var(--font-weight-semibold); font-size: var(--font-size-sm); }
+.choice span { grid-column: 2; font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dialog-acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); }
+
+/* =====================================================================
+   SETTINGS → TAGS (new page; frame as WebSettings.tsx / filters.html)
+   ===================================================================== */
+.page { grid-area: main; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; }
+.side-layout { display: grid; grid-template-columns: var(--admin-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.side-nav ul { display: grid; gap: var(--space-1); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item .nav-l { flex: 1; }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+.set-card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-6); padding: var(--space-7); }
+.set-head > div { flex: 1; min-width: 0; }
+.set-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); display: flex; align-items: center; gap: var(--space-4); }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.set-body { padding: var(--space-0) var(--space-7) var(--space-7); display: grid; gap: var(--space-5); }
+.tag-rows { border-top: var(--border-width) solid var(--color-divider); }
+.tag-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2) var(--space-6); padding: var(--space-5) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.tag-row:last-child { border-bottom: var(--space-0); }
+.tag-row .who { min-width: 0; display: grid; gap: var(--space-1); }
+.tag-row .who .tag { justify-self: start; font-size: var(--font-size-xs); }
+.tag-row .kw { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.tag-row .kw code { color: var(--color-text); }
+.tag-row .cnt { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tag-row .acts { display: flex; gap: var(--space-1); }
+.tag-row.editing { grid-template-columns: minmax(0, 1fr); background: var(--color-surface-sunken); }
+.field { display: grid; gap: var(--space-2); }
+.field label, .field .lbl { font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); }
+.input { height: var(--control-h); padding: var(--space-0) var(--space-5); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-raised); font-size: var(--font-size-sm); max-width: 100%; width: calc(var(--dialog-w) - var(--space-10)); }
+.input.bad { border-color: var(--color-danger); box-shadow: 0 0 0 var(--border-width) var(--color-danger); }
+.field-err { font-size: var(--font-size-xs); color: var(--color-danger); display: flex; gap: var(--space-2); align-items: center; }
+.field-hint { font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.palette { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.palette button { width: var(--tag-swatch-pick); height: var(--tag-swatch-pick); border-radius: var(--radius-pill); display: grid; place-items: center; border: var(--border-width-strong) solid transparent; }
+.palette button[aria-checked="true"] { border-color: var(--color-text); }
+.palette button .sw { width: calc(var(--tag-swatch-pick) - 3 * var(--space-2)); height: calc(var(--tag-swatch-pick) - 3 * var(--space-2)); }
+.edit-acts { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.found-row .kw code { color: var(--color-text); }
+.status-line { font-size: var(--font-size-xs); color: var(--color-success); display: inline-flex; gap: var(--space-2); align-items: center; }
+.empty-block { display: grid; justify-items: center; text-align: center; gap: var(--space-4); padding: var(--space-9) var(--space-7) var(--space-10); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); }
+.empty-block h3 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty-block p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); max-width: var(--dialog-w); }
+.starter { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-3); }
+.skeleton { height: var(--space-6); border-radius: var(--radius-xs); background: var(--color-surface-sunken); }
+
+/* =====================================================================
+   PHONE (frame mockup-only; insides as phone-layout.html)
+   ===================================================================== */
+.phones { display: flex; flex-wrap: wrap; gap: var(--space-10); padding: var(--space-9) var(--space-10); align-items: flex-start; }
+.phone-cap { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); max-width: var(--mock-phone-w); }
+.phone { position: relative; overflow: hidden; width: var(--mock-phone-w); height: var(--mock-phone-h); display: flex; flex-direction: column; background: var(--color-surface); border: var(--border-width-strong) solid var(--color-border-strong); border-radius: var(--radius-lg); font-size: var(--font-size-touch-md); --control-h: var(--touch-min); }
+.p-appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-2); padding: var(--space-0) var(--space-2); border-bottom: var(--border-width) solid var(--color-border); background: var(--color-bg-chrome); }
+.p-appbar.sel { background: var(--color-accent-soft); }
+.p-appbar .ttl { flex: 1; min-width: 0; }
+.p-appbar .ttl b { display: block; font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); }
+.p-appbar.sel .ttl b { color: var(--color-accent-text); }
+.p-appbar .ttl span { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.p-appbar .icon-btn { width: var(--touch-min); height: var(--touch-min); }
+.p-list { flex: 1; overflow: hidden; }
+.p-row { position: relative; display: grid; grid-template-columns: var(--avatar-touch) minmax(0, 1fr); column-gap: var(--space-6); padding: var(--row-touch-pad-y) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); }
+.p-row[aria-selected="true"] { background: var(--color-surface-selected); }
+.p-row .avatar, .p-row .p-check { width: var(--avatar-touch); height: var(--avatar-touch); grid-row: 1 / span 3; }
+.p-check { display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-action); color: var(--color-text-on-accent); }
+.p-row .l1 { display: flex; gap: var(--space-3); min-width: 0; }
+.p-row .from { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-row.unread .from { font-weight: var(--font-weight-bold); }
+.p-row .tm { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.p-row .sj { font-size: var(--font-size-touch-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-row .l3 { display: flex; gap: var(--space-3); align-items: center; min-width: 0; margin-top: var(--space-1); }
+.p-row .sn { flex: 1; min-width: 0; font-size: var(--font-size-touch-sm); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-row .tag { max-width: var(--tag-chip-max-w); font-size: var(--font-size-touch-xs); }
+.p-bar { flex: none; display: flex; justify-content: space-around; border-top: var(--border-width) solid var(--color-border); background: var(--color-surface); padding: var(--space-2) var(--space-0); }
+.p-bar button { display: grid; justify-items: center; gap: var(--space-1); min-width: var(--touch-min); min-height: var(--touch-min); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.p-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.p-sheet { position: absolute; z-index: var(--z-sheet); left: var(--space-0); right: var(--space-0); bottom: var(--space-0); max-height: 88%; display: flex; flex-direction: column; background: var(--color-surface-raised); border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); }
+.p-handle { width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) auto var(--space-2); }
+.p-sheet-h { display: flex; align-items: flex-start; gap: var(--space-4); padding: var(--space-2) var(--gutter-touch) var(--space-4); }
+.p-sheet-h div { flex: 1; }
+.p-sheet-h b { display: block; font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); }
+.p-sheet-h span { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.p-filter { margin: var(--space-0) var(--gutter-touch) var(--space-4); height: var(--touch-min); display: flex; align-items: center; gap: var(--space-4); padding: var(--space-0) var(--space-5); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); font-size: var(--font-size-touch-input); }
+.p-sheet-list { overflow-y: auto; padding-bottom: var(--space-6); }
+.p-item { display: flex; align-items: center; gap: var(--space-6); width: 100%; min-height: var(--sheet-item-h); padding: var(--space-0) var(--gutter-touch); text-align: left; font-size: var(--font-size-touch-md); }
+.p-item .box { width: var(--icon-lg); height: var(--icon-lg); }
+.p-item .lbl { flex: 1; }
+.p-item .sw { width: var(--space-5); height: var(--space-5); }
+.p-item.create { color: var(--color-accent-text); }
+.p-reader { flex: 1; overflow: hidden; padding: var(--space-7) var(--gutter-touch); }
+.p-reader h1 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.p-reader .conv-tags .tag { font-size: var(--font-size-touch-xs); }
+.p-reader .add-tag { height: var(--touch-min); font-size: var(--font-size-touch-xs); }
+.p-reader .tag-x { width: var(--touch-min); height: var(--avatar-sm); }
+.phone .toast { bottom: var(--gutter-touch); width: auto; left: var(--gutter-touch); right: var(--gutter-touch); max-width: none; font-size: var(--font-size-touch-sm); }
+
+/* =====================================================================
+   REFERENCE PAGES (What Exists, Decisions)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); }
+table.audit { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.audit th, .audit td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.audit th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.audit td:first-child { width: var(--mock-audit-col-w); font-weight: var(--font-weight-medium); }
+.audit td.st { white-space: nowrap; }
+.audit code { overflow-wrap: anywhere; }
+.keys td:first-child .kbd + .kbd { margin-left: var(--space-2); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5.5h12l2.5 8V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-draft" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-junk" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z"/><path d="M10 13.5h5M13 11l2.5 2.5L13 16"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8.5" cy="8.5" r="1.3"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2 4 2 4h-11"/></symbol>
+    <symbol id="i-unread" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/><circle cx="19" cy="5.5" r="2.5"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 6.5 4 12l5.5 5.5M4.5 12H15a5 5 0 0 1 5 5v1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5.5 4 10l4.5 4.5M4.5 10H14a5.5 5.5 0 0 1 0 11h-3"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7.5 18.5h9.5a3.5 3.5 0 0 0 1.4-6.7A5.5 5.5 0 0 0 8.6 9"/><path d="M5.8 10.3A4 4 0 0 0 7.5 18.5M4 4l16 16"/></symbol>
+    <symbol id="i-spinner" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4.5 19.5 5.5 15 15.5 5a2 2 0 0 1 3 3l-10 10z"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5l-4 2v-7z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-away" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M15 4.5v15"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="apply" aria-pressed="true">1 Tag Conversations</button>
+    <button type="button" data-view="menu" aria-pressed="false">2 Right-Click And Keys</button>
+    <button type="button" data-view="show" aria-pressed="false">3 Showing And Filtering</button>
+    <button type="button" data-view="undo" aria-pressed="false">4 Undo And Problems</button>
+    <button type="button" data-view="manage" aria-pressed="false">5 Manage Tags</button>
+    <button type="button" data-view="remove" aria-pressed="false">6 Remove From List</button>
+    <button type="button" data-view="phone" aria-pressed="false">7 Phone</button>
+    <button type="button" data-view="exists" aria-pressed="false">8 What Exists</button>
+    <button type="button" data-view="decisions" aria-pressed="false">9 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent; all names are fictional. "Today" is Friday 4 December 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Tag Conversations ===================== -->
+  <section class="view fill" data-view="apply" aria-label="Tag Conversations" hidden>
+    <div class="view-main" data-host="apply"></div>
+    <aside class="notes" aria-labelledby="n-ap-h">
+      <h2 class="notes-h" id="n-ap-h">About This View</h2>
+      <p class="notes-p">The reading pane's <b>Tag</b> button (today greyed, "Not Available Yet") now opens a list of your tags under it, in the same frame as Move To. With several conversations chosen, it tags all of them.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-ap">Picker</span>
+        <div class="segmented" role="group" aria-labelledby="c-ap" data-ctl="apply">
+          <button type="button" data-v="one">One Conversation</button>
+          <button type="button" data-v="several">Three Chosen (Mixed)</button>
+          <button type="button" data-v="create">Typing A New Name</button>
+          <button type="button" data-v="first">No Tags Yet</button>
+          <button type="button" data-v="full">Folder Takes No New Tags</button>
+          <button type="button" data-v="limit">At The Tag Limit</button>
+          <button type="button" data-v="readonly">Read-Only Folder</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Each tag has a box.</b> Ticked: every chosen conversation has it. A dash: some have it. Choosing a dashed tag adds it to the rest; choosing a ticked tag takes it off all of them; choosing an empty box adds it to all.</li>
+          <li><b>Click or Enter</b> applies the change and closes the list; <b>Space</b> applies it and keeps the list open for another tag (D10). Every tag change is one change with its own Undo note (view 4).</li>
+          <li><b>Type to find</b> any part of a tag's name. If nothing is called exactly that, the last line is <b>Create Tag “…”</b>: it adds the tag to your list in the next free colour and puts it on the conversation in one step.</li>
+          <li><b>Only this folder</b>, as every other action: a conversation stands for its messages in the folder you are looking at (D9).</li>
+          <li><b>Manage Tags…</b> at the foot opens Settings → Tags (view 5).</li>
+          <li><b>Folder takes no new tags:</b> when the mail server has said (on the last visit to this folder) that it keeps no new keywords there, tags not yet used in that folder are greyed with "Not Accepted Here", and the reason is above the list (D8).</li>
+          <li><b>Read-only folder:</b> Tag is greyed with the reason as its tooltip, as Move To is there.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Keyboard And Screen Readers</h3>
+        <ul class="notes-list">
+          <li><b>T</b> opens the list (D11). The filter field has the focus; Up and Down move through the tags; <b>1</b> to <b>9</b> toggle the first nine tags without moving (when the field is empty); Escape closes and gives the focus back to the Tag button or the row.</li>
+          <li>The list is a <code>listbox</code> with <code>aria-multiselectable</code>; each option is named "Finance, on 2 of 3 conversations" (mixed), "Finance, on" or "Finance, off". Colour is never the only sign: every tag shows its name.</li>
+          <li>The heading says what is being tagged: "Tag 3 Conversations".</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 9: <b>D8</b>, <b>D9</b>, <b>D10</b>, <b>D11</b>, <b>D7</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Right-Click And Keys ===================== -->
+  <section class="view fill" data-view="menu" aria-label="Right-Click Menu And Keyboard" hidden>
+    <div class="view-main" data-host="menu"></div>
+    <aside class="notes" aria-labelledby="n-mn-h">
+      <h2 class="notes-h" id="n-mn-h">About This View</h2>
+      <p class="notes-p">The conversation's right-click menu (Menu key, Shift+F10) gets a working <b>Tag…</b> item after Move To…. It opens the same tag list beside the menu, not a submenu (D12).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-mn">Menu</span>
+        <div class="segmented" role="group" aria-labelledby="c-mn" data-ctl="menu">
+          <button type="button" data-v="menu">Right-Click Menu</button>
+          <button type="button" data-v="picker">After Tag…</button>
+          <button type="button" data-v="keys">Shortcut Table</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li>The item shows the key, <b>T</b>, as Move To shows V.</li>
+          <li>With several conversations chosen it says <b>Tag 3 Conversations…</b>.</li>
+          <li>After choosing, the list opens where the menu was and the focus is in its filter field; Escape returns to the row.</li>
+          <li>T joins the letter keys that go by the key's place on the keyboard, so it also works with a Cyrillic or Greek layout; it does nothing while you type, while the composer, a menu or a dialog is open.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 9: <b>D11</b>, <b>D12</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Showing And Filtering ===================== -->
+  <section class="view fill" data-view="show" aria-label="Tags In The List, The Reading Pane And The Folder Pane" hidden>
+    <div class="view-main" data-host="show"></div>
+    <aside class="notes" aria-labelledby="n-sh-h">
+      <h2 class="notes-h" id="n-sh-h">About This View</h2>
+      <p class="notes-p">Where tags show. Today the list shows only a conversation's first tag, the reading pane shows them all, and the folder pane has a Tags section, all with sample data only; the server's mail has no tags.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-sh">Showing</span>
+        <div class="segmented" role="group" aria-labelledby="c-sh" data-ctl="show">
+          <button type="button" data-v="folder">Inbox With Tags</button>
+          <button type="button" data-v="tagview">A Tag's Own List</button>
+          <button type="button" data-v="filtermenu">Tag Filter Menu</button>
+          <button type="button" data-v="filter">Tag Filter On</button>
+          <button type="button" data-v="tagempty">A Tag With No Mail</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>List rows</b> show up to two tags beside the text line, then "+1" for the rest (its tooltip and spoken name list them). A long name is cut with an ellipsis (D13).</li>
+          <li><b>Reading pane</b>: every tag of the conversation under the subject, each with a small <b>×</b> (Remove Tag Finance), then <b>Add Tag</b>, which opens the same list.</li>
+          <li><b>Folder pane</b>: the Tags section, below the accounts, lists your tags with how many conversations have them, and <b>Manage Tags…</b>. It shows as soon as you have one tag.</li>
+          <li><b>A tag's own list</b> gathers its conversations from every account and folder WeMailIt has synced, except Junk and Trash, as search does. Each row says which folder it is in (D9, D14).</li>
+          <li><b>Tag filter</b>: a <b>Tag</b> chip after Files narrows the folder, or search results, to one tag (D14).</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 9: <b>D13</b>, <b>D14</b>, <b>D9</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Undo And Problems ===================== -->
+  <section class="view fill" data-view="undo" aria-label="Undo, Partly Done, Refused And Offline" hidden>
+    <div class="view-main" data-host="undo"></div>
+    <aside class="notes" aria-labelledby="n-un-h">
+      <h2 class="notes-h" id="n-un-h">About This View</h2>
+      <p class="notes-p">Tag changes use the existing Undo note and red strip (docs/mail-window.md, Undo), with the same words and timings.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-un">Result</span>
+        <div class="segmented" role="group" aria-labelledby="c-un" data-ctl="undo">
+          <button type="button" data-v="busy">Under Way</button>
+          <button type="button" data-v="done">Done, With Undo</button>
+          <button type="button" data-v="created">New Tag Created</button>
+          <button type="button" data-v="undone">After Undo</button>
+          <button type="button" data-v="partly">Partly Done</button>
+          <button type="button" data-v="refused">Refused</button>
+          <button type="button" data-v="offline">Offline</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>At once.</b> The tag shows on the rows straight away (outlined while under way) and is taken back if the mail server refuses.</li>
+          <li><b>The note</b> says "Finance Added To 3 Conversations." or "Finance Taken Off 1 Conversation." and has <b>Undo</b> (Z, Ctrl+Z). It stays 10 seconds, longer while pointed at.</li>
+          <li><b>Undo</b> puts each message back as it was just before: a message that already had the tag keeps it (D15).</li>
+          <li><b>A tag created from the list</b> stays in your list after Undo; Undo only takes it off the mail. Remove it in Manage Tags.</li>
+          <li><b>Partly done</b>: one folder took the tag, another (Archive) keeps no new keywords. The red strip says which, and <b>Undo The 2 That Changed</b>.</li>
+          <li><b>Refused</b> as a whole: nothing changed, no Undo, the rows are as before.</li>
+          <li><b>Offline</b>: as every other change, it is not queued; the rows come back and the reason shows (D18).</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 9: <b>D15</b>, <b>D8</b>, <b>D18</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Manage Tags ===================== -->
+  <section class="view fill" data-view="manage" aria-label="Settings: Tags" hidden>
+    <div class="view-main" data-host="manage"></div>
+    <aside class="notes" aria-labelledby="n-mg-h">
+      <h2 class="notes-h" id="n-mg-h">About This View</h2>
+      <p class="notes-p">A new page in Settings, <b>Tags</b>, after Filters. One list for all your mail accounts (D19). The same page in the desktop app's Settings.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-mg">Page</span>
+        <div class="segmented" role="group" aria-labelledby="c-mg" data-ctl="manage">
+          <button type="button" data-v="list">Your Tags</button>
+          <button type="button" data-v="new">New Tag</button>
+          <button type="button" data-v="rename">Rename</button>
+          <button type="button" data-v="errors">Name Problems</button>
+          <button type="button" data-v="empty">No Tags Yet</button>
+          <button type="button" data-v="loading">Loading</button>
+          <button type="button" data-v="error">Cannot Load</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Each row</b>: the tag as it looks on mail, the name other mail programs see (the IMAP keyword, D2), how many conversations have it, and Rename, Colour, Remove From List.</li>
+          <li><b>Rename and Colour change only your list.</b> The mail is not touched, so they are instant and need no Undo; other mail programs keep showing the keyword (D17).</li>
+          <li><b>Colour</b>: six fixed colours from the design tokens, each with its name for screen readers ("Cyan", "Green", "Blue", "Amber", "Pink", "Grey") (D6).</li>
+          <li><b>Found In Your Mail</b>: keywords on your messages set by other mail programs (Thunderbird, SOGo) that are not in your list. <b>Add To My Tags</b> makes them tags; nothing on the mail changes (D4).</li>
+          <li><b>Recently Removed</b>: tags taken off the list in the last 30 days, with <b>Restore</b> (view 6).</li>
+          <li><b>No Tags Yet</b> offers <b>Add The Five Common Tags</b>, the ones Thunderbird and SOGo already know (D3).</li>
+          <li>Order is by name; the numbers 1 to 9 in the tag list follow it (D21).</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 9: <b>D2</b> to <b>D7</b>, <b>D17</b>, <b>D19</b>, <b>D21</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Remove From List ===================== -->
+  <section class="view fill" data-view="remove" aria-label="Remove A Tag From The List" hidden>
+    <div class="view-main" data-host="remove"></div>
+    <aside class="notes" aria-labelledby="n-rm-h">
+      <h2 class="notes-h" id="n-rm-h">About This View</h2>
+      <p class="notes-p">Removing a tag from your list never strips mail without a clear choice (product rule). The dialog asks; the safe choice is chosen first (D16).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-rm">Remove</span>
+        <div class="segmented" role="group" aria-labelledby="c-rm" data-ctl="remove">
+          <button type="button" data-v="ask">Dialog: Keep On Mail</button>
+          <button type="button" data-v="also">Dialog: Also Take Off</button>
+          <button type="button" data-v="kept">Removed, Mail Kept</button>
+          <button type="button" data-v="stripping">Taking It Off</button>
+          <button type="button" data-v="stripped">Taken Off, With Undo</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Keep It On The Mail</b> (chosen first): the tag leaves your list and the folder pane; the mail keeps the keyword, so other mail programs still show it. WeMailIt does not offer it under Found In Your Mail while it is in Recently Removed.</li>
+          <li><b>Also Take It Off</b> names the number: "Also Take It Off 14 Conversations (23 Messages)", across every folder except Trash. The button then says <b>Remove And Take Off</b>.</li>
+          <li><b>Undo</b> for 10 seconds on the note; after that, <b>Restore</b> in Recently Removed for 30 days puts the tag back in the list. Restore after "take off" also offers to put it back on the same 23 messages, while WeMailIt still has their list.</li>
+          <li>Taking off runs folder by folder, two at a time, within the server's limit of 1,000 messages per change; the note counts as it goes.</li>
+          <li>No mail is ever deleted or moved by any of this.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 9: <b>D16</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone Layout" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">Under 720 pixels (phone-layout.html). Tag stays in <b>More</b>, as approved (phone-layout.html D38), in the reading view and in the bar after a long press.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>List rows</b> show one tag and "+N" (the row is narrower).</li>
+          <li><b>More → Tag</b> opens a sheet: a filter field, the tags with boxes (48-pixel rows), and Create Tag “…” when typing a new name. Tapping a tag applies it and keeps the sheet open; <b>Done</b> closes it (on a phone, closing after every tap would be slow).</li>
+          <li><b>Reading view</b>: the tags under the subject, each with a 44-pixel × target, and Add Tag.</li>
+          <li><b>Undo</b>: the same note, above the bottom bar.</li>
+          <li>Manage Tags is Settings → Tags, one column.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 9: <b>D10</b>, <b>D13</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. What Exists ===================== -->
+  <section class="view" data-view="exists" aria-label="What Exists Today" hidden>
+    <div class="view-main" data-host="exists"></div>
+    <aside class="notes" aria-labelledby="n-ex-h">
+      <h2 class="notes-h" id="n-ex-h">About This View</h2>
+      <p class="notes-p">What I found in the code, docs and approved mockups before drawing, so the mockup covers only real gaps. A list for review, not a screen.</p>
+    </aside>
+  </section>
+
+  <!-- ===================== 9. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main" data-host="decisions"></div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">Approve by number ("all as recommended", or "all except D7: 30 tags"). Items marked Security change what reaches the mail server.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>Nothing permanent is deleted; no mail is moved or deleted by anything here.</li>
+          <li>Removing a tag from the list never strips mail without a clear choice and Undo.</li>
+          <li>Colours only from design tokens; meaning never carried by colour alone.</li>
+          <li>Title Case for titles and buttons.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+  /* ---------- Theme (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var ME = { n: 'Dana Whitfield', ini: 'DW', av: 3 };
+  var TAGS = [
+    { id: 'design', name: 'Design', color: 'blue', kw: 'design', n: 4 },
+    { id: 'family', name: 'Family', color: 'pink', kw: 'family', n: 2 },
+    { id: 'finance', name: 'Finance', color: 'green', kw: 'finance', n: 9 },
+    { id: 'legal', name: 'Legal', color: 'amber', kw: 'legal', n: 3 },
+    { id: 'harbor', name: 'Project Harbor', color: 'cyan', kw: 'project_harbor', n: 14 },
+    { id: 'waiting', name: 'Waiting For Reply', color: 'grey', kw: 'waiting_for_reply', n: 5 }
+  ];
+  function T(id) { for (var i = 0; i < TAGS.length; i++) if (TAGS[i].id === id) return TAGS[i]; return null; }
+  var CONVS = [
+    { id: 't1', ini: 'TL', av: 1, from: 'Tomas Lindqvist, Hiro Tanaka', time: '9:42', subj: 'Re: Mailcow Cutover Weekend — Final Checklist', snip: 'Attached the updated checklist and the DNS export.', flag: true, tags: ['harbor', 'legal', 'finance'], g: 'Today', where: 'Inbox' },
+    { id: 'a1', ini: 'AO', av: 2, from: 'Ada Okafor', time: '9:15', subj: 'Invoice #4471 for October Hosting', snip: 'Please find the October invoice attached.', unread: true, tags: ['finance'], g: 'Today', where: 'Inbox' },
+    { id: 'm1', ini: 'MQ', av: 4, from: 'Mara Quist', time: '8:03', subj: 'Budget Questions For Q1', snip: 'Before Thursday, could you look at the hosting line?', unread: true, tags: [], g: 'Today', where: 'Inbox' },
+    { id: 'h1', ini: 'HT', av: 3, from: 'Hiro Tanaka', time: 'Thu', subj: 'Re: DKIM Key Rotation Schedule', snip: 'New 2048-bit selector is published.', flag: true, tags: ['harbor'], g: 'Yesterday', where: 'Inbox' },
+    { id: 'l1', ini: 'LB', av: 5, from: 'Lena Brandt', time: 'Thu', subj: 'Design Review Notes — Composer Toolbar', snip: 'Keep formatting collapsed by default.', tags: ['design', 'waiting'], g: 'Yesterday', where: 'Inbox' },
+    { id: 'j1', ini: 'JP', av: 2, from: 'Juno Park', time: 'Mon', subj: 'Contract Draft v3 — Support Renewal', snip: 'Redlines from legal are in section 4.', tags: ['legal'], g: 'Earlier This Week', where: 'Inbox' },
+    { id: 'r1', ini: 'RS', av: 6, from: 'Ravi Shah', time: 'Mon', subj: 'Team Lunch Friday', snip: 'Same place as last time?', tags: [], g: 'Earlier This Week', where: 'Inbox' }
+  ];
+  function C(id) { for (var i = 0; i < CONVS.length; i++) if (CONVS[i].id === id) return CONVS[i]; return null; }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+  /* =====================================================================
+     PIECES
+     ===================================================================== */
+  function chip(t, extra, more) {
+    return '<span class="tag tag-' + t.color + (extra ? ' ' + extra : '') + '"' + (more || '') + '><span class="nm">' + esc(t.name) + '</span></span>';
+  }
+  function rowChips(ids, max, pendingId) {
+    var tags = ids.map(T).filter(Boolean);
+    var shown = tags.slice(0, max), rest = tags.slice(max);
+    var html = shown.map(function (t) { return chip(t, t.id === pendingId ? 'pending' : '', t.id === pendingId ? ' title="Adding…"' : ''); }).join('');
+    if (rest.length) html += '<span class="tag tag-more" title="' + esc(rest.map(function (t) { return t.name; }).join(', ')) + '" aria-label="And ' + rest.map(function (t) { return t.name; }).join(', ') + '">+' + rest.length + '</span>';
+    return html;
+  }
+  function msgRow(c, o) {
+    o = o || {};
+    var lead = o.check ? '<span class="row-check"><span class="box' + (o.checked ? ' on' : '') + '">' + icon('i-check') + '</span></span>' : '<span class="avatar av-' + c.av + '" aria-hidden="true">' + c.ini + '</span>';
+    var chips = rowChips(c.tags, o.maxTags || 2, o.pending);
+    return '<div class="msg' + (c.unread ? ' unread' : '') + (c.acct2 ? ' acct-2' : '') + (o.menuTarget ? ' menu-target' : '') + '" role="option" aria-selected="' + (o.selected ? 'true' : 'false') + '">' + lead +
+      '<span class="msg-line"><span class="sender">' + esc(c.from) + '</span><span class="ind">' + (c.flag ? icon('i-flag', 'sm flag') : '') + '</span><span class="time">' + c.time + '</span></span>' +
+      '<span class="msg-line"><span class="subject">' + esc(c.subj) + '</span></span>' +
+      '<span class="msg-line"><span class="snippet">' + (o.where ? '<span class="where">' + esc(c.where) + ' · </span>' : '') + esc(c.snip) + '</span>' + chips + '</span></div>';
+  }
+  function listRows(convs, o) {
+    o = o || {};
+    var out = '', g = null;
+    convs.forEach(function (c) {
+      if (c.g !== g) { g = c.g; out += '<div class="date-group">' + g + '</div>'; }
+      out += msgRow(c, { selected: (o.chosen ? o.chosen.indexOf(c.id) >= 0 : c.id === o.open), check: !!o.chosen, checked: o.chosen && o.chosen.indexOf(c.id) >= 0, menuTarget: c.id === o.menuTarget, pending: o.pendingFor && o.pendingFor.indexOf(c.id) >= 0 ? o.pending : null, where: o.where, maxTags: o.maxTags });
+    });
+    return out;
+  }
+  function railHtml(settings) {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m, i) { return '<li><button type="button" class="rail-btn" aria-label="' + m[0] + '"' + (!settings && i === 0 ? ' aria-current="page"' : '') + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-label="Settings"' + (settings ? ' aria-current="page"' : '') + '>' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  function topbar(o) {
+    o = o || {};
+    return '<header class="topbar"><button type="button" class="btn btn-primary new-msg">' + icon('i-plus', 'sm') + 'New Message</button>' +
+      '<label class="search">' + icon('i-search', 'sm') + '<input type="search" placeholder="Search Mail" aria-label="Search Mail"></label><span class="spacer"></span>' +
+      (o.offline ? '<span class="sync-chip off">' + icon('i-cloud-off', 'sm') + 'Offline</span>' : '<span class="sync-chip">' + icon('i-check-circle', 'sm') + 'Up To Date</span>') +
+      '<button type="button" class="account-btn" aria-label="Account: ' + ME.n + '"><span class="avatar av-' + ME.av + '">' + ME.ini + '</span></button></header>';
+  }
+  function folderPane(o) {
+    o = o || {};
+    var f = function (ic, label, count, cur, unread) { return '<button type="button" class="folder"' + (cur ? ' aria-current="page"' : '') + '>' + icon(ic) + '<span class="label">' + label + '</span>' + (count ? '<span class="count' + (unread ? ' unread' : '') + '">' + count + '</span>' : '') + '</button>'; };
+    var tags = o.noTags ? '' : '<div class="folder-section is-new"><div class="folder-heading">' + icon('i-tag', 'sm') + '<span class="acct-addr">Tags</span></div>' +
+      TAGS.map(function (t) { return '<button type="button" class="folder"' + (o.tagCur === t.id ? ' aria-current="page"' : '') + '><span class="sw sw-' + t.color + '" aria-hidden="true"></span><span class="label">' + esc(t.name) + '</span><span class="count">' + t.n + '</span></button>'; }).join('') +
+      '<button type="button" class="folder manage">' + icon('i-settings', 'sm') + '<span class="label">Manage Tags…</span></button></div>';
+    return '<nav class="folders" aria-label="Folders">' +
+      '<div class="folder-section">' + f('i-inbox', 'All Inboxes', '2', false, true) + f('i-flag', 'Flagged', '3') + '</div>' +
+      '<div class="folder-section"><div class="folder-heading"><span class="acct-dot"></span><span class="acct-addr">dana@example.com</span></div>' +
+        f('i-inbox', 'Inbox', '2', !o.tagCur && !o.archive, true) + f('i-draft', 'Drafts') + f('i-send', 'Sent') + f('i-archive', 'Archive', '', o.archive) + f('i-folder', 'Projects') + f('i-junk', 'Junk') + f('i-trash', 'Trash') + '</div>' +
+      tags + '</nav>';
+  }
+  function filterRow(o) {
+    o = o || {};
+    if (o.chosen) return '<div class="list-toolbar sel-bar"><span class="sel-count">' + o.chosen + ' Selected</span><button type="button" class="btn btn-ghost btn-sm">Select All 7</button><span class="spacer"></span><button type="button" class="btn btn-ghost btn-sm">Clear</button></div>';
+    var tagChip = o.tagFilter
+      ? '<button type="button" class="chip-filter on is-new" aria-haspopup="listbox" aria-label="Tag Filter: ' + esc(o.tagFilter.name) + '"><span class="sw sw-' + o.tagFilter.color + '" aria-hidden="true"></span>' + esc(o.tagFilter.name) + icon('i-x', 'sm') + '</button>'
+      : '<button type="button" class="chip-filter is-new" aria-haspopup="listbox"' + (o.tagOpen ? ' aria-expanded="true"' : '') + '>' + icon('i-tag', 'sm') + 'Tag' + icon('i-down', 'sm') + '</button>';
+    var menu = o.tagOpen ? '<div class="menu" role="listbox" aria-label="Show Only One Tag" style="top: calc(100% - var(--space-2)); left: var(--space-10);">' +
+      '<button type="button" class="menu-item" role="option" aria-selected="true">' + icon('i-check', 'sm') + '<span class="menu-item__label">Any Tag Or None</span></button><div class="menu-sep"></div>' +
+      TAGS.map(function (t, i) { return '<button type="button" class="menu-item' + (i === 2 ? ' hot' : '') + '" role="option" aria-selected="false"><span class="sw sw-' + t.color + '" aria-hidden="true"></span><span class="menu-item__label">' + esc(t.name) + '</span></button>'; }).join('') + '</div>' : '';
+    return '<div class="list-toolbar"><button type="button" class="chip-filter" aria-pressed="true">All</button><button type="button" class="chip-filter" aria-pressed="false">Unread</button><button type="button" class="chip-filter" aria-pressed="false">Flagged</button><button type="button" class="chip-filter" aria-pressed="false">Files</button>' + (o.noTagChip ? '' : tagChip) + '<span class="spacer"></span><button type="button" class="icon-btn" aria-label="Oldest First">' + icon('i-down', 'sm') + '</button>' + menu + '</div>';
+  }
+  function listPane(o) {
+    return '<section class="list-pane" aria-label="Message List"><div class="list-header"><h2>' + esc(o.title) + '</h2><span class="meta">' + esc(o.meta) + '</span></div>' + filterRow(o.filter) +
+      '<div class="msg-scroll" role="listbox" aria-label="Conversations"' + (o.filter && o.filter.chosen ? ' aria-multiselectable="true"' : '') + '>' + o.rows + '</div></section>';
+  }
+  function readerToolbar(o) {
+    o = o || {};
+    var tagBtn = o.readonly
+      ? '<button type="button" class="btn btn-ghost is-new" disabled title="This folder is read-only, so tags cannot be changed here.">' + icon('i-tag') + 'Tag</button>'
+      : '<button type="button" class="btn btn-ghost is-new" aria-haspopup="listbox"' + (o.open ? ' aria-expanded="true"' : ' aria-expanded="false"') + ' aria-keyshortcuts="T">' + icon('i-tag') + 'Tag</button>';
+    return '<div class="reader-toolbar">' +
+      '<button type="button" class="btn btn-ghost">' + icon('i-reply') + 'Reply</button><span class="sep" aria-hidden="true"></span>' +
+      '<button type="button" class="btn btn-ghost">' + icon('i-archive') + 'Archive</button><button type="button" class="btn btn-ghost">' + icon('i-trash') + 'Delete</button><button type="button" class="btn btn-ghost">' + icon('i-move') + 'Move To</button>' +
+      '<span class="sep" aria-hidden="true"></span><button type="button" class="btn btn-ghost">' + icon('i-unread') + 'Mark Unread</button><button type="button" class="btn btn-ghost" aria-label="Flag">' + icon('i-flag') + '</button>' + tagBtn +
+      '<span class="spacer"></span><button type="button" class="icon-btn" aria-label="More">' + icon('i-more') + '</button>' + (o.picker || '') + '</div>';
+  }
+  function convBody(c, o) {
+    o = o || {};
+    var tags = c.tags.map(T).filter(Boolean);
+    var tagLine = '<div class="conv-tags is-new" role="list" aria-label="Tags">' + tags.map(function (t) {
+      return '<span class="tag tag-' + t.color + '" role="listitem"><span class="nm">' + esc(t.name) + '</span><button type="button" class="tag-x" aria-label="Remove Tag ' + esc(t.name) + '" title="Remove Tag">' + icon('i-x') + '</button></span>';
+    }).join('') + '<button type="button" class="add-tag">' + icon('i-plus', 'sm') + 'Add Tag</button></div>';
+    return '<div class="reader-scroll"><div class="reader-inner"><div class="conv-head"><h1>' + esc(c.subj) + '</h1><div class="conv-meta"><span>2 messages</span><span>·</span><span>Inbox</span></div>' + tagLine + '</div>' +
+      '<article class="card mail"><div class="mail-head"><span class="avatar av-' + c.av + '">' + c.ini + '</span><span class="who"><span class="name">' + esc(c.from.split(',')[0]) + '</span><span class="to">To Dana Whitfield</span></span><span class="when">' + c.time + '</span></div>' +
+      '<div class="mail-body"><p>' + esc(c.snip) + ' Let me know if anything is missing before the weekend.</p><p>Thanks,<br>' + esc(c.from.split(' ')[0]) + '</p></div></article></div></div>';
+  }
+  function summaryBody(n) {
+    return '<div class="reader-scroll"><div class="summary"><span class="summary-icon">' + icon('i-check', 'lg') + '</span><h1>' + n + ' Conversations Selected</h1><p class="summary-meta">Changes from the toolbar apply to all ' + n + '.</p></div></div>';
+  }
+  function statusbar(o) {
+    o = o || {};
+    return '<footer class="statusbar"><span class="item"><span class="ok' + (o.offline ? ' off' : '') + '"></span>' + (o.offline ? 'The mail server cannot be reached' : 'Connected') + '</span><span class="item">' + (o.count || '7 conversations') + '</span><span class="spacer"></span><span class="item">Engine 0.9</span></footer>';
+  }
+  function mailShell(o) {
+    return '<div class="shell">' + railHtml(false) + topbar(o) +
+      '<div class="workspace">' + folderPane(o.folders) + o.list + '<section class="reader" aria-label="Reading Pane">' + o.toolbar + (o.strip || '') + o.body + '</section><aside class="sidebar" aria-label="Contact Sidebar"><button type="button" class="icon-btn" aria-label="Show Contact Sidebar">' + icon('i-panel') + '</button></aside></div>' +
+      statusbar(o) + (o.overlay || '') + (o.toast || '') + '</div>';
+  }
+
+  /* ---------- Tag picker ---------- */
+  function picker(o) {
+    o = o || {};
+    var pos = o.pos || 'top: calc(100% + var(--space-1)); right: var(--space-10);';
+    var head = '<p class="picker-h" id="pk-h">' + (o.n > 1 ? 'Tag ' + o.n + ' Conversations' : 'Tag 1 Conversation') + '<span>' + (o.sub || 'Messages in Inbox') + '</span></p>';
+    var field = '<label class="search">' + icon('i-search', 'sm') + '<input type="text" value="' + esc(o.typed || '') + '" placeholder="Find Or Create A Tag" aria-label="Find Or Create A Tag" aria-controls="pk-list"></label>';
+    var body = '';
+    if (o.first) {
+      body = '<div class="picker-empty"><b>No Tags Yet.</b><br>Type a name to create your first tag, or add the five common ones in Manage Tags.</div>';
+    } else {
+      var shown = TAGS.filter(function (t) { return !o.typed || t.name.toLowerCase().indexOf(o.typed.toLowerCase()) >= 0; });
+      body = '<div class="picker-list" id="pk-list" role="listbox" aria-multiselectable="true" aria-labelledby="pk-h">' + shown.map(function (t, i) {
+        var st = (o.state && o.state[t.id]) || 'off';
+        var na = o.notHere && o.notHere.indexOf(t.id) >= 0;
+        var spoken = esc(t.name) + (st === 'mixed' ? ', on 2 of 3 conversations' : st === 'on' ? ', on' : ', off') + (na ? ', not accepted in this folder' : '');
+        var nm = esc(t.name);
+        if (o.typed) { var k = t.name.toLowerCase().indexOf(o.typed.toLowerCase()); nm = esc(t.name.slice(0, k)) + '<b>' + esc(t.name.slice(k, k + o.typed.length)) + '</b>' + esc(t.name.slice(k + o.typed.length)); }
+        return '<button type="button" class="picker-opt' + (i === (o.hot || 0) && !na ? ' hot' : '') + '" role="option" aria-selected="' + (st === 'on') + '"' + (st === 'mixed' ? ' aria-checked="mixed"' : '') + ' aria-label="' + spoken + '"' + (na ? ' disabled' : '') + '>' +
+          '<span class="box' + (st === 'on' ? ' on' : st === 'mixed' ? ' mixed' : na ? ' off-grey' : '') + '">' + icon(st === 'mixed' ? 'i-minus' : 'i-check') + '</span><span class="sw sw-' + t.color + '" aria-hidden="true"></span><span class="nm">' + nm + '</span>' +
+          (na ? '<span class="hint">Not Accepted Here</span>' : (!o.typed && i < 9 ? '<span class="hint" aria-hidden="true">' + (i + 1) + '</span>' : '')) + '</button>';
+      }).join('');
+      if (!shown.length && o.typed) body += '<div class="picker-empty">No tag is called <b>“' + esc(o.typed) + '”</b>.</div>';
+      body += '</div>';
+    }
+    var create = '';
+    if (o.typed && !o.exact) {
+      create = o.limit
+        ? '<button type="button" class="picker-opt create" disabled>' + icon('i-plus', 'sm') + '<span class="nm">Create Tag “' + esc(o.typed) + '”</span><span class="hint">20 Tags Is The Most</span></button>'
+        : '<button type="button" class="picker-opt create hot">' + icon('i-plus', 'sm') + '<span class="sw sw-' + (o.newColor || 'amber') + '" aria-hidden="true"></span><span class="nm">Create Tag “' + esc(o.typed) + '”</span><span class="hint">Enter</span></button>';
+    } else if (o.first) {
+      create = '<button type="button" class="picker-opt create" disabled>' + icon('i-plus', 'sm') + '<span class="nm">Type A Name To Create A Tag</span></button>';
+    }
+    var note = o.note ? '<p class="picker-note" role="note">' + o.note + '</p>' : '';
+    var foot = '<div class="picker-foot"><button type="button" class="link-btn">' + icon('i-settings', 'sm') + 'Manage Tags…</button><span class="spacer"></span><span>Space: Keep Open</span></div>';
+    return '<div class="picker is-new" role="dialog" aria-labelledby="pk-h" style="' + pos + '">' + head + field + note + body + create + foot + '</div>';
+  }
+
+  /* ---------- Undo note ---------- */
+  function toast(kind, title, text, acts) {
+    var ic = kind === 'busy' ? 'i-spinner' : kind === 'err' ? 'i-alert' : 'i-check-circle';
+    return '<div class="toast ' + (kind || '') + '" role="status" aria-live="polite">' + icon(ic) + '<div><strong>' + title + '</strong>' + (text ? '<p>' + text + '</p>' : '') +
+      (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div><button type="button" class="icon-btn close" aria-label="Dismiss">' + icon('i-x', 'sm') + '</button></div>';
+  }
+  var UNDO = '<button type="button" class="btn btn-ghost btn-sm btn-undo" aria-keyshortcuts="Z Control+Z">' + icon('i-undo', 'sm') + 'Undo</button>';
+
+  /* =====================================================================
+     VIEW 1: TAG CONVERSATIONS
+     ===================================================================== */
+  function renderApply(v) {
+    var convs = clone(CONVS);
+    var chosen = null, n = 1, open = 'a1', st = { finance: 'on' }, extra = {};
+    if (v === 'several') { chosen = ['t1', 'a1', 'm1']; n = 3; st = { finance: 'mixed', harbor: 'mixed', legal: 'mixed' }; }
+    if (v === 'create') { extra = { typed: 'Board', newColor: 'amber' }; st = {}; open = 'm1'; }
+    if (v === 'first') { convs.forEach(function (c) { c.tags = []; }); extra = { first: true }; st = {}; open = 'm1'; }
+    if (v === 'full') { extra = { sub: 'Messages in Archive', notHere: ['design', 'family', 'waiting'], note: 'Archive does not accept new tags: the mail server keeps a limited number of different tags in each folder, and this one is full. Tags already used here still work.' }; }
+    if (v === 'limit') { extra = { typed: 'Board', limit: true }; st = {}; open = 'm1'; }
+    var archive = v === 'full';
+    if (archive) { convs = convs.filter(function (c) { return ['t1', 'a1', 'j1'].indexOf(c.id) >= 0; }); convs.forEach(function (c) { c.where = 'Archive'; }); }
+    var openConv = convs.filter(function (c) { return c.id === open; })[0] || convs[0];
+    var pk = v === 'readonly' ? '' : picker(Object.assign({ n: n, state: st }, extra));
+    var list = listPane({ title: archive ? 'Archive' : 'Inbox', meta: 'dana@example.com', filter: { chosen: chosen ? 3 : 0 }, rows: listRows(convs, { open: openConv.id, chosen: chosen }) });
+    var body = chosen ? summaryBody(3) : convBody(openConv);
+    var toolbar = readerToolbar({ open: v !== 'readonly', picker: pk, readonly: v === 'readonly' });
+    var strip = v === 'readonly' ? '<div class="action-error" style="color: var(--color-text-muted)">' + icon('i-lock') + '<div class="msgs">This folder is read-only, so tags cannot be changed here.</div></div>' : '';
+    return mailShell({ folders: { noTags: v === 'first', archive: archive }, list: list, toolbar: toolbar, strip: strip, body: body });
+  }
+
+  /* =====================================================================
+     VIEW 2: RIGHT-CLICK AND KEYS
+     ===================================================================== */
+  function ctxMenu() {
+    var it = function (ic, l, k, cls) { return '<button type="button" class="menu-item' + (cls ? ' ' + cls : '') + '" role="menuitem">' + icon(ic) + '<span class="menu-item__label">' + l + '</span>' + (k ? '<span class="menu-kbd">' + k + '</span>' : '') + '</button>'; };
+    return '<div class="menu ctx-menu" role="menu" aria-label="Conversation Actions" style="top: calc(var(--topbar-h) + 170px); left: calc(var(--rail-w) + var(--mock-folders-w) + 120px);">' +
+      it('i-reply', 'Reply') + it('i-reply', 'Reply All') + '<div class="menu-sep"></div>' +
+      it('i-archive', 'Archive', 'E') + it('i-trash', 'Delete', 'Del') + it('i-junk', 'Junk', 'Ctrl+Alt+J') + it('i-move', 'Move To…', 'V') +
+      '<span class="is-new" style="display:block">' + it('i-tag', 'Tag…', 'T', 'hot') + '</span>' + '<div class="menu-sep"></div>' +
+      it('i-unread', 'Mark Read', 'Shift+I') + it('i-flag', 'Flag') + '<div class="menu-sep"></div>' + it('i-filter', 'Create Rule From This Message…') + '</div>';
+  }
+  function keysPage() {
+    var rows = [
+      ['<span class="kbd">T</span>', 'Open the tag list for the chosen conversations, or the open one (not while typing)', 'New'],
+      ['<span class="kbd">1</span> to <span class="kbd">9</span> in the tag list', 'Turn the first nine tags on or off, while the filter field is empty; the list stays open', 'New'],
+      ['<span class="kbd">Up</span> <span class="kbd">Down</span> <span class="kbd">Enter</span> in the tag list', 'Move through the tags; Enter turns the highlighted one on or off and closes, or creates the typed tag', 'New'],
+      ['<span class="kbd">Space</span> in the tag list', 'Turn the highlighted tag on or off and keep the list open', 'New'],
+      ['<span class="kbd">Escape</span> in the tag list', 'Close it; the focus goes back to the Tag button or the row', 'New'],
+      ['<span class="kbd">Z</span> <span class="kbd">Ctrl+Z</span>', 'Undo the last change, now also a tag change', 'Changed']
+    ];
+    return '<div class="ref"><h1>Keyboard Shortcuts: Additions</h1><p class="lede">Rows to add to docs/mail-window.md, Keyboard Shortcuts. T is free today (checked against the table and MailView.tsx).</p>' +
+      '<div class="ref-block"><table class="audit keys"><thead><tr><th>Keys</th><th>Action</th><th>State</th></tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td class="st"><span class="tag ' + (r[2] === 'New' ? 'tag-new' : 'tag-warn') + '">' + r[2] + '</span></td></tr>'; }).join('') +
+      '</tbody></table></div></div>';
+  }
+  function renderMenu(v) {
+    if (v === 'keys') return keysPage();
+    var list = listPane({ title: 'Inbox', meta: 'dana@example.com', filter: {}, rows: listRows(CONVS, { open: 'a1', menuTarget: 'm1' }) });
+    var overlay = v === 'menu' ? ctxMenu() : picker({ n: 1, state: {}, pos: 'top: calc(var(--topbar-h) + 170px); left: calc(var(--rail-w) + var(--mock-folders-w) + 120px);' });
+    return mailShell({ list: list, toolbar: readerToolbar({}), body: convBody(C('a1')), overlay: overlay });
+  }
+
+  /* =====================================================================
+     VIEW 3: SHOWING AND FILTERING
+     ===================================================================== */
+  function renderShow(v) {
+    var list, body = convBody(C('t1')), folders = {};
+    if (v === 'folder') {
+      list = listPane({ title: 'Inbox', meta: 'dana@example.com', filter: {}, rows: listRows(CONVS, { open: 't1' }) });
+    } else if (v === 'tagview') {
+      var cs = clone(CONVS).filter(function (c) { return c.tags.indexOf('harbor') >= 0; });
+      cs.push({ id: 'x1', ini: 'TL', av: 1, from: 'Tomas Lindqvist', time: 'Nov 28', subj: 'Harbor Kickoff Notes', snip: 'Owners and dates for each step.', tags: ['harbor'], g: 'November', where: 'Projects' });
+      cs.push({ id: 'x2', ini: 'DW', av: 3, from: 'To: Hiro Tanaka', time: 'Nov 20', subj: 'Re: Harbor DNS Plan', snip: 'Looks good, go ahead.', tags: ['harbor', 'waiting'], g: 'November', where: 'Sent', acct2: false });
+      list = listPane({ title: 'Project Harbor', meta: 'Tag · All Accounts · 4 conversations', filter: { noTagChip: true }, rows: listRows(cs, { open: 't1', where: true }) });
+      folders = { tagCur: 'harbor' };
+    } else if (v === 'filtermenu') {
+      list = listPane({ title: 'Inbox', meta: 'dana@example.com', filter: { tagOpen: true }, rows: listRows(CONVS, { open: 't1' }) });
+    } else if (v === 'filter') {
+      var fc = CONVS.filter(function (c) { return c.tags.indexOf('finance') >= 0; });
+      list = listPane({ title: 'Inbox', meta: 'dana@example.com · Finance only', filter: { tagFilter: T('finance') }, rows: listRows(fc, { open: 'a1' }) });
+      body = convBody(C('a1'));
+    } else {
+      list = listPane({ title: 'Family', meta: 'Tag · All Accounts', filter: { noTagChip: true }, rows: '<div class="list-empty">' + icon('i-tag', 'lg') + '<h3>No Mail With This Tag</h3><p>Tag a conversation with Family and it shows here. Junk and Trash are not included.</p></div>' });
+      body = '<div class="reader-scroll"><div class="summary"><p class="summary-meta">No conversation open.</p></div></div>';
+      folders = { tagCur: 'family' };
+    }
+    return mailShell({ folders: folders, list: list, toolbar: readerToolbar({}), body: body });
+  }
+
+  /* =====================================================================
+     VIEW 4: UNDO AND PROBLEMS
+     ===================================================================== */
+  function renderUndo(v) {
+    var convs = clone(CONVS), chosen = ['t1', 'a1', 'm1'], strip = '', t = '', pending = null, offline = false;
+    var fin = T('finance');
+    if (v === 'busy') { convs.forEach(function (c) { if (chosen.indexOf(c.id) >= 0 && c.tags.indexOf('finance') < 0) c.tags.push('finance'); }); pending = 'finance'; t = toast('busy', 'Adding Finance To 3 Conversations…'); }
+    if (v === 'done') { convs.forEach(function (c) { if (chosen.indexOf(c.id) >= 0 && c.tags.indexOf('finance') < 0) c.tags.push('finance'); }); t = toast('', 'Finance Added To 3 Conversations.', '', UNDO); }
+    if (v === 'created') { var nt = { id: 'board', name: 'Board', color: 'amber', kw: 'board', n: 1 }; if (!T('board')) TAGS.push(nt); convs.forEach(function (c) { if (c.id === 'm1') c.tags.push('board'); }); chosen = null; t = toast('', 'New Tag Board Added To 1 Conversation.', 'Board is now in your tags. Undo takes it off this conversation; the tag stays in your list.', UNDO); }
+    if (v === 'undone') { t = toast('', '3 Conversations Put Back As They Were.'); }
+    if (v === 'partly') {
+      convs.forEach(function (c) { if (['a1', 'm1'].indexOf(c.id) >= 0 && c.tags.indexOf('finance') < 0) c.tags.push('finance'); });
+      strip = '<div class="action-error" role="alert">' + icon('i-alert') + '<div class="msgs"><p>Finance was added to 2 of 3 conversations. 1 conversation in Archive did not get it: Archive does not accept new tags (the mail server keeps a limited number of different tags in each folder, and this one is full). The list shows them as they are now.</p><div class="strip-acts"><button type="button" class="btn btn-ghost btn-sm">' + icon('i-undo', 'sm') + 'Undo The 2 That Changed</button></div></div><button type="button" class="icon-btn" aria-label="Dismiss">' + icon('i-x', 'sm') + '</button></div>';
+    }
+    if (v === 'refused') {
+      strip = '<div class="action-error" role="alert">' + icon('i-alert') + '<div class="msgs">Cannot add Finance to these 3 conversations: The mail server refused the change (NO Permission denied).</div><button type="button" class="icon-btn" aria-label="Dismiss">' + icon('i-x', 'sm') + '</button></div>';
+    }
+    if (v === 'offline') {
+      offline = true;
+      strip = '<div class="action-error" role="alert">' + icon('i-cloud-off') + '<div class="msgs">Cannot add Finance to these 3 conversations: The mail server cannot be reached right now.</div><button type="button" class="icon-btn" aria-label="Dismiss">' + icon('i-x', 'sm') + '</button></div>';
+    }
+    if (v === 'undone') chosen = ['t1', 'a1', 'm1'];
+    var list = listPane({ title: v === 'partly' ? 'Results For “hosting”' : 'All Inboxes', meta: v === 'partly' ? 'All folders except Junk and Trash' : 'dana@example.com and 1 more', filter: { chosen: chosen ? 3 : 0 }, rows: listRows(convs, { open: 'm1', chosen: chosen, pending: pending, pendingFor: ['a1', 'm1'] }) });
+    var res = mailShell({ list: list, toolbar: readerToolbar({}), strip: strip, body: chosen ? summaryBody(3) : convBody(convs.filter(function (c) { return c.id === 'm1'; })[0]), toast: t, offline: offline });
+    if (v === 'created') TAGS.pop();
+    return res;
+  }
+
+  /* =====================================================================
+     VIEW 5: MANAGE TAGS (Settings → Tags)
+     ===================================================================== */
+  var NAV = [['mail', 'i-refresh', 'Mail'], ['filters', 'i-filter', 'Filters'], ['tags', 'i-tag', 'Tags'], ['calendar', 'i-calendar', 'Calendar'], ['vacation', 'i-away', 'Vacation Reply']];
+  function settingsShell(content, overlay, t) {
+    return '<div class="shell settings">' + railHtml(true) +
+      '<header class="topbar"><button type="button" class="btn btn-ghost">' + icon('i-left', 'sm') + 'Back To Mail</button><span class="sep" aria-hidden="true"></span><span class="title">Settings</span><span class="spacer"></span><button type="button" class="account-btn" aria-label="Account: ' + ME.n + '"><span class="avatar av-' + ME.av + '">' + ME.ini + '</span></button></header>' +
+      '<div class="page"><div class="side-layout"><nav class="side-nav" aria-label="Settings"><p class="sub-head">Settings</p><ul>' +
+      NAV.map(function (n) { return '<li><button type="button" class="nav-item' + (n[0] === 'tags' ? ' is-new' : '') + '"' + (n[0] === 'tags' ? ' aria-current="page"' : '') + '>' + icon(n[1], 'sm') + '<span class="nav-l">' + n[2] + '</span></button></li>'; }).join('') +
+      '</ul></nav><div class="page-inner">' + content + '</div></div></div>' + (overlay || '') + (t || '') + '</div>';
+  }
+  function palette(sel, label) {
+    var cols = [['cyan', 'Cyan'], ['green', 'Green'], ['blue', 'Blue'], ['amber', 'Amber'], ['pink', 'Pink'], ['grey', 'Grey']];
+    return '<div class="field"><span class="lbl" id="pal-' + label + '">Colour</span><div class="palette" role="radiogroup" aria-labelledby="pal-' + label + '">' +
+      cols.map(function (c) { return '<button type="button" role="radio" aria-checked="' + (c[0] === sel) + '" aria-label="' + c[1] + '" title="' + c[1] + '"><span class="sw sw-' + c[0] + '"></span></button>'; }).join('') + '</div></div>';
+  }
+  function tagRow(t, o) {
+    o = o || {};
+    if (o.edit) {
+      return '<div class="tag-row editing"><div class="field"><label for="ren-' + t.id + '">Name</label><input class="input' + (o.err ? ' bad' : '') + '" id="ren-' + t.id + '" value="' + esc(o.value || t.name) + '"' + (o.err ? ' aria-invalid="true" aria-describedby="err-' + t.id + '"' : ' aria-describedby="hint-' + t.id + '"') + '>' +
+        (o.err ? '<span class="field-err" id="err-' + t.id + '">' + icon('i-alert', 'sm') + o.err + '</span>' : '<span class="field-hint" id="hint-' + t.id + '">Only your list changes. The mail keeps its tag, and other mail programs keep showing it as <code>' + esc(t.kw) + '</code>.</span>') + '</div>' +
+        palette(t.color, t.id) + '<div class="edit-acts"><button type="button" class="btn btn-primary"' + (o.err ? ' aria-disabled="true"' : '') + '>Save</button><button type="button" class="btn btn-ghost">Cancel</button></div></div>';
+    }
+    return '<div class="tag-row"><div class="who">' + chip(t) + '<span class="kw">Other mail programs see <code>' + esc(t.kw) + '</code></span></div><span class="cnt">' + t.n + ' conversations</span>' +
+      '<div class="acts"><button type="button" class="btn btn-ghost btn-sm">' + icon('i-pencil', 'sm') + 'Rename</button><button type="button" class="btn btn-ghost btn-sm">' + icon('i-palette', 'sm') + 'Colour</button><button type="button" class="btn btn-ghost btn-sm">' + icon('i-x', 'sm') + 'Remove From List</button></div></div>';
+  }
+  function tagsCard(o) {
+    o = o || {};
+    var rows = TAGS.map(function (t) {
+      if (o.edit === t.id) return tagRow(t, { edit: true, err: o.err, value: o.value });
+      return tagRow(t);
+    }).join('');
+    var newForm = o.newForm ? '<div class="tag-row editing"><div class="field"><label for="new-name">Name</label><input class="input' + (o.newErr ? ' bad' : '') + '" id="new-name" value="' + esc(o.newValue || '') + '" placeholder="For example: Clients"' + (o.newErr ? ' aria-invalid="true"' : '') + '>' +
+      (o.newErr ? '<span class="field-err">' + icon('i-alert', 'sm') + o.newErr + '</span>' : '<span class="field-hint">Up to 40 characters, in any language. Other mail programs will see it as <code>' + esc(o.kwPreview || 'board_minutes') + '</code>.</span>') + '</div>' +
+      palette(o.newColor || 'amber', 'new') + '<div class="edit-acts"><button type="button" class="btn btn-primary">Create Tag</button><button type="button" class="btn btn-ghost">Cancel</button></div></div>' : '';
+    return '<section class="set-card is-new" aria-labelledby="yt-h"><div class="set-head"><div><h2 class="set-title" id="yt-h">Your Tags <span class="tag">' + TAGS.length + ' of 20</span></h2><p class="set-desc">One list for all your mail accounts. Tags are stored on the mail itself, so Thunderbird, SOGo and other mail programs can see them.</p></div>' +
+      '<button type="button" class="btn btn-secondary"' + (o.newForm ? ' aria-expanded="true"' : '') + '>' + icon('i-plus', 'sm') + 'New Tag</button></div>' + (o.saved ? '<div class="set-body"><span class="status-line" role="status">' + icon('i-check', 'sm') + o.saved + '</span></div>' : '') +
+      '<div class="tag-rows">' + newForm + rows + '</div></section>';
+  }
+  function foundCard() {
+    var found = [
+      ['$label1', 'Important', 'Thunderbird and SOGo’s first label', 4],
+      ['todo', 'todo', 'Set by another mail program', 2]
+    ];
+    return '<section class="set-card is-new" aria-labelledby="fd-h"><div class="set-head"><div><h2 class="set-title" id="fd-h">Found In Your Mail</h2><p class="set-desc">Tags other mail programs put on your messages that are not in your list. Adding one changes nothing on the mail. Marks such as Forwarded and Junk are never listed here.</p></div></div>' +
+      '<div class="tag-rows">' + found.map(function (f) {
+        return '<div class="tag-row found-row"><div class="who"><span class="tag tag-grey"><span class="nm">' + esc(f[1]) + '</span></span><span class="kw"><code>' + esc(f[0]) + '</code> · ' + esc(f[2]) + '</span></div><span class="cnt">' + f[3] + ' conversations</span><div class="acts"><button type="button" class="btn btn-secondary btn-sm">' + icon('i-plus', 'sm') + 'Add To My Tags</button></div></div>';
+      }).join('') + '</div></section>';
+  }
+  function removedCard(extra) {
+    var rows = (extra || []).concat([['Old Clients', 'pink', 'old_clients', 'Removed 2 December · kept until 1 January']]);
+    return '<section class="set-card is-new" aria-labelledby="rr-h"><div class="set-head"><div><h2 class="set-title" id="rr-h">Recently Removed</h2><p class="set-desc">Tags you removed from your list in the last 30 days. Restore puts a tag back in your list.</p></div></div>' +
+      '<div class="tag-rows">' + rows.map(function (r) {
+        return '<div class="tag-row"><div class="who"><span class="tag tag-' + r[1] + '"><span class="nm">' + esc(r[0]) + '</span></span><span class="kw"><code>' + esc(r[2]) + '</code> · ' + esc(r[3]) + '</span></div><span class="cnt"></span><div class="acts"><button type="button" class="btn btn-ghost btn-sm">' + icon('i-undo', 'sm') + 'Restore</button></div></div>';
+      }).join('') + '</div></section>';
+  }
+  function pageHead() {
+    return '<h1 class="page-title">Tags</h1><p class="lede">Name and colour the tags you put on mail. Removing a tag from this list never takes it off your mail unless you choose that.</p>';
+  }
+  function renderManage(v) {
+    var c = '';
+    if (v === 'list') c = tagsCard({ saved: '' }) + foundCard() + removedCard();
+    if (v === 'new') c = tagsCard({ newForm: true, newValue: 'Board Minutes', kwPreview: 'board_minutes', newColor: 'amber' }) + foundCard();
+    if (v === 'rename') c = tagsCard({ edit: 'harbor', value: 'Harbor Migration' }) + foundCard();
+    if (v === 'errors') c = tagsCard({ newForm: true, newValue: 'finance', newErr: 'You already have a tag called Finance (upper and lower case do not count).', edit: 'design', value: 'Design Reviews For The Composer And The Phone Layout', err: 'Use at most 40 characters (this has 50).' }) +
+      '<div class="callout warn">' + icon('i-alert') + '<div><strong>Other problems the form explains</strong><p>An empty name: "Give the tag a name." A line break or a control character: "Use letters, numbers, spaces and punctuation." At 20 tags, New Tag is greyed: "You have 20 tags, the most. Remove one you no longer use." If saving fails: "Cannot save your tags: The WeMailIt server cannot be reached right now." with Try Again; what you typed stays.</p></div></div>';
+    if (v === 'empty') c = '<section class="set-card is-new"><div class="empty-block"><span class="empty-icon">' + icon('i-tag', 'lg') + '</span><h3>No Tags Yet</h3><p>Tags mark mail across folders, for example everything about one project. Create your own, or start with the five that Thunderbird and SOGo already show.</p>' +
+      '<div class="starter">' + [['Important', 'pink'], ['Work', 'amber'], ['Personal', 'green'], ['To Do', 'blue'], ['Later', 'grey']].map(function (s) { return '<span class="tag tag-' + s[1] + '">' + s[0] + '</span>'; }).join('') + '</div>' +
+      '<div class="edit-acts"><button type="button" class="btn btn-primary">Add The Five Common Tags</button><button type="button" class="btn btn-secondary">' + icon('i-plus', 'sm') + 'New Tag</button></div></div></section>' + foundCard();
+    if (v === 'loading') c = '<section class="set-card" aria-busy="true"><div class="set-head"><div><h2 class="set-title">Your Tags</h2><p class="set-desc">Loading your tags…</p></div></div><div class="set-body"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div></section>';
+    if (v === 'error') c = '<div class="callout bad" role="alert">' + icon('i-alert') + '<div><strong>Cannot Load Your Tags</strong><p>The WeMailIt server cannot be reached right now. Your mail keeps its tags; only this list cannot be shown.</p><div class="acts-row"><button type="button" class="btn btn-secondary">' + icon('i-refresh', 'sm') + 'Try Again</button></div></div></div>';
+    return settingsShell(pageHead() + '<div class="page-sections">' + c + '</div>');
+  }
+
+  /* =====================================================================
+     VIEW 6: REMOVE FROM LIST
+     ===================================================================== */
+  function renderRemove(v) {
+    var t = T('harbor');
+    if (v === 'ask' || v === 'also') {
+      var also = v === 'also';
+      var dlg = '<div class="scrim"><div class="dialog is-new" role="alertdialog" aria-modal="true" aria-labelledby="rm-h" aria-describedby="rm-d"><h2 id="rm-h">Remove Project Harbor From Your Tags?</h2>' +
+        '<p class="help" id="rm-d"><b>14 conversations</b> (23 messages) have this tag. Choose what happens to them.</p>' +
+        '<div role="radiogroup" aria-label="What Happens To The Mail" style="display:grid; gap: var(--space-4)">' +
+        '<label class="choice' + (!also ? ' on' : '') + '"><input type="radio" name="rm" ' + (!also ? 'checked' : '') + '><b>Keep It On The Mail</b><span>The tag leaves your list and the folder pane. The messages keep it, so Thunderbird, SOGo and other mail programs still show it as <code>project_harbor</code>.</span></label>' +
+        '<label class="choice' + (also ? ' on' : '') + '"><input type="radio" name="rm" ' + (also ? 'checked' : '') + '><b>Also Take It Off 14 Conversations (23 Messages)</b><span>In every folder except Trash. No mail is moved or deleted. You can undo this for a short while.</span></label></div>' +
+        '<div class="dialog-acts"><button type="button" class="btn btn-ghost">Cancel</button><button type="button" class="btn btn-secondary">' + (also ? 'Remove And Take Off' : 'Remove From List') + '</button></div></div></div>';
+      return settingsShell(pageHead() + '<div class="page-sections">' + tagsCard() + '</div>', dlg);
+    }
+    var saved = TAGS;
+    TAGS = TAGS.filter(function (x) { return x.id !== 'harbor'; });
+    var note = '', rem = [['Project Harbor', 'cyan', 'project_harbor', v === 'kept' ? 'Removed today · still on 14 conversations' : 'Removed today · taken off 23 messages']];
+    if (v === 'kept') note = toast('', 'Project Harbor Removed From Your Tags.', 'The 14 conversations keep it.', UNDO);
+    if (v === 'stripping') note = toast('busy', 'Taking Project Harbor Off 23 Messages… 9 Done', 'Folder by folder: Inbox, Projects, Sent, Archive.');
+    if (v === 'stripped') note = toast('', 'Project Harbor Removed And Taken Off 14 Conversations.', '', UNDO);
+    var page = settingsShell(pageHead() + '<div class="page-sections">' + tagsCard() + removedCard(rem) + '</div>', '', note);
+    TAGS = saved;
+    return page;
+  }
+
+  /* =====================================================================
+     VIEW 7: PHONE
+     ===================================================================== */
+  function pRow(c, o) {
+    o = o || {};
+    var tags = c.tags.map(T).filter(Boolean);
+    var lead = o.chosen ? '<span class="p-check">' + icon('i-check') + '</span>' : '<span class="avatar av-' + c.av + '">' + c.ini + '</span>';
+    return '<div class="p-row' + (c.unread ? ' unread' : '') + '" aria-selected="' + !!o.chosen + '">' + lead +
+      '<div class="l1"><span class="from">' + esc(c.from) + '</span><span class="tm">' + c.time + '</span></div><div class="sj">' + esc(c.subj) + '</div>' +
+      '<div class="l3"><span class="sn">' + esc(c.snip) + '</span>' + (tags[0] ? chip(tags[0]) : '') + (tags.length > 1 ? '<span class="tag tag-more" aria-label="And ' + tags.slice(1).map(function (x) { return x.name; }).join(', ') + '">+' + (tags.length - 1) + '</span>' : '') + '</div></div>';
+  }
+  function renderPhone() {
+    var list1 = '<div class="phone"><div class="p-appbar"><button type="button" class="icon-btn" aria-label="Folders">' + icon('i-menu') + '</button><div class="ttl"><b>Inbox</b><span>dana@example.com</span></div><button type="button" class="icon-btn" aria-label="Search">' + icon('i-search') + '</button></div><div class="p-list">' +
+      CONVS.slice(0, 6).map(function (c) { return pRow(c); }).join('') + '</div></div>';
+    var sheet = '<div class="phone"><div class="p-appbar sel"><button type="button" class="icon-btn" aria-label="Clear">' + icon('i-x') + '</button><div class="ttl"><b>2 Selected</b></div></div><div class="p-list">' +
+      CONVS.slice(0, 5).map(function (c) { return pRow(c, { chosen: c.id === 'a1' || c.id === 'm1' }); }).join('') + '</div>' +
+      '<div class="p-bar"><button type="button">' + icon('i-archive') + 'Archive</button><button type="button">' + icon('i-trash') + 'Delete</button><button type="button">' + icon('i-unread') + 'Read</button><button type="button">' + icon('i-more') + 'More</button></div>' +
+      '<div class="p-scrim"></div><div class="p-sheet is-new" role="dialog" aria-labelledby="ps-h"><div class="p-handle"></div><div class="p-sheet-h"><div><b id="ps-h">Tag 2 Conversations</b><span>Messages in Inbox</span></div><button type="button" class="btn btn-ghost">Done</button></div>' +
+      '<label class="p-filter">' + icon('i-search') + '<span>Find Or Create A Tag</span></label><div class="p-sheet-list" role="listbox" aria-multiselectable="true">' +
+      TAGS.map(function (t) { var st = t.id === 'finance' ? 'mixed' : ''; return '<button type="button" class="p-item" role="option" aria-selected="false"' + (st ? ' aria-checked="mixed"' : '') + '><span class="box' + (st ? ' mixed' : '') + '">' + icon(st ? 'i-minus' : 'i-check') + '</span><span class="sw sw-' + t.color + '"></span><span class="lbl">' + esc(t.name) + '</span></button>'; }).join('') +
+      '<button type="button" class="p-item"><span style="width: var(--icon-lg)"></span>' + icon('i-settings') + '<span class="lbl">Manage Tags…</span></button></div></div></div>';
+    var c = clone(C('t1'));
+    var reader = '<div class="phone"><div class="p-appbar"><button type="button" class="icon-btn" aria-label="Back">' + icon('i-left') + '</button><div class="ttl"><b>Inbox</b></div><button type="button" class="icon-btn" aria-label="Archive">' + icon('i-archive') + '</button><button type="button" class="icon-btn" aria-label="Delete">' + icon('i-trash') + '</button><button type="button" class="icon-btn" aria-label="More">' + icon('i-more') + '</button></div>' +
+      '<div class="p-reader"><h1>' + esc(c.subj) + '</h1><div class="conv-tags is-new" role="list" aria-label="Tags">' + c.tags.map(T).map(function (t) { return '<span class="tag tag-' + t.color + '" role="listitem"><span class="nm">' + esc(t.name) + '</span><button type="button" class="tag-x" aria-label="Remove Tag ' + esc(t.name) + '">' + icon('i-x') + '</button></span>'; }).join('') + '<button type="button" class="add-tag">' + icon('i-plus', 'sm') + 'Add Tag</button></div>' +
+      '<div class="card mail" style="margin-top: var(--space-7)"><div class="mail-head"><span class="avatar av-1">TL</span><span class="who"><span class="name">Tomas Lindqvist</span><span class="to">To Dana Whitfield</span></span><span class="when">9:42</span></div><div class="mail-body" style="padding-left: var(--space-0)"><p>' + esc(c.snip) + '</p></div></div></div>' +
+      toast('', 'Legal Taken Off 1 Conversation.', '', UNDO) + '</div>';
+    return '<div class="phones"><div><p class="phone-cap">List: One Tag And +N</p>' + list1 + '</div><div><p class="phone-cap">More → Tag, Two Chosen</p>' + sheet + '</div><div><p class="phone-cap">Reading View, After Removing Legal</p>' + reader + '</div></div>';
+  }
+
+  /* =====================================================================
+     VIEW 8: WHAT EXISTS
+     ===================================================================== */
+  function renderExists() {
+    var B = '<span class="tag tag-on">Built</span>', S = '<span class="tag tag-warn">Sample Data Only</span>', P = '<span class="tag tag-warn">Partly</span>', M = '<span class="tag tag-bad">Missing</span>', F = '<span class="tag">Fine</span>';
+    var rows = [
+      ['Docs', 'docs/index.md: Mail actions row "Available; Tag planned". docs/mail-window.md: "Not available yet: Tag"; More (720 to 1099 px) and the phone list Tag as an item; "with the desktop app’s sample data you can also browse tags".', P],
+      ['Approved Mockups', 'mail-actions-more.html (approved) has no Tag view or decision: it neither sketches nor defers Tag; it only carries the five tag colours and the sample chips. mail-actions.html: "Tag and Open in New Window are not listed until they are built". phone-layout.html D38: when the reader toolbar does not fit, Tag goes into More first; its More sheet shows Tag "Not Available Yet".', F],
+      ['Tag Model', '<code>web/src/mail/model.ts</code>: <code>Tag { id, name, color, conversationCount }</code>, <code>TagColor</code> = cyan, green, blue, amber, pink; <code>Conversation.tagIds</code>; view kind <code>{ kind: "tag", tagId }</code>.', S],
+      ['Sample Tags', '<code>sampleData.ts</code> <code>tagDefs</code>: Project Harbor, Finance, Design, Legal, Family; <code>sampleSource.ts</code> counts them and filters the Tag view.', S],
+      ['Server Mail Source', '<code>serverSource.ts</code>: <code>tags: []</code> and <code>tagIds: []</code> always ("There are no tags, contacts or agenda yet").', M],
+      ['Folder Pane Tags', '<code>FolderPane.tsx</code>: Tags section with swatches and counts, only when there are tags; no Manage Tags.', S],
+      ['Tag View', '<code>MailView.tsx</code>: title = tag name, meta "Tag · All Accounts".', S],
+      ['List Row', '<code>MessageList.tsx</code>: shows only the first tag (<code>tagIds.slice(0, 1)</code>), no "+N".', P],
+      ['Reading Pane', '<code>ReadingPane.tsx</code>: all the conversation’s tags as chips under the subject; no remove, no Add Tag.', P],
+      ['Tag Button And Menu', 'Toolbar <code>InertButton</code> "Tag" (Not Available Yet); right-click menu item <code>enabled: false</code>; phone More sheet item inert.', M],
+      ['Keyboard', 'T is free (Keyboard Shortcuts table, MailView key handling).', F],
+      ['Undo', '<code>undo.ts</code> handles kinds <code>move</code> and <code>flags</code>; the flags route returns <code>wasSeen</code>/<code>wasFlagged</code> per message. A tag change fits the flags pattern with a per-message earlier state.', P],
+      ['Server API', '<code>POST /mail/folders/{id}/flags</code> takes only <code>seen</code> and <code>flagged</code>. Conversation summaries expose only <code>$Forwarded</code> among keywords. No tag list route, no Postgres table.', M],
+      ['Engine: Storing Flags', '<code>imap/session.rs</code> <code>StoreFlag</code>: a fixed set of atoms (\\Seen, \\Answered, \\Flagged, \\Deleted, $Forwarded, $Junk, $NotJunk); "Flags never come from callers as text". <code>+FLAGS</code>/<code>-FLAGS</code>.SILENT keeps other clients’ flags.', P],
+      ['Engine: PERMANENTFLAGS', '<code>SELECT</code> turns PERMANENTFLAGS into three booleans (junk keywords, $Forwarded, \\Answered); <code>\\*</code> counts for the first two. No list of allowed keywords is kept and the untagged FLAGS reply is not read. Missing PERMANENTFLAGS = all allowed (RFC 3501).', P],
+      ['Engine: Keywords Synced', '<code>model.rs</code> <code>Flags.keywords</code> (sorted, deduplicated) and <code>store</code> <code>keywords_json</code>: every message’s keywords are already synced and stored. Parse guards <code>MAX_KEYWORDS</code> 100, <code>MAX_KEYWORD_LEN</code> 256.', B],
+      ['Junk Keywords', 'Junk sets <code>$Junk</code>/<code>$NotJunk</code> only where the folder allows; a folder without <code>\\*</code> gets the move without the keyword. The same "where allowed" pattern applies to tags.', B],
+      ['Filters (Sieve)', '<code>sieve/model.rs</code> already writes <code>imap4flags</code> <code>addflag</code> for Mark Read and Flag; an "Add Tag" rule action would use the same extension.', F],
+      ['Desktop', 'No SQLite table for tags; the desktop app shows tags only in its sample data.', M],
+      ['Design Tokens', 'Five tag colour pairs (<code>--tag-*-bg/fg</code>) in light and dark; avatar 6 is a neutral pair not yet used for tags.', P]
+    ];
+    return '<div class="ref"><h1>What Exists Today</h1><p class="lede">Read before drawing: docs/mail-window.md, docs/index.md, mail-actions-more.html and the other mail mockups, web/src/mail (actions, toolbar, right-click menu, list, undo.ts, actionQueue.ts) and the engine’s IMAP code in crates/wemailit-core. Branch: claude/next-wave at 9d1ab7e.</p>' +
+      '<div class="ref-block"><table class="audit"><thead><tr><th>Area</th><th>What Is There</th><th>State</th></tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td class="st">' + r[2] + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+      '<div class="ref-block"><h2>So The Real Gaps Are</h2><ul class="notes-list"><li>Applying and removing tags (button, menu, key, phone sheet) and their Undo.</li><li>A tag list per person with names and colours, stored by the server (web) and the desktop.</li><li>Keyword writing in the engine, with the folder’s allowed keywords known.</li><li>Tags on server mail (summaries carrying keywords), the "+N" row, remove and Add Tag in the reading pane, a Tag filter.</li><li>Managing tags, including removing one from the list safely.</li></ul></div></div>';
+  }
+
+  /* =====================================================================
+     VIEW 9: DECISIONS
+     ===================================================================== */
+  function renderDecisions() {
+    var D = [
+      ['Where a tag is stored on the mail.', 'Options: as an IMAP keyword on each message (other clients and SOGo can see it, it survives reinstalling WeMailIt); only in WeMailIt’s own database (works on any folder, but other programs never see it and it is lost if the mail moves elsewhere); or both.', 'IMAP keywords. The tag lives with the mail, as the owner asked, and WeMailIt already syncs every message’s keywords. WeMailIt’s database keeps only names and colours (D5).', '', ''],
+      ['Which keyword a tag gets.', 'Options: (a) a fixed keyword chosen when the tag is created, made from its name the way Thunderbird does (lower case, spaces and other non-keyword characters as <code>_</code>, letters outside English as IMAP modified UTF-7), at most 50 bytes, <code>_2</code> added on a clash, never starting with <code>$</code> or <code>\\</code>; (b) the name itself, case and all, rewritten on every message when renamed; (c) an opaque <code>$WeMailIt_7</code>.', '(a). Thunderbird shows the same tag when it has a tag with that key, other programs see a readable word, and a rename touches no mail (D17). The 50 bytes is Dovecot’s default keyword length.', 'Security', 'Whether SOGo and Thunderbird show a keyword they have no tag for (and with what name) needs a test against a real Mailcow; the recommendation does not depend on it.'],
+      ['The five common tags.', 'Options: offer "Add The Five Common Tags" on the empty page, mapped to <code>$label1</code> to <code>$label5</code> (Important, Work, Personal, To Do, Later), as Thunderbird and SOGo use them; create them for everyone from the start; or leave them out.', 'Offer them on the empty page only. They are what SOGo and Thunderbird already show, so mail tagged in one shows in the other, but nobody gets tags they did not ask for. Colours from our palette (Important pink, Work amber, Personal green, To Do blue, Later grey), because red is kept for errors.', '', 'Check on a real Mailcow which labels SOGo shows by default and whether its colours can be left as they are.'],
+      ['Keywords other programs put on mail.', 'Options: list them under "Found In Your Mail" with Add To My Tags; show them on rows as grey tags at once; or ignore them.', 'Found In Your Mail. Nothing appears on rows uninvited, and one click adopts them. Marks that are not tags are never listed: <code>$Forwarded</code>, <code>$Junk</code>, <code>$NotJunk</code>, <code>Junk</code>, <code>NonJunk</code>, <code>$MDNSent</code>, <code>$Phishing</code>, <code>$SubmitPending</code>, <code>$Submitted</code>, <code>$MailFlagBit0</code> to <code>2</code>, and anything starting with <code>\\</code>.', '', ''],
+      ['Where names and colours live, and syncing.', 'Options: per person in Postgres on the server (web) and in SQLite on the desktop, not synced between them now; synced through the server when the desktop is linked; or stored on the mail server with IMAP METADATA so every WeMailIt shares it.', 'Postgres and SQLite, not synced now. Both read the keywords on the mail, so a tag made on one side shows under Found In Your Mail on the other. Syncing through the linked server comes later as its own small change; METADATA only if a real Mailcow test shows it is switched on.', '', 'Whether Mailcow’s Dovecot has IMAP METADATA enabled is not known.'],
+      ['The colour palette.', 'Options: six fixed colours: the five tag pairs already in tokens.css (cyan, green, blue, amber, pink) and a new grey pair (= avatar 6); add red and violet as new tokens; or any colour.', 'The six. Every colour is a checked token pair in light and dark, red stays the error colour, and every tag shows its name, so colour is never the only sign. New tokens: <code>--tag-grey-bg</code>, <code>--tag-grey-fg</code>. A new tag gets the next colour in turn.', '', ''],
+      ['Limits.', 'Options: 20 tags per person, names 1 to 40 characters, any language, no line breaks or control characters, trimmed, unique ignoring case; or 50 tags; or no limit.', '20 tags and 40 characters. Mailcow keeps mail as Maildir, where Dovecot can store only 26 different keywords per folder, and <code>$Forwarded</code>, <code>$Junk</code> and others share them; 20 leaves room. 40 characters fits a 50-byte keyword for most names (longer ones are shortened in the keyword only).', '', 'The 26-per-folder limit is Dovecot’s documented Maildir limit; that Mailcow uses Maildir and how its Dovecot says a folder is full need a real Mailcow test.'],
+      ['A folder that takes no new keywords.', 'Options: check PERMANENTFLAGS (<code>\\*</code>, or the keyword listed) before storing; refuse that folder’s part with the reason and grey such tags in the list when the folder’s answer is known; or try anyway and report afterwards; or keep the tag only in WeMailIt for that folder.', 'Check first, refuse with the reason, grey known cases. Nothing is faked: a tag the folder cannot keep is not shown as kept. The engine keeps the full PERMANENTFLAGS list per folder (today three booleans).', '', ''],
+      ['What a conversation stands for, and tags across folders and accounts.', 'Options: messages of the conversation in the folder you look at (as every other action), with a tag’s own list gathering all accounts and folders except Junk and Trash; every message of the conversation in every folder; or the newest message only.', 'The folder you look at; the tag’s list across everything except Junk and Trash, as search. Same rule as Archive and Flag, and a reply in Sent is not changed behind your back. The reading pane shows the tags of the messages listed.', '', ''],
+      ['How the tag list behaves.', 'Options: click or Enter applies and closes, Space applies and stays open, desktop; a list of boxes with an Apply button; or every click applies and stays open.', 'Click/Enter closes, Space stays, desktop; on the phone every tap applies and Done closes. One tag is one change with its own Undo, matching Move To.', '', ''],
+      ['The key.', 'Options: T opens the list, 1 to 9 inside it; Thunderbird’s 1 to 9 everywhere and 0 to clear; or no key.', 'T, and 1 to 9 inside the list. Number keys everywhere would clash with typing habits and Ctrl+1 to 5 module switching.', '', ''],
+      ['The right-click menu.', 'Options: "Tag…" opening the same list; a submenu of tags with ticks; or both.', '"Tag…". One list to learn, with search and Create, and it works the same with a keyboard.', '', ''],
+      ['How tags show.', 'Options: list rows up to two tags then "+N", the reading pane all tags with × and Add Tag, the folder pane Tags section with counts and Manage Tags; rows with coloured dots only; or one tag as today.', 'Two then "+N", chips with × and Add Tag, the folder pane section. Names stay readable; dots alone would carry meaning by colour.', '', ''],
+      ['Filtering by tag.', 'Options: the tag’s own list from the folder pane plus a Tag chip in the filter row (any folder and search results); also a <code>tag:</code> word in search; or the folder pane only.', 'The folder pane and the Tag chip. Search has no special words today; adding one only for tags would be the odd one out.', '', ''],
+      ['Undo of a tag change.', 'Options: per message, back to exactly how it was (the engine returns whether each message had the keyword before, like <code>wasSeen</code>); remove or add on all; or no Undo.', 'Per message. A message that already had the tag keeps it. A tag created from the list stays in the list after Undo.', '', ''],
+      ['Removing a tag from the list.', 'Options: a dialog with "Keep It On The Mail" (chosen first) or "Also Take It Off N Conversations", Undo on the note and Recently Removed for 30 days; remove from list only, never touch mail; or always strip the mail.', 'The dialog. It follows the rule that nothing is stripped without a clear choice, and Recently Removed matches "kept 30 days".', '', ''],
+      ['Rename and colour.', 'Options: change only the list, at once, with "Saved"; also rewrite keywords on the mail; or a dialog with Undo.', 'Only the list, at once. The keyword stays, so nothing on the mail changes and nothing needs undoing.', '', ''],
+      ['Offline and refusals.', 'Options: as every other mail change: shown at once, taken back with the reason if refused or unreachable, nothing queued; or queue tag changes to send later.', 'As every other change. Offline sending is a separate backlog item; tags should join it then, not before.', '', ''],
+      ['One list for all accounts.', 'Options: one list per person used in every account; one list per mail account.', 'One per person. The same keyword works in every account, and the tag’s own list already says "All Accounts".', '', ''],
+      ['A filter rule that adds a tag.', 'Options: add "Add Tag" to Filters later (Sieve <code>addflag</code>, already used for Mark Read and Flag); now; or never.', 'Later, in its own small mockup, once tags are built.', '', ''],
+      ['Order of tags.', 'Options: by name; by hand (drag); by most used.', 'By name. Predictable, and the 1 to 9 keys stay put.', '', ''],
+      ['What the web client sends to the server.', 'Options: <code>POST /mail/folders/{id}/tags</code> with the tag’s id and add or remove, the server turning the id into the keyword from the person’s own list; or the client sends the keyword text.', 'The tag id. The server checks the tag is the person’s, and the engine builds the keyword itself and refuses anything that is not a valid keyword atom, so no client text reaches an IMAP command. New mail routes get entries in both <code>mail</code> and <code>mail_security</code> tests.', 'Security', '']
+    ];
+    return '<div class="ref"><h1>Decisions For Approval</h1><p class="lede">Each has the question, the options and a recommendation with its reason. Points marked in amber need a check against a real Mailcow before or while building; the recommendations still stand without it.</p>' +
+      '<div class="ref-block"><ol class="decisions">' + D.map(function (d) {
+        return '<li><b>' + d[0] + '</b>' + (d[3] ? ' <span class="tag tag-warn sec">' + d[3] + '</span>' : '') + '<span class="opts">' + d[1] + '</span><span class="rec">' + d[2] + '</span>' + (d[4] ? '<span class="unsure">' + d[4] + '</span>' : '') + '</li>';
+      }).join('') + '</ol></div>' +
+      '<div class="ref-block"><h2>What I Could Not Check</h2><ul class="notes-list"><li>Nothing was tried against a real Mailcow or SOGo (not allowed here): SOGo’s display of keywords, Mailcow’s mailbox format and keyword limit, IMAP METADATA.</li><li>How eM Client stores its categories on IMAP was not checked; the design does not depend on it.</li><li>The mockup was not opened in a browser by me; it follows the existing mockups’ structure and tokens.</li></ul></div></div>';
+  }
+
+  /* =====================================================================
+     ROUTING
+     ===================================================================== */
+  var RENDER = { apply: renderApply, menu: renderMenu, show: renderShow, undo: renderUndo, manage: renderManage, remove: renderRemove, phone: renderPhone, exists: renderExists, decisions: renderDecisions };
+  var DEFAULTS = { apply: 'one', menu: 'menu', show: 'folder', undo: 'done', manage: 'list', remove: 'ask' };
+  var state = {};
+  function draw(view) {
+    var host = $('[data-host="' + view + '"]');
+    if (!host) return;
+    host.innerHTML = RENDER[view](state[view] || DEFAULTS[view]);
+    $$('[data-ctl="' + view + '"] button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.v === (state[view] || DEFAULTS[view]))); });
+  }
+  function show(view) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.view === view)); });
+    $$('section.view').forEach(function (s) { s.hidden = s.dataset.view !== view; });
+    draw(view);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('button[data-view]'); if (b) show(b.dataset.view); });
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('button[data-v]'); if (!b) return; state[g.dataset.ctl] = b.dataset.v; draw(g.dataset.ctl); });
+  });
+  show('apply');
+})();
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@
 //! [`MIGRATIONS`] runs once, in order, inside a transaction. Never edit an existing
 //! entry; append a new one.
 
-use rusqlite::Connection;
+use wemailit_sql::{params, Conn};
 
 use crate::error::{Error, Result};
 
@@ -804,14 +804,503 @@ ALTER TABLE draft_copies ADD COLUMN sent TEXT;
     r"
 ALTER TABLE draft_copies ADD COLUMN alone INTEGER NOT NULL DEFAULT 0;
 ",
+    // 22: drafts, round two (Save To Sent). The message as it was sent, kept
+    //    when its copy in Sent could not be saved and its draft stays as the
+    //    person's copy ("Sent · Kept Here"): `draft_message_id` is the draft
+    //    copy's own Message-ID, `sent_message_id` the sent message's. Save To
+    //    Sent appends exactly these bytes to Sent (once: Sent is searched for
+    //    the sent Message-ID first), then the draft leaves Drafts. A draft
+    //    copy sent twice without a Sent copy keeps both messages (one row
+    //    each). A row goes when its copy in Sent is saved, when the draft copy
+    //    leaves its Drafts folder or is forgotten, and after 30 days; at most
+    //    20 rows and 64 MiB per account are kept (the oldest go first).
+    r"
+CREATE TABLE draft_sent_copies (
+    account_id       INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    draft_message_id TEXT    NOT NULL,
+    sent_message_id  TEXT    NOT NULL,
+    raw              BLOB    NOT NULL,
+    created_at       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, draft_message_id, sent_message_id)
+);
+",
+    // 23: pictures in mail. `image_senders`: the senders whose remote images
+    //    the person chose to always load, per account and the mail host it
+    //    pointed at when the sender was added (a row of an earlier host is
+    //    never used, and goes at the next change); `address_key` is the
+    //    exact address in lower case ([`crate::contacts::address_key`]),
+    //    `address` as it was shown. At most 1000 per account.
+    r"
+CREATE TABLE image_senders (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host        TEXT    NOT NULL,
+    address_key TEXT    NOT NULL,
+    address     TEXT    NOT NULL,
+    added_at    INTEGER NOT NULL,
+    UNIQUE (account_id, address_key)
+);
+",
+    // 24: writing contact lists (`crate::contacts::lists`, round four). A
+    //    Recently Deleted copy knows whether it is a list (`is_list`, shown
+    //    with a list mark). `contact_list_undo` keeps, for a short while
+    //    (`LIST_UNDO_SECS`), the card of a list as it was before a change
+    //    WeMailIt saved, with the version the change made (`etag`): Undo
+    //    writes it back only over that version. At most
+    //    `MAX_LIST_UNDO_PER_ACCOUNT` rows per account (the oldest dropped);
+    //    removed with the account and when the account points at another
+    //    mail host.
+    r"
+ALTER TABLE contact_deleted ADD COLUMN is_list INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE contact_list_undo (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    collection_id INTEGER NOT NULL,
+    href          TEXT    NOT NULL,
+    raw           BLOB    NOT NULL,
+    etag          TEXT    NOT NULL,
+    made_at       INTEGER NOT NULL
+);
+CREATE INDEX contact_list_undo_account ON contact_list_undo (account_id, made_at);
+",
+    // 25: moving an event to another calendar (`engine::calendar_transfer`).
+    //    `calendar_transfers` records a move before anything is sent: the
+    //    original (`from_*`, the version moved), where it goes (`to_*`), the
+    //    item sent there for the copy check (`sent`), and the copy kept under
+    //    Recently Deleted (`deleted_copy`, hidden while `state` is
+    //    'running'). A move that ends cleanly removes its row; one that ends
+    //    half done or unknown keeps it as 'half' (shown as Half Done with its
+    //    choices); a 'running' row of another run of the program (`boot`)
+    //    stopped between its steps and is shown the same way. At most
+    //    `MAX_TRANSFERS_PER_ACCOUNT` rows per account, 30 days.
+    r"
+CREATE TABLE calendar_transfers (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    from_calendar INTEGER NOT NULL,
+    from_href     TEXT    NOT NULL,
+    from_etag     TEXT    NOT NULL,
+    event_key     TEXT    NOT NULL,
+    summary       TEXT    NOT NULL,
+    to_account_id INTEGER NOT NULL,
+    to_host       TEXT    NOT NULL,
+    to_calendar   INTEGER NOT NULL,
+    to_href       TEXT    NOT NULL,
+    sent          BLOB    NOT NULL,
+    way           TEXT    NOT NULL,
+    state         TEXT    NOT NULL,
+    reason        TEXT    NOT NULL DEFAULT '',
+    deleted_copy  INTEGER,
+    boot          TEXT    NOT NULL,
+    started_at    INTEGER NOT NULL
+);
+CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, started_at);
+",
+    // 26: merging contacts (`crate::contacts::merge`, round five). A merge
+    //    keeps its copies under Recently Deleted (`contact_deleted`), all
+    //    with `merge_of` = the id of the kept contact's copy: `merge_role` 1
+    //    for a contact merged away, 2 for the kept contact as it was, 3 for
+    //    a list as it was before it was pointed to the kept contact.
+    //    `copy_etag` is the version copied (each write is made only over
+    //    it), `merge_body` what the merge writes (kept contact, lists),
+    //    `merge_done` whether that step happened and `merge_etag` the version
+    //    it made (Undo writes back only over it). `merge_tried` is set before
+    //    a step's write is sent: a tried step not done may have happened
+    //    (its answer lost), so it is read back from the server before Try
+    //    Again or Undo acts on it. `merge_busy`/`merge_busy_at` on the kept
+    //    contact's row: the one operation (merge, Try Again, Undo) running on
+    //    the merge, and when it last showed life; `merge_undo`: Undo started
+    //    (Try Again is then refused); `merge_skipped`: the lists the merge
+    //    left as they were, one `reason<TAB>name` a line, so Try Again
+    //    still lists them. Recently Deleted shows a
+    //    merged-away contact once deleted, and the kept one as Undo Merge
+    //    once saved; list copies are never shown. `contact_not_same`: the
+    //    pairs of contacts the person said are not the same person (by their
+    //    stored item key, per account and the host it pointed at), at most
+    //    `MAX_HIDDEN_PAIRS` per account; never written to a card.
+    //    `contact_index` gains what Find Duplicates compares beside the
+    //    addresses, so it never reads whole cards: the person name
+    //    (`dup_name`), the phone numbers as written (`dup_phones`, one per
+    //    line) and the `REV` date (`dup_changed`); all NULL for a list, and
+    //    for a card indexed before (read from its card then, one at a time,
+    //    until it is indexed again; the stored cards are indexed again at
+    //    the next open).
+    r"
+ALTER TABLE contact_deleted ADD COLUMN merge_of INTEGER;
+ALTER TABLE contact_deleted ADD COLUMN merge_role INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN copy_etag TEXT;
+ALTER TABLE contact_deleted ADD COLUMN merge_etag TEXT;
+ALTER TABLE contact_deleted ADD COLUMN merge_body BLOB;
+ALTER TABLE contact_deleted ADD COLUMN merge_done INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN merge_tried INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN merge_busy TEXT;
+ALTER TABLE contact_deleted ADD COLUMN merge_busy_at INTEGER;
+ALTER TABLE contact_deleted ADD COLUMN merge_undo INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN merge_skipped TEXT;
+CREATE INDEX contact_deleted_merge ON contact_deleted (merge_of);
+
+CREATE TABLE contact_not_same (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host       TEXT    NOT NULL,
+    key_a      TEXT    NOT NULL,
+    key_b      TEXT    NOT NULL,
+    made_at    INTEGER NOT NULL,
+    UNIQUE (account_id, key_a, key_b)
+);
+
+ALTER TABLE contact_index ADD COLUMN dup_name TEXT;
+ALTER TABLE contact_index ADD COLUMN dup_phones TEXT;
+ALTER TABLE contact_index ADD COLUMN dup_changed TEXT;
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
+",
+    // 27: one open move or split per event (`store/calendar_transfer.rs`).
+    //    `start_transfer` already refuses a second running or half-done row
+    //    for the item it starts from; this unique index makes the database
+    //    hold that rule too, whatever writes the row. Only an index: no row
+    //    changes (the check has refused such a pair since it was added).
+    r"
+CREATE UNIQUE INDEX calendar_transfers_one_open
+    ON calendar_transfers (account_id, from_calendar, from_href)
+    WHERE state IN ('running', 'half');
+",
+    // 28: calendars subscribed by address (`engine::calendar_subscribe`).
+    //    A subscription is a read-only, shared `dav_collections` row that
+    //    lives in WeMailIt only (`href` = `wemailit-subscription:<random>`,
+    //    never sent to the mail server): `subscribed` 1 while it is shown,
+    //    2 once removed (kept under Recently Deleted, then forgotten after
+    //    30 days with its events), 0 for every calendar of the mail server.
+    //    `calendar_subscriptions` holds the address, sealed with the
+    //    account's calendar feed key kept beside its mail password (never
+    //    sent to a client), the address's host as shown (`feed_host`), how
+    //    often it is read (`refresh_secs`), when it was last tried and read
+    //    cleanly (`last_attempt_at`, `fetched_at`), when reading it first
+    //    failed since (`failing_since`, with `problem`), when it is next due,
+    //    the validators of the last answer (`etag`, `last_modified`) and how
+    //    many events were left out (too large to keep).
+    r"
+ALTER TABLE dav_collections
+    ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 0 CHECK (subscribed IN (0, 1, 2));
+
+CREATE TABLE calendar_subscriptions (
+    collection_id   INTEGER PRIMARY KEY REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address         TEXT    NOT NULL,
+    feed_host       TEXT    NOT NULL,
+    refresh_secs    INTEGER NOT NULL,
+    created_at      INTEGER NOT NULL,
+    last_attempt_at INTEGER,
+    fetched_at      INTEGER,
+    failing_since   INTEGER,
+    problem         TEXT,
+    next_due_at     INTEGER NOT NULL,
+    removed_at      INTEGER,
+    etag            TEXT,
+    last_modified   TEXT,
+    left_out        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX calendar_subscriptions_due ON calendar_subscriptions (next_due_at);
+CREATE INDEX calendar_subscriptions_account ON calendar_subscriptions (account_id);
+",
+    // 29: a failing subscription backs off (`engine::calendar_subscribe`):
+    //    `failures` counts the failed refreshes in a row (0 after a clean
+    //    one), so the wait grows with each; `not_before` is when the site
+    //    said to ask again (`Retry-After` of a `429` or `503`), honoured by
+    //    Refresh Now too. Both start empty: an old failing subscription
+    //    starts its back-off from the first wait.
+    r"
+ALTER TABLE calendar_subscriptions ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE calendar_subscriptions ADD COLUMN not_before INTEGER;
+",
+    // 30: Recently Deleted of events, meetings (`store/calendar_write.rs`).
+    //    `meeting` holds what the copy is as a meeting (who Put Back invites
+    //    again, the account's answer), worked out once when it is kept, so
+    //    the list never reads every copy; NULL for copies kept before (read
+    //    from the copy then). `origin_frame` is the frame time of a day the
+    //    series' rule makes, kept when that day was removed (Remove This
+    //    Day), so Put Back can tell whether the series still has that day.
+    r"
+ALTER TABLE calendar_deleted ADD COLUMN meeting TEXT;
+ALTER TABLE calendar_deleted ADD COLUMN origin_frame INTEGER;
+",
+    // 31: the desktop app's tag list (`store/tag_list.rs`, design/mockups/
+    //    tags.html D5). One list per owner (D19), not per account: a name,
+    //    a colour and the tag's fixed IMAP keyword (D2). The tag itself is
+    //    the keyword on the mail; nothing here touches mail. `removed_at` is
+    //    set when the tag is removed from the list (Recently Removed, D16);
+    //    30 days later the row is deleted (the owner's one exception to
+    //    "nothing is deleted": only the list entry goes, the mail keeps its
+    //    keyword). The server keeps its own list in its own store and does
+    //    not use this table.
+    //
+    //    The constraints are the server's `mail_tags` ones: a name of 1 to
+    //    40 characters, one of the six colours, a keyword of 1 to 50 bytes
+    //    (an ASCII atom), each keyword once per owner ignoring case (removed
+    //    rows too, so Restore never meets a clash), and each name once among
+    //    the listed tags. `lower()` folds ASCII letters only on both back
+    //    ends; the store also compares names in full Unicode before writing
+    //    (`same_tag_name`), so this index only ever backs that check up.
+    r"
+CREATE TABLE tag_list (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+    color      TEXT    NOT NULL
+               CHECK (color IN ('cyan', 'green', 'blue', 'amber', 'pink', 'grey')),
+    keyword    TEXT    NOT NULL CHECK (length(keyword) BETWEEN 1 AND 50),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX tag_list_owner ON tag_list (owner, removed_at);
+CREATE UNIQUE INDEX tag_list_keyword ON tag_list (owner, lower(keyword));
+CREATE UNIQUE INDEX tag_list_listed_name ON tag_list (owner, lower(name))
+    WHERE removed_at IS NULL;
+",
+    // 32: an address book that discovery no longer lists is kept for 30
+    //    days (`crate::dav::GONE_KEEP_SECS`, the owner's decision of
+    //    2026-12-05) instead of being dropped at once: `gone_at` is when it
+    //    went (Unix seconds), NULL while it is listed. While it is set the
+    //    book and its contacts are hidden from every read, never synced or
+    //    written to, and not counted toward any limit; listed again, the
+    //    mark is cleared and the book comes back with its id and contacts.
+    //    A book gone more than 30 days is deleted with its contacts.
+    //    Existing rows start listed. Calendars of the mail server use the
+    //    same column, with no schema change, since a later decision of the
+    //    same day (kept 30 days with their events, hidden); calendars
+    //    subscribed by address are never marked.
+    r"
+ALTER TABLE dav_collections ADD COLUMN gone_at INTEGER;
+",
+    // 33: signatures and templates (`store/signatures.rs`, design/mockups/
+    //    signatures-templates.html D24). Per owner, one list for all the
+    //    owner's accounts; the defaults per account, with an address column
+    //    left empty for now so a default per sending address can come later
+    //    (D3). The HTML is cleaned before it is written (D12); pictures are
+    //    kept inside with their details removed (D5). `removed_at` is set
+    //    by Remove (Recently Removed, D26); a row removed more than 30 days
+    //    ago is deleted with its pictures or files (the approved exception
+    //    to "nothing is deleted"). The same tables on PostgreSQL (12).
+    r"
+CREATE TABLE signatures (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+    format     TEXT    NOT NULL CHECK (format IN ('rich', 'plain')),
+    body       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX signatures_owner ON signatures (owner, removed_at);
+CREATE UNIQUE INDEX signatures_listed_name ON signatures (owner, lower(name))
+    WHERE removed_at IS NULL;
+CREATE TABLE signature_pictures (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    signature_id INTEGER NOT NULL REFERENCES signatures(id) ON DELETE CASCADE,
+    content_id   TEXT    NOT NULL,
+    content_type TEXT    NOT NULL,
+    filename     TEXT    NOT NULL,
+    data         BLOB    NOT NULL
+);
+CREATE UNIQUE INDEX signature_pictures_content_id
+    ON signature_pictures (signature_id, content_id);
+CREATE TABLE signature_defaults (
+    account_id          INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address             TEXT    NOT NULL DEFAULT '',
+    new_signature_id    INTEGER REFERENCES signatures(id) ON DELETE SET NULL,
+    replies_signature_id INTEGER REFERENCES signatures(id) ON DELETE SET NULL,
+    PRIMARY KEY (account_id, address)
+);
+CREATE TABLE signature_settings (
+    owner     TEXT    NOT NULL PRIMARY KEY,
+    dash_line INTEGER NOT NULL CHECK (dash_line IN (0, 1))
+);
+CREATE TABLE templates (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+    account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    subject    TEXT    NOT NULL,
+    html       TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX templates_owner ON templates (owner, removed_at);
+CREATE UNIQUE INDEX templates_listed_name ON templates (owner, lower(name))
+    WHERE removed_at IS NULL;
+CREATE TABLE template_files (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id  INTEGER NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    filename     TEXT    NOT NULL,
+    content_type TEXT    NOT NULL,
+    content_id   TEXT,
+    size         INTEGER NOT NULL,
+    data         BLOB    NOT NULL
+);
+CREATE INDEX template_files_template ON template_files (template_id, position);
+",
+    // 34: attachment file names in the search index (design/mockups/
+    //    search.html D29). `messages.attachment_names` holds the file names
+    //    of a message's parts, one per line (from `BODYSTRUCTURE` at sync,
+    //    or from the parsed message once it is opened; never the files'
+    //    contents), NULL while not known. The search source view adds them
+    //    to the `body` column, and the update trigger follows the column.
+    //    Existing rows have none, so the index stays as it is and nothing
+    //    is indexed again; an older message gets its names once it is
+    //    opened, or when a sync fills them in (`sync::fill_attachment_names`).
+    //    `folders.server_messages` keeps the server's message count of the
+    //    folder as a sync last opened it (D20: "of about 30,000"). The import
+    //    (`import_desc`) runs only the two columns.
+    r"
+ALTER TABLE messages ADD COLUMN attachment_names TEXT;
+ALTER TABLE folders ADD COLUMN server_messages INTEGER;
+
+DROP TRIGGER message_search_update;
+DROP VIEW message_search_source;
+
+CREATE VIEW message_search_source AS
+SELECT m.id AS id,
+       COALESCE(m.subject, '') AS subject,
+       (SELECT COALESCE(group_concat(
+                  COALESCE(json_extract(p.value, '$.name'), '') || ' ' ||
+                  COALESCE(json_extract(p.value, '$.address'), ''), ' '), '')
+          FROM (SELECT value FROM json_each(m.from_json)
+                UNION ALL SELECT value FROM json_each(m.to_json)
+                UNION ALL SELECT value FROM json_each(m.cc_json)) p) AS people,
+       COALESCE(m.snippet, '') ||
+         COALESCE(' ' || (SELECT b.search_text FROM message_bodies b
+                          WHERE b.message_id = m.id), '') ||
+         COALESCE(' ' || m.attachment_names, '') AS body,
+       'a' || m.account_id AS account
+FROM messages m;
+
+CREATE TRIGGER message_search_update
+AFTER UPDATE OF subject, from_json, to_json, cc_json, snippet, account_id, attachment_names
+ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.id;
+END;
+",
+    // 35: saved searches (design/mockups/search.html D24): a name for a
+    //    search's words, filters and scope (`query_json`, checked by the
+    //    store, never results), at most 20 listed per owner. Removing one
+    //    sets `removed_at` (Undo clears it); the row is never deleted
+    //    (the store, not the schema, decides that). It names no mail and
+    //    removing it changes no mail.
+    r"
+CREATE TABLE saved_searches (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner      TEXT    NOT NULL,
+    name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
+    query_json TEXT    NOT NULL CHECK (length(query_json) BETWEEN 2 AND 4096),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX saved_searches_owner ON saved_searches (owner, removed_at);
+",
+    // 36: Send Later and Snooze (`store/later.rs`, design/mockups/
+    //    send-later-snooze.html D4 and D20). `scheduled_sends`: one row per
+    //    scheduled draft of an owner, naming the exact copy (local message
+    //    id, draft id, revision) and when; `claim` is the random token of
+    //    the sender that moved it to `sending` (at most once: the move is
+    //    one conditional write). `snoozes`: one row per snoozed
+    //    conversation of a folder, with the folder it came from (by path)
+    //    and when it comes back; `snoozed_messages` names its messages by
+    //    their `Message-ID`, which survives the moves. The rows are the
+    //    app's own bookkeeping: nothing here is mail, and nothing in Mailcow
+    //    is removed with them. The same tables on PostgreSQL (15).
+    r"
+CREATE TABLE scheduled_sends (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner       TEXT    NOT NULL,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    message_id  INTEGER NOT NULL,
+    draft_id    TEXT    NOT NULL CHECK (length(draft_id) = 32),
+    revision    INTEGER NOT NULL CHECK (revision >= 1),
+    send_at     INTEGER NOT NULL,
+    time_zone   TEXT    NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 64),
+    state       TEXT    NOT NULL CHECK (state IN ('waiting', 'paused', 'sending', 'sent',
+                                                  'not_sent', 'kept', 'maybe_sent', 'held')),
+    problem     TEXT    CHECK (problem IN ('unavailable', 'password_refused', 'no_password',
+                                           'changed_elsewhere', 'draft_gone', 'limits',
+                                           'recipients_refused', 'some_refused', 'held',
+                                           'paused_by_administrator', 'late',
+                                           'time_passed_while_editing',
+                                           'credentials_changed')),
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    next_try_at INTEGER NOT NULL,
+    claim       TEXT,
+    claimed_at  INTEGER,
+    sent_at     INTEGER,
+    refused     TEXT    NOT NULL DEFAULT '[]',
+    host_scope  TEXT    NOT NULL DEFAULT '',
+    handed_at   INTEGER,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX scheduled_sends_owner ON scheduled_sends (owner, state);
+CREATE INDEX scheduled_sends_due ON scheduled_sends (state, next_try_at);
+CREATE UNIQUE INDEX scheduled_sends_one_per_draft ON scheduled_sends (owner, draft_id)
+    WHERE state IN ('waiting', 'paused', 'sending', 'not_sent', 'maybe_sent', 'held');
+CREATE TABLE snoozes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner       TEXT    NOT NULL,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    origin_path TEXT    NOT NULL,
+    wake_at     INTEGER NOT NULL,
+    time_zone   TEXT    NOT NULL CHECK (length(time_zone) BETWEEN 1 AND 64),
+    state       TEXT    NOT NULL CHECK (state IN ('snoozed', 'waking', 'woken', 'ended')),
+    woke_because TEXT   CHECK (woke_because IN ('time', 'by_hand', 'new_reply')),
+    woke_at     INTEGER,
+    back_path   TEXT,
+    claim       TEXT,
+    claimed_at  INTEGER,
+    host_scope  TEXT    NOT NULL DEFAULT '',
+    snoozed_path TEXT   NOT NULL DEFAULT '',
+    reply_checked_at INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX snoozes_owner ON snoozes (owner, state);
+CREATE INDEX snoozes_due ON snoozes (state, wake_at);
+CREATE TABLE snoozed_messages (
+    snooze_id         INTEGER NOT NULL REFERENCES snoozes(id) ON DELETE CASCADE,
+    message_id_header TEXT    NOT NULL,
+    PRIMARY KEY (snooze_id, message_id_header)
+);
+CREATE TABLE snoozed_folders (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    path       TEXT    NOT NULL
+);
+",
 ];
+
+/// The part of migration 34 the import runs (no search index there).
+#[cfg(feature = "postgres")]
+pub(super) const ATTACHMENT_NAMES_COLUMN: &str =
+    "ALTER TABLE messages ADD COLUMN attachment_names TEXT;
+ALTER TABLE folders ADD COLUMN server_messages INTEGER;";
+
+/// The migration that makes `calendar_transfers_one_open` (PostgreSQL 6):
+/// before it runs, a store with two open rows for one item is refused by
+/// name (`calendar_transfer::check_no_open_duplicates`).
+pub(super) const ONE_OPEN_TRANSFER_VERSION: usize = 27;
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).
 pub(super) const STORE_ID_KEY: &str = "store_id";
 
 /// Brings the schema up to date, and gives the database its identifier if it
 /// has none yet.
-pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
+pub(super) fn migrate(conn: &Conn) -> Result<()> {
     migrate_to(conn, MIGRATIONS.len())?;
     ensure_store_id(conn)
 }
@@ -819,7 +1308,7 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
 /// Stores a new random identifier under [`STORE_ID_KEY`] unless the database
 /// already has one: 128 bits from the operating system's random source, as 32
 /// lower-case hex digits. Once stored it never changes. It is not a secret.
-pub(super) fn ensure_store_id(conn: &Connection) -> Result<()> {
+pub(super) fn ensure_store_id(conn: &Conn) -> Result<()> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
         [STORE_ID_KEY],
@@ -839,8 +1328,8 @@ pub(super) fn ensure_store_id(conn: &Connection) -> Result<()> {
         .map(|n| char::from_digit(u32::from(n), 16).unwrap_or('0'))
         .collect();
     conn.execute(
-        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
-        rusqlite::params![STORE_ID_KEY, id],
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        params![STORE_ID_KEY, id],
     )?;
     Ok(())
 }
@@ -850,7 +1339,7 @@ pub(super) fn ensure_store_id(conn: &Connection) -> Result<()> {
 /// Foreign keys are switched off while migrations run (a table rebuild drops and
 /// renames tables, which would otherwise cascade deletes), and every migration
 /// checks them with `PRAGMA foreign_key_check` before it commits.
-pub(super) fn migrate_to(conn: &mut Connection, target: usize) -> Result<()> {
+pub(super) fn migrate_to(conn: &Conn, target: usize) -> Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let current = usize::try_from(current)
         .map_err(|_| Error::Store(format!("invalid schema version {current}")))?;
@@ -863,16 +1352,19 @@ pub(super) fn migrate_to(conn: &mut Connection, target: usize) -> Result<()> {
     if current >= target {
         return Ok(());
     }
-    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    conn.batch("PRAGMA foreign_keys = OFF")?;
     let result = apply(conn, current, target);
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.batch("PRAGMA foreign_keys = ON")?;
     result
 }
 
-fn apply(conn: &mut Connection, current: usize, target: usize) -> Result<()> {
+fn apply(conn: &Conn, current: usize, target: usize) -> Result<()> {
     for (index, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
+        let tx = conn.write()?;
+        if index + 1 == ONE_OPEN_TRANSFER_VERSION {
+            super::calendar_transfer::check_no_open_duplicates(&tx)?;
+        }
+        tx.batch(sql)?;
         let violations: i64 =
             tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
                 r.get(0)
@@ -885,7 +1377,8 @@ fn apply(conn: &mut Connection, current: usize, target: usize) -> Result<()> {
         }
         let version =
             i64::try_from(index + 1).map_err(|_| Error::Store("too many migrations".into()))?;
-        tx.pragma_update(None, "user_version", version)?;
+        // An integer formatted by Rust (a pragma takes no parameters).
+        tx.batch(&format!("PRAGMA user_version = {version}"))?;
         tx.commit()?;
         tracing::info!(version = index + 1, "applied store migration");
     }

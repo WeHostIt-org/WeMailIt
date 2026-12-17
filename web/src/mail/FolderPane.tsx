@@ -1,14 +1,25 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 
 import { useAccountMarks } from "../shell/accountMarks.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ROLE_ICON } from "./folderIcons.ts";
+import { folderPath, MAX_INDENT } from "./folderTree.ts";
 import { sameView, type Folder, type MailboxOverview, type MailboxView } from "./model.ts";
 
 interface FolderPaneProps {
   overview: MailboxOverview;
   view: MailboxView;
   onSelect: (view: MailboxView) => void;
+  /** Manage Tags… under the tags (Settings → Tags); without it the row is not shown. */
+  onManageTags?: (() => void) | undefined;
+  /**
+   * Scheduled and Snoozed (send-later-snooze.html D5, D21), under Flagged: how many wait,
+   * how many were Not Sent (the count turns red) and how many are snoozed. Without it the
+   * rows are not shown.
+   */
+  later?: { waiting: number; problems: number; snoozed: number } | undefined;
+  /** Saved Searches (design/mockups/search.html D24), after the accounts. */
+  savedSearches?: ReactNode;
 }
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
@@ -30,17 +41,38 @@ interface RowProps {
   /** Extra badge, with the text it adds to the accessible name. */
   extra?: { node: ReactNode; label: string };
   title?: string | undefined;
+  style?: CSSProperties | undefined;
+  /** A folder inside another: its level (2 for a folder inside a top-level one). */
+  level?: number | undefined;
   onClick: () => void;
+  /** Beside the row's button, in the same item (a saved search's Remove). */
+  after?: ReactNode;
 }
 
-function FolderRow({ label, icon, count, current, className, extra, title, onClick }: RowProps) {
+export function FolderRow({
+  label,
+  icon,
+  count,
+  current,
+  className,
+  extra,
+  title,
+  style,
+  level,
+  onClick,
+  after,
+}: RowProps) {
   let name = count ? `${label}, ${String(count.value)}${count.unread ? " Unread" : ""}` : label;
   if (extra) name = `${name}, ${extra.label}`;
+  // "Renewals, level 4": the depth a screen reader hears (the list is not a tree, so it is
+  // said in the name rather than by aria-level).
+  if (level !== undefined) name = `${name}, level ${String(level)}`;
   return (
     <li>
       <button
         type="button"
         className={["folder", className ?? ""].filter(Boolean).join(" ")}
+        style={style}
         aria-label={name}
         title={title}
         {...(current ? { "aria-current": "page" as const } : {})}
@@ -55,11 +87,12 @@ function FolderRow({ label, icon, count, current, className, extra, title, onCli
         )}
         {extra?.node}
       </button>
+      {after}
     </li>
   );
 }
 
-function Section({
+export function Section({
   heading,
   children,
 }: {
@@ -77,7 +110,14 @@ function Section({
   );
 }
 
-export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
+export function FolderPane({
+  overview,
+  view,
+  onSelect,
+  onManageTags,
+  later,
+  savedSearches,
+}: FolderPaneProps) {
   // Accounts that are not syncing (background-sync.html, view 3): a key or alert mark.
   const marks = useAccountMarks();
   const inboxUnread = overview.folders
@@ -109,6 +149,31 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
             }
             {...row({ kind: "flagged" })}
           />
+          {later && (
+            <>
+              <FolderRow
+                label="Scheduled"
+                icon={<Icon name="clock" />}
+                count={later.waiting > 0 ? { value: later.waiting, unread: false } : null}
+                className={later.problems > 0 ? "later-problems" : undefined}
+                {...(later.problems > 0
+                  ? {
+                      extra: {
+                        node: <span className="badge-bad">Not Sent</span>,
+                        label: `${String(later.problems)} Not Sent`,
+                      },
+                    }
+                  : {})}
+                {...row({ kind: "scheduled" })}
+              />
+              <FolderRow
+                label="Snoozed"
+                icon={<Icon name="away" />}
+                count={later.snoozed > 0 ? { value: later.snoozed, unread: false } : null}
+                {...row({ kind: "snoozed" })}
+              />
+            </>
+          )}
         </ul>
       </div>
 
@@ -147,6 +212,7 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
                 <FolderEntry
                   key={folder.id}
                   folder={folder}
+                  folders={folders}
                   row={row({ kind: "folder", folderId: folder.id })}
                   after={
                     i === trashIndex && held ? (
@@ -173,6 +239,8 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
           </Section>
         );
       })}
+
+      {savedSearches}
 
       {/* No Tags heading without tags (the server's mail has none yet). */}
       {overview.tags.length > 0 && (
@@ -202,6 +270,15 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
                 {...row({ kind: "tag", tagId: tag.id })}
               />
             ))}
+            {onManageTags && (
+              <FolderRow
+                label="Manage Tags…"
+                icon={<Icon name="settings" size="sm" />}
+                className="manage"
+                current={false}
+                onClick={onManageTags}
+              />
+            )}
           </ul>
         </Section>
       )}
@@ -211,20 +288,49 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
 
 function FolderEntry({
   folder,
+  folders,
   row,
   after,
 }: {
   folder: Folder;
+  /** The account's folders, for the folder's depth. */
+  folders: readonly Folder[];
   row: { current: boolean; onClick: () => void };
   after: ReactNode;
 }) {
+  // Folders inside folders are indented one step per level, up to four (D10).
+  const level = folderPath(folder, folders).length;
+  const depth = Math.min(level, MAX_INDENT);
+  const style = depth > 0 ? ({ "--depth": depth } as CSSProperties) : undefined;
+  if (folder.cannotHoldMail)
+    // A folder only for folders (D11): greyed, so the folders inside it read right.
+    return (
+      <>
+        <li>
+          <span
+            className={["folder", "no-mail", depth > 0 ? "lvl" : ""].filter(Boolean).join(" ")}
+            style={style}
+            title="Cannot Hold Mail"
+          >
+            <Icon name="folder" />
+            <span className="label">{folder.name}</span>
+            <span className="visually-hidden">
+              , cannot hold mail{level > 0 ? `, level ${String(level + 1)}` : ""}
+            </span>
+          </span>
+        </li>
+        {after}
+      </>
+    );
   return (
     <>
       <FolderRow
         label={folder.name}
         icon={<Icon name={ROLE_ICON[folder.role]} />}
         count={folderCount(folder)}
-        className={folder.parentId ? "indent" : undefined}
+        className={depth > 0 ? "lvl" : undefined}
+        style={style}
+        level={level > 0 ? level + 1 : undefined}
         {...row}
       />
       {after}

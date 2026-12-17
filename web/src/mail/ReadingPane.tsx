@@ -40,6 +40,18 @@ import { keyName } from "./floating.ts";
 import type { Attachment, Conversation, Message, MessageHtml, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
 import { InvitationCard } from "./InvitationCard.tsx";
+import { PictureStrip, PictureViewer, PicturesList } from "./PicturesView.tsx";
+import { useSaveAllAttachments } from "./useSaveAllAttachments.tsx";
+import {
+  failedStrip,
+  hasThumbnail,
+  isShown,
+  junkStrip,
+  largeStrip,
+  showable,
+  shownInsideNote,
+  trustedStrip,
+} from "./pictures.ts";
 import { LookAlikeNote, SenderLine } from "./SenderCard.tsx";
 import { givenName, useSenderFacts } from "./senderFacts.ts";
 import { useContactsNav } from "../contacts/contactsClient.ts";
@@ -68,9 +80,28 @@ export interface ReaderActions {
   moveToBlocked: string | null;
   /** The Move To button, where the picker opens. */
   moveToRef: RefObject<HTMLButtonElement | null>;
+  /** Opens or closes the tag list (tags.html, view 1); without it Tag is not available. */
+  onTag?: (() => void) | undefined;
+  tagOpen?: boolean;
+  /** The Tag button, where the tag list opens. */
+  tagRef?: RefObject<HTMLButtonElement | null>;
+  /**
+   * The Read-Only Folder state (tags.html, view 1): why tags cannot change here (the
+   * mail server opens the folder read-only), or null. Tag is greyed with it as its reason,
+   * and it shows in a muted strip under the toolbar.
+   */
+  tagBlocked?: string | null;
+  /** The chips under the subject: × takes one tag off the open conversation. */
+  onRemoveTag?: ((tagId: string) => void) | undefined;
+  /** Add Tag under the subject: the tag list for the open conversation. */
+  onAddTag?: ((from: HTMLElement) => void) | undefined;
   /** The last action that failed (or partly failed), in words that can be shown. */
   notice: ActionNotice | null;
   onDismissNotice: () => void;
+  /** Undo of a partly done change, from the strip (D15). */
+  onUndoNotice?: (() => void) | undefined;
+  /** The note after a change, with Undo (UndoNote), shown where the draft note shows. */
+  note?: ReactNode;
 }
 
 /** Several conversations chosen: the reading pane says how many and which. */
@@ -106,6 +137,8 @@ export interface NarrowReader {
 }
 
 interface ReadingPaneProps {
+  /** A search's "Result 1 Of 12" with Previous and Next (design/mockups/search.html D16). */
+  resultNav?: ReactNode;
   conversation: Conversation | null;
   owner: Person;
   tags: Tag[];
@@ -227,9 +260,12 @@ function ActionButton({
 export function NoticeStrip({
   notice,
   onDismiss,
+  onUndo,
 }: {
   notice: ActionNotice;
   onDismiss: () => void;
+  /** Undo of the partly done change (D15), while it can still be undone. */
+  onUndo?: (() => void) | undefined;
 }) {
   return (
     <div className="reader-error action-error" role="alert">
@@ -243,6 +279,21 @@ export function NoticeStrip({
           </ul>
         )}
         {notice.tail && <p>{notice.tail}</p>}
+        {notice.undo && onUndo && (
+          <div className="strip-acts">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-label={notice.undo.label}
+              aria-keyshortcuts="Z Control+Z"
+              title="Undo (Z)"
+              onClick={onUndo}
+            >
+              <Icon name="undo" size="sm" />
+              {notice.undo.text}
+            </button>
+          </div>
+        )}
       </div>
       <button
         type="button"
@@ -253,6 +304,21 @@ export function NoticeStrip({
       >
         <Icon name="x" size="sm" />
       </button>
+    </div>
+  );
+}
+
+/**
+ * The tag list's Read-Only Folder state (tags.html, view 1): the reason in a muted strip
+ * under the toolbar, with a lock and nothing to dismiss.
+ */
+function ReadOnlyFolderStrip({ reason }: { reason: string }) {
+  return (
+    <div className="reader-error action-error is-muted" role="note">
+      <Icon name="lock" />
+      <div className="msgs">
+        <p>{reason}</p>
+      </div>
     </div>
   );
 }
@@ -329,6 +395,7 @@ export function ReadingPane({
   moreRef,
   movedAway = false,
   listedByItself = false,
+  resultNav,
 }: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
@@ -336,6 +403,7 @@ export function ReadingPane({
     <>
       {notice?.kind === "sent" && <SentToast notice={notice} />}
       <DraftToastView />
+      {actions?.note}
     </>
   );
 
@@ -414,8 +482,13 @@ export function ReadingPane({
           </button>
         </div>
         {actions?.notice && (
-          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+          <NoticeStrip
+            notice={actions.notice}
+            onDismiss={actions.onDismissNotice}
+            onUndo={actions.onUndoNotice}
+          />
         )}
+        {actions?.tagBlocked && <ReadOnlyFolderStrip reason={actions.tagBlocked} />}
         {conversation && movedAway && <MovedAwayNote />}
         {conversation && (
           <Thread
@@ -427,6 +500,8 @@ export function ReadingPane({
             listedByItself={listedByItself}
             inJunk={actions?.notJunk ?? false}
             onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
+            onRemoveTag={actions?.onRemoveTag}
+            onAddTag={actions?.onAddTag}
           />
         )}
         {toast}
@@ -468,7 +543,11 @@ export function ReadingPane({
       <article className="reader" data-mail-reader="true" aria-labelledby="conv-title">
         <DraftToolbar conversation={shown} onDiscard={actions?.onDelete} />
         {actions?.notice && (
-          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+          <NoticeStrip
+            notice={actions.notice}
+            onDismiss={actions.onDismissNotice}
+            onUndo={actions.onUndoNotice}
+          />
         )}
         {movedAway && <MovedAwayNote />}
         <DraftCallout conversation={shown} />
@@ -585,12 +664,23 @@ export function ReadingPane({
           <Icon name="chevronDown" size="sm" />
         </ActionButton>
         {!narrow && (
-          <InertButton label="Tag" className="btn btn-ghost opt-narrow">
+          <ActionButton
+            label="Tag"
+            shortcut="T"
+            className="btn btn-ghost opt-narrow"
+            run={actions?.onTag}
+            enabled={enabled}
+            blocked={actions?.tagBlocked ?? null}
+            aria-haspopup="dialog"
+            aria-expanded={actions?.tagOpen ?? false}
+            {...(actions?.tagRef ? { buttonRef: actions.tagRef } : {})}
+          >
             <Icon name="tag" />
             <span className="lbl-opt">Tag</span>
-          </InertButton>
+          </ActionButton>
         )}
         <span className="spacer" />
+        {!multi && resultNav}
         {actions?.markRead === false ? (
           <ActionButton
             label="Mark Unread"
@@ -669,8 +759,13 @@ export function ReadingPane({
         )}
       </div>
       {actions?.notice && (
-        <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+        <NoticeStrip
+          notice={actions.notice}
+          onDismiss={actions.onDismissNotice}
+          onUndo={actions.onUndoNotice}
+        />
       )}
+      {actions?.tagBlocked && <ReadOnlyFolderStrip reason={actions.tagBlocked} />}
 
       {!multi && shown && movedAway && <MovedAwayNote />}
       {multi && several ? (
@@ -684,6 +779,8 @@ export function ReadingPane({
           listedByItself={listedByItself}
           inJunk={actions?.notJunk ?? false}
           onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
+          onRemoveTag={actions?.onRemoveTag}
+          onAddTag={actions?.onAddTag}
         />
       ) : (
         <div className="reader-scroll">
@@ -709,10 +806,16 @@ function Thread({
   listedByItself = false,
   inJunk = false,
   onNotJunk,
+  onRemoveTag,
+  onAddTag,
 }: {
   conversation: Conversation;
   owner: Person;
   tags: Tag[];
+  /** × on a tag chip under the subject (tags.html, view 1). */
+  onRemoveTag?: ((tagId: string) => void) | undefined;
+  /** Add Tag under the subject. */
+  onAddTag?: ((from: HTMLElement) => void) | undefined;
   /** The conversation is in Junk: remote images are never loaded (Load Images). */
   inJunk?: boolean | undefined;
   /** Not Junk (in Junk only): an invitation card offers it too. */
@@ -839,11 +942,6 @@ function Thread({
                 {conversation.messageCount}{" "}
                 {conversation.messageCount === 1 ? "Message" : "Messages"}
               </span>
-              {convTags.map((t) => (
-                <span key={t.id} className={`tag tag-${t.color}`}>
-                  {t.name}
-                </span>
-              ))}
               {phone && conversation.flagged && (
                 <span className="conv-flagged">
                   <Icon name="flag" size="sm" />
@@ -851,6 +949,40 @@ function Thread({
                 </span>
               )}
             </div>
+            {(convTags.length > 0 || onAddTag) && (
+              <div className="conv-tags" role="list" aria-label="Tags">
+                {convTags.map((t) => (
+                  <span key={t.id} className={`tag tag-${t.color}`} role="listitem">
+                    <bdi className="nm">{t.name}</bdi>
+                    {onRemoveTag && (
+                      <button
+                        type="button"
+                        className="tag-x"
+                        aria-label={`Remove Tag ${t.name}`}
+                        title="Remove Tag"
+                        onClick={() => {
+                          onRemoveTag(t.id);
+                        }}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+                {onAddTag && (
+                  <button
+                    type="button"
+                    className="add-tag"
+                    onClick={(e) => {
+                      onAddTag(e.currentTarget);
+                    }}
+                  >
+                    <Icon name="plus" size="sm" />
+                    Add Tag
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {kept.error !== null && (
@@ -1140,7 +1272,13 @@ function MessageCard({
 
       {expanded &&
         (m.bodyText === null ? (
-          <LoadedContent messageId={m.id} bodyId={bodyId} sender={m.from.name} inJunk={inJunk} />
+          <LoadedContent
+            messageId={m.id}
+            bodyId={bodyId}
+            sender={m.from.name}
+            inJunk={inJunk}
+            onNotJunk={onNotJunk}
+          />
         ) : (
           <MessageContent
             messageId={m.id}
@@ -1167,6 +1305,7 @@ function MessageContent({
   note,
   strip,
   frame,
+  after,
 }: {
   messageId?: string;
   bodyId: string;
@@ -1178,11 +1317,19 @@ function MessageContent({
   strip?: ReactNode;
   /** `key`: a new one shows the document again (after Load Images). */
   frame?: { src: string; title: string; key?: string } | undefined;
+  /** Shown under the body, before the attachments (Pictures In This Message). */
+  after?: ReactNode;
 }) {
   // Text is rendered as React text nodes, never as HTML; HTML only ever reaches the
   // sandboxed frame, as the server's sanitised document. The attachments' names are the
   // sender's and are text too.
   const { download, downloading, failure } = useAttachmentDownload(messageId);
+  const saveAll = useSaveAllAttachments(messageId, attachments);
+  // On a phone Save All is a full-width button under the attachments (D25).
+  const [attachPhone, setAttachPhone] = useState(false);
+  const placeAttachments = useCallback((el: HTMLDivElement | null) => {
+    if (el) setAttachPhone(el.closest(".reader")?.classList.contains("reader--phone") === true);
+  }, []);
   const blocks = bodyBlocks(text);
   const totalSize = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
   return (
@@ -1222,8 +1369,10 @@ function MessageContent({
         )}
       </div>
 
+      {after}
+
       {attachments.length > 0 && (
-        <div className="attachments">
+        <div className="attachments" ref={placeAttachments}>
           <div className="attachments-head">
             <Icon name="clip" size="sm" />
             <span>
@@ -1231,10 +1380,7 @@ function MessageContent({
               {fileSize(totalSize)}
             </span>
             <span className="spacer" />
-            <InertButton label="Save All" className="btn btn-ghost">
-              <Icon name="download" size="sm" />
-              Save All
-            </InertButton>
+            {!attachPhone && saveAll.button}
           </div>
           <div className="attach-strip">
             {attachments.map((a) => {
@@ -1276,6 +1422,8 @@ function MessageContent({
               );
             })}
           </div>
+          {attachPhone && saveAll.button && <div className="save-all-row">{saveAll.button}</div>}
+          {saveAll.status}
           {failure && (
             <p className="reader-error attach-error" role="alert">
               Cannot download {failure.fileName}: {failure.message}
@@ -1367,9 +1515,43 @@ function WithRemoteImages({
   attachments: Attachment[];
 }) {
   const source = useMailSource();
+  const { state, shown, load } = useRemoteImages(messageId, inJunk, html.src);
+  return (
+    <MessageContent
+      messageId={messageId}
+      bodyId={bodyId}
+      text=""
+      attachments={attachments}
+      strip={
+        <ImagesStrip
+          view={imagesStrip(
+            state,
+            { remote: html.remoteImagesBlocked, removed: html.imagesRemoved },
+            source.imagesFetchedBy ?? "server",
+          )}
+          onLoad={() => {
+            void load();
+          }}
+        />
+      }
+      frame={{
+        src: shown.src,
+        title: frameTitle(sender),
+        key: `${shown.src}#${String(shown.loads)}`,
+      }}
+    />
+  );
+}
+
+/**
+ * Load Images for one message: where it stands, the document to show (`loads` counts the
+ * answers with new pictures, so the frame shows the document again), and the load itself.
+ */
+function useRemoteImages(messageId: string, inJunk: boolean, src: string) {
+  const source = useMailSource();
   const [state, setState] = useState<ImagesState>(inJunk ? { kind: "junk" } : { kind: "blocked" });
   // The frame shows the document again once per answer with new pictures.
-  const [shown, setShown] = useState<{ src: string; loads: number }>({ src: html.src, loads: 0 });
+  const [shown, setShown] = useState<{ src: string; loads: number }>({ src, loads: 0 });
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -1403,35 +1585,419 @@ function WithRemoteImages({
       );
     }
   }, [loadImages, messageId]);
+  return { state, shown, load };
+}
+
+/**
+ * Pictures in mail (design/mockups/pictures-in-mail.html): a shown HTML message with the
+ * strips about its pictures (large ones not shown yet, ones that cannot be shown, Junk,
+ * a trusted sender), Load Images as before with Always Load From … for a verified sender,
+ * the list "Pictures In This Message" under it and the viewer. The frame stays sandboxed:
+ * Show Large Pictures and Show Pictures Sent Inside only ask for its document again.
+ */
+function PicturedContent({
+  messageId,
+  bodyId,
+  sender,
+  inJunk,
+  html,
+  attachments,
+  onNotJunk,
+}: {
+  messageId: string;
+  bodyId: string;
+  sender: string;
+  inJunk: boolean;
+  html: MessageHtml & { src: string };
+  attachments: Attachment[];
+  onNotJunk?: (() => void) | undefined;
+}) {
+  const source = useMailSource();
+  // Bumped to load the list again: after Always Load or Stop Loading, and by Try Again.
+  const [revision, setRevision] = useState(0);
+  const loadList = useCallback(
+    () => (source.getPictures ? source.getPictures(messageId) : Promise.resolve(null)),
+    [source, messageId],
+  );
+  const listState = useAsync(loadList, revision);
+  const list = asyncValue(listState) ?? null;
+  const listFailed = listState.status === "error";
+  const listLoading = listState.status === "loading" && list === null;
+  const [large, setLarge] = useState(false);
+  const [inside, setInside] = useState(false);
+  const remote = html.remoteImagesBlocked > 0 && source.loadImages !== undefined;
+  const { state, shown, load } = useRemoteImages(messageId, inJunk, html.src);
+  const [trustProblem, setTrustProblem] = useState<string | null>(null);
+  const fetchedBy = source.imagesFetchedBy ?? "server";
+
+  // A sender the person trusted: the remote images load by themselves (never in Junk).
+  const autoLoaded = useRef(false);
+  const alwaysLoad = list?.sender.alwaysLoad === true && !inJunk;
+  useEffect(() => {
+    if (alwaysLoad && remote && state.kind === "blocked" && !autoLoaded.current) {
+      autoLoaded.current = true;
+      void load();
+    }
+  }, [alwaysLoad, remote, state.kind, load]);
+
+  // A reload of the list (after Always Load or Stop Loading) restarts the tiles' effect, but
+  // a picture already asked for is not asked again: `loadPicture` hands back the same request.
+  const pictures = useMemo(() => list?.pictures ?? [], [list]);
+  const held = inJunk && !inside;
+  const shownInside = pictures.filter((p) => isShown(p, large)).length;
+  const loads = shown.loads;
+  const src = source.frameSrc?.(messageId, { withImages: loads > 0, large, inside }) ?? shown.src;
+
+  // Each picture is asked for once, for its tile and the viewer alike (each request takes one
+  // of the person's two download slots). A failed one is forgotten, so it can be asked again.
+  const fetched = useRef(new Map<number, Promise<string>>());
+  const loadPicture = useCallback(
+    (p: { index: number }) => {
+      if (!source.pictureData)
+        return Promise.reject(new Error("This picture cannot be shown here."));
+      const known = fetched.current.get(p.index);
+      if (known) return known;
+      const asked = source.pictureData(messageId, p.index);
+      fetched.current.set(p.index, asked);
+      asked.catch(() => {
+        if (fetched.current.get(p.index) === asked) fetched.current.delete(p.index);
+      });
+      return asked;
+    },
+    [source, messageId],
+  );
+
+  // The small pictures of the tiles: the shown ones within the page's limits (`hasThumbnail`),
+  // one at a time, once the list is open.
+  const [thumbs, setThumbs] = useState<ReadonlyMap<number, string>>(new Map());
+  const [listOpen, setListOpen] = useState(false);
+  useEffect(() => {
+    if (!listOpen || held || !source.pictureData) return;
+    const wanted = pictures.filter(
+      (p) => isShown(p, large) && hasThumbnail(p) && !thumbs.has(p.index),
+    );
+    const next = wanted[0];
+    if (!next) return;
+    let live = true;
+    loadPicture(next).then(
+      (url) => {
+        if (live) setThumbs((t) => new Map(t).set(next.index, url));
+      },
+      () => {
+        // A thumbnail that cannot be had stays an icon; the viewer says why.
+        if (live) setThumbs((t) => new Map(t).set(next.index, ""));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [listOpen, held, pictures, large, thumbs, source, loadPicture]);
+
+  const [viewing, setViewing] = useState<{ start: number; tile: HTMLElement } | null>(null);
+  // The reading pane the viewer is drawn over (found from the list once it is there).
+  const [container, setContainer] = useState<Element | null>(null);
+  const placeSection = useCallback((el: HTMLDivElement | null) => {
+    if (el) setContainer(el.closest(".reader"));
+  }, []);
+  const phone = container?.classList.contains("reader--phone") === true;
+  const [savingAll, setSavingAll] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  // Always Load From or Stop Loading while its request runs (pressed once only).
+  const [trustBusy, setTrustBusy] = useState(false);
+
+  const trust = async () => {
+    if (!source.trustSender || trustBusy) return;
+    setTrustProblem(null);
+    setTrustBusy(true);
+    try {
+      await source.trustSender(messageId);
+      setRevision((r) => r + 1);
+      autoLoaded.current = true;
+      await load();
+    } catch (error) {
+      setTrustProblem(
+        error instanceof Error && error.message ? error.message : "The sender was not added.",
+      );
+    } finally {
+      setTrustBusy(false);
+    }
+  };
+  const stopTrusting = async () => {
+    if (!list || trustBusy) return;
+    const id = list.sender.trustedId;
+    if (!id || !source.removeTrustedSender) return;
+    setTrustBusy(true);
+    try {
+      await source.removeTrustedSender(id);
+      setRevision((r) => r + 1);
+      setSaid(
+        `Remote images from ${list.sender.address ?? "this sender"} will be blocked again from now on.`,
+      );
+    } catch (error) {
+      setTrustProblem(
+        error instanceof Error && error.message ? error.message : "The sender was not removed.",
+      );
+    } finally {
+      setTrustBusy(false);
+    }
+  };
+  const saveAll = source.saveAllPictures
+    ? async () => {
+        if (!source.saveAllPictures) return;
+        setSavingAll(true);
+        setSaid(null);
+        try {
+          const outcome = await source.saveAllPictures(messageId);
+          if (outcome.outcome === "saved")
+            setSaid(
+              `${String(outcome.saved)} ${outcome.saved === 1 ? "picture" : "pictures"} saved to ${outcome.folder}.`,
+            );
+          else if (outcome.outcome === "downloaded")
+            setSaid("The pictures were downloaded as pictures.zip.");
+        } catch (error) {
+          setSaid(
+            error instanceof Error && error.message
+              ? error.message
+              : "The pictures were not saved.",
+          );
+        } finally {
+          setSavingAll(false);
+        }
+      }
+    : null;
+
+  const strips: ReactNode[] = [];
+  // In Junk the frame holds the pictures back whatever the list says, so when the list could
+  // not be had Show Pictures Sent Inside is still offered (the frame decides what it shows).
+  const junkInside = listFailed ? null : showable(pictures);
+  if (inJunk && !inside && (junkInside === null || junkInside > 0)) {
+    strips.push(
+      <PictureStrip key="junk" view={junkStrip(junkInside)}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            setInside(true);
+          }}
+        >
+          <Icon name="image" size="sm" />
+          Show Pictures Sent Inside
+        </button>
+        {onNotJunk && (
+          <button type="button" className="btn btn-ghost" onClick={onNotJunk}>
+            <Icon name="notJunk" size="sm" />
+            Not Junk
+          </button>
+        )}
+      </PictureStrip>,
+    );
+  } else if (remote) {
+    // A trusted sender whose images were loaded by themselves; the loaded strip only when some
+    // came, but Stop Loading From This Sender whenever the load has finished.
+    const trusted = alwaysLoad && state.kind === "done" ? list.sender.address : null;
+    const stop = (
+      <button
+        type="button"
+        className="btn btn-ghost"
+        disabled={trustBusy}
+        aria-busy={trustBusy}
+        onClick={() => {
+          void stopTrusting();
+        }}
+      >
+        Stop Loading From This Sender
+      </button>
+    );
+    if (trusted && state.kind === "done" && state.result.loaded > 0) {
+      strips.push(
+        <PictureStrip key="remote" view={trustedStrip(trusted, fetchedBy)}>
+          {stop}
+        </PictureStrip>,
+      );
+    } else if (trusted) {
+      strips.push(
+        <ImagesStrip
+          key="remote"
+          view={imagesStrip(
+            state,
+            { remote: html.remoteImagesBlocked, removed: html.imagesRemoved },
+            fetchedBy,
+          )}
+          onLoad={() => {
+            void load();
+          }}
+          trailing={stop}
+        />,
+      );
+    } else {
+      const view = imagesStrip(
+        state,
+        { remote: html.remoteImagesBlocked, removed: html.imagesRemoved },
+        fetchedBy,
+      );
+      const faint =
+        state.kind === "blocked" && shownInside > 0 && !held ? shownInsideNote(shownInside) : null;
+      const address = list?.sender.canAlwaysLoad === true ? list.sender.address : null;
+      strips.push(
+        <ImagesStrip
+          key="remote"
+          view={faint ? { ...view, faint } : view}
+          onLoad={() => {
+            void load();
+          }}
+          extra={
+            address && source.trustSender ? (
+              <button
+                type="button"
+                className="link-btn"
+                disabled={trustBusy}
+                aria-busy={trustBusy}
+                onClick={() => {
+                  void trust();
+                }}
+              >
+                Always Load From {address}
+              </button>
+            ) : undefined
+          }
+        />,
+      );
+    }
+  }
+  if (!held) {
+    const largeView = large ? null : largeStrip(pictures);
+    if (largeView)
+      strips.push(
+        <PictureStrip key="large" view={largeView}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setLarge(true);
+            }}
+          >
+            <Icon name="image" size="sm" />
+            Show Large Pictures
+          </button>
+        </PictureStrip>,
+      );
+    const failedView = failedStrip(pictures);
+    if (failedView) strips.push(<PictureStrip key="failed" view={failedView} />);
+  }
+  if (trustProblem)
+    strips.push(
+      <p key="trust" className="reader-error" role="alert">
+        {trustProblem}
+      </p>,
+    );
+  const note = strips.length === 0 ? imagesNote(html) : undefined;
+
+  // Said once anything is done: Stop Loading also for a message without pictures inside.
+  const saidLine = (
+    <p className="pics-said" role="status">
+      {said}
+    </p>
+  );
+  const listProblem = listFailed ? (
+    <p className="reader-error pics-problem" role="alert">
+      The pictures in this message could not be listed.{" "}
+      <button
+        type="button"
+        className="link-btn"
+        onClick={() => {
+          setRevision((r) => r + 1);
+        }}
+      >
+        Try Again
+      </button>
+    </p>
+  ) : listLoading && source.getPictures ? (
+    <p className="pics-said" aria-busy="true">
+      Looking for pictures in this message…
+    </p>
+  ) : null;
+
+  const after =
+    list && pictures.length > 0 && !held ? (
+      <div ref={placeSection}>
+        <PicturesList
+          list={list}
+          largeShown={large}
+          thumbs={thumbs}
+          saving={savingAll}
+          onOpen={(start, tile) => {
+            setViewing({ start, tile });
+          }}
+          onSaveAll={
+            saveAll
+              ? () => {
+                  void saveAll();
+                }
+              : null
+          }
+          onExpanded={setListOpen}
+        />
+        {saidLine}
+        {viewing && source.pictureData && (
+          <PictureViewer
+            pictures={pictures}
+            start={viewing.start}
+            from={sender}
+            container={container}
+            phone={phone}
+            load={loadPicture}
+            onSave={async (p) => {
+              if (!source.savePicture) throw new Error("This picture cannot be saved here.");
+              const outcome = await source.savePicture(messageId, p.index, p.filename);
+              return outcome === "saved" ? `${p.filename} saved.` : null;
+            }}
+            onClose={() => {
+              const tile = viewing.tile;
+              setViewing(null);
+              tile.focus();
+            }}
+          />
+        )}
+      </div>
+    ) : listProblem || said ? (
+      <>
+        {listProblem}
+        {saidLine}
+      </>
+    ) : null;
+
   return (
     <MessageContent
       messageId={messageId}
       bodyId={bodyId}
       text=""
       attachments={attachments}
-      strip={
-        <ImagesStrip
-          view={imagesStrip(
-            state,
-            { remote: html.remoteImagesBlocked, removed: html.imagesRemoved },
-            source.imagesFetchedBy ?? "server",
-          )}
-          onLoad={() => {
-            void load();
-          }}
-        />
-      }
+      note={note}
+      strip={strips.length > 0 ? <>{strips}</> : undefined}
       frame={{
-        src: shown.src,
+        src,
         title: frameTitle(sender),
-        key: `${shown.src}#${String(shown.loads)}`,
+        key: `${src}#${String(loads)}`,
       }}
+      after={after}
     />
   );
 }
 
 /** The Load Images strip above the frame (`role="status"`: its changes are announced). */
-function ImagesStrip({ view, onLoad }: { view: ImagesStripView; onLoad: () => void }) {
+function ImagesStrip({
+  view,
+  onLoad,
+  extra,
+  trailing,
+}: {
+  view: ImagesStripView;
+  onLoad: () => void;
+  /** Another action next to Load Images (Always Load From …). */
+  extra?: ReactNode;
+  /** An action shown whatever the state (Stop Loading From This Sender). */
+  trailing?: ReactNode;
+}) {
   const tone = view.tone === "plain" ? "" : ` ${view.tone}`;
   return (
     <div className={`img-note${tone}`} role="status">
@@ -1440,7 +2006,7 @@ function ImagesStrip({ view, onLoad }: { view: ImagesStripView; onLoad: () => vo
         <p>{view.text}</p>
         <p className="faint">{view.faint}</p>
       </div>
-      {view.action && (
+      {(view.action || trailing) && (
         <div className="acts">
           {view.action === "load" && (
             <button type="button" className="btn btn-secondary" onClick={onLoad}>
@@ -1448,6 +2014,7 @@ function ImagesStrip({ view, onLoad }: { view: ImagesStripView; onLoad: () => vo
               Load Images
             </button>
           )}
+          {view.action === "load" && extra}
           {view.action === "loading" && (
             <button type="button" className="btn btn-secondary" disabled aria-busy="true">
               Loading…
@@ -1459,6 +2026,7 @@ function ImagesStrip({ view, onLoad }: { view: ImagesStripView; onLoad: () => vo
               Try Again
             </button>
           )}
+          {trailing}
         </div>
       )}
     </div>
@@ -1475,11 +2043,13 @@ function LoadedContent({
   bodyId,
   sender,
   inJunk = false,
+  onNotJunk,
 }: {
   messageId: string;
   bodyId: string;
   sender: string;
   inJunk?: boolean;
+  onNotJunk?: (() => void) | undefined;
 }) {
   const source = useMailSource();
   const load = useCallback(() => source.getBody(messageId), [source, messageId]);
@@ -1501,6 +2071,18 @@ function LoadedContent({
     );
   const html = body.html;
   if (html?.status === "ready" && html.src !== null) {
+    if (source.getPictures && source.frameSrc)
+      return (
+        <PicturedContent
+          messageId={messageId}
+          bodyId={bodyId}
+          sender={sender}
+          inJunk={inJunk}
+          html={{ ...html, src: html.src }}
+          attachments={body.attachments}
+          onNotJunk={onNotJunk}
+        />
+      );
     if (html.remoteImagesBlocked > 0 && source.loadImages)
       return (
         <WithRemoteImages

@@ -168,6 +168,10 @@ pub struct ConversationSummaryView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages in this folder (tags, and other mail
+    /// programs' marks), as the engine stores them. The desktop app has no
+    /// tag list yet; these are sent so the view matches the contract.
+    pub keywords: Vec<String>,
     /// In the Drafts folder only, one row per draft message: the draft.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<DraftEntryView>,
@@ -183,8 +187,10 @@ pub struct DraftEntryView {
     pub subject: Option<String>,
     /// Its first recipients (at most 5).
     pub to: Vec<MailAddressView>,
-    /// Sent, yet still here: `kept_here` or `removing`.
+    /// Sent, yet still here: `kept_here`, `removing` or `in_sent`.
     pub sent: Option<DraftSentView>,
+    /// With `kept_here`: the sent message is kept here for Save To Sent.
+    pub sent_copy_missing: bool,
 }
 
 /// `DraftSentView`.
@@ -195,6 +201,8 @@ pub enum DraftSentView {
     KeptHere,
     /// Being removed; tried again at the next sync.
     Removing,
+    /// In Sent now (Save To Sent); the draft stays as it changed elsewhere.
+    InSent,
 }
 
 impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
@@ -211,14 +219,17 @@ impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
             has_attachments: c.has_attachments,
             latest_date: c.latest_date,
             snippet: c.snippet,
+            keywords: c.keywords,
             draft: c.draft.map(|d| DraftEntryView {
                 message_id: d.message.0.to_string(),
                 subject: d.subject,
                 to: addresses(&d.to),
                 sent: d.sent.map(|s| match s {
                     wemailit_core::DraftSentState::KeptHere => DraftSentView::KeptHere,
+                    wemailit_core::DraftSentState::InSent => DraftSentView::InSent,
                     _ => DraftSentView::Removing,
                 }),
+                sent_copy_missing: d.sent_copy_missing,
             }),
         }
     }
@@ -262,6 +273,10 @@ pub struct MailFlagsView {
     pub draft: bool,
     /// Forwarded (`$Forwarded`).
     pub forwarded: bool,
+    /// Its IMAP keywords (tags, and other mail programs' marks), without
+    /// system marks such as `$Forwarded` or `$Junk`. The desktop app has no
+    /// tag list yet; these are sent so the view matches the contract.
+    pub keywords: Vec<String>,
 }
 
 /// `MailMessageView`.
@@ -329,6 +344,13 @@ impl From<wemailit_core::Conversation> for ConversationView {
                         flagged: m.flags.flagged,
                         draft: m.flags.draft,
                         forwarded: m.flags.forwarded(),
+                        keywords: m
+                            .flags
+                            .keywords
+                            .iter()
+                            .filter(|k| !wemailit_core::tags::is_system_keyword(k))
+                            .cloned()
+                            .collect(),
                     },
                     has_attachments: m.has_attachments,
                     has_invitation: m.has_invitation,
@@ -354,8 +376,11 @@ pub struct MailAttachmentView {
     pub size: u64,
     /// Shown inline.
     pub inline: bool,
-    /// Can be sent along with a forward (not an inline `cid:` part).
+    /// Can be sent along with a forward (every part; a picture sent inside
+    /// goes as an ordinary file).
     pub forwardable: bool,
+    /// Its `Content-ID` when shown inline by `cid:`, else `null`.
+    pub content_id: Option<String>,
 }
 
 impl From<wemailit_core::Attachment> for MailAttachmentView {
@@ -367,6 +392,7 @@ impl From<wemailit_core::Attachment> for MailAttachmentView {
             content_type: a.content_type,
             size: a.size,
             inline: a.inline,
+            content_id: a.content_id.filter(|_| a.inline),
         }
     }
 }
@@ -713,6 +739,38 @@ pub struct SearchResultView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages in `folder_id`, as the engine stores
+    /// them (the window shows the tags of the list kept on this computer,
+    /// see `tags.rs`).
+    pub keywords: Vec<String>,
+    /// How many of its messages match.
+    pub matched_messages: u32,
+    /// How many folders it is in.
+    pub folder_count: u32,
+}
+
+/// The server's `SearchedAccountView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchedAccountView {
+    /// Account id.
+    pub account_id: String,
+    /// Folders searched.
+    pub folders: u32,
+    /// Of those, never synced.
+    pub unsynced_folders: u32,
+    /// Oldest last sync of the searched folders.
+    pub synced_up_to: Option<i64>,
+    /// Newest last sync.
+    pub last_synced: Option<i64>,
+    /// Messages stored in the searched folders.
+    pub stored_messages: u64,
+    /// About how many the mail server holds in them; `None` while unknown.
+    pub server_messages: Option<u64>,
+    /// `connected`, `password_needed` or `cannot_connect`.
+    pub sync_state: Option<String>,
+    /// When `sync_state` was recorded.
+    pub sync_state_at: Option<i64>,
 }
 
 /// `SearchPageView`.
@@ -726,6 +784,8 @@ pub struct SearchPageView {
     pub offset: u32,
     /// Page size.
     pub limit: u32,
+    /// Each searched account's sync state (empty for a tag list).
+    pub accounts: Vec<SearchedAccountView>,
 }
 
 impl From<wemailit_core::SearchPage> for SearchPageView {
@@ -750,12 +810,30 @@ impl From<wemailit_core::SearchPage> for SearchPageView {
                         has_attachments: c.has_attachments,
                         latest_date: c.latest_date,
                         snippet: c.snippet,
+                        keywords: c.keywords,
+                        matched_messages: r.matched_messages,
+                        folder_count: r.folder_count,
                     }
                 })
                 .collect(),
             total: page.total,
             offset: page.paging.offset,
             limit: page.paging.limit,
+            accounts: page
+                .accounts
+                .into_iter()
+                .map(|a| SearchedAccountView {
+                    account_id: a.account_id.0.to_string(),
+                    folders: a.folders,
+                    unsynced_folders: a.unsynced_folders,
+                    synced_up_to: a.synced_up_to,
+                    last_synced: a.last_synced,
+                    stored_messages: a.stored_messages,
+                    server_messages: a.server_messages,
+                    sync_state: a.outcome.map(|o| o.outcome.as_str().to_owned()),
+                    sync_state_at: a.outcome.map(|o| o.at),
+                })
+                .collect(),
         }
     }
 }
@@ -788,6 +866,10 @@ pub struct MailLimitsView {
     pub max_request_bytes: u64,
     /// Most messages one action may name.
     pub max_action_messages: u64,
+    /// Largest picture in the text.
+    pub max_picture_bytes: u64,
+    /// Most pictures in the text.
+    pub max_pictures: u64,
 }
 
 impl MailLimitsView {
@@ -801,6 +883,8 @@ impl MailLimitsView {
             max_recipients: n(limits.max_recipients),
             max_request_bytes: n(max_request_bytes(limits)),
             max_action_messages: n(limits.max_action_messages),
+            max_picture_bytes: n(wemailit_core::MAX_PICTURE_BYTES),
+            max_pictures: n(wemailit_core::MAX_PICTURES_IN_TEXT),
         }
     }
 }
@@ -834,6 +918,16 @@ pub struct ActionResultView {
     /// Its id in the target folder, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved_to_message_id: Option<String>,
+    /// After a flag change: read before it (for Undo).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_seen: Option<bool>,
+    /// After a flag change: flagged before it (for Undo).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_flagged: Option<bool>,
+    /// After a tag change (`mail_tag_mail`): whether it had the tag before it
+    /// (for Undo). Only a tag change sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was_tagged: Option<bool>,
 }
 
 /// `ActionReportView`.
@@ -890,6 +984,9 @@ impl From<wemailit_core::ActionReport> for ActionReportView {
                     message_id: r.message.0.to_string(),
                     outcome,
                     moved_to_message_id: r.moved_to.map(|m| m.0.to_string()),
+                    was_seen: r.before.map(|b| b.seen),
+                    was_flagged: r.before.map(|b| b.flagged),
+                    was_tagged: r.before.and_then(|b| b.keyword),
                 }
             })
             .collect();
@@ -1120,10 +1217,110 @@ pub struct SearchRequest {
     /// Only this folder.
     #[serde(default)]
     pub folder_id: Option<i64>,
-    /// Conversations to skip.
+    /// Also Junk and Trash (with no `folderId`).
+    #[serde(default)]
+    pub include_junk_and_trash: Option<bool>,
+    /// Filter: a sender's name or address holds this text.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Filter: a `To` or `Cc` recipient's name or address holds this text.
+    #[serde(default)]
+    pub sent_to: Option<String>,
+    /// Filter: the subject holds each of these words.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Filter: the message's date is at or after this time (Unix seconds).
+    #[serde(default)]
+    pub after: Option<i64>,
+    /// Filter: the message's date is before this time.
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// Filter: has attachments.
+    #[serde(default)]
+    pub has_attachment: Option<bool>,
+    /// Filter: unread.
+    #[serde(default)]
+    pub unread: Option<bool>,
+    /// Filter: flagged.
+    #[serde(default)]
+    pub flagged: Option<bool>,
+    /// Filter: carries one of these keywords (at most 100).
+    #[serde(default)]
+    pub keywords: Option<Vec<String>>,
+    /// Filter: in one of these folders (at most 50).
+    #[serde(default)]
+    pub folder_ids: Option<Vec<i64>>,
+    /// `newest` (default) or `oldest`.
+    #[serde(default)]
+    pub sort: Option<SearchSortWire>,
+    /// Conversations to skip (below 1,000).
     #[serde(default)]
     pub offset: Option<i64>,
     /// Page size, 1 to `max_search_results`.
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// The server's `SearchSortView`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSortWire {
+    /// Newest first.
+    #[default]
+    Newest,
+    /// Oldest first.
+    Oldest,
+}
+
+/// `{ request }`: `mail_search_server`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerSearchArgs {
+    /// The server's `ServerSearchRequest`.
+    pub request: ServerSearchRequest,
+}
+
+/// The server's `ServerSearchRequest`.
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerSearchRequest {
+    /// The account (required).
+    #[serde(default)]
+    pub account_id: Option<i64>,
+    /// Only this folder of the account.
+    #[serde(default)]
+    pub folder_id: Option<i64>,
+    /// Also Junk and Trash.
+    #[serde(default)]
+    pub include_junk_and_trash: Option<bool>,
+    /// The words.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// The sender holds this text.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// A `To` or `Cc` recipient holds this text.
+    #[serde(default)]
+    pub sent_to: Option<String>,
+    /// The subject holds these words.
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Received on or after this day (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Received before this day (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub before: Option<String>,
+    /// Only unread.
+    #[serde(default)]
+    pub unread: Option<bool>,
+    /// Only flagged.
+    #[serde(default)]
+    pub flagged: Option<bool>,
+    /// Hits wanted, 1 to 100.
     #[serde(default)]
     pub limit: Option<i64>,
 }
@@ -1239,6 +1436,54 @@ pub struct AttachmentInput {
     pub content_base64: String,
 }
 
+/// `PictureInput`: a picture put in the text, new in this request.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PictureInput {
+    /// 32 random lowercase hex characters, then `@wemailit`.
+    pub content_id: String,
+    /// File name.
+    pub filename: String,
+    /// Standard base64 with padding.
+    pub content_base64: String,
+    /// Keep its location and camera details.
+    #[serde(default)]
+    pub keep_details: bool,
+}
+
+impl From<PictureInput> for wemailit_core::PictureInput {
+    fn from(p: PictureInput) -> Self {
+        Self {
+            content_id: p.content_id,
+            filename: p.filename,
+            content_base64: p.content_base64,
+            keep_details: p.keep_details,
+        }
+    }
+}
+
+/// `KeptPictureInput`: a picture in the text of the saved copy to keep.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeptPictureInput {
+    /// Its index in the saved copy.
+    pub index: u32,
+    /// Keep its location and camera details.
+    #[serde(default)]
+    pub keep_details: bool,
+}
+
+impl From<KeptPictureInput> for wemailit_core::KeptPicture {
+    fn from(k: KeptPictureInput) -> Self {
+        Self {
+            index: k.index,
+            keep_details: k.keep_details,
+        }
+    }
+}
+
 /// `DraftLinkKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
@@ -1291,6 +1536,9 @@ pub struct SendMessageRequest {
     /// Attachments.
     #[serde(default)]
     pub attachments: Vec<AttachmentInput>,
+    /// New pictures in the text.
+    #[serde(default)]
+    pub pictures: Vec<PictureInput>,
     /// Reply or forward.
     #[serde(default)]
     pub link: Option<LinkInput>,
@@ -1317,6 +1565,9 @@ pub struct SentDraftInput {
     /// Files of the saved copy to send along, by index.
     #[serde(default)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures in the text of the saved copy to send along, by index.
+    #[serde(default)]
+    pub kept_pictures: Vec<KeptPictureInput>,
 }
 
 /// A field that must be present but may be `null` (serde treats a missing
@@ -1417,6 +1668,12 @@ pub struct SaveDraftRequest {
     /// Files of the saved copy to keep, by index.
     #[serde(default)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures in the text of the saved copy to keep, by index.
+    #[serde(default)]
+    pub kept_pictures: Vec<KeptPictureInput>,
+    /// New pictures in the text.
+    #[serde(default)]
+    pub pictures: Vec<PictureInput>,
     /// Only the account's own address.
     #[serde(default)]
     pub from: Option<AddressInput>,
@@ -1589,6 +1846,154 @@ pub struct OpenedDraftView {
     pub link: Option<OpenedLinkView>,
     /// `false`: encrypted or signed, read only.
     pub editable: bool,
+    /// When it was saved, as its date says (Unix seconds).
+    pub saved_at: Option<i64>,
+}
+
+// ----------------------------------------------- drafts, round two
+
+/// `DraftKeepView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum DraftKeepView {
+    /// Keep My Copy.
+    Mine,
+    /// Use The Other Copy.
+    Other,
+}
+
+/// `ChooseDraftCopyRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChooseDraftCopyRequest {
+    /// This copy's draft id.
+    pub draft_id: String,
+    /// The other copy, as compared.
+    pub other_copy_id: i64,
+    /// Which one to keep.
+    pub keep: DraftKeepView,
+}
+
+/// `{ messageId, request }` of `mail_choose_draft_copy`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChooseDraftCopyArgs {
+    /// This copy.
+    pub message_id: i64,
+    /// The server's `ChooseDraftCopyRequest`.
+    pub request: ChooseDraftCopyRequest,
+}
+
+/// `SaveToSentRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveToSentRequest {
+    /// One key per Save To Sent, kept for its retries.
+    pub idempotency_key: String,
+}
+
+/// `{ messageId, request }` of `mail_save_draft_to_sent`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveToSentArgs {
+    /// The draft.
+    pub message_id: i64,
+    /// The server's `SaveToSentRequest`.
+    pub request: SaveToSentRequest,
+}
+
+/// `ChoiceOutcomeView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceOutcomeView {
+    /// The copy not kept is in Trash.
+    Done,
+    /// A copy changed again: nothing moved.
+    ChangedAgain,
+}
+
+/// `TrashedCopyView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedCopyView {
+    /// The copy, as it was in Drafts.
+    pub message_id: String,
+    /// The copy in Trash, when named (for Undo).
+    pub trash_message_id: Option<String>,
+}
+
+/// `DraftChosenView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftChosenView {
+    /// Done, or changed again.
+    pub outcome: ChoiceOutcomeView,
+    /// With `done`: the copy kept.
+    pub kept_id: Option<String>,
+    /// The Drafts folder.
+    pub drafts_folder_id: String,
+    /// With `done`: the Trash folder.
+    pub trash_folder_id: Option<String>,
+    /// With `done`: what went to Trash, the copy not kept first.
+    pub trashed: Vec<TrashedCopyView>,
+    /// With `changed_again`: the other draft's newest copy.
+    pub other_copy_id: Option<String>,
+}
+
+impl From<wemailit_core::DraftChosen> for DraftChosenView {
+    fn from(c: wemailit_core::DraftChosen) -> Self {
+        Self {
+            outcome: match c.outcome {
+                wemailit_core::ChoiceOutcome::Done => ChoiceOutcomeView::Done,
+                _ => ChoiceOutcomeView::ChangedAgain,
+            },
+            kept_id: c.kept.map(|m| m.0.to_string()),
+            drafts_folder_id: c.drafts_folder.0.to_string(),
+            trash_folder_id: c.trash_folder.map(|f| f.0.to_string()),
+            trashed: c
+                .trashed
+                .into_iter()
+                .map(|t| TrashedCopyView {
+                    message_id: t.message.0.to_string(),
+                    trash_message_id: t.in_trash.map(|m| m.0.to_string()),
+                })
+                .collect(),
+            other_copy_id: c.other_copy.map(|m| m.0.to_string()),
+        }
+    }
+}
+
+/// `SavedToSentView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedToSentView {
+    /// The Sent folder.
+    pub sent_folder_id: String,
+    /// The copy in Sent, when stored here.
+    pub sent_message_id: Option<String>,
+    /// Sent held it already: nothing added.
+    pub already_saved: bool,
+    /// What became of the draft.
+    pub draft: DraftRemovalView,
+    /// A repeat with the same key.
+    pub replayed: bool,
+}
+
+impl From<wemailit_core::SavedToSent> for SavedToSentView {
+    fn from(s: wemailit_core::SavedToSent) -> Self {
+        Self {
+            sent_folder_id: s.sent_folder.0.to_string(),
+            sent_message_id: s.sent_message.map(|m| m.0.to_string()),
+            already_saved: s.already_saved,
+            draft: s.draft.into(),
+            replayed: s.replayed,
+        }
+    }
 }
 
 impl From<wemailit_core::OpenedDraft> for OpenedDraftView {
@@ -1613,6 +2018,7 @@ impl From<wemailit_core::OpenedDraft> for OpenedDraftView {
                 message_id: l.message.map(|m| m.0.to_string()),
             }),
             editable: d.editable,
+            saved_at: d.saved_at,
         }
     }
 }

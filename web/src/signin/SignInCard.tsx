@@ -1,11 +1,17 @@
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type SubmitEvent } from "react";
 
-import type { LoginKind, LoginResult, SignInMethods } from "../api/types.ts";
+import {
+  signInFailureText,
+  type LoginKind,
+  type LoginResult,
+  type SignInMethods,
+} from "../api/types.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
+import { BusyStatus, GoLabel, StepLine } from "./SignInFrame.tsx";
 import { kindForEmail, kindHint, throttleMessage } from "./signInText.ts";
 
 interface SignInCardProps {
@@ -18,6 +24,14 @@ interface SignInCardProps {
   onSso?: (providerId: string) => void;
   /** A message for the person on arrival (for example that single sign-on did not work). */
   notice?: string | undefined;
+  /**
+   * Sign In With A Passkey (passkeys.html, view 1): the button, under the password form and
+   * above the single sign-on buttons; its result above the form; and whether the email
+   * field offers passkeys in the browser's autofill list.
+   */
+  passkey?: ReactNode;
+  passkeyNotice?: ReactNode;
+  passkeyAutofill?: boolean;
 }
 
 const KIND_LABEL: Record<LoginKind, string> = {
@@ -30,7 +44,17 @@ const KIND_LABEL: Record<LoginKind, string> = {
  * are on) and one "Sign In With <Provider>" button per single sign-on provider. Used by
  * the sign-in page and, as a preview, by First Time Setup.
  */
-export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: SignInCardProps) {
+export function SignInCard({
+  methods,
+  host,
+  mode,
+  onSignIn,
+  onSso,
+  notice,
+  passkey,
+  passkeyNotice,
+  passkeyAutofill = false,
+}: SignInCardProps) {
   const live = mode === "live";
   const id = useId();
   const hasLocal = methods.local !== "off";
@@ -110,9 +134,9 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
     let result: LoginResult;
     try {
       result = await onSignIn(activeKind, email.trim(), password);
-    } catch {
+    } catch (err: unknown) {
       setBusy(false);
-      setFormError("Cannot reach the server. Check your connection and try again.");
+      setFormError(signInFailureText(err));
       return;
     }
     setBusy(false);
@@ -154,13 +178,14 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
     formErr: `${id}-form-err`,
   };
 
+  // The preview sits in SignInFramePreview, so it has the page's look too (no card).
+  const classes = ["signin", "signin--live", hasForm ? "" : "sso-only"].filter(Boolean).join(" ");
+
   return (
-    <div className={hasForm ? "signin" : "signin sso-only"} {...(live ? {} : { inert: true })}>
-      <div className="signin-brand">
-        <Icon name="logo" size="lg" />
-        <span>WeMailIt</span>
-      </div>
-      {live ? <h1>Sign In</h1> : <h3>Sign In</h3>}
+    <div className={classes} {...(live ? {} : { inert: true })}>
+      <StepLine>Welcome Back</StepLine>
+      {/* In the preview a lower heading: it sits inside setup's Review step. */}
+      {live ? <h1 className="signin-title">Sign In</h1> : <h3 className="signin-title">Sign In</h3>}
       <p className="host">{host}</p>
       {notice && (
         <p className="signin-error" role="alert">
@@ -168,12 +193,14 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
           {notice}
         </p>
       )}
+      {passkeyNotice}
 
       {hasForm && (
         <form
           method="post"
           noValidate
           aria-label="Sign In"
+          aria-busy={busy}
           onSubmit={(e) => {
             void submit(e);
           }}
@@ -204,7 +231,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
               id={ids.email}
               type="email"
               placeholder="name@example.com"
-              autoComplete={live ? "username" : "off"}
+              autoComplete={live ? (passkeyAutofill ? "username webauthn" : "username") : "off"}
               spellCheck={false}
               value={email}
               aria-invalid={Boolean(shownEmailError)}
@@ -243,18 +270,20 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
             </p>
           )}
           {kindUnavailable ? (
-            <InertButton label="Sign In" className="btn btn-primary btn-block">
-              Sign In
+            <InertButton label="Sign In" className="btn btn-primary btn-block signin-go">
+              <GoLabel label="Sign In" />
             </InertButton>
           ) : (
             <button
               type="submit"
-              className="btn btn-primary btn-block"
+              className="btn btn-primary btn-block signin-go"
               disabled={busy || blockedUntil !== null}
+              aria-busy={busy}
             >
-              {busy ? "Signing In…" : "Sign In"}
+              <GoLabel busy={busy} label="Sign In" busyLabel="Signing In…" />
             </button>
           )}
+          <BusyStatus busy={busy} text="Signing in. Checking your email address and password." />
           {activeKind === "local" && (
             <div className="row-links">
               <InertButton label="Forgot Password?" className="link-btn">
@@ -265,16 +294,17 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
         </form>
       )}
 
-      {methods.sso.length > 0 && (
+      {(methods.sso.length > 0 || passkey) && (
         <>
           {hasForm && <div className="or">Or</div>}
           <div className="sso-list">
+            {passkey}
             {methods.sso.map((p) =>
               p.available && (onSso || !live) ? (
                 <button
                   key={p.id}
                   type="button"
-                  className="btn btn-secondary btn-block"
+                  className="btn btn-secondary btn-block signin-sso"
                   onClick={() => {
                     if (live) onSso?.(p.id);
                   }}
@@ -286,7 +316,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
                 <button
                   key={p.id}
                   type="button"
-                  className="btn btn-secondary btn-block"
+                  className="btn btn-secondary btn-block signin-sso"
                   {...inertProps(`Sign In With ${p.name}`)}
                   onClick={(e) => {
                     e.preventDefault();

@@ -1,0 +1,138 @@
+{
+  "commands": [
+    "link_state",
+    "link_check_address",
+    "link_start",
+    "link_wait",
+    "link_open_browser",
+    "link_cancel",
+    "link_sign_in_again",
+    "link_check_now",
+    "link_open_account_page"
+  ],
+  "states": {
+    "standalone": {
+      "state": "standalone",
+      "server": null,
+      "person": null,
+      "linkedAt": null,
+      "lastCheckIn": null,
+      "unreachable": false,
+      "busy": false,
+      "offline": null,
+      "lock": null,
+      "unlinked": null,
+      "pending": null
+    },
+    "unlinked": {
+      "state": "standalone",
+      "server": null,
+      "person": null,
+      "linkedAt": null,
+      "lastCheckIn": null,
+      "unreachable": false,
+      "busy": false,
+      "offline": null,
+      "lock": null,
+      "unlinked": { "server": "https://webmail.example.com", "at": 1795200000 },
+      "pending": null
+    },
+    "waiting": {
+      "state": "standalone",
+      "server": null,
+      "person": null,
+      "linkedAt": null,
+      "lastCheckIn": null,
+      "unreachable": false,
+      "busy": false,
+      "offline": null,
+      "lock": null,
+      "unlinked": null,
+      "pending": {
+        "kind": "link",
+        "server": "https://webmail.example.com",
+        "code": "K7Q-4MX",
+        "browserAddress": "https://webmail.example.com/link-device?request=abc",
+        "expiresAt": 1795000600
+      }
+    },
+    "linked": {
+      "state": "linked",
+      "server": "https://webmail.example.com",
+      "person": { "name": "Dana Reyes", "email": "dana@example.com" },
+      "linkedAt": 1795000000,
+      "lastCheckIn": 1795100000,
+      "unreachable": false,
+      "busy": false,
+      "offline": null,
+      "lock": null,
+      "unlinked": null,
+      "pending": null
+    },
+    "busy": {
+      "state": "linked",
+      "server": "https://webmail.example.com",
+      "person": { "name": "Dana Reyes", "email": "dana@example.com" },
+      "linkedAt": 1795000000,
+      "lastCheckIn": 1795100000,
+      "unreachable": false,
+      "busy": true,
+      "offline": null,
+      "lock": null,
+      "unlinked": null,
+      "pending": null
+    },
+    "offline": {
+      "state": "linked",
+      "server": "https://webmail.example.com",
+      "person": { "name": "Dana Reyes", "email": "dana@example.com" },
+      "linkedAt": 1795000000,
+      "lastCheckIn": 1795100000,
+      "unreachable": true,
+      "busy": false,
+      "offline": { "secondsLeft": 187200, "lockAt": 1795300000, "limitSeconds": 604800 },
+      "lock": null,
+      "unlinked": null,
+      "pending": null
+    },
+    "locked": {
+      "state": "locked",
+      "server": "https://webmail.example.com",
+      "person": { "name": "Dana Reyes", "email": "dana@example.com" },
+      "linkedAt": 1795000000,
+      "lastCheckIn": 1795100000,
+      "unreachable": false,
+      "busy": false,
+      "offline": null,
+      "lock": {
+        "reason": "sign_in_required",
+        "administratorContact": "it@example.com",
+        "linkLost": false
+      },
+      "unlinked": null,
+      "pending": {
+        "kind": "sign_in",
+        "server": "https://webmail.example.com",
+        "code": "K7Q-4MX",
+        "browserAddress": "https://webmail.example.com/link-device?request=abc",
+        "expiresAt": 1795000600
+      }
+    }
+  },
+  "lockReasons": [
+    "administrator",
+    "person_blocked",
+    "sign_in_required",
+    "offline",
+    "unknown_to_server",
+    "check_needed"
+  ],
+  "waitOutcomes": ["linked", "denied", "expired", "cancelled"],
+  "address": { "serverAddress": "https://webmail.example.com" },
+  "accountPages": ["mailAccounts", "signInMethods"],
+  "accountPage": {
+    "page": "mailAccounts",
+    "address": "https://webmail.example.com/settings/mail-accounts",
+    "opened": true
+  }
+}

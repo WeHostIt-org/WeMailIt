@@ -140,6 +140,64 @@ impl CardMember {
             Self::Unusable => format!("u:{}", cut_chars(value.trim(), MAX_TEXT_CHARS)),
         }
     }
+
+    /// The key by which a list editor names this member (the same as two
+    /// equal members share): `c:<uid>`, `a:<address>`, `f:<file name>` or
+    /// `r:<address>`; `None` for a member found nowhere.
+    pub fn key(&self) -> Option<String> {
+        match self {
+            Self::Unusable => None,
+            other => Some(other.same_key("")),
+        }
+    }
+}
+
+/// The key ([`CardMember::key`]) of a list member line: `MEMBER` or
+/// `X-ADDRESSBOOKSERVER-MEMBER` of a vCard list, `CARD` of a SOGo list
+/// (`vlist`); `None` for another line. A member found nowhere has a key of
+/// its own (`u:`), so it is never taken for another.
+pub(crate) fn member_line_key(line: &Line<'_>, vlist: bool) -> Option<String> {
+    let m = if vlist {
+        if line.name != "CARD" {
+            return None;
+        }
+        reference(line)
+    } else {
+        if !matches!(line.name.as_str(), "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER") {
+            return None;
+        }
+        member(line.value)
+    };
+    Some(m.same_key(line.value))
+}
+
+/// The email address a member line names, if any: a `mailto:` member, or a
+/// SOGo `CARD` line's `EMAIL` (lower case, for comparing).
+pub(crate) fn member_line_address(line: &Line<'_>, vlist: bool) -> Option<String> {
+    member_line_email(line, vlist).map(|a| a.to_lowercase())
+}
+
+/// The email address a member line names, as written (trimmed): a
+/// `mailto:` member, or a SOGo `CARD` line's `EMAIL`.
+pub(crate) fn member_line_email(line: &Line<'_>, vlist: bool) -> Option<String> {
+    let m = if vlist {
+        if line.name != "CARD" {
+            return None;
+        }
+        reference(line)
+    } else {
+        if !matches!(line.name.as_str(), "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER") {
+            return None;
+        }
+        member(line.value)
+    };
+    match m {
+        CardMember::Address(a)
+        | CardMember::Reference {
+            address: Some(a), ..
+        } => Some(a.trim().to_owned()),
+        _ => None,
+    }
 }
 
 /// Keeps a list's members: each once (also past the cap, so the count holds
@@ -554,12 +612,12 @@ impl Line<'_> {
 }
 
 /// Properties read for display.
-const SHOWN: &[&str] = &[
+pub(crate) const SHOWN: &[&str] = &[
     "FN", "N", "NICKNAME", "ORG", "TITLE", "EMAIL", "TEL", "ADR", "BDAY", "URL", "NOTE", "PHOTO",
 ];
 
 /// Properties that are bookkeeping, neither shown nor counted.
-const BOOKKEEPING: &[&str] = &[
+pub(crate) const BOOKKEEPING: &[&str] = &[
     "BEGIN",
     "END",
     "VERSION",
@@ -1098,7 +1156,10 @@ fn read(raw: &[u8], with_photo: bool) -> Result<Card, Unreadable> {
     let folded = unfold(raw)?;
     let mut texts = Vec::with_capacity(folded.len());
     for line in folded {
-        texts.push(String::from_utf8(line).map_err(|_| Unreadable::Encoding)?);
+        // U+0000 cannot be stored ([`crate::nul_text`]); it becomes U+FFFD here,
+        // for every property (the texts are cleaned further below).
+        let text = String::from_utf8(line).map_err(|_| Unreadable::Encoding)?;
+        texts.push(crate::nul_text::clean(text));
     }
     let mut lines = texts
         .iter()

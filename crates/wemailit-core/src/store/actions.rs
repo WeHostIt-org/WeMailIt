@@ -7,11 +7,11 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::{params, OptionalExtension};
+use wemailit_sql::{params, Conn, OptionalExt, Row};
 
 use super::{
-    assign_conversation, delete_empty_conversations, from_json, own_address, to_json, u32_col,
-    update_flags_tx, NewMessage, Store,
+    assign_conversation, delete_empty_conversations, from_json, keywords_json, own_address,
+    to_json, u32_col, update_flags_tx, NewMessage, SqlResult, Store,
 };
 use crate::error::{Error, Result};
 use crate::model::{
@@ -42,11 +42,18 @@ pub(crate) struct Moved {
 /// (all of which a copy on the server keeps).
 type Identity = (Option<String>, u32, Option<i64>);
 
+/// As stored: U+0000 replaced ([`crate::nul_text`]).
 fn identity(m: &NewMessage) -> Identity {
-    (m.message_id_header.clone(), m.size, m.internal_date)
+    (
+        m.message_id_header
+            .as_deref()
+            .map(|id| crate::nul_text::clean_str(id).into_owned()),
+        m.size,
+        m.internal_date,
+    )
 }
 
-fn flags_from_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<MessageFlags> {
+fn flags_from_row(row: &Row<'_>, first: usize) -> SqlResult<MessageFlags> {
     let keywords: String = row.get(first + 5)?;
     Ok(MessageFlags {
         seen: row.get(first)?,
@@ -115,7 +122,7 @@ impl Store {
                     flags: flags_from_row(r, 2)?,
                 })
             })?;
-            let found: Vec<ActionTarget> = rows.collect::<rusqlite::Result<_>>()?;
+            let found: Vec<ActionTarget> = rows.collect::<SqlResult<_>>()?;
             if found.is_empty() {
                 return Err(Error::NotFound {
                     what: "conversation",
@@ -149,7 +156,7 @@ impl Store {
         target_uidvalidity: Option<u32>,
         moved: &[Moved],
     ) -> Result<Vec<Option<MessageId>>> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         let (account, role, stored_validity): (i64, Option<String>, Option<i64>) = tx.query_row(
             "SELECT account_id, role, uidvalidity FROM folders WHERE id = ?1",
             [target.0],
@@ -177,15 +184,15 @@ impl Store {
                     "SELECT id, seen, answered, flagged, deleted, draft, keywords_json, date, \
                        internal_date, subject, from_json, to_json, cc_json, message_id_header, \
                        in_reply_to_json, references_json, size, has_attachments, snippet, \
-                       has_invitation \
+                       has_invitation, attachment_names \
                      FROM messages WHERE folder_id = ?1 AND uid = ?2",
                     params![source.0, m.uid],
                     |r| {
-                        let json = |i: usize| -> rusqlite::Result<Vec<EmailAddress>> {
-                            from_json(&r.get::<_, String>(i)?)
+                        let json = |i: usize| -> SqlResult<Vec<EmailAddress>> {
+                            from_json(&r.get::<String>(i)?)
                         };
-                        let strings = |i: usize| -> rusqlite::Result<Vec<String>> {
-                            from_json(&r.get::<_, String>(i)?)
+                        let strings = |i: usize| -> SqlResult<Vec<String>> {
+                            from_json(&r.get::<String>(i)?)
                         };
                         Ok((
                             r.get(0)?,
@@ -206,6 +213,13 @@ impl Store {
                                 has_attachments: r.get(17)?,
                                 snippet: r.get(18)?,
                                 has_invitation: r.get(19)?,
+                                // Kept with the moved copy (one per line).
+                                attachment_names: r.get::<Option<String>>(20)?.map(|t| {
+                                    t.lines()
+                                        .filter(|l| !l.is_empty())
+                                        .map(str::to_owned)
+                                        .collect()
+                                }),
                             },
                         ))
                     },
@@ -216,6 +230,9 @@ impl Store {
                 out.push(None);
                 continue;
             };
+            // A draft copy leaving its Drafts folder: what was kept for its
+            // Save To Sent goes (moving it back does not bring that back).
+            super::drafts::forget_sent_copies_of(&tx, source, m.uid)?;
             let mut new_id = None;
             if let (true, Some(uid)) = (can_store, m.new_uid) {
                 message.uid = uid;
@@ -246,12 +263,16 @@ impl Store {
                     None => insert_copy(&tx, account, target, scope, &own, &message)?,
                 };
                 tx.execute(
-                    "INSERT OR IGNORE INTO message_bodies (message_id, account_id, raw, size, \
+                    "INSERT INTO message_bodies (message_id, account_id, raw, size, \
                        fetched_at, used_at, search_text) \
                      SELECT ?2, account_id, raw, size, fetched_at, used_at, search_text \
-                     FROM message_bodies WHERE message_id = ?1",
+                     FROM message_bodies WHERE message_id = ?1 \
+                     ON CONFLICT DO NOTHING",
                     params![old_id, id],
                 )?;
+                // The copy with its body text in the search index (SQLite:
+                // the triggers).
+                super::sql::refresh_search(&tx, &[id])?;
                 new_id = Some(MessageId(id));
             }
             tx.execute("DELETE FROM messages WHERE id = ?1", [old_id])?;
@@ -267,7 +288,7 @@ impl Store {
     /// the changes since the last mod-sequence: after an action whose outcome on
     /// the server is not known.
     pub fn mark_for_resync(&mut self, folders: &[FolderId]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         for folder in folders {
             tx.execute(
                 "UPDATE folders SET highestmodseq = NULL WHERE id = ?1",
@@ -304,21 +325,24 @@ impl Store {
 
 /// Inserts a moved message into `target` and threads it there.
 fn insert_copy(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Conn,
     account: AccountId,
     target: FolderId,
     scope: ThreadScope,
     own: &str,
     m: &NewMessage,
 ) -> Result<i64> {
+    // A row stored before U+0000 was refused may still hold one.
+    let storable = m.storable(tx);
+    let m: &NewMessage = &storable;
     let conversation = assign_conversation(tx, account, scope, own, m)?;
-    tx.execute(
+    let id: i64 = tx.query_row(
         "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
            seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
            subject, from_json, to_json, cc_json, message_id_header, in_reply_to_json, \
            references_json, size, has_attachments, snippet, has_invitation) \
          VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-           ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+           ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23) RETURNING id",
         params![
             account.0,
             target.0,
@@ -329,7 +353,7 @@ fn insert_copy(
             m.flags.flagged,
             m.flags.deleted,
             m.flags.draft,
-            to_json(&m.flags.keywords)?,
+            keywords_json(&m.flags.keywords)?,
             m.date,
             m.internal_date,
             m.subject,
@@ -344,8 +368,8 @@ fn insert_copy(
             m.snippet,
             m.has_invitation,
         ],
+        |r| r.get(0),
     )?;
-    let id = tx.last_insert_rowid();
     let refs: BTreeSet<&str> = m
         .references
         .iter()

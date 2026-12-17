@@ -6,7 +6,7 @@
  * Provider, which opens the provider form (ProviderForm.tsx) with Remove Provider.
  */
 
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import type {
@@ -18,6 +18,7 @@ import type {
   SsoProviderPeople,
 } from "../api/types.ts";
 import { Avatar } from "../ui/Avatar.tsx";
+import { DROP, useLayoutPendingFocus } from "../ui/focusRequest.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { ErrorLine } from "../twostep/parts.tsx";
@@ -43,6 +44,12 @@ interface SingleSignOnPageProps {
   toast: (message: string) => void;
   /** The signed-in administrator's email: "Allowed by you". */
   you: string;
+  /**
+   * The recovery sign-in: nothing that decides who signs in as whom can change (Change
+   * Provider, Remove Link, Add Person, Allow Re-Link For All, and Allow Re-Link for an
+   * administrator), as on the server. Allow Re-Link for anyone else and Cancel stay.
+   */
+  recovery?: boolean;
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
 }
@@ -79,7 +86,12 @@ interface Allowing {
   leftOut: SsoPerson[];
 }
 
-export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPageProps) {
+export function SingleSignOnPage({
+  toast,
+  you,
+  recovery = false,
+  now = Date.now,
+}: SingleSignOnPageProps) {
   const { admin, account } = useClients();
   const [data, setData] = useState<SingleSignOnAdmin | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -95,9 +107,19 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
   const [copied, setCopied] = useState<Record<string, string>>({});
   const proof = useProof(account);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  // An element id to focus after the next render, or "page" for the title.
-  const focusNext = useRef<string | null>("page");
   const [revision, setRevision] = useState(0);
+  // An element id to focus, or "page" for the title (asked for when the page opens). It
+  // waits for the page to load, then until the title or button is shown, enabled and
+  // focused.
+  const askFocus = useLayoutPendingFocus(
+    (target: string) => {
+      if (!data && !loadError) return null;
+      // A dialog opened before the page finished loading keeps the focus.
+      if (document.activeElement?.closest('[aria-modal="true"]')) return DROP;
+      return target === "page" ? titleRef.current : document.getElementById(target);
+    },
+    { initial: "page" },
+  );
 
   const reload = useCallback(() => {
     setRevision((n) => n + 1);
@@ -119,16 +141,6 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
       cancelled = true;
     };
   }, [admin, revision]);
-
-  useLayoutEffect(() => {
-    const target = focusNext.current;
-    if (!target || (!data && !loadError)) return;
-    focusNext.current = null;
-    // A dialog opened before the page finished loading keeps the focus.
-    if (document.activeElement?.closest('[aria-modal="true"]')) return;
-    if (target === "page") titleRef.current?.focus();
-    else document.getElementById(target)?.focus();
-  });
 
   const nowMs = now();
 
@@ -188,17 +200,17 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
           onlyProvider={data.providers.length === 1}
           proof={proof.run}
           onCancel={() => {
-            focusNext.current = changeId(editingProvider);
+            askFocus(changeId(editingProvider));
             setEditing(null);
           }}
           onSaved={(page, message) => {
-            focusNext.current = "page";
+            askFocus("page");
             setEditing(null);
             setData(page);
             toast(message);
           }}
           onRemoved={(page, message) => {
-            focusNext.current = "page";
+            askFocus("page");
             setEditing(null);
             setData(page);
             toast(message);
@@ -237,7 +249,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
       const result = await admin.cancelPerson(provider.id, invitation.id);
       switch (result.kind) {
         case "ok":
-          focusNext.current = peopleId(provider);
+          askFocus(peopleId(provider));
           setData(result.page);
           toast(
             `Invitation cancelled for ${invitation.name}. Nobody was created. Recorded in the audit log.`,
@@ -285,7 +297,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
       const result = await admin.cancelRelink(provider.id, person.id);
       switch (result.kind) {
         case "ok":
-          focusNext.current = actId(provider, person);
+          askFocus(actId(provider, person));
           setData(result.page);
           toast(
             `Re-link cancelled for ${person.name}. They cannot sign in with ${provider.buttonName} until you allow it again. Recorded in the audit log.`,
@@ -363,6 +375,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
             allowAdministrators={data.allowAdministrators}
             nowMs={nowMs}
             you={you}
+            recovery={recovery}
             relinkDays={data.relinkDays}
             prominent={banners.includes(p)}
             peopleHeadingId={peopleId(p)}
@@ -410,7 +423,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
           }}
           onDone={(page) => {
             const { provider, person } = unlinking;
-            focusNext.current = actId(provider, person);
+            askFocus(actId(provider, person));
             setUnlinking(null);
             setData(page);
             toast(
@@ -435,7 +448,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
             const invitation = fresh?.invitations.find(
               (i) => i.email.toLowerCase() === email.toLowerCase(),
             );
-            focusNext.current = invitation ? actId(adding, invitation) : peopleId(adding);
+            askFocus(invitation ? actId(adding, invitation) : peopleId(adding));
             const until = formatDay(
               invitation?.expiresAt ?? Math.floor(nowMs / 1000) + INVITATION_DAYS * DAY,
             );
@@ -468,7 +481,7 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
           }}
           onDone={(page, message) => {
             const only = allowing.people.length === 1 ? allowing.people[0] : undefined;
-            focusNext.current = only ? actId(allowing.provider, only) : peopleId(allowing.provider);
+            askFocus(only ? actId(allowing.provider, only) : peopleId(allowing.provider));
             setAllowing(null);
             setData(page);
             toast(message);
@@ -520,6 +533,7 @@ interface ProviderSectionProps {
   allowAdministrators: boolean;
   nowMs: number;
   you: string;
+  recovery: boolean;
   relinkDays: number;
   prominent: boolean;
   peopleHeadingId: string;
@@ -561,6 +575,7 @@ function ProviderCard({
   onCopy,
   changeId,
   onChange,
+  recovery,
 }: ProviderSectionProps) {
   const id = useId();
   const redirect = p.redirectUri ?? p.redirectPath;
@@ -580,10 +595,12 @@ function ProviderCard({
           </p>
         </div>
         <span className="head-act">
-          <button type="button" className="btn btn-secondary" id={changeId} onClick={onChange}>
-            <Icon name="pen" size="sm" />
-            Change Provider
-          </button>
+          {!recovery && (
+            <button type="button" className="btn btn-secondary" id={changeId} onClick={onChange}>
+              <Icon name="pen" size="sm" />
+              Change Provider
+            </button>
+          )}
         </span>
       </header>
       <dl className="sso-kv">
@@ -687,6 +704,7 @@ function PeopleCard({
   onUnlink,
   onAdd,
   onCancelAdded,
+  recovery,
 }: ProviderSectionProps) {
   const people = p.people;
   const nl = notLinked(people);
@@ -712,7 +730,7 @@ function PeopleCard({
           <p className="set-desc">{parts.join(" · ")}</p>
         </div>
         <span className="head-act">
-          {adminAdded && (
+          {adminAdded && !recovery && (
             <button type="button" className="btn btn-secondary" onClick={onAdd}>
               <Icon name="plus" size="sm" />
               Add Person
@@ -720,7 +738,7 @@ function PeopleCard({
           )}
         </span>
       </header>
-      {el.length >= 2 && (
+      {el.length >= 2 && !recovery && (
         <div className={prominent ? "bulk strong" : "bulk"}>
           <p className="help" id={bulkHelpId}>
             Each person can sign in once through {p.buttonName} within {relinkDays} days to be
@@ -782,6 +800,7 @@ function PeopleCard({
                   <ActionCell
                     person={person}
                     id={actId(person)}
+                    recovery={recovery}
                     onAllow={() => {
                       onAllow([person]);
                     }}
@@ -925,16 +944,20 @@ const BLOCKED: Record<NonNullable<SsoPerson["relinkBlocked"]>, string> = {
 function ActionCell({
   person: p,
   id,
+  recovery,
   onAllow,
   onCancel,
   onUnlink,
 }: {
   person: SsoPerson;
   id: string;
+  recovery: boolean;
   onAllow: () => void;
   onCancel: () => void;
   onUnlink: () => void;
 }) {
+  // From the recovery sign-in a link is never removed.
+  if (p.status === "linked" && recovery) return null;
   if (p.status === "linked")
     return (
       <button
@@ -959,7 +982,14 @@ function ActionCell({
         Cancel Re-Link
       </button>
     );
-  if (p.relinkBlocked !== null)
+  // From the recovery sign-in an administrator is never allowed to re-link.
+  const blocked =
+    p.relinkBlocked !== null
+      ? BLOCKED[p.relinkBlocked]
+      : recovery && p.role === "administrator"
+        ? "Not from the recovery sign-in."
+        : null;
+  if (blocked !== null)
     return (
       <>
         <button
@@ -973,7 +1003,7 @@ function ActionCell({
           Allow Re-Link
         </button>
         <span className="act-why" id={`${id}-why`}>
-          {BLOCKED[p.relinkBlocked]}
+          {blocked}
         </span>
       </>
     );

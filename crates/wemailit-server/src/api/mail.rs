@@ -22,7 +22,10 @@
 //! session only those at the IMAP server that checked its password (recorded on
 //! the session), through [`wemailit_core::OwnerHandle::restricted_to_imap`], so
 //! whoever controls another checking server cannot open mail synced elsewhere;
-//! any other session (single sign-on) cannot open mail yet (`403`).
+//! a single sign-on session only the person's linked mailboxes at the Mail
+//! Server, and only once the person stored a mail password themselves (Link
+//! Mailbox or Mailbox Login), else `403`. Mailboxes the person unlinked are
+//! hidden from every session ([`wemailit_core::OwnerHandle::without_accounts`]).
 //!
 //! # What is exposed
 //!
@@ -86,7 +89,9 @@ use wemailit_core::{
     SearchQuery,
 };
 
-pub use self::access::{ActionSlot, DownloadSlot, MailAccess, SearchSlot, SendSlot, SyncSlot};
+pub use self::access::{
+    ActionSlot, DownloadSlot, MailAccess, PictureListSlot, SearchSlot, SendSlot, SyncSlot,
+};
 
 /// What an Apply To Mail Already Here did, for its audit entry
 /// ([`MailAccess::audit_filter_apply`]): counts only.
@@ -193,16 +198,29 @@ pub async fn authorize(
     let owner = crate::mail::owner_of(&current.session.user.public_id)
         .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     let owner_text = owner.as_str().to_owned();
-    let (origin, versions) = state
+    let (origin, versions, hidden, mail_server) = state
         .db()
         .call(move |c| {
             Ok((
                 store::session_origin(c, &hash)?,
                 store::mail_secret_versions(c, &owner_text)?,
+                store::links::hidden_accounts(c, &owner_text)?,
+                store::mail_server(c)?,
             ))
         })
         .await
         .map_err(|e| Box::new(AppError::from(e).into_response()))?;
+    let no_mail = || {
+        Box::new(
+            AppError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "This sign-in cannot open mail. Sign in with your WeMailIt password or \
+                 your mailbox password.",
+            )
+            .into_response(),
+        )
+    };
     let scope = match origin {
         Some(o) if o.method == store::SESSION_METHOD_LOCAL => MailScope::Everything,
         Some(o) if o.method == store::SESSION_METHOD_MAILBOX => match o.verified_endpoint {
@@ -210,25 +228,43 @@ pub async fn authorize(
             // No record of which server checked it: open nothing.
             None => return Err(Box::new(AppError::unauthenticated().into_response())),
         },
-        // Any other method (single sign-on today) proves no mailbox and gets
-        // no mail until it has its own rule: fail closed.
-        _ => {
-            return Err(Box::new(
-                AppError::new(
-                    StatusCode::FORBIDDEN,
-                    ErrorCode::Forbidden,
-                    "This sign-in cannot open mail. Sign in with your WeMailIt password or \
-                     your mailbox password.",
-                )
-                .into_response(),
-            ))
+        // Single sign-on (decision 22): once the person linked a mailbox
+        // (a mail password they gave themselves, stored for the Mail
+        // Server), only those mailboxes at the Mail Server. A provider's
+        // identity proves no mailbox by itself: without a stored mail
+        // password, no mail (fail closed).
+        // The stored password must be one of a shown account at the Mail
+        // Server (code review M1, security review L8): a password stored for
+        // an account elsewhere, or for an unlinked one, opens nothing.
+        Some(o) if o.method.starts_with(&store::session_method_sso("")) => {
+            let Some(server) = &mail_server else {
+                return Err(no_mail());
+            };
+            let fingerprint = crate::mail::mail_server_endpoints(server).0.fingerprint();
+            let at_server = state
+                .engine()
+                .for_owner(owner.clone())
+                .restricted_to_imap(&fingerprint)
+                .accounts()
+                .await
+                .map_err(|e| Box::new(mail_error(&e).into_response()))?;
+            let usable = at_server
+                .iter()
+                .any(|a| !hidden.contains(&a.id.0) && versions.iter().any(|(id, _)| *id == a.id.0));
+            if !usable {
+                return Err(no_mail());
+            }
+            MailScope::SingleSignOn(fingerprint)
         }
+        // Any other method proves no mailbox: fail closed.
+        _ => return Err(no_mail()),
     };
     let client_ip = super::extract::request_client_ip(req, state).await;
     let access = MailAccess::new(
         state,
         &current.session.user,
         &scope,
+        &hidden,
         versions,
         state.clock().now(),
         Some(hash),
@@ -267,6 +303,10 @@ pub enum MailScope {
     /// session, whose password check proves control of a mailbox at that server
     /// only.
     CheckedBy(String),
+    /// A single sign-on session of a person who linked a mailbox: only the
+    /// accounts at the Mail Server (this IMAP fingerprint), whose passwords
+    /// the person gave themselves (Link Mailbox or Mailbox Login).
+    SingleSignOn(String),
 }
 
 /// The capability handed to mail handlers. Its fields are private to this
@@ -300,6 +340,10 @@ mod access {
         user_id: i64,
         user_email: String,
         mailbox_session: bool,
+        /// A single sign-on session (decision 22).
+        sso_session: bool,
+        /// The person's unlinked accounts, hidden from this access.
+        hidden: Vec<AccountId>,
         /// The version of each stored IMAP password, by account, when the request
         /// started: a rejection removes exactly the password that was used.
         versions: Vec<(i64, i64)>,
@@ -313,6 +357,19 @@ mod access {
         /// The client's address (`None` for background sync), for the audit
         /// log.
         client_ip: Option<std::net::IpAddr>,
+    }
+
+    impl Ctx {
+        /// How the session signed in, for the audit log.
+        fn method(&self) -> &'static str {
+            if self.mailbox_session {
+                "mailbox_login"
+            } else if self.sso_session {
+                "single_sign_on"
+            } else {
+                "local_accounts"
+            }
+        }
     }
 
     impl std::fmt::Debug for MailAccess {
@@ -367,6 +424,30 @@ mod access {
         }
     }
 
+    /// One picture list of a person being worked out, holding one of the
+    /// server-wide picture list permits; both are released when it is dropped.
+    pub struct PictureListSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for PictureListSlot {
+        fn drop(&mut self) {
+            let mut map = self
+                .state
+                .listing_pictures()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&self.user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&self.user_id);
+                }
+            }
+        }
+    }
+
     /// One search of a person in progress, holding one of the server-wide search
     /// permits; both are released when it is dropped. The search hands it to
     /// the engine ([`wemailit_core::SearchControl::hold`]), so it counts until
@@ -410,7 +491,7 @@ mod access {
     /// Records `mail.password_refusal_stale`: a refusal of a stored password
     /// older than the one stored now (nothing deleted, no session ended).
     fn audit_stale(
-        conn: &rusqlite::Connection,
+        conn: &wemailit_sql::Conn,
         ctx: &Ctx,
         account: AccountId,
         joined: bool,
@@ -453,20 +534,25 @@ mod access {
         /// by background sync (`crate::background`), from a person with a live,
         /// recently active session. `session`: the request's session token
         /// hash (`None` for background sync).
+        /// `hidden`: the person's unlinked accounts (never opened).
+        #[allow(clippy::too_many_arguments)] // the facts the guard read, in one place
         pub(crate) fn new(
             state: &AppState,
             user: &User,
             scope: &super::MailScope,
+            hidden: &[i64],
             versions: Vec<(i64, i64)>,
             started: i64,
             session: Option<[u8; 32]>,
             client_ip: Option<std::net::IpAddr>,
         ) -> Result<Self> {
             let owner = crate::mail::owner_of(&user.public_id)?;
-            let handle = state.engine().for_owner(owner);
+            let hidden: Vec<AccountId> = hidden.iter().copied().map(AccountId).collect();
+            let handle = state.engine().for_owner(owner).without_accounts(&hidden);
+            let sso_session = matches!(scope, super::MailScope::SingleSignOn(_));
             let (handle, checked_by) = match scope {
                 super::MailScope::Everything => (handle, None),
-                super::MailScope::CheckedBy(imap) => {
+                super::MailScope::CheckedBy(imap) | super::MailScope::SingleSignOn(imap) => {
                     (handle.restricted_to_imap(imap), Some(imap.clone()))
                 }
             };
@@ -476,7 +562,9 @@ mod access {
                     state: state.clone(),
                     user_id: user.id,
                     user_email: user.email.clone(),
-                    mailbox_session: checked_by.is_some(),
+                    mailbox_session: checked_by.is_some() && !sso_session,
+                    sso_session,
+                    hidden,
                     versions,
                     started,
                     session,
@@ -495,11 +583,18 @@ mod access {
                 return Ok(true);
             };
             let checked_by = self.ctx.checked_by.clone();
+            let sso = self.ctx.sso_session;
             let now = self.ctx.state.clock().now();
             self.ctx
                 .state
                 .db()
-                .call(move |c| store::session_opens_mail(c, &hash, checked_by.as_deref(), now))
+                .call(move |c| {
+                    if sso {
+                        store::sso_session_opens_mail(c, &hash, now)
+                    } else {
+                        store::session_opens_mail(c, &hash, checked_by.as_deref(), now)
+                    }
+                })
                 .await
                 .map_err(AppError::from)
         }
@@ -507,6 +602,41 @@ mod access {
         /// The engine, restricted to the signed-in person.
         pub fn mail(&self) -> &OwnerHandle {
             &self.handle
+        }
+
+        /// What this session reaches, as kept with a scheduled message or a
+        /// snooze (Send Later D8): `everything` (a WeMailIt password),
+        /// `checked:<IMAP fingerprint>` (Mailbox Login) or
+        /// `sso:<IMAP fingerprint>` (single sign-on). The worker sends only
+        /// within the same reach ([`crate::later`]). Not a secret.
+        pub(crate) fn host_scope(&self) -> String {
+            match (&self.ctx.checked_by, self.ctx.sso_session) {
+                (None, _) => crate::later::SCOPE_EVERYTHING.to_owned(),
+                (Some(fp), true) => format!("{}{fp}", crate::later::SCOPE_SSO),
+                (Some(fp), false) => format!("{}{fp}", crate::later::SCOPE_CHECKED),
+            }
+        }
+
+        /// What a Send Later item made by this session keeps: its reach and
+        /// the mark of the person's credentials now (M5, `crate::later`).
+        ///
+        /// # Errors
+        ///
+        /// `500` when the store fails.
+        pub(crate) async fn later_stamp(&self) -> Result<String, AppError> {
+            crate::later::current_stamp(
+                &self.ctx.state,
+                self.ctx.user_id,
+                self.handle.owner(),
+                &self.host_scope(),
+            )
+            .await
+            .map_err(AppError::Internal)
+        }
+
+        /// The server's state (for reading the administrator's settings).
+        pub(crate) fn state(&self) -> &AppState {
+            &self.ctx.state
         }
 
         /// Records each forward a filter save switched on or off
@@ -528,18 +658,14 @@ mod access {
             }
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            let method = if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            };
+            let method = self.ctx.method();
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             self.ctx
                 .state
                 .db()
                 .call(move |c| {
-                    let tx = c.transaction()?;
+                    let tx = store::write_tx(c)?;
                     for change in &changes {
                         store::audit(
                             &tx,
@@ -560,29 +686,27 @@ mod access {
                 .map_err(AppError::from)
         }
 
-        /// Records a vacation reply save that switched it on, off or changed
-        /// it (`mail.vacation_on`, `mail.vacation_off`,
-        /// `mail.vacation_changed`; [`super::super::vacation::audit_event`]),
-        /// or one whose outcome is not known (`mail.vacation_unknown`):
+        /// Records a mail setting change of the person: a vacation reply save
+        /// that switched it on, off or changed it (`mail.vacation_on`,
+        /// `mail.vacation_off`, `mail.vacation_changed`;
+        /// [`super::super::vacation::audit_event`]), or one whose outcome is
+        /// not known (`mail.vacation_unknown`), or an Always Load sender added
+        /// or removed (`mail.image_sender_added`, `mail.image_sender_removed`):
         /// the person, how the session signed in, the client's address and
-        /// `details` (the account, the days, the time zone, the fields
-        /// changed). Never the subject, the message or the addresses.
+        /// `details` (ids, the days, the time zone, the fields changed).
+        /// Never the subject, the message or the addresses.
         ///
         /// # Errors
         ///
         /// The store failed.
-        pub(crate) async fn audit_vacation(
+        pub(crate) async fn audit_mail(
             &self,
             action: &'static str,
             mut details: serde_json::Value,
         ) -> Result<(), AppError> {
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            details["method"] = serde_json::Value::from(if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            });
+            details["method"] = serde_json::Value::from(self.ctx.method());
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             self.ctx
@@ -623,11 +747,7 @@ mod access {
         ) -> Result<(), AppError> {
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            let method = if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            };
+            let method = self.ctx.method();
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             self.ctx
@@ -677,11 +797,7 @@ mod access {
         ) -> Result<(), AppError> {
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            let method = if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            };
+            let method = self.ctx.method();
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             let mut details = serde_json::json!({
@@ -886,11 +1002,14 @@ mod access {
         /// some of the person's accounts, or none; database errors.
         pub async fn set_sync_choice(&self, choice: SyncChoice) -> Result<(), AppError> {
             if self.ctx.checked_by.is_some() {
+                // Every account the person has linked (unlinked ones are not
+                // theirs to sync).
                 let everything = self
                     .ctx
                     .state
                     .engine()
-                    .for_owner(self.handle.owner().clone());
+                    .for_owner(self.handle.owner().clone())
+                    .without_accounts(&self.ctx.hidden);
                 let all = everything
                     .accounts()
                     .await
@@ -925,6 +1044,54 @@ mod access {
                 .state
                 .db()
                 .call(move |c| store::set_mail_sync_choice(c, user, choice, now))
+                .await
+                .map_err(AppError::from)
+        }
+
+        /// Runs `op` on the signed-in person's own tag list
+        /// (design/mockups/tags.html), inside one write transaction that is
+        /// committed when `op` succeeds. The person is the session's: a
+        /// handler cannot name another one.
+        ///
+        /// # Errors
+        ///
+        /// Database errors, and `op`'s.
+        pub async fn own_tags<T, F>(&self, op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&store::tags::OwnTags<'_>) -> Result<T> + Send + 'static,
+        {
+            let user = self.ctx.user_id;
+            let now = self.now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| {
+                    let tx = store::write_tx(c)?;
+                    let out = op(&store::tags::OwnTags::new(&tx, user, now))?;
+                    tx.commit()?;
+                    Ok(out)
+                })
+                .await
+                .map_err(AppError::from)
+        }
+
+        /// Like [`Self::own_tags`] for reading only: no write transaction.
+        ///
+        /// # Errors
+        ///
+        /// Database errors, and `op`'s.
+        pub async fn read_own_tags<T, F>(&self, op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&store::tags::OwnTags<'_>) -> Result<T> + Send + 'static,
+        {
+            let user = self.ctx.user_id;
+            let now = self.now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| op(&store::tags::OwnTags::new(c, user, now)))
                 .await
                 .map_err(AppError::from)
         }
@@ -1024,6 +1191,19 @@ mod access {
                     state.clock().now(),
                 )
                 .map_err(|r| AppError::rate_limited(r.0))?;
+            self.download_slot()
+        }
+
+        /// A download slot without a rate count (the caller counted the
+        /// request already, e.g. with [`Self::count_pictures`]): counts it as
+        /// running and takes a server-wide download permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` as [`Self::begin_download`].
+        pub fn download_slot(&self) -> Result<DownloadSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
             {
                 let mut map = state
                     .downloading()
@@ -1059,6 +1239,55 @@ mod access {
             Err(super::super::send::mail_busy(
                 "The server is handing out many attachments right now. Wait a moment and try \
                  again.",
+            ))
+        }
+
+        /// Counts a picture list as being worked out and takes a server-wide
+        /// picture list permit (the request was counted already with
+        /// [`Self::count_pictures`]).
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` while the person has
+        /// [`PICTURE_LISTS_PER_PERSON`](crate::mail::PICTURE_LISTS_PER_PERSON)
+        /// lists being worked out or all permits are taken.
+        pub fn picture_list_slot(&self) -> Result<PictureListSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
+            {
+                let mut map = state
+                    .listing_pictures()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let n = map.entry(user_id).or_insert(0);
+                if *n >= crate::mail::PICTURE_LISTS_PER_PERSON {
+                    return Err(super::super::send::mail_busy(
+                        "WeMailIt is still looking at the pictures of other messages of yours. \
+                         Wait a moment and try again.",
+                    ));
+                }
+                *n += 1;
+            }
+            if let Ok(permit) = state.picture_list_permits().clone().try_acquire_owned() {
+                return Ok(PictureListSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                });
+            }
+            let mut map = state
+                .listing_pictures()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&user_id);
+                }
+            }
+            Err(super::super::send::mail_busy(
+                "The server is looking at many messages' pictures right now. Wait a moment and \
+                 try again.",
             ))
         }
 
@@ -1104,6 +1333,28 @@ mod access {
                      again.",
                 )),
             }
+        }
+
+        /// Takes a Search On The Mail Server request from the person's rate
+        /// limit (`mail_server_search`; design/mockups/search.html D22). The
+        /// engine itself runs at most one per person at a time.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_server_search(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_server_search;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailServerSearch,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
+                .map_err(|r| AppError::rate_limited(r.0))
         }
 
         /// Takes a mail action request from the person's rate limit
@@ -1178,6 +1429,28 @@ mod access {
             state
                 .throttle()
                 .hit(Scope::MailImages, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes a pictures request (a list, a picture, Save All, a trusted
+        /// sender change) from the person's rate limit (`mail_pictures`).
+        /// Called first thing, so every request counts.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_pictures(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_pictures;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailPictures,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 
@@ -1273,6 +1546,10 @@ mod access {
                     Scope::MailContactsRecipients,
                     policies.mail_contacts_recipients,
                 ),
+                Counted::Duplicates => (
+                    Scope::MailContactsDuplicates,
+                    policies.mail_contacts_duplicates,
+                ),
             };
             state
                 .throttle()
@@ -1316,6 +1593,27 @@ mod access {
                 .throttle()
                 .hit(
                     Scope::MailCalendarWrite,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Counts one busy-time question towards `mail_calendar_free_busy`,
+        /// before anything else is looked at.
+        ///
+        /// # Errors
+        ///
+        /// `rate_limited` once the window is full.
+        pub fn count_calendar_free_busy(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_calendar_free_busy;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailCalendarFreeBusy,
                     &self.ctx.user_id.to_string(),
                     limit,
                     now,
@@ -1685,8 +1983,9 @@ mod access {
                 AppError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     ErrorCode::MailAuthenticationFailed,
-                    "The mail server no longer accepts the stored mailbox password. Sign in \
-                     with your Mail Account to store the new one.",
+                    "The mail server no longer accepts the saved mailbox password. Replace \
+                     it in Settings, Mail Accounts, while signed in with your WeMailIt \
+                     password, or sign in with your new mailbox password.",
                 )
             }
         }
@@ -1723,6 +2022,9 @@ pub(super) fn not_found() -> AppError {
 /// Maps an engine error to the API (see the table in `docs/development.md`).
 /// `authentication_failed` is handled by the callers that know the account.
 pub(super) fn mail_error(err: &MailError) -> AppError {
+    if let Some(answer) = scheduled_sending(err) {
+        return answer;
+    }
     match err.code {
         MailCode::NotFound => not_found(),
         MailCode::InvalidInput => AppError::new(
@@ -1764,6 +2066,19 @@ pub(super) fn mail_error(err: &MailError) -> AppError {
         }
         _ => AppError::Internal(anyhow::anyhow!("mail engine error {}", err.code.as_str())),
     }
+}
+
+/// `409 conflict`: the draft or message is a scheduled message being sent from
+/// Scheduled right now (re-review E4); nothing was done. Checked first by every
+/// mapping of a send, save or move.
+pub(super) fn scheduled_sending(err: &MailError) -> Option<AppError> {
+    (err.field == Some(wemailit_core::SCHEDULED_SENDING_FIELD)).then(|| {
+        AppError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "This message is being sent from Scheduled right now. Nothing else was done.",
+        )
+    })
 }
 
 /// Parses a path id. Anything that is not a positive number is "not found", like an
@@ -1878,6 +2193,7 @@ pub(super) fn attachment_view(a: wemailit_core::Attachment) -> MailAttachmentVie
         content_type: a.content_type,
         size: a.size,
         inline: a.inline,
+        content_id: a.content_id.filter(|_| a.inline),
     }
 }
 
@@ -1927,6 +2243,11 @@ pub struct ConversationSummaryView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages **in this folder** (tags, and other
+    /// mail programs' marks), without system flags; the web app shows those
+    /// that are keywords of your tags (compare without case). Empty in the
+    /// Drafts folder.
+    pub keywords: Vec<String>,
     /// In the account's Drafts folder only, where every row is one draft
     /// message (two drafts of one conversation are two rows; key them by
     /// `draft.messageId`): the draft, to open with `GET
@@ -1948,9 +2269,15 @@ pub struct DraftEntryView {
     pub to: Vec<MailAddressView>,
     /// Its message was sent, yet the draft is still here: `kept_here` (the
     /// copy in Sent was not saved, so this is the copy of what was sent:
-    /// "Sent · Kept Here") or `removing` (removed at the next sync: "Sent ·
-    /// Removing"). `null` for a draft not sent.
+    /// "Sent · Kept Here"), `removing` (removed at the next sync: "Sent ·
+    /// Removing") or `in_sent` (Save To Sent put the message in Sent, but the
+    /// draft stays because it changed elsewhere; never retried: "Sent · Now In
+    /// Sent"). `null` for a draft not sent.
     pub sent: Option<DraftSentView>,
+    /// With `kept_here`: the message as it was sent is kept here, so it can
+    /// still be saved in Sent (`POST /mail/messages/{messageId}/draft/save-to-sent`,
+    /// Save To Sent). `false` otherwise.
+    pub sent_copy_missing: bool,
 }
 
 /// See [`DraftEntryView::sent`].
@@ -1961,6 +2288,8 @@ pub enum DraftSentView {
     KeptHere,
     /// Being removed; tried again at the next sync.
     Removing,
+    /// In Sent now (Save To Sent); the draft stays as it changed elsewhere.
+    InSent,
 }
 
 /// A page of conversations, newest first.
@@ -1991,6 +2320,9 @@ pub struct MailFlagsView {
     pub draft: bool,
     /// Forwarded (the `$Forwarded` keyword).
     pub forwarded: bool,
+    /// Its IMAP keywords (tags, and other mail programs' marks), without
+    /// system flags and marks such as `$Forwarded` or `$Junk`.
+    pub keywords: Vec<String>,
 }
 
 /// One message (metadata only).
@@ -2057,10 +2389,14 @@ pub struct MailAttachmentView {
     /// Shown inline (e.g. an embedded image).
     pub inline: bool,
     /// Can be sent along with a forward (`forwardAttachments` of `POST
-    /// /mail/accounts/{accountId}/send`): every file except an inline part
-    /// the HTML shows by `cid:` (inline with a `Content-ID`). An inline part
-    /// without a `Content-ID` (as some phones send photos) is forwardable.
+    /// /mail/accounts/{accountId}/send`): every part is. A picture the HTML
+    /// shows by `cid:` (inline with a `Content-ID`) goes along as an
+    /// ordinary file.
     pub forwardable: bool,
+    /// Its `Content-ID` (without angle brackets) when it is shown inline by
+    /// `cid:`, else `null`. The sender's text. The composer finds the
+    /// pictures in the text of a saved draft by it (`keptPictures`).
+    pub content_id: Option<String>,
 }
 
 /// The text of a message.
@@ -2187,7 +2523,7 @@ pub struct PageParams {
     limit: Option<u32>,
 }
 
-fn paging(query: Option<&str>) -> ApiResult<Paging> {
+pub(super) fn paging(query: Option<&str>) -> ApiResult<Paging> {
     let mut paging = Paging {
         offset: 0,
         limit: DEFAULT_PAGE,
@@ -2311,14 +2647,17 @@ pub async fn conversations(
                 has_attachments: c.has_attachments,
                 latest_date: c.latest_date,
                 snippet: c.snippet,
+                keywords: c.keywords,
                 draft: c.draft.map(|d| DraftEntryView {
                     message_id: d.message.0.to_string(),
                     subject: d.subject,
                     to: addresses(&d.to),
                     sent: d.sent.map(|s| match s {
                         wemailit_core::DraftSentState::KeptHere => DraftSentView::KeptHere,
+                        wemailit_core::DraftSentState::InSent => DraftSentView::InSent,
                         _ => DraftSentView::Removing,
                     }),
+                    sent_copy_missing: d.sent_copy_missing,
                 }),
             })
             .collect(),
@@ -2372,6 +2711,13 @@ pub async fn conversation(
                     flagged: m.flags.flagged,
                     draft: m.flags.draft,
                     forwarded: m.flags.forwarded(),
+                    keywords: m
+                        .flags
+                        .keywords
+                        .iter()
+                        .filter(|k| !wemailit_core::tags::is_system_keyword(k))
+                        .cloned()
+                        .collect(),
                 },
                 has_attachments: m.has_attachments,
                 has_invitation: m.has_invitation,
@@ -2756,6 +3102,46 @@ pub struct SearchResultView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// The IMAP keywords of its messages in `folderId` (tags, and other mail
+    /// programs' marks), without system flags; the web app shows those that
+    /// are keywords of your tags (compare without case).
+    pub keywords: Vec<String>,
+    /// How many of its messages match ("2 of 5 match"; a tag list counts
+    /// every message).
+    pub matched_messages: u32,
+    /// How many folders its messages are in (Junk and Trash apart from the
+    /// others), for "+1 folder".
+    pub folder_count: u32,
+}
+
+/// How complete and fresh the stored copy of one searched account is: a
+/// search finds only what was synced (design/mockups/search.html D19, D20).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchedAccountView {
+    /// Account id.
+    pub account_id: String,
+    /// Folders searched in it.
+    pub folders: u32,
+    /// Of those, folders never synced yet: their mail is not found.
+    pub unsynced_folders: u32,
+    /// The oldest last sync among the searched folders that synced (Unix
+    /// seconds): the mail searched is at least this fresh.
+    pub synced_up_to: Option<i64>,
+    /// When the account last synced (Unix seconds).
+    pub last_synced: Option<i64>,
+    /// Messages listed (stored) in the searched folders.
+    pub stored_messages: u64,
+    /// About how many messages the mail server holds in them (as each folder
+    /// was last opened by a sync); `null` while not known. With
+    /// `storedMessages`: "12,400 of about 30,000 messages listed" (D20).
+    pub server_messages: Option<u64>,
+    /// What the last sync found: `connected`, `password_needed` (the mail
+    /// server refused the saved password) or `cannot_connect`; `null` when
+    /// nothing was recorded.
+    pub sync_state: Option<String>,
+    /// When `syncState` was recorded (Unix seconds).
+    pub sync_state_at: Option<i64>,
 }
 
 /// A page of search results, the conversation with the newest matching message
@@ -2765,12 +3151,27 @@ pub struct SearchResultView {
 pub struct SearchPageView {
     /// The conversations.
     pub items: Vec<SearchResultView>,
-    /// All conversations that match.
+    /// All conversations that match (counted in full, though no page reaches
+    /// past the first 1,000).
     pub total: u32,
     /// Skipped.
     pub offset: u32,
     /// Page size.
     pub limit: u32,
+    /// For a search: each searched account's sync state (empty for a tag
+    /// list).
+    pub accounts: Vec<SearchedAccountView>,
+}
+
+/// The order of search results.
+#[derive(Debug, Clone, Copy, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSortView {
+    /// Newest matching message first (default).
+    #[default]
+    Newest,
+    /// Oldest first.
+    Oldest,
 }
 
 /// The body of `POST /mail/search`. The words travel in the body, not the URL,
@@ -2781,7 +3182,8 @@ pub struct SearchRequest {
     /// The words to look for: at most 200 characters and 10 words. Taken as
     /// plain words (no operators). Every word must match; the last one also
     /// matches the start of a longer word. Case and accents are ignored.
-    /// Required.
+    /// Required unless a filter is set (then: every message matching the
+    /// filters).
     #[serde(default)]
     pub q: Option<String>,
     /// Only this account of yours. Default: all of them.
@@ -2791,7 +3193,47 @@ pub struct SearchRequest {
     /// folder except Junk and Trash.
     #[serde(default)]
     pub folder_id: Option<String>,
-    /// Conversations to skip. Default 0.
+    /// Also search Junk and Trash (with no `folderId`). Default false.
+    #[serde(default)]
+    pub include_junk_and_trash: Option<bool>,
+    /// Filter: a sender's name or address contains this text (at most 200
+    /// characters; ASCII letters without regard to case; never a pattern).
+    #[serde(default)]
+    pub from: Option<String>,
+    /// Filter: a `To` or `Cc` recipient's name or address contains this text.
+    #[serde(default)]
+    pub sent_to: Option<String>,
+    /// Filter: the subject contains each of these words (at most 10).
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// Filter: the message's date is at or after this time (Unix seconds).
+    #[serde(default)]
+    pub after: Option<i64>,
+    /// Filter: the message's date is before this time (Unix seconds).
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// Filter: the message has attachments (the list's marker).
+    #[serde(default)]
+    pub has_attachment: Option<bool>,
+    /// Filter: the message is unread.
+    #[serde(default)]
+    pub unread: Option<bool>,
+    /// Filter: the message is flagged.
+    #[serde(default)]
+    pub flagged: Option<bool>,
+    /// Filter: the message carries one of these keywords (your tags'
+    /// keywords; at most 100).
+    #[serde(default)]
+    pub keywords: Option<Vec<String>>,
+    /// Filter: the message is in one of these folders of yours (at most 50;
+    /// Junk and Trash may be named).
+    #[serde(default)]
+    pub folder_ids: Option<Vec<String>>,
+    /// The order. Default `newest`.
+    #[serde(default)]
+    pub sort: Option<SearchSortView>,
+    /// Conversations to skip. Default 0; below 1,000 (no page reaches past
+    /// the first 1,000 results).
     #[serde(default)]
     pub offset: Option<u32>,
     /// Page size, 1–100. Default 50.
@@ -2832,11 +3274,87 @@ fn search_request(body: SearchRequest, max_page: u32) -> ApiResult<SearchQuery> 
             return Err(AppError::validation(e.into_vec()));
         }
     }
+    if search.paging.offset >= wemailit_core::SEARCH_MAX_RESULTS {
+        let mut e = crate::settings::Errors::default();
+        e.add(
+            "offset",
+            "too_far",
+            format!(
+                "Only the first {} results can be shown. Add words or filters.",
+                wemailit_core::SEARCH_MAX_RESULTS
+            ),
+        );
+        return Err(AppError::validation(e.into_vec()));
+    }
+    search.include_junk_and_trash = body.include_junk_and_trash.unwrap_or(false);
+    search.sort = match body.sort.unwrap_or_default() {
+        SearchSortView::Newest => wemailit_core::SearchSort::Newest,
+        SearchSortView::Oldest => wemailit_core::SearchSort::Oldest,
+    };
+    let filters = &mut search.filters;
+    filters.from = body.from;
+    filters.sent_to = body.sent_to;
+    filters.subject = body.subject;
+    filters.after = body.after;
+    filters.before = body.before;
+    filters.has_attachment = body.has_attachment.unwrap_or(false);
+    filters.unread = body.unread.unwrap_or(false);
+    filters.flagged = body.flagged.unwrap_or(false);
+    if let Some(keywords) = body.keywords.filter(|k| !k.is_empty()) {
+        if keywords.len() > wemailit_core::SEARCH_MAX_KEYWORDS {
+            return Err(filter_problem("keywords"));
+        }
+        filters.keywords = Some(wemailit_core::KeywordFilter::AnyOf(keywords));
+    }
+    if let Some(folders) = body.folder_ids {
+        if folders.len() > wemailit_core::SEARCH_MAX_FILTER_FOLDERS {
+            return Err(filter_problem("folderIds"));
+        }
+        for folder in &folders {
+            filters.folders.push(FolderId(parse_id(folder)?));
+        }
+    }
+    // Blank text is a search only with a filter (then every message the
+    // filters match). Blank filter texts are no filters.
+    let blank = |t: &Option<String>| t.as_deref().is_none_or(|t| t.trim().is_empty());
+    let any_filter = !blank(&filters.from)
+        || !blank(&filters.sent_to)
+        || !blank(&filters.subject)
+        || filters.after.is_some()
+        || filters.before.is_some()
+        || filters.has_attachment
+        || filters.unread
+        || filters.flagged
+        || filters.keywords.is_some()
+        || !filters.folders.is_empty();
     match body.q {
         Some(t) if !t.trim().is_empty() => search.text = t,
+        _ if any_filter => {}
         _ => return Err(search_problem("required", "Enter something to search for.")),
     }
     Ok(search)
+}
+
+/// A filter of `POST /mail/search` that names too many things.
+fn filter_problem(field: &str) -> AppError {
+    let mut e = crate::settings::Errors::default();
+    e.add(field, "too_many", "This filter names too many things.");
+    AppError::validation(e.into_vec())
+}
+
+/// The request field a core refusal of a search names (`search.from` →
+/// `from`), `q` for the words.
+fn search_field(field: Option<&'static str>) -> &'static str {
+    match field {
+        Some("search.from") => "from",
+        Some("search.sent_to") => "sentTo",
+        Some("search.subject") => "subject",
+        Some("search.after") => "after",
+        Some("search.keywords") => "keywords",
+        Some("search.folders") => "folderIds",
+        Some("search.offset") => "offset",
+        _ => "q",
+    }
 }
 
 /// Searches the mail the server has stored for you. It does not ask the mail
@@ -2860,9 +3378,9 @@ fn search_request(body: SearchRequest, max_page: u32) -> ApiResult<SearchQuery> 
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
-        (status = 404, description = "`not_found`: no such account or folder of yours", body = ApiError),
+        (status = 404, description = "`not_found`: no such account or folder of yours (also one named in `folderIds`)", body = ApiError),
         (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
-        (status = 422, description = "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `limit`", body = ApiError),
+        (status = 422, description = "`validation_failed`: `q` is missing with no filter set (`required`), `q`, `from`, `sentTo` or `subject` too long or with too many words (`too_long`), `after` not before `before` (`invalid`), too many `keywords` or `folderIds` (`too_many`), an `offset` of 1,000 or more (`too_far`), or the search takes too long (`too_broad`); or a bad `limit`", body = ApiError),
         (status = 429, description = "`rate_limited` (too many searches) or `mail_busy` (other searches of yours, or too many on the server, are still running)", body = ApiError),
     )
 )]
@@ -2884,13 +3402,28 @@ pub async fn search(
     let page = match mail.mail().search(request).await {
         Ok(page) => page,
         Err(e) if e.code == MailCode::InvalidInput => {
-            return Err(search_problem(
-                "too_long",
-                &format!(
+            let field = search_field(e.field);
+            let message = match field {
+                "q" | "from" | "sentTo" | "subject" => format!(
                     "Use at most {} characters and {} words.",
                     limits.max_search_chars, limits.max_search_words
                 ),
-            ));
+                "after" => "The first day must come before the last day.".to_owned(),
+                "offset" => format!(
+                    "Only the first {} results can be shown. Add words or filters.",
+                    wemailit_core::SEARCH_MAX_RESULTS
+                ),
+                _ => "This filter names too many things.".to_owned(),
+            };
+            let code = match field {
+                "q" | "from" | "sentTo" | "subject" => "too_long",
+                "after" => "invalid",
+                "offset" => "too_far",
+                _ => "too_many",
+            };
+            let mut errors = crate::settings::Errors::default();
+            errors.add(field, code, message);
+            return Err(AppError::validation(errors.into_vec()));
         }
         Err(e) if e.code == MailCode::Timeout => {
             return Err(search_problem(
@@ -2900,7 +3433,12 @@ pub async fn search(
         }
         Err(e) => return Err(mail_error(&e)),
     };
-    Ok(Json(SearchPageView {
+    Ok(Json(search_page_view(page)))
+}
+
+/// The view of a page of search (or tag list) results.
+pub(super) fn search_page_view(page: wemailit_core::SearchPage) -> SearchPageView {
+    SearchPageView {
         items: page
             .items
             .into_iter()
@@ -2920,13 +3458,31 @@ pub async fn search(
                     has_attachments: c.has_attachments,
                     latest_date: c.latest_date,
                     snippet: c.snippet,
+                    keywords: c.keywords,
+                    matched_messages: r.matched_messages,
+                    folder_count: r.folder_count,
                 }
             })
             .collect(),
         total: page.total,
         offset: page.paging.offset,
         limit: page.paging.limit,
-    }))
+        accounts: page
+            .accounts
+            .into_iter()
+            .map(|a| SearchedAccountView {
+                account_id: a.account_id.0.to_string(),
+                folders: a.folders,
+                unsynced_folders: a.unsynced_folders,
+                synced_up_to: a.synced_up_to,
+                last_synced: a.last_synced,
+                stored_messages: a.stored_messages,
+                server_messages: a.server_messages,
+                sync_state: a.outcome.map(|o| o.outcome.as_str().to_owned()),
+                sync_state_at: a.outcome.map(|o| o.at),
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

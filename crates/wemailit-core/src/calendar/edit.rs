@@ -621,9 +621,27 @@ impl<'a> Doc<'a> {
     /// Line `i` with its value replaced by `value` (already escaped), its
     /// name and parameters kept as written.
     pub(super) fn with_value(&self, i: usize, value: &str) -> Option<String> {
+        let unfolded = self.unfolded(i)?;
+        let colon = head_end(&unfolded)?;
+        Some(format!("{}:{value}", unfolded.get(..colon)?))
+    }
+
+    /// Line `i` with the parameter `param` (`NAME=value`, already safe)
+    /// added after its others, its value kept as written.
+    pub(super) fn with_param(&self, i: usize, param: &str) -> Option<String> {
+        let unfolded = self.unfolded(i)?;
+        let colon = head_end(&unfolded)?;
+        Some(format!(
+            "{};{param}{}",
+            unfolded.get(..colon)?,
+            unfolded.get(colon..)?
+        ))
+    }
+
+    /// The text of line `i` without its folds.
+    fn unfolded(&self, i: usize) -> Option<String> {
         let l = self.lines.get(i)?;
         let text = std::str::from_utf8(self.raw.get(l.start..l.end)?).ok()?;
-        // The unfolded text: drop the folds.
         let unfolded: String = text
             .split('\n')
             .map(|p| p.strip_suffix('\r').unwrap_or(p))
@@ -636,9 +654,7 @@ impl<'a> Doc<'a> {
                 }
             })
             .collect();
-        let unfolded = unfolded.trim_start_matches('\u{FEFF}');
-        let colon = head_end(unfolded)?;
-        Some(format!("{}:{value}", unfolded.get(..colon)?))
+        Some(unfolded.trim_start_matches('\u{FEFF}').to_owned())
     }
 
     /// Where a new property of component `c` goes: before its first child
@@ -2380,11 +2396,18 @@ fn new_form(all_day: bool, zone: Option<&str>, stored: Option<(&Form, Option<&st
 ///   observance).
 #[allow(clippy::too_many_lines)] // the observances, written out in order
 pub(crate) fn vtimezone(name: &str, year: i32) -> Option<Vec<String>> {
-    use jiff::civil::date;
     let tz = TimeZone::get(name).ok()?;
     let y = i16::try_from(year).ok()?;
+    // Never `jiff::civil::date`, which panics past 9999 (security review
+    // F2): a year near the end of the range gives `None`.
     let jan1 = |y: i16| -> Option<jiff::Timestamp> {
-        Some(date(y, 1, 1).to_zoned(TimeZone::UTC).ok()?.timestamp())
+        Some(
+            jiff::civil::Date::new(y, 1, 1)
+                .ok()?
+                .to_zoned(TimeZone::UTC)
+                .ok()?
+                .timestamp(),
+        )
     };
     let from = jan1(y)?;
     let to = jan1(y.checked_add(1)?)?;
@@ -2545,6 +2568,113 @@ fn add_zones(doc: &mut Doc<'_>, forms: &[&Form], year: i32) {
             }
         }
     }
+}
+
+/// The time properties of an event that take a zone.
+const ZONED_TIMES: [&str; 5] = ["DTSTART", "DTEND", "RECURRENCE-ID", "EXDATE", "RDATE"];
+
+/// Whether `value` is a date with a time and no zone (`YYYYMMDDTHHMMSS`).
+fn floating_value(value: &str) -> bool {
+    matches!(super::time::parse_date_time(value.trim()), Some((_, false)))
+}
+
+/// The years a floating time of a subscribed calendar is placed in the
+/// calendar's zone: an item with a floating time outside them is kept as
+/// written (security review F2).
+const CALENDAR_ZONE_YEARS: std::ops::RangeInclusive<i32> = 1900..=2200;
+
+/// The years of property `i` of `doc` when it is a floating date and time
+/// (or a list of them): no `TZID`, no other `VALUE`, every value without
+/// `Z`; `None` otherwise.
+fn floating_years(doc: &Doc<'_>, i: usize) -> Option<Vec<i32>> {
+    let p = doc.prop(i)?;
+    let plain_value = p
+        .param("VALUE")
+        .is_none_or(|v| v.eq_ignore_ascii_case("DATE-TIME"));
+    let values: Vec<&str> = ical::split_list(&p.value).collect();
+    if p.param("TZID").is_some()
+        || !plain_value
+        || values.is_empty()
+        || !values.iter().all(|v| floating_value(v))
+    {
+        return None;
+    }
+    values
+        .iter()
+        .map(|v| v.trim().get(..4).and_then(|y| y.parse().ok()))
+        .collect()
+}
+
+/// Item `raw` of a subscribed calendar with its floating times placed in
+/// `zone`, the calendar's own (`X-WR-TIMEZONE`, an IANA zone WeMailIt
+/// knows), and the item gets that zone's `VTIMEZONE` (as a new event does).
+/// A time is floating when written as a date and time without a `TZID` (nor
+/// `Z`, nor another `VALUE`). In each event directly in the `VCALENDAR`:
+///
+/// - a floating `DTSTART` gets `TZID=zone`, and so do the event's floating
+///   `DTEND`, `EXDATE` and `RDATE`, but only then: next to a zoned start
+///   they are read in the start's zone, and stay so (code review F2);
+/// - a floating `RECURRENCE-ID` gets it only when the series' start (the
+///   event without `RECURRENCE-ID`; the override's own when the item has
+///   none) was floating, so a changed occurrence keeps its link.
+///
+/// Dates (all-day), UTC and zoned times are kept as written, and so is
+/// every other line (a floating `UNTIL` of a rule too: WeMailIt reads it in
+/// the start's zone). `None` when nothing is floating, the zone is not
+/// known, a floating time is outside [`CALENDAR_ZONE_YEARS`], or the item
+/// cannot be read: it is then kept as it is (floating).
+pub fn with_calendar_zone(raw: &[u8], zone: &str) -> Option<Vec<u8>> {
+    if !known_zone(zone) {
+        return None;
+    }
+    let mut doc = Doc::parse(raw).ok()?;
+    let param = format!("TZID={}", tzid_param(zone));
+    let events = doc.events();
+    let floating_start =
+        |doc: &Doc<'_>, c: usize| doc.first(c, "DTSTART").and_then(|i| floating_years(doc, i));
+    let master = events
+        .iter()
+        .copied()
+        .find(|c| doc.first(*c, "RECURRENCE-ID").is_none());
+    let series_floating = master.map(|m| floating_start(&doc, m).is_some());
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut years: Vec<i32> = Vec::new();
+    for &c in &events {
+        let own_floating = floating_start(&doc, c).is_some();
+        for name in ZONED_TIMES {
+            let follows = if name == "RECURRENCE-ID" {
+                series_floating.unwrap_or(own_floating)
+            } else {
+                own_floating
+            };
+            if !follows {
+                continue;
+            }
+            for i in doc.props(c, name) {
+                if let Some(ys) = floating_years(&doc, i) {
+                    years.extend(ys);
+                    chosen.push(i);
+                }
+            }
+        }
+    }
+    if chosen.is_empty() || !years.iter().all(|y| CALENDAR_ZONE_YEARS.contains(y)) {
+        return None;
+    }
+    let mut changed = false;
+    for i in chosen {
+        if let Some(text) = doc.with_param(i, &param) {
+            doc.set(i, Edit::Replace(text));
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let form = Form::Zoned(zone.to_owned());
+    let year = years.first().copied()?;
+    add_zones(&mut doc, &[&form], year);
+    Some(doc.render())
 }
 
 /// Moves every `EXDATE` of the series `master` and every changed
@@ -2899,6 +3029,35 @@ pub fn remove_occurrence(
     now: i64,
     own: &str,
 ) -> Result<Vec<u8>, NotEditable> {
+    leave_out_day(raw, key, occurrence, Some((now, own)))
+}
+
+/// The account's copy `raw` of someone else's repeating meeting with the
+/// day at frame time `occurrence` of the series with key `series_key` left
+/// out (an `EXDATE` added; that day's changed copy removed), because its
+/// organizer cancelled that day (Meetings D2). Unlike
+/// [`remove_occurrence`] nothing else changes: no `SEQUENCE`, `DTSTAMP` or
+/// `LAST-MODIFIED`, so the organizer's later versions still read as newer.
+///
+/// # Errors
+///
+/// Why it cannot be done.
+pub fn remove_cancelled_day(
+    raw: &[u8],
+    series_key: &str,
+    occurrence: i64,
+) -> Result<Vec<u8>, NotEditable> {
+    leave_out_day(raw, series_key, Some(occurrence), None)
+}
+
+/// [`remove_occurrence`] (`own_change`: the account's own change, checked
+/// and stamped as one) or [`remove_cancelled_day`] (`None`).
+fn leave_out_day(
+    raw: &[u8],
+    key: &str,
+    occurrence: Option<i64>,
+    own_change: Option<(i64, &str)>,
+) -> Result<Vec<u8>, NotEditable> {
     let mut doc = Doc::parse(raw)?;
     let t = find_target(&doc, key)?;
     let zones_owned = vtimezones(&doc);
@@ -2908,12 +3067,14 @@ pub fn remove_occurrence(
         (None, _) if occurrence.is_some() => t.comp,
         _ => return Err(NotEditable::NotAnOccurrence),
     };
-    let master_comp = doc.component(master);
-    if let Some(why) = refused(&master_comp, own) {
-        return Err(why);
-    }
-    if let Some(why) = refused(&doc.component(t.comp), own) {
-        return Err(why);
+    if let Some((_, own)) = own_change {
+        let master_comp = doc.component(master);
+        if let Some(why) = refused(&master_comp, own) {
+            return Err(why);
+        }
+        if let Some(why) = refused(&doc.component(t.comp), own) {
+            return Err(why);
+        }
     }
     let (form, start) = master_form(&doc, &zones, master)?;
     let frame = |m: &Moment| to_frame(m, start.kind, start.zone.as_ref(), start.tz.as_ref());
@@ -2948,8 +3109,252 @@ pub fn remove_occurrence(
         .ok_or(NotEditable::Unreadable)?;
     doc.insert_after(at, Written::Line(line));
     // A day removed changes the repeat: significant (RFC 5546 2.1.4).
-    stamp(&mut doc, master, now, true);
+    if let Some((now, _)) = own_change {
+        stamp(&mut doc, master, now, true);
+    }
     Ok(doc.render())
+}
+
+/// The frame time, in the series with key `series_key` of item `raw`, of
+/// the day the `RECURRENCE-ID` of the event with key `day_key` of the
+/// invitation item `invite` names (read in the invitation's own zones).
+/// `None` when either cannot be read, `series_key` is not a series' own
+/// event, or the day names no `RECURRENCE-ID`.
+pub fn day_in_series(raw: &[u8], series_key: &str, invite: &[u8], day_key: &str) -> Option<i64> {
+    let doc = Doc::parse(raw).ok()?;
+    let t = find_target(&doc, series_key).ok()?;
+    if t.rid.is_some() {
+        return None;
+    }
+    let zones_owned = vtimezones(&doc);
+    let zones = Zones::new(zones_owned.iter().collect());
+    let (_, start) = master_form(&doc, &zones, t.comp).ok()?;
+    let idoc = Doc::parse(invite).ok()?;
+    let it = find_target(&idoc, day_key).ok()?;
+    let rid = it.rid.and_then(|i| idoc.prop(i))?;
+    let izones_owned = vtimezones(&idoc);
+    let izones = Zones::new(izones_owned.iter().collect());
+    let m = moment(rid, &izones)?;
+    Some(to_frame(
+        &m,
+        start.kind,
+        start.zone.as_ref(),
+        start.tz.as_ref(),
+    ))
+}
+
+/// The key of the changed occurrence of the series with key `series_key`
+/// of item `raw` at frame time `occurrence`, when the item has one (its
+/// `RECURRENCE-ID` may be written in another form than an invitation's).
+pub fn override_at(raw: &[u8], series_key: &str, occurrence: i64) -> Option<String> {
+    let doc = Doc::parse(raw).ok()?;
+    let t = find_target(&doc, series_key).ok()?;
+    if t.rid.is_some() {
+        return None;
+    }
+    let zones_owned = vtimezones(&doc);
+    let zones = Zones::new(zones_owned.iter().collect());
+    let (_, start) = master_form(&doc, &zones, t.comp).ok()?;
+    overrides_of(&doc, t.comp).into_iter().find_map(|c| {
+        let rid = doc.first(c, "RECURRENCE-ID").and_then(|i| doc.prop(i))?;
+        let m = moment(rid, &zones)?;
+        (to_frame(&m, start.kind, start.zone.as_ref(), start.tz.as_ref()) == occurrence)
+            .then(|| event_key(t.uid.as_deref(), Some(rid)))
+    })
+}
+
+/// The lines of component `c` of `doc` (its own lines only, or with
+/// `children` also those of the components inside it), unfolded, as
+/// written lines.
+fn comp_lines(doc: &Doc<'_>, c: usize, children: bool) -> Vec<Written> {
+    comp_lines_without(doc, c, children, &[])
+}
+
+/// [`comp_lines`] without the properties named `skip`.
+fn comp_lines_without(doc: &Doc<'_>, c: usize, children: bool, skip: &[&str]) -> Vec<Written> {
+    let Some(comp) = doc.comps.get(c) else {
+        return Vec::new();
+    };
+    (comp.begin..=comp.end)
+        .filter(|i| {
+            doc.lines.get(*i).is_some_and(|l| {
+                l.edit != Edit::Remove
+                    && (children || matches!(l.role, Role::Begin(x) | Role::End(x) | Role::Prop(x) if x == c))
+            })
+        })
+        .filter_map(|i| doc.prop(i))
+        .filter(|p| !skip.iter().any(|s| p.name.eq_ignore_ascii_case(s)))
+        .map(|p| Written::Line(property_line(p)))
+        .collect()
+}
+
+/// Whether the `RECURRENCE-ID` of the event with key `day_key` of the
+/// invitation `invite` has a `RANGE` (`THISANDFUTURE`: that day and every
+/// later one, RFC 5545 3.8.4.4), or its event has more than one
+/// `RECURRENCE-ID`: WeMailIt changes one day only, never such a range.
+pub fn day_has_range(invite: &[u8], day_key: &str) -> bool {
+    let Ok(doc) = Doc::parse(invite) else {
+        return false;
+    };
+    let Ok(t) = find_target(&doc, day_key) else {
+        return false;
+    };
+    doc.props(t.comp, "RECURRENCE-ID").len() > 1
+        || t.rid
+            .and_then(|i| doc.prop(i))
+            .is_some_and(|p| p.param("RANGE").is_some())
+}
+
+/// The account's copy `raw` of someone else's repeating meeting with the
+/// day at frame time `occurrence` of the series with key `series_key`
+/// replaced by the organizer's version of that day (Meetings D2): the event
+/// with key `day_key` of the invitation item `invite` (already cleaned: no
+/// `VALARM`, no `METHOD`), with the account's answer `answer` when that day
+/// names the account (it is never added to a day it was left out of) and
+/// `SCHEDULE-AGENT=CLIENT` on its organizer (WeMailIt answers for this
+/// copy, so the calendar server never also does). Only that day: a
+/// `RECURRENCE-ID` with a `RANGE` is refused, and repeat lines in the day
+/// (`RRULE`, `RDATE`, `EXDATE`, `EXRULE`) are left out. The copy's own
+/// reminders for that day (its changed copy's, else the series') go with
+/// it; the invitation's `VTIMEZONE`s the copy lacks are added, each name
+/// once (a name WeMailIt knows as WeMailIt's own definition, recheck N7);
+/// the copy's own zone of a name both have is kept, and the day must
+/// then still read as the same day (else refused). Nothing else of the copy
+/// changes: no stamps, no other day.
+///
+/// # Errors
+///
+/// Why it cannot be done.
+pub fn with_invited_day(
+    raw: &[u8],
+    series_key: &str,
+    occurrence: i64,
+    invite: &[u8],
+    day_key: &str,
+    own: &str,
+    answer: &str,
+) -> Result<Vec<u8>, NotEditable> {
+    if day_has_range(invite, day_key) {
+        return Err(NotEditable::NotAnOccurrence);
+    }
+    let answered = super::itip::with_answer_of(invite, own, answer, true, false)?;
+    let idoc = Doc::parse(&answered)?;
+    let it = find_target(&idoc, day_key)?;
+    if it.rid.is_none() {
+        return Err(NotEditable::NotAnOccurrence);
+    }
+    let mut day = comp_lines_without(
+        &idoc,
+        it.comp,
+        false,
+        &["RRULE", "RDATE", "EXDATE", "EXRULE"],
+    );
+    let mut doc = Doc::parse(raw)?;
+    let t = find_target(&doc, series_key)?;
+    if t.rid.is_some() || t.uid.is_none() || t.uid != it.uid {
+        return Err(NotEditable::NotAnOccurrence);
+    }
+    let zones_owned = vtimezones(&doc);
+    let zones = Zones::new(zones_owned.iter().collect());
+    let (_, start) = master_form(&doc, &zones, t.comp)?;
+    let old = overrides_of(&doc, t.comp).into_iter().find(|c| {
+        doc.first(*c, "RECURRENCE-ID")
+            .and_then(|i| doc.prop(i))
+            .and_then(|p| moment(p, &zones))
+            .is_some_and(|m| {
+                to_frame(&m, start.kind, start.zone.as_ref(), start.tz.as_ref()) == occurrence
+            })
+    });
+    // The person's reminders for that day, as written in the copy.
+    let mut alarms: Vec<u8> = Vec::new();
+    for a in doc.children(old.unwrap_or(t.comp), "VALARM") {
+        if let Some(x) = doc.comps.get(a) {
+            for i in x.begin..=x.end {
+                alarms.extend(doc.line_bytes(i));
+            }
+        }
+    }
+    if let Some(c) = old {
+        doc.remove_comp(c);
+    }
+    // The day's lines, its reminders before its END.
+    let end = day.pop().ok_or(NotEditable::Unreadable)?;
+    if !alarms.is_empty() {
+        day.push(Written::Raw(alarms));
+    }
+    day.push(end);
+    let cal_end = doc
+        .comps
+        .first()
+        .map(|c| c.end)
+        .ok_or(NotEditable::Unreadable)?;
+    for w in day {
+        doc.insert_before(cal_end, w);
+    }
+    let (year, _, _) = super::time::civil_from_days(occurrence.div_euclid(DAY));
+    add_day_zones(&mut doc, &idoc, year)?;
+    let out = doc.render();
+    if out.len() > super::write::MAX_EVENT_ITEM_BYTES {
+        return Err(NotEditable::TooLarge);
+    }
+    super::event::index_rows(&out).map_err(|_| NotEditable::Unreadable)?;
+    // The day as written must read as the day the card showed: a zone name
+    // the copy already has keeps the copy's definition (review L4).
+    if override_at(&out, series_key, occurrence).is_none() {
+        return Err(NotEditable::Unreadable);
+    }
+    Ok(out)
+}
+
+/// The zones of the invitation item `idoc` that the copy `doc` does not
+/// have, added before its first event (each name once, at most 50).
+fn add_day_zones(doc: &mut Doc<'_>, idoc: &Doc<'_>, year: i32) -> Result<(), NotEditable> {
+    let tzid = |d: &Doc<'_>, c: usize| {
+        d.first(c, "TZID")
+            .and_then(|i| d.prop(i))
+            .map(|p| p.value.trim().to_owned())
+    };
+    let mut have: Vec<String> = doc
+        .children(0, "VTIMEZONE")
+        .into_iter()
+        .filter_map(|c| tzid(doc, c))
+        .collect();
+    let first_event = doc
+        .events()
+        .first()
+        .and_then(|c| doc.comps.get(*c))
+        .map(|c| c.begin)
+        .ok_or(NotEditable::Unreadable)?;
+    for z in idoc.children(0, "VTIMEZONE").into_iter().take(50) {
+        let Some(name) = tzid(idoc, z) else {
+            continue;
+        };
+        if have.contains(&name) {
+            continue;
+        }
+        // A zone WeMailIt knows by name gets WeMailIt's own definition,
+        // never the invitation's (recheck N7): the calendar server then
+        // reads the day as WeMailIt does.
+        let own_zone = super::tz::resolve(&name, &[])
+            .and_then(|s| s.iana().map(str::to_owned))
+            .and_then(|iana| vtimezone(&iana, year));
+        if let Some(lines) = own_zone {
+            for l in lines {
+                let l = if l.starts_with("TZID:") {
+                    format!("TZID:{name}")
+                } else {
+                    l
+                };
+                doc.insert_before(first_event, Written::Line(l));
+            }
+        } else {
+            for w in comp_lines(idoc, z, true) {
+                doc.insert_before(first_event, w);
+            }
+        }
+        have.push(name);
+    }
+    Ok(())
 }
 
 /// The changed occurrence with key `key` of item `raw` as an event of its
@@ -3094,6 +3499,147 @@ pub fn meeting_of(raw: &[u8], key: &str, own: &str) -> Option<Meeting> {
                 .trim()
                 .to_ascii_uppercase()
         }),
+        client_replies: organizer.is_some_and(|o| {
+            o.param("SCHEDULE-AGENT")
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case("CLIENT"))
+        }),
+    })
+}
+
+/// Whether the event an answer to the event with key `key` of `raw` is
+/// about (its series' main event, else itself) names `own` (recheck N4: the
+/// answer goes for the whole item, so the gate reads the main event, not
+/// the day clicked).
+pub fn main_names(raw: &[u8], key: &str, own: &str) -> bool {
+    let Ok(doc) = Doc::parse(raw) else {
+        return false;
+    };
+    let Ok(t) = find_target(&doc, key) else {
+        return false;
+    };
+    doc.component(t.master.unwrap_or(t.comp))
+        .all("ATTENDEE")
+        .any(|p| is_own(p, own))
+}
+
+/// Whether any event of `raw` names an organizer (true when it cannot be
+/// read: never taken for the person's own event then).
+pub fn has_organizer(raw: &[u8]) -> bool {
+    let Ok(doc) = Doc::parse(raw) else {
+        return true;
+    };
+    doc.events()
+        .into_iter()
+        .any(|c| doc.first(c, "ORGANIZER").is_some())
+}
+
+/// Whether every event of `raw` names one organizer, on one line (review
+/// L7, also for a copy in the calendar: a copy made before the check or by
+/// another program).
+pub fn one_organizer(raw: &[u8]) -> bool {
+    let Ok(doc) = Doc::parse(raw) else {
+        return false;
+    };
+    let mut seen: Option<String> = None;
+    for c in doc.events() {
+        let comp = doc.component(c);
+        let mut lines = comp.all("ORGANIZER");
+        let first = lines.next().map(|p| address(p).to_lowercase());
+        if lines.next().is_some() {
+            return false;
+        }
+        if let Some(a) = first {
+            if seen.as_ref().is_some_and(|s| *s != a) {
+                return false;
+            }
+            seen = Some(a);
+        }
+    }
+    true
+}
+
+/// The property naming the invitation an own copy was added from (Add To My
+/// Calendar Only, Meetings D3): that invitation's `UID`.
+pub const ADDED_FROM: &str = "X-WEMAILIT-ADDED-FROM";
+
+/// Item `raw` with every event marked as added from the invitation with
+/// `UID` `source_uid` ([`ADDED_FROM`]).
+///
+/// # Errors
+///
+/// Why it cannot be written.
+pub fn mark_added_from(raw: &[u8], source_uid: &str) -> Result<Vec<u8>, NotEditable> {
+    let mut doc = Doc::parse(raw)?;
+    let value = escape(&clean_line(source_uid, 1024));
+    for c in doc.events() {
+        doc.set_or_add(c, ADDED_FROM, &value);
+    }
+    let out = doc.render();
+    if out.len() > super::write::MAX_EVENT_ITEM_BYTES {
+        return Err(NotEditable::TooLarge);
+    }
+    Ok(out)
+}
+
+/// What the whole item `raw` is to the account with the addresses `own`
+/// (any of them is the account), for Recently Deleted and Put Back: the
+/// main event's facts ([`meeting_of`]), but the people counted over every
+/// event of the item (the series and its changed days), each address once,
+/// and the account's meeting when every organizer named is one of `own`
+/// (review L2: people only on a changed day, or an organizer under another
+/// of the account's addresses, are still the account's meeting). `None`
+/// when it cannot be read.
+pub fn item_meeting(raw: &[u8], own: &[String]) -> Option<Meeting> {
+    let own: Vec<&str> = own
+        .iter()
+        .map(|o| o.trim())
+        .filter(|o| !o.is_empty())
+        .collect();
+    let mine = |p: &Property| own.iter().any(|o| is_own(p, o));
+    let doc = Doc::parse(raw).ok()?;
+    let events = doc.events();
+    let main = events
+        .iter()
+        .copied()
+        .find(|c| doc.first(*c, "RECURRENCE-ID").is_none())
+        .or_else(|| events.first().copied())?;
+    let comp = doc.component(main);
+    let mut people: Vec<String> = Vec::new();
+    let mut organized_here = true;
+    for c in &events {
+        let e = doc.component(*c);
+        for o in e.all("ORGANIZER") {
+            if !mine(o) {
+                organized_here = false;
+            }
+        }
+        for p in e.all("ATTENDEE") {
+            let a = address(p).to_lowercase();
+            if !mine(p) && !a.is_empty() && !people.contains(&a) && people.len() < 10_000 {
+                people.push(a);
+            }
+        }
+    }
+    let organizer = comp.first("ORGANIZER");
+    let invited = organizer.is_some_and(|o| !mine(o));
+    let cancelled = comp
+        .first("STATUS")
+        .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("CANCELLED"));
+    let answer = comp.all("ATTENDEE").find(|p| mine(p)).map(|p| {
+        p.param("PARTSTAT")
+            .unwrap_or("NEEDS-ACTION")
+            .trim()
+            .to_ascii_uppercase()
+    });
+    Some(Meeting {
+        organizer: organized_here && !invited && !people.is_empty(),
+        invited,
+        cancelled,
+        attendees: people.len(),
+        organizer_address: organizer
+            .filter(|_| invited)
+            .map(|o| clean_line(&address(o), 254)),
+        answer,
         client_replies: organizer.is_some_and(|o| {
             o.param("SCHEDULE-AGENT")
                 .is_some_and(|a| a.trim().eq_ignore_ascii_case("CLIENT"))
@@ -3372,6 +3918,10 @@ pub(crate) fn summary_of(raw: &[u8]) -> (String, i64, bool, Option<String>) {
     let day = all_day.then(|| date_text(m.local.div_euclid(DAY)));
     (title, m.instant_or_local(), all_day, day)
 }
+
+#[path = "split.rs"]
+mod split;
+pub use split::{series_start, split_fields, split_series, still_holds, Split};
 
 #[cfg(test)]
 #[path = "edit_tests.rs"]

@@ -10,6 +10,7 @@ import type {
   MailboxView,
   Message,
   MessageBody,
+  MessageResult,
   MoveDestination,
   SearchQuery,
   SearchResults,
@@ -114,15 +115,32 @@ export class SampleMailSource implements MailSource {
   search(query: SearchQuery): Promise<SearchResults> {
     const problem = searchProblem(query.text);
     if (problem) return Promise.reject(new Error(problem));
-    const terms = parseSearch(query.text);
+    const terms = query.text.trim() === "" ? null : parseSearch(query.text);
+    const p = query.params ?? {};
     const found = this.conversations.filter((c) => {
       const role = this.folderRole.get(c.folderId);
-      const inScope =
-        query.folderId === undefined
-          ? role !== "junk" && role !== "trash"
+      const inScope = p.folderIds?.length
+        ? p.folderIds.includes(c.folderId)
+        : query.folderId === undefined
+          ? p.includeJunkAndTrash === true || (role !== "junk" && role !== "trash")
           : c.folderId === query.folderId;
       if (!inScope) return false;
-      return (this.messages.get(c.id) ?? []).some((m) =>
+      if (query.accountId !== undefined && c.accountId !== query.accountId) return false;
+      // The filters the sample data can answer (the whole conversation, as a guide).
+      if (p.unread && !c.unread) return false;
+      if (p.flagged && !c.flagged) return false;
+      if (p.hasAttachment && !c.hasAttachments) return false;
+      if (p.after !== undefined && c.lastDate.getTime() / 1000 < p.after) return false;
+      if (p.before !== undefined && c.lastDate.getTime() / 1000 >= p.before) return false;
+      const holds = (people: { name: string; address: string }[], text: string | undefined) =>
+        !text ||
+        people.some((x) => `${x.name} ${x.address}`.toLowerCase().includes(text.toLowerCase()));
+      const messages = this.messages.get(c.id) ?? [];
+      if (p.from && !messages.some((m) => holds([m.from], p.from))) return false;
+      if (p.sentTo && !messages.some((m) => holds([...m.to, ...m.cc], p.sentTo))) return false;
+      if (p.subject && !c.subject.toLowerCase().includes(p.subject.toLowerCase())) return false;
+      if (!terms) return true;
+      return messages.some((m) =>
         matches(
           [
             c.subject,
@@ -186,17 +204,24 @@ export class SampleMailSource implements MailSource {
     selection: ConversationSelection,
     change: { seen?: boolean; flagged?: boolean },
   ): Promise<ActionOutcome> {
-    let done = 0;
+    const results: MessageResult[] = [];
     for (const c of this.selected(selection)) {
-      const messages = this.messages.get(c.id) ?? [];
-      if (change.seen !== undefined) {
-        for (const m of messages) m.unread = !change.seen;
-        c.unread = !change.seen;
+      const all = this.messages.get(c.id) ?? [];
+      const messages = this.named(all, selection);
+      for (const m of messages) {
+        results.push({ messageId: m.id, done: true, wasSeen: !m.unread, wasFlagged: c.flagged });
+        if (change.seen !== undefined) m.unread = !change.seen;
       }
+      c.unread = all.some((m) => m.unread);
       if (change.flagged !== undefined) c.flagged = change.flagged;
-      done += messages.length;
     }
-    return Promise.resolve({ ...NO_OUTCOME, done });
+    return Promise.resolve({ ...NO_OUTCOME, done: results.length, results });
+  }
+
+  /** The conversation's messages the selection names (all of them without `messageIds`). */
+  private named(messages: Message[], selection: ConversationSelection): Message[] {
+    const ids = selection.messageIds;
+    return ids ? messages.filter((m) => ids.includes(m.id)) : messages;
   }
 
   /**
@@ -233,17 +258,29 @@ export class SampleMailSource implements MailSource {
             : "These messages are already in this folder.",
         ),
       );
-    let done = 0;
+    // A sample conversation moves whole, and its messages keep their ids.
+    const results: MessageResult[] = [];
     for (const c of selected) {
       c.folderId = target.id;
-      done += (this.messages.get(c.id) ?? []).length;
+      for (const m of this.messages.get(c.id) ?? [])
+        results.push({ messageId: m.id, done: true, movedTo: m.id });
     }
-    return Promise.resolve({ ...NO_OUTCOME, done });
+    return Promise.resolve({
+      ...NO_OUTCOME,
+      done: results.length,
+      results,
+      targetFolderId: target.id,
+    });
   }
 
   private selected(selection: ConversationSelection): Conversation[] {
+    const ids = selection.messageIds;
     return this.conversations.filter(
-      (c) => c.folderId === selection.folderId && selection.conversationIds.includes(c.id),
+      (c) =>
+        c.folderId === selection.folderId &&
+        (ids
+          ? (this.messages.get(c.id) ?? []).some((m) => ids.includes(m.id))
+          : selection.conversationIds.includes(c.id)),
     );
   }
 
@@ -293,7 +330,10 @@ export class SampleMailSource implements MailSource {
       case "tag":
         return c.tagIds.includes(view.tagId);
       case "quarantine":
-        // Quarantined messages live on the Mailcow server, not in a folder.
+      case "scheduled":
+      case "snoozed":
+        // Quarantined messages live on the Mailcow server; Scheduled and Snoozed list
+        // their own items, not conversations.
         return false;
     }
   }

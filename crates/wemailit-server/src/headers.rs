@@ -10,7 +10,7 @@
 //! | `Referrer-Policy` | `no-referrer` | Links in mail must not leak the webmail URL. |
 //! | `Cross-Origin-Opener-Policy` | `same-origin` | Isolate the browsing context. |
 //! | `Cross-Origin-Resource-Policy` | `same-origin` | Other sites cannot embed our responses. |
-//! | `Permissions-Policy` | camera, microphone, geolocation, payment, usb off | Not used. |
+//! | `Permissions-Policy` | [`PERMISSIONS_POLICY`]: camera, microphone, geolocation, payment, usb off; passkeys (`publickey-credentials-get`/`-create`) for the server itself only | Not used, except passkeys and security keys on the server's own pages. |
 //! | `Strict-Transport-Security` | `max-age=31536000` | Only when secure cookies are on (i.e. not in local development). No `includeSubDomains`: other services may share the domain. |
 //! | `Cache-Control` (API) | `no-store` | Session and settings data must not be cached. |
 //! | `Cache-Control` (service worker) | `no-cache` on [`SERVICE_WORKER_PATH`] | The browser checks the worker with the server on every page load, so a new version (or one that removes it) is never held back by a cache. |
@@ -37,6 +37,12 @@ object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// The service worker's script (`web/public/sw.js`, copied to `web/dist`).
 pub const SERVICE_WORKER_PATH: &str = "/sw.js";
+
+/// The `Permissions-Policy`: features the app does not use are off; passkeys
+/// and security keys (WebAuthn) are allowed for the server's own pages only,
+/// never for a frame of another origin (design/mockups/passkeys.html, D3).
+pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=(), \
+usb=(), publickey-credentials-get=(self), publickey-credentials-create=(self)";
 
 /// Policy for API responses.
 pub const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
@@ -79,7 +85,7 @@ pub async fn security_headers(secure: bool, req: Request, next: Next) -> Respons
     );
     h.insert(
         "permissions-policy",
-        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+        HeaderValue::from_static(PERMISSIONS_POLICY),
     );
     if secure {
         h.insert(

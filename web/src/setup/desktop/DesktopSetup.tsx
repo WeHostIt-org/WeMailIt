@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { AccountFields } from "../../accounts/AccountFields.tsx";
-import { checkingText, useAccountForm } from "../../accounts/useAccountForm.ts";
+import { checkingText, detectControls, useAccountForm } from "../../accounts/useAccountForm.ts";
 import type { DesktopAccountsClient } from "../../api/tauriAccounts.ts";
+import { useLinkState } from "../../link/linkState.ts";
+import { serverName } from "../../link/linkText.ts";
+import { ServerLinkFlow } from "../../link/ServerLinkPage.tsx";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
+import { usePendingFocus } from "../../ui/focusRequest.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { InertButton } from "../../ui/Inert.tsx";
 import { inertProps } from "../../ui/inertProps.ts";
-import { describedBy } from "../aria.ts";
 import { Choice, FieldError } from "../controls.tsx";
 import { LanguageSelect } from "../LanguageSelect.tsx";
 import { THEME_LABELS } from "../languages.ts";
@@ -56,28 +59,46 @@ const NO_ACCOUNTS: DesktopAccountsClient = {
 export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupProps) {
   const [state, setState] = useState<DesktopState>(initialDesktopState);
   const form = useAccountForm(accounts ?? NO_ACCOUNTS, DESKTOP_ACCOUNT_PREFIX);
+  // The desktop app's link to a WeMailIt server (the gate around every desktop screen keeps
+  // it current); null without the desktop app, where linking is not possible.
+  const linkApi = useLinkState();
+  const link = linkApi?.state ?? null;
+  const linked = link !== null && link.state !== "standalone";
+  /** A link request waits for the browser: its code is shown, and leaving the link cancels it. */
+  const waiting = link?.pending ?? null;
+  /** Link And Sign In waits for the app (its confirmation window may be open). */
+  const [starting, setStarting] = useState(false);
+  /** Cancelling the waiting request because the person chose not to link. */
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelProblem, setCancelProblem] = useState<string | null>(null);
+  /** Use On This Computer Only and Skip This Step wait until a clean cancel is possible. */
+  const leaveBlocked = starting || cancelling;
   /** The address of the account added on this run, if any. */
   const [added, setAdded] = useState<string | null>(null);
   const [current, setCurrent] = useState(0);
   const [reached, setReached] = useState(0);
   const [attempted, setAttempted] = useState<ReadonlySet<DesktopStepId>>(new Set());
   const contentRef = useRef<HTMLDivElement>(null);
-  const focusNext = useRef<string | null>(null);
-
-  useEffect(() => {
-    const target = focusNext.current;
-    if (!target) return;
-    focusNext.current = null;
-    if (target === "heading") {
-      if (contentRef.current) contentRef.current.scrollTop = 0;
-      contentRef.current?.querySelector<HTMLElement>("h1")?.focus();
-    } else {
-      document.getElementById(target)?.focus();
-    }
-  });
+  // "heading" or a field id; kept until it is shown, enabled and focused (the account
+  // fields are disabled while Add Account checks).
+  const askFocus = usePendingFocus(
+    (target: string) =>
+      target === "heading"
+        ? contentRef.current?.querySelector<HTMLElement>("h1")
+        : document.getElementById(target),
+    {
+      after: (target) => {
+        if (target === "heading" && contentRef.current) contentRef.current.scrollTop = 0;
+      },
+    },
+  );
 
   const stepId: DesktopStepId = DESKTOP_STEPS[current]?.id ?? "welcome";
-  const errors = attempted.has(stepId) ? validateDesktopStep(stepId, state) : {};
+  const shownState: DesktopState = {
+    ...state,
+    server: { ...state.server, mode: waiting ? "server" : state.server.mode },
+  };
+  const errors = attempted.has(stepId) ? validateDesktopStep(stepId, shownState, linked) : {};
   const last = current === DESKTOP_STEPS.length - 1;
 
   const goTo = (index: number) => {
@@ -85,7 +106,7 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
     const next = Math.max(0, Math.min(DESKTOP_STEPS.length - 1, index));
     setCurrent(next);
     setReached((r) => Math.max(r, next));
-    focusNext.current = "heading";
+    askFocus("heading");
   };
 
   const next = () => {
@@ -114,14 +135,14 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
         const following = index + 1;
         setCurrent(following);
         setReached((r) => Math.max(r, following));
-        focusNext.current = "heading";
+        askFocus("heading");
       });
       return;
     }
-    const found = validateDesktopStep(stepId, state);
+    const found = validateDesktopStep(stepId, shownState, linked);
     if (Object.keys(found).length > 0) {
       setAttempted((a) => new Set(a).add(stepId));
-      focusNext.current = Object.keys(found)[0] ?? null;
+      askFocus(Object.keys(found)[0] ?? null);
       return;
     }
     if (stepId === "server")
@@ -129,22 +150,68 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
     goTo(current + 1);
   };
 
+  /**
+   * Not linking after all: a request waiting for the browser is cancelled first, as Cancel
+   * under the code does, so finishing in the browser afterwards links nothing. False when
+   * the app did not cancel it (the choice stays as it was and the step says why).
+   */
+  const cancelWaiting = async (): Promise<boolean> => {
+    if (!linkApi || !waiting) return true;
+    setCancelling(true);
+    setCancelProblem(null);
+    try {
+      const after = await linkApi.client.cancel();
+      linkApi.update({ ...after, pending: null });
+      return true;
+    } catch (err) {
+      setCancelProblem(
+        `${err instanceof Error ? err.message : "The desktop app did not answer."} The link request is still waiting; press Cancel under the code.`,
+      );
+      return false;
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  /** `then` at once when nothing waits, after the cancel otherwise. */
+  const afterCancel = (then: () => void) => {
+    if (leaveBlocked) return;
+    if (!waiting) {
+      then();
+      return;
+    }
+    void cancelWaiting().then((cancelled) => {
+      if (cancelled) then();
+    });
+  };
+
   const skipServer = () => {
-    setState((s) => ({
-      ...s,
-      server: { ...s.server, mode: "alone", decided: true, skipped: true },
-    }));
-    goTo(current + 1);
+    afterCancel(() => {
+      setState((s) => ({
+        ...s,
+        server: { ...s.server, mode: "alone", decided: true, skipped: true },
+      }));
+      goTo(current + 1);
+    });
+  };
+
+  const chooseAlone = () => {
+    afterCancel(() => {
+      setServer({ mode: "alone" });
+    });
   };
 
   const setServer = (patch: Partial<DesktopState["server"]>) => {
     setState((s) => ({ ...s, server: { ...s.server, ...patch } }));
   };
 
-  const serverSub = state.server.skipped
-    ? "Skipped"
-    : state.server.mode === "server"
-      ? "Connect To Server"
+  /** A waiting request keeps the link shown, whatever was chosen before it came. */
+  const mode = shownState.server.mode;
+
+  const serverSub = linked
+    ? "Linked"
+    : state.server.skipped
+      ? "Skipped"
       : state.server.decided
         ? "This Computer Only"
         : "Optional";
@@ -165,8 +232,8 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
       panel = (
         <section className="panel" aria-labelledby="h-d-welcome">
           <PanelHead eyebrow="Step 1 Of 5" id="h-d-welcome" title="Welcome To WeMailIt">
-            Let's get your mail on this computer. Add a mail account, optionally connect to your
-            organisation's WeMailIt server, and pick how it looks.
+            Let's get your mail on this computer. Add a mail account, optionally link this app to
+            your organisation's WeMailIt server, and pick how it looks.
           </PanelHead>
           <div className="section">
             <ul className="plan">
@@ -183,10 +250,9 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
               <li>
                 <Icon name="server" />
                 <div>
-                  <b>Connect To A Server (Optional)</b>
+                  <b>Link To A WeMailIt Server (Optional)</b>
                   <span>
-                    If your organisation runs a WeMailIt server, sign in to it instead of working on
-                    your own.
+                    Only if your organisation runs a WeMailIt server and asks you to link this app.
                   </span>
                 </div>
               </li>
@@ -254,7 +320,7 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
                 }
                 detect={
                   accounts
-                    ? { state: form.detect, onDetect: form.runDetect }
+                    ? detectControls(form)
                     : {
                         inert: (
                           <InertButton label="Detect Settings" className="btn btn-secondary">
@@ -293,78 +359,65 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
           <PanelHead
             eyebrow="Step 3 Of 5 · Optional"
             id="h-d-server"
-            title="Connect To A WeMailIt Server"
+            title="Link To A WeMailIt Server"
           >
-            Most people use WeMailIt on its own. If your organisation runs a WeMailIt web server,
-            you can sign in to it so your accounts, rules and settings follow you between devices.
+            This app is a mail client on its own. Linked to your organisation&apos;s WeMailIt
+            server, it is still a mail client, and the server can administer it.
           </PanelHead>
-          <fieldset className="section">
-            <legend className="visually-hidden">How To Use WeMailIt</legend>
-            <div className="choices two">
-              <Choice
-                name="d-mode"
-                id="d-mode-alone"
-                checked={state.server.mode === "alone"}
-                onSelect={() => {
-                  setServer({ mode: "alone" });
-                }}
-                icon={<Icon name="monitor" />}
-                title="Use On This Computer Only"
-                description="Accounts and settings stay on this computer. Recommended for personal use."
-              />
-              <Choice
-                name="d-mode"
-                id="d-mode-server"
-                checked={state.server.mode === "server"}
-                onSelect={() => {
-                  setServer({ mode: "server", skipped: false });
-                }}
-                icon={<Icon name="server" />}
-                title="Connect To A WeMailIt Server"
-                description="Sign in with the account your organisation gave you. Settings sync from the server."
-              />
-            </div>
-          </fieldset>
-          {state.server.mode === "server" && (
-            <div className="section setup-card">
-              <div className="stack">
-                <div className="field">
-                  <label htmlFor={DESKTOP_FIELD.server}>Server Address</label>
-                  <div className="input-row input-row--wide">
-                    <input
-                      className="input mono"
-                      id={DESKTOP_FIELD.server}
-                      type="url"
-                      placeholder="https://webmail.example.com"
-                      spellCheck={false}
-                      autoComplete="url"
-                      value={state.server.address}
-                      aria-invalid={Boolean(err(DESKTOP_FIELD.server))}
-                      aria-describedby={describedBy(
-                        err(DESKTOP_FIELD.server) && "d-server-err",
-                        "d-server-help",
-                      )}
-                      onChange={(e) => {
-                        setServer({ address: e.target.value });
-                      }}
-                    />
-                    <InertButton label="Check Server" className="btn btn-secondary">
-                      <Icon name="plug" size="sm" />
-                      Check Server
-                    </InertButton>
-                  </div>
-                  <FieldError id="d-server-err" message={err(DESKTOP_FIELD.server)} />
-                  <p className="help" id="d-server-help">
-                    The address you open WeMailIt at in a browser.
-                  </p>
-                </div>
-                <div className="callout">
-                  <Icon name="info" />
-                  <p>
-                    Signing in to a WeMailIt server from the desktop app is not available yet. The
-                    address is not saved; this computer keeps working on its own.
-                  </p>
-                </div>
+          {/* Without the desktop app's link there is nothing to choose. */}
+          {!linkApi && (
+            <p className="help section">This app cannot be linked to a WeMailIt server.</p>
+          )}
+          {/* Once linked, only the server unlinks: the choice is not offered again. */}
+          {linkApi && !linked && (
+            <fieldset className="section">
+              <legend className="visually-hidden">How To Use WeMailIt</legend>
+              <div className="choices two">
+                <Choice
+                  name="d-mode"
+                  id="d-mode-alone"
+                  checked={mode === "alone"}
+                  disabled={leaveBlocked}
+                  onSelect={chooseAlone}
+                  icon={<Icon name="monitor" />}
+                  title="Use On This Computer Only"
+                  description="Accounts and settings stay on this computer. Recommended for personal use."
+                  describedBy={leaveBlocked ? "d-leave-help" : undefined}
+                />
+                <Choice
+                  name="d-mode"
+                  id={DESKTOP_FIELD.link}
+                  checked={mode === "server"}
+                  disabled={cancelling}
+                  onSelect={() => {
+                    setServer({ mode: "server", skipped: false });
+                  }}
+                  icon={<Icon name="server" />}
+                  title="Link To A WeMailIt Server"
+                  description="Link it if your organisation asks you to: your administrator can then see it, lock it and unlink it."
+                  describedBy={err(DESKTOP_FIELD.link) ? "d-link-err" : undefined}
+                />
+              </div>
+              <FieldError id="d-link-err" message={err(DESKTOP_FIELD.link)} />
+              <FieldError id="d-cancel-err" message={cancelProblem ?? undefined} />
+              {leaveBlocked && (
+                <p className="help" id="d-leave-help" role="status">
+                  {cancelling
+                    ? "Cancelling the link request…"
+                    : "Waiting for WeMailIt to start the link. You can choose again when it answers."}
+                </p>
+              )}
+            </fieldset>
+          )}
+          {linkApi && (linked || mode === "server") && (
+            <div className="section">
+              <ServerLinkFlow inSetup onStarting={setStarting} />
+              <div className="callout callout--spaced">
+                <Icon name="info" />
+                <p>
+                  The account you added in step 2 stays on this computer. Your mail still goes
+                  directly between this app and your mail server.
+                </p>
               </div>
             </div>
           )}
@@ -434,9 +487,11 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
                   ],
                   [
                     "WeMailIt Server",
-                    state.server.mode === "server"
-                      ? `${state.server.address.trim()} · Not connected, not available yet`
-                      : "Not connected, this computer only",
+                    !linked
+                      ? "Not linked, this computer only"
+                      : link.server
+                        ? `${serverName(link.server)} · Linked`
+                        : "Linked",
                   ],
                   ["Theme", THEME_LABELS[prefs.theme]],
                   ["Density", prefs.density === "compact" ? "Compact" : "Comfortable"],
@@ -468,8 +523,8 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
         <section className="help-box" aria-labelledby="help-desk-title">
           <h2 id="help-desk-title">Everything Can Change Later</h2>
           {accounts
-            ? "Theme and density are in the top bar of the mail window. Accounts and Appearance are in Settings. The server connection will be in Settings when it is available."
-            : "Theme and density are in the top bar of the mail window. Accounts and the server connection will be in Settings when they are available."}
+            ? "Theme and density are in the top bar of the mail window. Accounts, WeMailIt Server and Appearance are in Settings."
+            : "Theme and density are in the top bar of the mail window. Accounts will be in Settings when they are available."}
         </section>
       }
       footer={
@@ -482,6 +537,8 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
           }}
           busy={form.busy}
           onSkip={stepId === "server" ? skipServer : undefined}
+          skipDisabled={stepId === "server" && leaveBlocked}
+          skipDescribedBy={stepId === "server" && leaveBlocked ? "d-leave-help" : undefined}
           nextLabel={last ? "Open WeMailIt" : form.busy ? "Checking The Mail Server" : "Continue"}
           last={last}
         />

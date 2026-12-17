@@ -302,6 +302,294 @@ impl SecretStore for CredentialManagerStore {
     }
 }
 
+/// The device token of a linked app (`docs/desktop-link.md`) and the server it
+/// belongs to: one entry per mail database, kept only in the operating
+/// system's secret store. Synchronous and may block, like [`SecretStore`].
+pub trait DeviceTokenStore: Send + Sync + fmt::Debug + 'static {
+    /// The stored token and the server address it was issued by, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be read.
+    fn device_token(&self) -> Result<Option<StoredDeviceToken>>;
+
+    /// Stores `token` for `server`, replacing what was there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be written.
+    fn set_device_token(&self, server: &str, token: Secret) -> Result<()>;
+
+    /// Removes the token (a missing one is not an error).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be written.
+    fn delete_device_token(&self) -> Result<()>;
+
+    /// The seal of `server-link.json` ([`LinkSeal`]), in an entry of its own
+    /// next to the token's, so removing the token's entry leaves it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be read.
+    fn link_seal(&self) -> Result<Option<LinkSeal>>;
+
+    /// Stores the seal, replacing what was there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be written.
+    fn set_link_seal(&self, seal: &LinkSeal) -> Result<()>;
+}
+
+/// What keeps `server-link.json` honest (`crate::server_link::saved`): the
+/// key of the file's keyed check (HMAC-SHA256), and a copy of the link's
+/// lock state (the guard), the stricter of which wins at start.
+#[derive(Clone)]
+pub struct LinkSeal {
+    /// The key, 64 hex digits. Never shown or logged.
+    pub key: Secret,
+    /// The guard, as JSON (`crate::server_link::saved::Guard`), when linked.
+    pub guard: Option<String>,
+}
+
+impl fmt::Debug for LinkSeal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkSeal").finish_non_exhaustive()
+    }
+}
+
+/// The serialised seal entry.
+#[derive(Serialize, Deserialize)]
+struct SealEntry {
+    v: u8,
+    key: Zeroizing<String>,
+    #[serde(default)]
+    guard: Option<String>,
+}
+
+/// What [`DeviceTokenStore::device_token`] returns.
+#[derive(Debug, Clone)]
+pub struct StoredDeviceToken {
+    /// The server address (`https://host[:port]`) that issued the token.
+    pub server: String,
+    /// The token.
+    pub token: Secret,
+}
+
+/// The serialised device-token entry.
+#[derive(Serialize, Deserialize)]
+struct DeviceEntry {
+    v: u8,
+    server: String,
+    token: Zeroizing<String>,
+}
+
+impl CredentialManagerStore {
+    /// The target name of the device-token entry:
+    /// `<prefix>/<store id>/device-link`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] while the store is not bound to a database yet.
+    pub fn device_target(&self) -> Result<String> {
+        let store = self.store_id.get().ok_or_else(|| {
+            store_error("the password store is not ready yet (no mail database is open)")
+        })?;
+        Ok(format!("{}/{store}/device-link", self.prefix))
+    }
+
+    /// The target name of the seal entry: `<prefix>/<store id>/device-link-seal`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] while the store is not bound to a database yet.
+    pub fn seal_target(&self) -> Result<String> {
+        Ok(format!("{}-seal", self.device_target()?))
+    }
+}
+
+impl DeviceTokenStore for CredentialManagerStore {
+    fn device_token(&self) -> Result<Option<StoredDeviceToken>> {
+        let target = self.device_target()?;
+        let session = backend::session();
+        let Some(blob) = session.read(&target)? else {
+            return Ok(None);
+        };
+        let mut entry: DeviceEntry = serde_json::from_slice(&blob)
+            .map_err(|_| store_error("the WeMailIt server entry could not be read"))?;
+        if entry.v != ENTRY_VERSION {
+            return Err(store_error("the WeMailIt server entry could not be read"));
+        }
+        Ok(Some(StoredDeviceToken {
+            server: std::mem::take(&mut entry.server),
+            token: Secret::new(std::mem::take(&mut *entry.token)),
+        }))
+    }
+
+    fn set_device_token(&self, server: &str, token: Secret) -> Result<()> {
+        let target = self.device_target()?;
+        let entry = DeviceEntry {
+            v: ENTRY_VERSION,
+            server: server.to_owned(),
+            token: Zeroizing::new(token.expose().to_owned()),
+        };
+        let blob = Zeroizing::new(
+            serde_json::to_vec(&entry)
+                .map_err(|_| store_error("the device token could not be prepared for storing"))?,
+        );
+        if blob.len() > MAX_ENTRY_BYTES {
+            return Err(store_error(
+                "the device token is too long for Windows Credential Manager",
+            ));
+        }
+        backend::session().write(&target, &blob)
+    }
+
+    fn delete_device_token(&self) -> Result<()> {
+        let target = self.device_target()?;
+        backend::session().delete(&target)
+    }
+
+    fn link_seal(&self) -> Result<Option<LinkSeal>> {
+        let target = self.seal_target()?;
+        let session = backend::session();
+        let Some(blob) = session.read(&target)? else {
+            return Ok(None);
+        };
+        let mut entry: SealEntry = serde_json::from_slice(&blob)
+            .map_err(|_| store_error("the WeMailIt server seal could not be read"))?;
+        if entry.v != ENTRY_VERSION {
+            return Err(store_error("the WeMailIt server seal could not be read"));
+        }
+        Ok(Some(LinkSeal {
+            key: Secret::new(std::mem::take(&mut *entry.key)),
+            guard: entry.guard.take(),
+        }))
+    }
+
+    fn set_link_seal(&self, seal: &LinkSeal) -> Result<()> {
+        let target = self.seal_target()?;
+        let entry = SealEntry {
+            v: ENTRY_VERSION,
+            key: Zeroizing::new(seal.key.expose().to_owned()),
+            guard: seal.guard.clone(),
+        };
+        let blob = Zeroizing::new(
+            serde_json::to_vec(&entry)
+                .map_err(|_| store_error("the WeMailIt server seal could not be prepared"))?,
+        );
+        if blob.len() > MAX_ENTRY_BYTES {
+            return Err(store_error(
+                "the WeMailIt server seal is too long for Windows Credential Manager",
+            ));
+        }
+        backend::session().write(&target, &blob)
+    }
+}
+
+/// A [`DeviceTokenStore`] in process memory (tests).
+#[cfg(test)]
+#[derive(Default)]
+pub struct MemoryDeviceTokenStore {
+    entry: std::sync::Mutex<Option<(String, Secret)>>,
+    seal: std::sync::Mutex<Option<LinkSeal>>,
+    /// Every write fails while set.
+    pub fail: std::sync::atomic::AtomicBool,
+    /// Every read of the token fails while set.
+    pub fail_reads: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl MemoryDeviceTokenStore {
+    /// Removes the seal (someone deleted its entry).
+    ///
+    /// # Panics
+    ///
+    /// When a test panicked while holding the store.
+    pub fn delete_seal(&self) {
+        *self.seal.lock().unwrap() = None;
+    }
+
+    /// Damages the seal's state (it no longer reads).
+    ///
+    /// # Panics
+    ///
+    /// When a test panicked while holding the store.
+    pub fn damage_seal(&self) {
+        if let Some(seal) = self.seal.lock().unwrap().as_mut() {
+            seal.guard = Some("{not json".to_owned());
+        }
+    }
+
+    /// The guard as stored.
+    ///
+    /// # Panics
+    ///
+    /// When a test panicked while holding the store.
+    pub fn guard(&self) -> Option<String> {
+        self.seal
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|s| s.guard.clone())
+    }
+}
+
+#[cfg(test)]
+impl fmt::Debug for MemoryDeviceTokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MemoryDeviceTokenStore")
+    }
+}
+
+#[cfg(test)]
+impl DeviceTokenStore for MemoryDeviceTokenStore {
+    fn device_token(&self) -> Result<Option<StoredDeviceToken>> {
+        if self.fail_reads.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses reads"));
+        }
+        Ok(self
+            .entry
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(server, token)| StoredDeviceToken {
+                server: server.clone(),
+                token: token.clone(),
+            }))
+    }
+
+    fn set_device_token(&self, server: &str, token: Secret) -> Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses writes"));
+        }
+        *self.entry.lock().unwrap() = Some((server.to_owned(), token));
+        Ok(())
+    }
+
+    fn delete_device_token(&self) -> Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses writes"));
+        }
+        *self.entry.lock().unwrap() = None;
+        Ok(())
+    }
+
+    fn link_seal(&self) -> Result<Option<LinkSeal>> {
+        Ok(self.seal.lock().unwrap().clone())
+    }
+
+    fn set_link_seal(&self, seal: &LinkSeal) -> Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses writes"));
+        }
+        *self.seal.lock().unwrap() = Some(seal.clone());
+        Ok(())
+    }
+}
+
 /// Windows Credential Manager through `keyring`'s native backend.
 #[cfg(windows)]
 mod backend {
@@ -472,6 +760,12 @@ mod backend {
     }
 }
 
+/// One test at a time on this machine uses the real Credential Manager, shared
+/// with the integration tests.
+#[cfg(all(test, windows))]
+#[path = "../tests/support/credential_manager_lock.rs"]
+mod credential_manager_lock;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,9 +871,12 @@ mod tests {
     /// The real Credential Manager. Every test uses its own unique prefix and a
     /// [`Cleanup`] guard that deletes every entry it may have created, also when
     /// the test fails, and fails the test if anything under the prefix remains.
+    /// Every test holds the machine-wide [`credential_manager_lock`] first (taken
+    /// before the `Cleanup`, so it is released after it).
     #[cfg(windows)]
     mod credential_manager {
         use super::*;
+        use crate::secrets::credential_manager_lock::credential_manager_lock;
         use wemailit_core::SecretKind;
 
         /// The root of every test prefix; never the app's [`PRODUCT_PREFIX`].
@@ -699,6 +996,7 @@ mod tests {
 
         #[test]
         fn round_trip_for_each_kind_in_one_entry() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[1]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -739,6 +1037,7 @@ mod tests {
 
         #[test]
         fn overwrite_replaces_the_value() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[2]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -752,6 +1051,7 @@ mod tests {
 
         #[test]
         fn missing_entries_are_none_and_deleting_them_is_fine() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[3]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -768,6 +1068,7 @@ mod tests {
 
         #[test]
         fn accounts_are_isolated_and_delete_account_removes_only_that_account() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[1, 10, 11]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -822,6 +1123,7 @@ mod tests {
 
         #[test]
         fn the_size_boundary_is_enforced_and_errors_hide_the_value() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[4]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -861,6 +1163,7 @@ mod tests {
 
         #[test]
         fn an_unreadable_entry_is_an_error_on_read_and_replaced_on_write() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[5]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -886,6 +1189,7 @@ mod tests {
         /// exists and cannot be decoded is ever replaced).
         #[test]
         fn a_read_error_is_returned_and_nothing_is_written() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[6]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -912,6 +1216,7 @@ mod tests {
         /// kind of password stored in the same entry: `set` reads once more.
         #[test]
         fn a_false_not_found_inside_set_keeps_the_other_password() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[8]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -932,6 +1237,7 @@ mod tests {
         /// leaves the other's.
         #[test]
         fn two_databases_never_see_each_others_entries() {
+            let _machine = credential_manager_lock();
             let prefix = test_prefix();
             let first = bound_store(&prefix);
             let second = bound_store(&prefix);
@@ -976,6 +1282,7 @@ mod tests {
             const OWN_ACCOUNTS: i64 = 6;
             const SHARED: i64 = 100;
             const NEVER_WRITTEN: i64 = 101;
+            let _machine = credential_manager_lock();
             let prefix = test_prefix();
             // Several instances for the same database: the same prefix and id.
             let id = store_id();

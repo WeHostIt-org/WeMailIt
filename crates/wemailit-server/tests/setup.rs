@@ -26,6 +26,14 @@ async fn login_before_setup_is_refused() {
     assert_eq!(r.code(), "setup_required");
 }
 
+/// The setup actions that need a setup session and end with setup.
+const SETUP_POSTS: [&str; 4] = [
+    "/api/v1/setup/complete",
+    "/api/v1/setup/mail-server/detect",
+    "/api/v1/setup/mail-server/look-up",
+    "/api/v1/setup/sso/test",
+];
+
 #[tokio::test]
 async fn happy_path_signs_in_administrator_and_closes_setup() {
     let s = TestServer::new();
@@ -110,11 +118,7 @@ async fn happy_path_signs_in_administrator_and_closes_setup() {
         .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(r.code(), "setup_completed");
-    for path in [
-        "/api/v1/setup/complete",
-        "/api/v1/setup/mail-server/detect",
-        "/api/v1/setup/sso/test",
-    ] {
+    for path in SETUP_POSTS {
         let r = other.post(path, &json!({})).await;
         assert_eq!(r.status, StatusCode::CONFLICT, "{path}");
         assert_eq!(r.code(), "setup_completed", "{path}");
@@ -295,10 +299,7 @@ async fn completed_setup_does_not_count_setup_code_attempts() {
 async fn restart_issues_a_new_code_and_old_one_stops_working() {
     let s = TestServer::new();
     let first = s.code();
-    let dir = {
-        let TestServer { dir, .. } = s;
-        dir
-    };
+    let dir = s.into_dir();
     let s2 = TestServer::builder().dir(dir).build();
     let second = s2.code();
     assert_ne!(first, second);
@@ -318,6 +319,7 @@ async fn setup_endpoints_need_a_setup_session_and_csrf_token() {
         (Method::GET, "/api/v1/setup/session"),
         (Method::POST, "/api/v1/setup/complete"),
         (Method::POST, "/api/v1/setup/mail-server/detect"),
+        (Method::POST, "/api/v1/setup/mail-server/look-up"),
         (Method::POST, "/api/v1/setup/sso/test"),
     ] {
         let r = c.send(m, path, Some(&json!({})), &[]).await;
@@ -372,36 +374,98 @@ async fn concurrent_completion_creates_exactly_one_administrator() {
         c.post("/api/v1/setup/complete", &body).await
     });
     let results = futures_join_all(futures).await;
+    let seen = results
+        .iter()
+        .map(|r| (r.status, r.code()))
+        .collect::<Vec<_>>();
     let ok = results
         .iter()
         .filter(|r| r.status == StatusCode::OK)
         .count();
-    assert_eq!(
-        ok,
-        1,
-        "{:?}",
-        results
-            .iter()
-            .map(|r| (r.status, r.code()))
-            .collect::<Vec<_>>()
-    );
+    // On a loaded machine a request may be turned away as busy instead: `429
+    // rate_limited` (too many password hashes at once) or `503 server_busy` (it
+    // waited too long for the database). Those are the only other answers
+    // allowed besides the two refusals of a setup that is done, and each must
+    // carry its wait.
+    let mut busy = 0;
     for r in results.iter().filter(|r| r.status != StatusCode::OK) {
-        assert!(
-            matches!(
-                r.code().as_str(),
-                "setup_completed" | "setup_session_required"
-            ),
-            "{}",
-            r.body
-        );
+        match (r.status, r.code().as_str()) {
+            (StatusCode::CONFLICT, "setup_completed")
+            | (StatusCode::UNAUTHORIZED, "setup_session_required") => {}
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+            | (StatusCode::SERVICE_UNAVAILABLE, "server_busy") => {
+                assert!(
+                    r.headers.contains_key("retry-after"),
+                    "a busy answer says when to try again: {seen:?}"
+                );
+                busy += 1;
+            }
+            _ => panic!("unexpected answer {}: {seen:?}", r.body),
+        }
     }
     let admins = s
         .state
         .db()
-        .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0))?))
+        .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<i64>(0))?))
         .await
         .unwrap();
-    assert_eq!(admins, 1);
+    // Never two administrators, and never two successes.
+    assert!(ok <= 1, "{seen:?}");
+    assert!(admins <= 1, "{admins} administrators: {seen:?}");
+    if busy == 0 {
+        // Nobody was turned away: exactly one finished.
+        assert_eq!(ok, 1, "{seen:?}");
+    }
+    // A success always leaves its administrator (a busy answer may come after
+    // the one that finished committed, so an administrator without a success
+    // is allowed only when some answer was busy).
+    if ok == 1 {
+        assert_eq!(admins, 1, "{seen:?}");
+    }
+    if busy < results.len() {
+        // At least one request got past being busy: setup is done.
+        assert_eq!(admins, 1, "{seen:?}");
+    }
+}
+
+/// A database that stays busy past `CALL_WAIT` (here: a call that holds the
+/// one connection) answers `503 server_busy` with `Retry-After`, the same calm
+/// words for every cause, and nothing about the database; once it is free,
+/// the same request works again.
+#[tokio::test]
+async fn a_busy_database_answers_503_server_busy_with_retry_after() {
+    let s = TestServer::new();
+    let db = s.state.db().clone();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (taken, holding) = tokio::sync::oneshot::channel::<()>();
+    let holder = tokio::spawn(async move {
+        db.call(move |_| {
+            let _ = taken.send(());
+            let _ = released.recv();
+            Ok(())
+        })
+        .await
+    });
+    // The holder has the connection before the request is made.
+    holding.await.unwrap();
+    let r = s.client().get("/api/v1/setup/status").await;
+    release.send(()).unwrap();
+    holder.await.unwrap().unwrap();
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.body);
+    assert_eq!(r.code(), "server_busy");
+    assert_eq!(
+        r.headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert_eq!(r.json()["retryAfterSeconds"], 5);
+    assert_eq!(
+        r.json()["message"],
+        "The server is busy right now. Wait a moment and try again."
+    );
+    assert!(!r.body.to_lowercase().contains("database"), "{}", r.body);
+
+    let r = s.client().get("/api/v1/setup/status").await;
+    assert_eq!(r.status, StatusCode::OK);
 }
 
 async fn futures_join_all<F: std::future::Future>(futs: impl Iterator<Item = F>) -> Vec<F::Output> {

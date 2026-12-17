@@ -36,6 +36,18 @@ const PATHS = {
       <path d="m8 12 3 3 5-6" />
     </>
   ),
+  laptop: (
+    <>
+      <rect x="5" y="5" width="14" height="10" rx="1.5" />
+      <path d="M3 18.5h18" />
+    </>
+  ),
+  ban: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m6 6 12 12" />
+    </>
+  ),
   notes: (
     <>
       <path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z" />
@@ -201,6 +213,12 @@ const PATHS = {
       <path d="M4.5 12H14a6 6 0 0 1 6 6v1" />
     </>
   ),
+  undo: (
+    <>
+      <path d="M9 6 4.5 10.5 9 15" />
+      <path d="M5 10.5h9a5.5 5.5 0 0 1 0 11h-2" />
+    </>
+  ),
   replyAll: (
     <>
       <path d="M8 7 3 12l5 5" />
@@ -254,6 +272,12 @@ const PATHS = {
     </>
   ),
   download: <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15" />,
+  file: (
+    <>
+      <path d="M6.5 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10.5a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5z" />
+      <path d="M13.5 3.5V8h4" />
+    </>
+  ),
   bold: <path d="M7 4.5h6a3.5 3.5 0 0 1 0 7H7zM7 11.5h7a4 4 0 0 1 0 8H7z" />,
   expand: <path d="M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6" />,
   phone: (
@@ -324,6 +348,7 @@ const PATHS = {
   ),
   chevronLeft: <path d="m15 6-6 6 6 6" />,
   arrowLeft: <path d="M19.5 12h-15M10.5 6l-6 6 6 6" />,
+  arrowRight: <path d="M4.5 12h15M13.5 6l6 6-6 6" />,
   menu: <path d="M4.5 7h15M4.5 12h15M4.5 17h15" />,
   moreV: (
     <>
@@ -444,6 +469,88 @@ const PATHS = {
       <circle cx="12" cy="12" r="8.5" />
       <path d="M3.5 12h17M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5c-2.5-2.5-3.5-5.5-3.5-8.5s1-6 3.5-8.5z" />
     </>
+  ),
+  /** Two contacts made one (Merge, Find Duplicates). */
+  merge: <path d="M6.5 4.5 12 10l5.5-5.5M12 10v9.5" />,
+  // Administration · Mailcow (design/mockups/mailcow-control.html)
+  at: (
+    <>
+      <circle cx="12" cy="12" r="3.5" />
+      <path d="M15.5 12v1.3a2.6 2.6 0 0 0 5.2 0V12a8.7 8.7 0 1 0-3.4 6.9" />
+    </>
+  ),
+  quarantine: (
+    <>
+      <path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z" />
+      <path d="M12 8.5v4.5M12 15.8v.1" />
+    </>
+  ),
+  queue: (
+    <>
+      <path d="M4 12h11M11 7.5l4.5 4.5-4.5 4.5" />
+      <path d="M19.5 5v14" />
+    </>
+  ),
+  log: (
+    <>
+      <rect x="4.5" y="3.5" width="15" height="17" rx="2" />
+      <path d="M8 8h8M8 12h8M8 16h5" />
+    </>
+  ),
+  history: (
+    <>
+      <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4" />
+      <path d="M12 8v4.5l3 1.5" />
+    </>
+  ),
+  gauge: (
+    <>
+      <path d="M4 16a8 8 0 1 1 16 0" />
+      <path d="m12 16 3.5-5" />
+    </>
+  ),
+  power: (
+    <>
+      <path d="M12 3.5v8" />
+      <path d="M7 6.5a7.5 7.5 0 1 0 10 0" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  /** Passkeys and security keys (design/mockups/passkeys.html). */
+  passkey: (
+    <>
+      <circle cx="9" cy="8" r="3.5" />
+      <path d="M3 19.5c.9-3 3.2-4.6 6-4.6 1.2 0 2.3.3 3.2.8" />
+      <circle cx="17" cy="13.5" r="2.5" />
+      <path d="M17 16v4.5M17 18.5h1.8" />
+    </>
+  ),
+  usbKey: (
+    <>
+      <rect x="8" y="8.5" width="8" height="12" rx="2" />
+      <path d="M10 8.5V4h4v4.5M11 5.8h.1M13 5.8h.1" />
+      <circle cx="12" cy="14.5" r="1.6" />
+    </>
+  ),
+  pencil: (
+    <>
+      <path d="M4 20h4L19 9l-4-4L4 16z" />
+      <path d="m13.5 6.5 4 4" />
+    </>
+  ),
+  pause: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M10 9v6M14 9v6" />
+    </>
+  ),
+  sync: (
+    <path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1M17.5 3.5v3.4h-3.4M6.5 20.5v-3.4h3.4" />
   ),
 } satisfies Record<string, ReactNode>;
 

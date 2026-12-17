@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { renderApp } from "../test/renderApp.tsx";
@@ -17,6 +17,30 @@ const toolbar = () => within(reader()).getByRole("toolbar", { name: "Message Act
 const action = (name: string) => within(toolbar()).getByRole("button", { name });
 const folders = () => screen.getByRole("navigation", { name: "Folders" });
 const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/**
+ * From here on the app's timers (the moment before a conversation is marked read among
+ * them) wait on a fake clock that only `dwell` moves, so a busy machine cannot eat the
+ * waits' budget. `vi.useRealTimers()` hands back to the real clock afterwards.
+ */
+function holdTime() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+}
+
+/** Moves the fake clock on by `ms` and lets the promises that follow settle. */
+async function dwell(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  for (let i = 0; i < 5; i += 1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+}
 
 async function open(name: RegExp, title: string) {
   fireEvent.click(row(name));
@@ -46,20 +70,26 @@ describe("the toolbar", () => {
 
   it("Mark Unread keeps the open conversation unread, and Mark Read reads it", async () => {
     await renderApp();
-    await open(/Invoice #4471/, "Invoice #4471");
-    await waitFor(
-      () => {
-        expect(action("Mark Unread")).toHaveAttribute("title", "Mark Unread (Shift+U)");
-      },
-      { timeout: READ_DWELL_MS * 3 },
-    );
+    // The moment before it is marked read passes on a fake clock (see `holdTime`).
+    holdTime();
+    fireEvent.click(row(/Invoice #4471/));
+    await dwell(READ_DWELL_MS);
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(readerTitle()).toHaveTextContent("Invoice #4471");
+    });
+    await waitFor(() => {
+      expect(action("Mark Unread")).toHaveAttribute("title", "Mark Unread (Shift+U)");
+    });
     fireEvent.click(action("Mark Unread"));
     await waitFor(() => {
       expect(row(/Invoice #4471/)).toHaveAccessibleName(/Unread/);
     });
     expect(action("Mark Read")).toHaveAttribute("aria-keyshortcuts", "Shift+I");
     // It stays open and unread: the read timer does not mark it again.
-    await wait(READ_DWELL_MS * 1.5);
+    holdTime();
+    await dwell(READ_DWELL_MS * 1.5);
+    vi.useRealTimers();
     expect(row(/Invoice #4471/)).toHaveAccessibleName(/Unread/);
     fireEvent.click(action("Mark Read"));
     await waitFor(() => {

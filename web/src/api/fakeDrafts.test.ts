@@ -413,3 +413,40 @@ describe("the fake keeps step with the engine", () => {
     ).toBe("saved");
   });
 });
+
+describe("round two in the fake: the server's order of checks", () => {
+  it("looks the copy up before the body of a choice or a Save To Sent", async () => {
+    if (!mail.chooseDraftCopy || !mail.saveDraftToSent) throw new Error("no round two");
+    const first = savedOf(await save());
+    const bad = { draftId: first.draftId, otherCopyId: "m-other", keep: "neither" as "mine" };
+    // An unknown copy is not found whatever the body; a known one is told about its body.
+    await expect(mail.chooseDraftCopy("m-missing", bad)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.chooseDraftCopy(first.messageId, bad)).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(await mail.saveDraftToSent("m-missing", "bad key")).toMatchObject({ status: 404 });
+    expect(await mail.saveDraftToSent(first.messageId, "bad key")).toMatchObject({
+      status: 422,
+    });
+  });
+
+  it("a choice in an account with no Drafts folder answers 409 drafts_folder_missing", async () => {
+    await start({ noDraftsFolder: true });
+    if (!mail.chooseDraftCopy) throw new Error("no round two");
+    // One of the person's own messages (the lookup runs first), in an account with no Drafts.
+    const inbox = (await mail.folders("a1")).find((f) => f.role === "inbox");
+    if (!inbox) throw new Error("no inbox");
+    const [summary] = (await mail.conversations(inbox.id, { offset: 0, limit: 1 })).items;
+    if (!summary) throw new Error("no conversation");
+    const [message] = (await mail.conversation(summary.id)).messages;
+    if (!message) throw new Error("no message");
+    await expect(
+      mail.chooseDraftCopy(message.id, {
+        draftId: "0".repeat(32),
+        otherCopyId: "m-other",
+        keep: "mine",
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "drafts_folder_missing" });
+    expect(fake.trashedDrafts(OWNER).size).toBe(0);
+  });
+});

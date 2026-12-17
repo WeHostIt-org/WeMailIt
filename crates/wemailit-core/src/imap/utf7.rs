@@ -12,6 +12,17 @@ pub(crate) fn decode(name: &str) -> String {
     try_decode(name).unwrap_or_else(|| name.to_owned())
 }
 
+/// Encodes a run of characters outside printable US-ASCII as one modified
+/// UTF-7 shift sequence: `&`, the UTF-16 code units in modified base64, `-`.
+/// An empty run gives an empty string.
+pub(crate) fn encode_run(run: &str) -> String {
+    if run.is_empty() {
+        return String::new();
+    }
+    let bytes: Vec<u8> = run.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    format!("&{}-", MUTF7.encode(bytes))
+}
+
 fn try_decode(name: &str) -> Option<String> {
     let mut out = String::with_capacity(name.len());
     let mut rest = name;
@@ -43,7 +54,7 @@ fn try_decode(name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, encode_run};
 
     #[test]
     fn decodes_rfc3501_examples() {
@@ -58,5 +69,16 @@ mod tests {
         );
         // Invalid input is returned as is.
         assert_eq!(decode("broken&AAA"), "broken&AAA");
+    }
+
+    #[test]
+    fn encodes_runs_as_rfc3501_does() {
+        assert_eq!(encode_run(""), "");
+        assert_eq!(encode_run("ü"), "&APw-");
+        assert_eq!(encode_run("台北"), "&U,BTFw-");
+        assert_eq!(encode_run("日本語"), "&ZeVnLIqe-");
+        for run in ["ö", "台北", "😀", "éèê"] {
+            assert_eq!(decode(&encode_run(run)), run);
+        }
     }
 }

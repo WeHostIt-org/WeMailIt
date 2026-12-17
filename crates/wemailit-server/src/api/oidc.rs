@@ -108,6 +108,8 @@ use crate::AppState;
 pub const SIGNED_IN_PATH: &str = "/";
 /// Where the browser goes after any refusal.
 pub const FAILED_PATH: &str = "/?sso=failed";
+/// The page a self-link comes back to (Settings → Sign-In Methods).
+pub const SIGN_IN_METHODS_PATH: &str = "/settings/sign-in-methods";
 /// Longest query string read on the callback.
 const MAX_QUERY: usize = 8 * 1024;
 
@@ -258,15 +260,34 @@ pub async fn start(
         Ok(p) => p,
         Err(reason) => return refuse(&state, &ip_text, &slug, reason, None).await,
     };
-    let Some(redirect) = redirect_uri(&state, &p.slug) else {
+    match begin(&state, &p, ip, None, now).await {
+        Ok((url, flow_cookie)) => see_other(&url, vec![flow_cookie]),
+        Err(reason) => refuse(&state, &ip_text, &slug, reason, None).await,
+    }
+}
+
+/// Stores a new [`Flow`] with `p` (a self-link when `link` is set) and
+/// returns the provider's authorization URL and the flow cookie to set.
+///
+/// # Errors
+///
+/// The reason class of a refusal.
+async fn begin(
+    state: &AppState,
+    p: &StoredProvider,
+    ip: std::net::IpAddr,
+    link: Option<crate::oidc::SelfLink>,
+    now: i64,
+) -> Result<(String, HeaderValue), &'static str> {
+    let Some(redirect) = redirect_uri(state, &p.slug) else {
         tracing::warn!("single sign-on needs WEMAILIT_PUBLIC_URL for its redirect URL");
-        return refuse(&state, &ip_text, &slug, "no_public_url", None).await;
+        return Err("no_public_url");
     };
-    let d = match state.oidc().discovery(&provider_ref(&p), now).await {
+    let d = match state.oidc().discovery(&provider_ref(p), now).await {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!(provider = %p.slug, error = %e, "single sign-on: discovery failed");
-            return refuse(&state, &ip_text, &slug, e.reason(), None).await;
+            return Err(e.reason());
         }
     };
     let (Ok(flow), Ok(token)) = (
@@ -279,7 +300,11 @@ pub async fn start(
         ),
         Token::generate(),
     ) else {
-        return refuse(&state, &ip_text, &slug, "internal", None).await;
+        return Err("internal");
+    };
+    let flow = match link {
+        Some(link) => flow.for_link(link),
+        None => flow,
     };
     let mut url = d.authorization_endpoint.clone();
     url.query_pairs_mut()
@@ -292,16 +317,37 @@ pub async fn start(
         .append_pair("code_challenge", &flow.challenge())
         .append_pair("code_challenge_method", "S256");
     if !state.oidc().flows().put(token.hash, flow, now) {
-        return refuse(&state, &ip_text, &slug, "busy", None).await;
+        return Err("busy");
     }
-    see_other(
-        url.as_str(),
-        vec![set_cookie(
-            oidc_cookie(&state),
-            &token.value,
-            crate::oidc::FLOW_SECONDS,
-        )],
-    )
+    Ok((
+        url.as_str().to_owned(),
+        set_cookie(oidc_cookie(state), &token.value, crate::oidc::FLOW_SECONDS),
+    ))
+}
+
+/// Starts linking the signed-in person's own identity at `p` (Settings →
+/// Sign-In Methods; the caller checked the session, the proof and the rules):
+/// the provider's URL for the browser, and the flow cookie.
+///
+/// # Errors
+///
+/// The reason class when the flow cannot start.
+pub(super) async fn begin_self_link(
+    state: &AppState,
+    p: &StoredProvider,
+    ip: std::net::IpAddr,
+    link: crate::oidc::SelfLink,
+) -> Result<(String, HeaderValue), &'static str> {
+    begin(state, p, ip, Some(link), state.clock().now()).await
+}
+
+/// The provider's text-free answer to a self-link, on Settings → Sign-In
+/// Methods: `linked`, or `link_failed` with a reason class the page explains.
+fn self_link_path(why: Option<&str>) -> String {
+    match why {
+        None => format!("{SIGN_IN_METHODS_PATH}?sso=linked"),
+        Some(why) => format!("{SIGN_IN_METHODS_PATH}?sso=link_failed&why={why}"),
+    }
 }
 
 /// The callback's query: `code` and `state`, or `error`. A parameter given twice
@@ -465,6 +511,39 @@ pub async fn callback(
     let Some(flow) = flow else {
         return refuse(&state, &ip_text, &slug, "state_invalid", None).await;
     };
+    let self_link = flow.link.is_some();
+    let res = finish(&state, &ip_text, &slug, answer, flow, &headers, now).await;
+    if !self_link {
+        return res;
+    }
+    // A self-link that failed before the person was known comes back to the
+    // Sign-In Methods page too, with the general reason.
+    let failed = res
+        .headers()
+        .get(header::LOCATION)
+        .is_some_and(|l| l.as_bytes() == FAILED_PATH.as_bytes());
+    if !failed {
+        return res;
+    }
+    let mut res = res;
+    if let Ok(v) = HeaderValue::from_str(&self_link_path(Some("failed"))) {
+        res.headers_mut().insert(header::LOCATION, v);
+    }
+    res
+}
+
+/// The callback after the flow was taken (steps 2 to 7 of the module docs).
+#[allow(clippy::too_many_lines)] // the steps in the module docs, in order
+async fn finish(
+    state: &AppState,
+    ip_text: &str,
+    slug: &str,
+    answer: Answer,
+    flow: Flow,
+    headers: &HeaderMap,
+    now: i64,
+) -> Response {
+    let (state, ip_text, slug) = (state.clone(), ip_text.to_owned(), slug.to_owned());
     let p = match usable_provider(&state, &slug).await {
         Ok(p) if p.public_id == flow.provider_id => p,
         Ok(_) => return refuse(&state, &ip_text, &slug, "state_invalid", None).await,
@@ -550,13 +629,16 @@ pub async fn callback(
         }
     };
     drop(id_token);
+    if let Some(link) = flow.link.clone() {
+        return finish_self_link(&state, &ip_text, headers, &flow, link, &claims, now).await;
+    }
     // Find (or create) the person and open the session, in one transaction.
     let Ok(public_id) = super::admin::new_public_id() else {
         return refuse(&state, &ip_text, &slug, "internal", None).await;
     };
     let first = FirstStepDone::from_request(
         &state,
-        &headers,
+        headers,
         SessionKind::Standard,
         &store::session_method_sso(&p.public_id),
         None,
@@ -722,6 +804,194 @@ pub async fn callback(
             refuse(&state, &ip_text, &slug, "internal", None).await
         }
     }
+}
+
+/// How a self-link ended, inside its transaction.
+enum LinkOutcome {
+    /// Linked (`new`: now; otherwise it already was).
+    Linked {
+        user: store::User,
+        slug: String,
+        new: bool,
+    },
+    /// Refused: the reason class for the audit log, the class the page shows,
+    /// and the person when known.
+    Refused(&'static str, &'static str, Option<store::User>),
+}
+
+/// Finishes a self-link (Settings → Sign-In Methods, decisions 20, 21 and 23):
+/// the same browser session that started it must still be there, a live
+/// WeMailIt-password session of the same person; the provider must be
+/// unchanged; administrators only while the administrator setting allows
+/// single sign-on for them; the token's standard `email` claim, ASCII only,
+/// with `email_verified` exactly `true`, must be the person's WeMailIt address;
+/// the identity must not be anybody else's (nor removed from somebody else),
+/// and the person must have no other link to the provider. Never creates a
+/// person, never opens a session.
+async fn finish_self_link(
+    state: &AppState,
+    ip_text: &str,
+    headers: &HeaderMap,
+    flow: &Flow,
+    link: crate::oidc::SelfLink,
+    claims: &serde_json::Map<String, Value>,
+    now: i64,
+) -> Response {
+    // The browser that comes back must carry the session that started it.
+    let same_browser = cookie(headers, session_cookie(state).name)
+        .is_some_and(|t| ct_eq(&hash_token(&t), &link.session));
+    let flow = flow.clone();
+    let claims = claims.clone();
+    let ip = ip_text.to_owned();
+    let outcome = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let outcome = decide_self_link(&tx, &link, same_browser, &flow, &claims, now)?;
+            // Everything is recorded with the person, when known: a refusal
+            // with its reason class only (never the provider's address).
+            let (user, action, details) = match &outcome {
+                LinkOutcome::Linked { user, slug, new } => (
+                    Some(user),
+                    "sso.self_linked",
+                    serde_json::json!({ "provider": slug, "alreadyLinked": !new }),
+                ),
+                LinkOutcome::Refused(reason, _, user) => (
+                    user.as_ref(),
+                    "sso.self_link_refused",
+                    serde_json::json!({ "provider": flow.provider_id, "reason": reason }),
+                ),
+            };
+            if let Some(user) = user {
+                store::audit(
+                    &tx,
+                    &NewAudit {
+                        actor_user_id: Some(user.id),
+                        actor: &user.email,
+                        action,
+                        client_ip: Some(&ip),
+                        details,
+                    },
+                    now,
+                )?;
+            }
+            tx.commit()?;
+            Ok(outcome)
+        })
+        .await;
+    let cookies = vec![clear_cookie(oidc_cookie(state))];
+    match outcome {
+        Ok(LinkOutcome::Linked { .. }) => see_other(&self_link_path(None), cookies),
+        Ok(LinkOutcome::Refused(reason, why, _)) => {
+            tracing::info!(reason, "single sign-on self-link refused");
+            see_other(&self_link_path(Some(why)), cookies)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "single sign-on self-link: database error");
+            see_other(&self_link_path(Some("failed")), cookies)
+        }
+    }
+}
+
+/// The rules of [`finish_self_link`], in its transaction; links when they hold.
+fn decide_self_link(
+    tx: &wemailit_sql::Conn,
+    link: &crate::oidc::SelfLink,
+    same_browser: bool,
+    flow: &Flow,
+    claims: &serde_json::Map<String, Value>,
+    now: i64,
+) -> anyhow::Result<LinkOutcome> {
+    let session = if same_browser {
+        store::live_session_passive(tx, &link.session, now)?
+    } else {
+        None
+    };
+    let Some(session) = session.filter(|s| {
+        s.user.id == link.user_id
+            && s.kind == SessionKind::Standard
+            && s.method == store::SESSION_METHOD_LOCAL
+            && !s.user.disabled
+    }) else {
+        // Recorded with the person who started it (security review L7), even
+        // though the session that comes back is not theirs any more.
+        let starter = store::user_by_id(tx, link.user_id)?;
+        return Ok(LinkOutcome::Refused("session_changed", "failed", starter));
+    };
+    let user = session.user;
+    let refused = |reason, why| Ok(LinkOutcome::Refused(reason, why, Some(user.clone())));
+    let settings = store::sign_in(tx)?;
+    let prov = store::providers(tx)?
+        .into_iter()
+        .find(|x| x.public_id == flow.provider_id);
+    let Some(prov) = prov.filter(|x| {
+        settings.as_ref().is_some_and(|s| s.sso_enabled)
+            && x.issuer == flow.issuer
+            && x.client_id == flow.client_id
+    }) else {
+        return refused("settings_changed", "failed");
+    };
+    if user.role == Role::Administrator && !settings.is_some_and(|s| s.sso_allow_administrators) {
+        return refused("administrator", "administrator");
+    }
+    // Security review M2: checked again here, in the transaction that links.
+    if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
+        return refused("not_added", "not_added");
+    }
+    if !store::links::self_link_allowed_after_removal(
+        tx,
+        user.id,
+        &prov.public_id,
+        &prov.issuer,
+        &prov.client_id,
+        now,
+    )? {
+        return refused("administrator_removed", "removed");
+    }
+    let who = person(claims, &prov.email_claim);
+    if who.subject.is_empty() {
+        return refused("subject_missing", "failed");
+    }
+    let Some(email) = who.relink_email.as_deref() else {
+        return refused("email_unverified", "mismatch");
+    };
+    if normalize_email(&user.email).as_deref() != Some(email) {
+        return refused("email_mismatch", "mismatch");
+    }
+    let id = SsoIdentity {
+        provider_id: &prov.public_id,
+        issuer: &prov.issuer,
+        client_id: &prov.client_id,
+        subject: &who.subject,
+    };
+    match store::sso_identity_user(tx, &id)? {
+        Some(owner) if owner.id == user.id => {
+            return Ok(LinkOutcome::Linked {
+                user,
+                slug: prov.slug,
+                new: false,
+            })
+        }
+        // Somebody else's identity: the same neutral answer as a removed one,
+        // whoever it belongs to.
+        Some(_) => return refused("identity_taken", "taken"),
+        None => {}
+    }
+    if store::links::identity_removed_from_another(tx, &id, user.id)? {
+        return refused("identity_taken", "taken");
+    }
+    if store::links::own_sso_links(tx, user.id)?
+        .iter()
+        .any(|l| l.provider_id == prov.public_id)
+    {
+        return refused("already_linked", "failed");
+    }
+    store::links::insert_self_link(tx, user.id, &id, now)?;
+    Ok(LinkOutcome::Linked {
+        user,
+        slug: prov.slug,
+        new: true,
+    })
 }
 
 /// The browser goes to `/` with the session (or pending sign-in) cookie.

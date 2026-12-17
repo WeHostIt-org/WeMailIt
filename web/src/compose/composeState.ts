@@ -6,14 +6,17 @@
 import type {
   DraftRemovalWire,
   RejectedRecipientWire,
+  SavedToSentWire,
   SentCopyStatus,
   SentCopyWire,
 } from "../api/types.ts";
 import type { Account, Conversation, Message, MessageBody } from "../mail/model.ts";
 import { type Recipient, sameAddress } from "./addresses.ts";
 import type { Block } from "./editorModel.ts";
+import type { DraftPicture } from "./inlinePictures.ts";
 import type { AttachedFile } from "./limits.ts";
 import { defaultRecipients, replySubject, type ReplyMode, targetMessage } from "./replyDefaults.ts";
+import type { ComposerSignature } from "./signatureModel.ts";
 
 export type DraftKey = string;
 export const NEW_DRAFT: DraftKey = "new";
@@ -77,12 +80,29 @@ export interface Draft {
   subject: string;
   format: "rich" | "plain";
   body: Block[];
+  /**
+   * The signature under the text (signatureModel.ts): held apart from the text, sent and
+   * saved with it in its marked wrapper (D7, D10). Absent or null: none.
+   */
+  signature?: ComposerSignature | null;
+  /** Put "-- " above the signature in plain text (Settings → Signatures, D7). */
+  dashLine?: boolean;
+  /**
+   * The pictures put in the text, by Content-ID (decisions 7 to 18). Their places and
+   * descriptions are in `body`; a picture no longer in the text is not saved or sent.
+   */
+  pictures: DraftPicture[];
   files: AttachedFile[];
   /**
    * Forward drafts: the original's attachments (by id) the person unticked. Every other one
    * goes along; the server takes it from the original, nothing is uploaded again.
    */
   forwardLeftOut: string[];
+  /**
+   * Forward drafts: pictures of the original's text under 50 KB (logos, signatures) start
+   * unticked (decision 17); these are the ones the person ticked.
+   */
+  forwardPicked: string[];
   status: "editing" | "sending" | "maybe";
   banner: Banner | null;
   /** Field errors from the server (`to[0].address` …) shown on the rows. */
@@ -100,6 +120,12 @@ export interface Draft {
   opened: OpenedFrom | null;
   /** Where the draft is saved on the server (drafts round one). */
   server: DraftServer;
+  /**
+   * Keep My Copy or Use The Other Copy is running (drafts round two): nothing is saved and
+   * the composer cannot be changed until it is done, so the copies chosen between stay
+   * the ones compared.
+   */
+  choosing?: boolean;
 }
 
 /** A draft opened from the Drafts folder. */
@@ -154,6 +180,12 @@ export interface DraftServer {
   savedEdit: number | null;
   /** The saved copy's files. */
   files: SavedFile[];
+  /**
+   * The pictures in the saved copy's text, by Content-ID and their `index` there: the next
+   * save (and the send) keeps them from the copy (`keptPictures`), so each picture is
+   * uploaded once.
+   */
+  pictures: { id: string; index: number }[];
   /** A forward's original files were copied into the saved draft. */
   forwardCopied: boolean;
   /** Every copy this composer saved or opened (to tell a draft already open). */
@@ -193,6 +225,7 @@ export const NO_SERVER: DraftServer = {
   savedAt: null,
   savedEdit: null,
   files: [],
+  pictures: [],
   forwardCopied: false,
   copies: [],
   state: "idle",
@@ -246,8 +279,10 @@ export function emptyDraft(key: DraftKey, accountId: string): Draft {
     subject: "",
     format: "rich",
     body: [],
+    pictures: [],
     files: [],
     forwardLeftOut: [],
+    forwardPicked: [],
     status: "editing",
     banner: null,
     serverErrors: {},
@@ -336,6 +371,22 @@ export const isMine = (accounts: Account[]) => (address: string) =>
  * replaced it meanwhile, or another program's draft could not be moved to Trash).
  */
 export type DraftRemoval = DraftRemovalWire;
+
+/**
+ * What became of a draft after Save To Sent, as a sentence. Only `removing` is tried
+ * again by itself; `not_removed` (the draft changed somewhere else meanwhile, so it is not
+ * removed) stays until the person discards it.
+ */
+export function savedToSentText(draft: SavedToSentWire["draft"]): string {
+  switch (draft) {
+    case "removed":
+      return "Its draft was removed from Drafts.";
+    case "removing":
+      return "Its draft could not be removed from Drafts yet; WeMailIt tries again at the next sync.";
+    case "not_removed":
+      return "Its draft stays in Drafts because it was changed somewhere else meanwhile. Discard it when you no longer need it.";
+  }
+}
 
 /** The send answer's `draftRemoval`; null without a saved draft or while not known. */
 export function draftRemovalOf(copy: SentCopyWire | null | undefined): DraftRemoval | null {

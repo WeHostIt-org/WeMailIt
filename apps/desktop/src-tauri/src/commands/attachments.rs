@@ -44,8 +44,18 @@ use wemailit_core::{ErrorCode as MailCode, MessageId};
 use super::error::{mail_error, CommandError, ErrorCode};
 use super::mail::{id, json_size, parse, to_json, MailHost, MAX_ARGS_BYTES};
 
-/// The attachment command names.
-pub const ATTACHMENT_COMMANDS: &[&str] = &["mail_save_attachment"];
+/// The attachment command names, with the pictures' file commands
+/// ([`super::pictures::PICTURE_FILE_COMMANDS`]) and Save All
+/// ([`super::save_all::SAVE_ALL_COMMANDS`]).
+pub const ATTACHMENT_COMMANDS: &[&str] = &[
+    "mail_save_attachment",
+    "mail_picture_data",
+    "mail_save_picture",
+    "mail_save_pictures",
+    "mail_save_attachments",
+    "mail_save_attachments_progress",
+    "mail_save_attachments_stop",
+];
 
 /// The largest piece written at once (the server's download frame).
 pub const WRITE_CHUNK_BYTES: usize = 64 * 1024;
@@ -133,6 +143,10 @@ pub enum WriteError {
     BadTarget,
     /// Writing or renaming failed.
     Io,
+    /// The file was written in the folder but could not be given any of its
+    /// names there ([`super::pictures::write_new_file`]): only that file
+    /// failed, the folder works.
+    Name,
 }
 
 impl WriteError {
@@ -144,6 +158,7 @@ impl WriteError {
             Self::Source => "source_failed",
             Self::BadTarget => "bad_target",
             Self::Io => "io",
+            Self::Name => "name_failed",
         }
     }
 }
@@ -257,7 +272,11 @@ pub fn write_time(base: Duration, rate: u64, length: usize) -> Duration {
 /// The command's error; `not_found` for a name that is not an attachment
 /// command.
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    let result = run(host, name, args).await;
+    // A locked app answers nothing, before the arguments are read.
+    let result = match host.check_unlocked() {
+        Ok(()) => run(host, name, args).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = &result {
         // The command and the code only: never arguments, names or paths.
         if err.status >= 500 {
@@ -275,6 +294,12 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
     }
     match name {
         "mail_save_attachment" => to_json(save(host, parse(args)?).await),
+        name if super::pictures::PICTURE_FILE_COMMANDS.contains(&name) => {
+            super::pictures::dispatch(host, name, args).await
+        }
+        name if super::save_all::SAVE_ALL_COMMANDS.contains(&name) => {
+            super::save_all::dispatch(host, name, args).await
+        }
         _ => Err(CommandError::not_found()),
     }
 }
@@ -380,7 +405,9 @@ async fn save(host: &MailHost, args: SaveAttachmentArgs) -> Result<SaveResultVie
             Err(match err {
                 WriteError::TooLarge => too_large(),
                 WriteError::TimedOut => timed_out(),
-                WriteError::Source | WriteError::BadTarget | WriteError::Io => not_saved(),
+                WriteError::Source | WriteError::BadTarget | WriteError::Io | WriteError::Name => {
+                    not_saved()
+                }
             })
         }
     }

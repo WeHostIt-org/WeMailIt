@@ -694,7 +694,7 @@ fn linux_rlimit_data_stops_an_allocation_with_sigabrt() {
 
 /// Linux: the worker inherits no file descriptor but its standard streams,
 /// though the process that starts it holds a listening socket and an open
-/// SQLite database (and the test runtime's own descriptors).
+/// file (and the test runtime's own descriptors).
 #[tokio::test]
 async fn linux_workers_inherit_only_their_standard_streams() {
     if !cfg!(target_os = "linux") {
@@ -703,9 +703,8 @@ async fn linux_workers_inherit_only_their_standard_streams() {
     }
     let dir = TempDir::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let db = rusqlite::Connection::open(dir.path().join("held.db")).unwrap();
-    db.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
-        .unwrap();
+    // An open file, as the mail store's database file is.
+    let db = std::fs::File::create(dir.path().join("held.db")).unwrap();
     let r = sanitize_html(&helper(&["report-fds"]), input("<p>x</p>"), &small_limits())
         .await
         .unwrap()
@@ -805,8 +804,7 @@ async fn mailbox_user(s: &common::TestServer) -> common::Client<'_> {
     let mut c = s.client();
     let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    for a in accounts.as_array().unwrap() {
+    for a in c.mail_accounts().await {
         let path = format!("/api/v1/mail/accounts/{}/sync", a["id"].as_str().unwrap());
         let r = c.send(Method::POST, &path, None, &[]).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);

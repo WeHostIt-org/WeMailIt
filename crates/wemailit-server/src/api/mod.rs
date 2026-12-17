@@ -45,23 +45,39 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod calendar;
+pub mod calendar_export;
+pub mod calendar_freebusy;
 pub mod calendar_meeting;
+pub mod calendar_subscribe;
 pub mod calendar_write;
 pub mod contacts;
+pub mod contacts_lists;
+pub mod contacts_merge;
 pub mod contacts_write;
+pub mod devices;
 pub mod download;
 pub mod drafts;
 pub mod error;
 pub mod extract;
 pub mod filters;
+pub mod later;
+pub mod links;
 pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
 pub mod mail_images;
+pub mod mail_pictures;
+pub mod mail_search;
+pub mod mail_tags;
 pub mod mailbox_login;
+pub mod mailcow;
 pub mod oidc;
+pub mod passkeys;
+pub mod password_links;
+pub mod people;
 pub mod send;
 pub mod setup;
+pub mod signatures;
 pub mod sso_admin;
 pub mod sync_settings;
 pub mod two_step;
@@ -107,6 +123,9 @@ pub enum Access {
     /// recovery session. The handler gets only an owner-scoped engine handle for
     /// that person (see [`mail`]); administrators have no extra access.
     Mail,
+    /// A linked desktop app: its device token in `Authorization: Bearer`.
+    /// Only the `/device/` routes (see [`devices`]); no cookie, no CSRF token.
+    Device,
 }
 
 /// One registered route.
@@ -327,7 +346,7 @@ impl Routes {
 /// The API router and its route table.
 #[allow(clippy::too_many_lines)] // one entry per route, kept together
 pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
-    use Access::{Administrator, PendingSignIn, Public, SetupSession, SignedIn};
+    use Access::{Administrator, Device, PendingSignIn, Public, SetupSession, SignedIn};
     Routes::new(state.clone())
         // System.
         .add(Method::GET, "/health", Public, health)
@@ -351,6 +370,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/setup/mail-server/detect",
             SetupSession,
             setup::detect_mail_server,
+        )
+        .add(
+            Method::POST,
+            "/setup/mail-server/look-up",
+            SetupSession,
+            setup::look_up_mail_settings,
         )
         .add(
             Method::POST,
@@ -424,6 +449,111 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/auth/two-step/cancel",
             PendingSignIn,
             two_step::cancel,
+        )
+        // Passkeys and security keys (design/mockups/passkeys.html). Never a
+        // device route (D25).
+        .add(
+            Method::POST,
+            "/auth/passkey/begin",
+            Public,
+            passkeys::sign_in_begin,
+        )
+        .add(
+            Method::POST,
+            "/auth/passkey/finish",
+            Public,
+            passkeys::sign_in_finish,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/security-key/begin",
+            PendingSignIn,
+            passkeys::second_step_begin,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/security-key/finish",
+            PendingSignIn,
+            passkeys::second_step_finish,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/setup/security-key/begin",
+            PendingSignIn,
+            passkeys::set_up_begin,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/setup/security-key/finish",
+            PendingSignIn,
+            passkeys::set_up_finish,
+        )
+        .add(Method::GET, "/account/passkeys", SignedIn, passkeys::list)
+        .add(
+            Method::POST,
+            "/account/passkeys/register/begin",
+            SignedIn,
+            passkeys::register_begin,
+        )
+        .add(
+            Method::POST,
+            "/account/passkeys/register/finish",
+            SignedIn,
+            passkeys::register_finish,
+        )
+        .add(
+            Method::POST,
+            "/account/passkeys/password-change-review",
+            SignedIn,
+            passkeys::password_change_review,
+        )
+        .add(
+            Method::PUT,
+            "/account/passkeys/{keyId}",
+            SignedIn,
+            passkeys::rename,
+        )
+        .add(
+            Method::POST,
+            "/account/passkeys/{keyId}/remove",
+            SignedIn,
+            passkeys::remove,
+        )
+        .add(
+            Method::POST,
+            "/account/confirm/passkey/begin",
+            SignedIn,
+            passkeys::confirm_begin,
+        )
+        .add(
+            Method::POST,
+            "/account/confirm/passkey/finish",
+            SignedIn,
+            passkeys::confirm_finish,
+        )
+        .add(
+            Method::GET,
+            "/admin/passkeys",
+            Administrator,
+            passkeys::admin_get,
+        )
+        .add(
+            Method::PUT,
+            "/admin/passkeys",
+            Administrator,
+            passkeys::admin_put,
+        )
+        .add(
+            Method::GET,
+            "/admin/people/{userId}/passkeys",
+            Administrator,
+            passkeys::admin_person_keys,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/passkeys/{keyId}/remove",
+            Administrator,
+            passkeys::admin_remove,
         )
         // Account Security (the signed-in person's own).
         .add(
@@ -608,6 +738,374 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Administrator,
             admin::audit_log,
         )
+        // Administration · Mailcow (see `mailcow`): every route is for
+        // administrators; changes are also gated by the switch, a read-write
+        // key and Confirm It Is You inside the handlers. No route deletes
+        // anything in Mailcow.
+        .add(
+            Method::GET,
+            "/admin/mailcow",
+            Administrator,
+            mailcow::get_status,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/test",
+            Administrator,
+            mailcow::test_connection,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/connection",
+            Administrator,
+            mailcow::put_connection,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/changes-allowed",
+            Administrator,
+            mailcow::put_changes_allowed,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/connection/remove",
+            Administrator,
+            mailcow::remove_connection,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/overview",
+            Administrator,
+            mailcow::get_overview,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/mailboxes",
+            Administrator,
+            mailcow::get_mailboxes,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes",
+            Administrator,
+            mailcow::add_mailbox,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/mailboxes/{address}",
+            Administrator,
+            mailcow::edit_mailbox,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/state",
+            Administrator,
+            mailcow::set_mailbox_state,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/mailboxes/{address}/protocols",
+            Administrator,
+            mailcow::set_protocols,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/password-link",
+            Administrator,
+            mailcow::password_link,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+            Administrator,
+            mailcow::withdraw_password_link,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/mailboxes/{address}/app-passwords",
+            Administrator,
+            mailcow::get_app_passwords,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/app-passwords",
+            Administrator,
+            mailcow::create_app_password,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
+            Administrator,
+            mailcow::set_app_password_state,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/aliases",
+            Administrator,
+            mailcow::get_aliases,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/aliases",
+            Administrator,
+            mailcow::add_alias,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/aliases/{id}",
+            Administrator,
+            mailcow::edit_alias,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/aliases/{id}/state",
+            Administrator,
+            mailcow::set_alias_state,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/domains",
+            Administrator,
+            mailcow::get_domains,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/quarantine",
+            Administrator,
+            mailcow::get_quarantine,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/quarantine/{id}/release",
+            Administrator,
+            mailcow::release_quarantine,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/queue",
+            Administrator,
+            mailcow::get_queue,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/queue/retry",
+            Administrator,
+            mailcow::retry_queue,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/logs/{kind}",
+            Administrator,
+            mailcow::get_log,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/changes",
+            Administrator,
+            mailcow::get_changes,
+        )
+        // The Reset Password page of a Mailcow mailbox (a one-time link;
+        // throttled per client address).
+        .add(
+            Method::POST,
+            "/mailbox-password/check",
+            Public,
+            mailcow::check_link,
+        )
+        .add(
+            Method::POST,
+            "/mailbox-password/set",
+            Public,
+            mailcow::set_password,
+        )
+        // Reset WeMailIt Password (see `password_links`): the administrator's
+        // routes, the person's page (a one-time link; the sign-in limits per
+        // client address) and the notice at their next sign-in.
+        .add(
+            Method::GET,
+            "/admin/people/{userId}/password-link",
+            Administrator,
+            password_links::status,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/password-link",
+            Administrator,
+            password_links::make,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/password-link/withdraw",
+            Administrator,
+            password_links::withdraw,
+        )
+        .add(
+            Method::POST,
+            "/set-password/check",
+            Public,
+            password_links::check,
+        )
+        .add(
+            Method::POST,
+            "/set-password/set",
+            Public,
+            password_links::set,
+        )
+        .add(
+            Method::GET,
+            "/account/password-link-notice",
+            SignedIn,
+            password_links::notice,
+        )
+        .add(
+            Method::POST,
+            "/account/password-link-notice/dismiss",
+            SignedIn,
+            password_links::dismiss_notice,
+        )
+        // People and devices (see `people` and `devices`).
+        .add(Method::GET, "/admin/people", Administrator, people::people)
+        .add(
+            Method::POST,
+            "/admin/people",
+            Administrator,
+            people::add_person,
+        )
+        .add(
+            Method::GET,
+            "/admin/people/{userId}",
+            Administrator,
+            people::person,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/block",
+            Administrator,
+            people::block,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/unblock",
+            Administrator,
+            people::unblock,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/mailcow/block",
+            Administrator,
+            people::mailcow_block,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/mailcow/allow",
+            Administrator,
+            people::mailcow_allow,
+        )
+        .add(
+            Method::GET,
+            "/admin/devices",
+            Administrator,
+            people::devices,
+        )
+        .add(
+            Method::POST,
+            "/admin/devices/{deviceId}/lock",
+            Administrator,
+            people::lock_device,
+        )
+        .add(
+            Method::POST,
+            "/admin/devices/{deviceId}/unlock",
+            Administrator,
+            people::unlock_device,
+        )
+        .add(
+            Method::POST,
+            "/admin/devices/{deviceId}/unlink",
+            Administrator,
+            people::unlink_device,
+        )
+        .add(
+            Method::GET,
+            "/account/devices",
+            SignedIn,
+            devices::own_devices,
+        )
+        // The person's own links (see `links`).
+        .add(
+            Method::GET,
+            "/account/mailbox",
+            SignedIn,
+            links::get_mailbox,
+        )
+        .add(
+            Method::POST,
+            "/account/mailbox",
+            SignedIn,
+            links::link_mailbox,
+        )
+        .add(
+            Method::PUT,
+            "/account/mailbox/{accountId}/password",
+            SignedIn,
+            links::replace_password,
+        )
+        .add(
+            Method::POST,
+            "/account/mailbox/{accountId}/unlink",
+            SignedIn,
+            links::unlink_mailbox,
+        )
+        .add(
+            Method::GET,
+            "/account/sign-in-methods",
+            SignedIn,
+            links::sign_in_methods,
+        )
+        .add(
+            Method::POST,
+            "/account/sso/{providerId}/link",
+            SignedIn,
+            links::sso_link,
+        )
+        .add(
+            Method::POST,
+            "/account/sso/{providerId}/unlink",
+            SignedIn,
+            links::sso_unlink,
+        )
+        .add(Method::POST, "/device-links", Public, devices::create)
+        .add(
+            Method::POST,
+            "/device-links/{requestId}/poll",
+            Public,
+            devices::poll,
+        )
+        .add(
+            Method::GET,
+            "/device-links/{requestId}",
+            SignedIn,
+            devices::get_request,
+        )
+        .add(
+            Method::POST,
+            "/device-links/{requestId}/approve",
+            SignedIn,
+            devices::approve,
+        )
+        .add(
+            Method::POST,
+            "/device-links/{requestId}/deny",
+            SignedIn,
+            devices::deny,
+        )
+        .add(Method::POST, "/device/check-in", Device, devices::check_in)
+        .add(
+            Method::POST,
+            "/device/sign-in-requests",
+            Device,
+            devices::sign_in_request,
+        )
         // Mail (the signed-in person's own; see `mail`). `mail_read`: the reads
         // the mail window also makes by itself after a sync by itself; passive
         // when a GET asks with `X-Passive-Request: 1` (see `RouteInfo`).
@@ -644,11 +1142,82 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/messages/{messageId}/images",
             mail_images::load_images,
         )
+        // Pictures in mail (see `mail_pictures`).
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures",
+            mail_pictures::pictures,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures/{index}",
+            mail_pictures::picture,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/picture-archive",
+            mail_pictures::picture_archive,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/trusted-sender",
+            mail_pictures::trust_sender,
+        )
+        .mail(
+            Method::GET,
+            "/mail/trusted-senders",
+            mail_pictures::trusted_senders,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/trusted-senders/{senderId}",
+            mail_pictures::remove_trusted_sender,
+        )
         .mail(Method::POST, "/mail/search", mail::search)
+        .mail(
+            Method::POST,
+            "/mail/search/server",
+            mail_search::search_server,
+        )
+        .mail(
+            Method::POST,
+            "/mail/search/server/open",
+            mail_search::open_server_hit,
+        )
+        .mail(
+            Method::GET,
+            "/mail/saved-searches",
+            mail_search::list_saved_searches,
+        )
+        .mail(
+            Method::POST,
+            "/mail/saved-searches",
+            mail_search::create_saved_search,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/saved-searches/{savedSearchId}",
+            mail_search::change_saved_search,
+        )
+        .mail(
+            Method::POST,
+            "/mail/saved-searches/{savedSearchId}/remove",
+            mail_search::remove_saved_search,
+        )
+        .mail(
+            Method::POST,
+            "/mail/saved-searches/{savedSearchId}/restore",
+            mail_search::restore_saved_search,
+        )
         .mail(
             Method::GET,
             "/mail/messages/{messageId}/attachments/{index}",
             download::attachment,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/attachment-archive",
+            download::attachment_archive,
         )
         .mail(Method::GET, "/mail/limits", send::limits)
         // Background sync: the person's choice and its status (see `sync_settings`).
@@ -752,6 +1321,63 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/contacts/export",
             contacts_write::export_contacts,
         )
+        // Contact lists (see `contacts_lists`): made and changed in the
+        // writable address books on the mail server.
+        .mail(
+            Method::POST,
+            "/mail/address-books/{bookId}/lists",
+            contacts_lists::create_list,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/lists/{listId}",
+            contacts_lists::update_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/lists/{listId}/copy",
+            contacts_lists::copy_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/list-changes/{changeId}/undo",
+            contacts_lists::undo_list_change,
+        )
+        .mail_read(
+            "/mail/contacts/{contactId}/lists",
+            contacts_lists::contact_lists,
+        )
+        // Duplicate contacts and merging (see `contacts_merge`): found from
+        // the stored cards, merged on the mail server with copies kept.
+        .mail_read(
+            "/mail/accounts/{accountId}/contact-duplicates",
+            contacts_merge::contact_duplicates,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-duplicates/hidden",
+            contacts_merge::hide_duplicates,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/preview",
+            contacts_merge::merge_preview,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges",
+            contacts_merge::merge_contacts,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/{mergeId}/finish",
+            contacts_merge::finish_merge,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/{mergeId}/undo",
+            contacts_merge::undo_merge,
+        )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
         .mail_read("/mail/calendars", calendar::calendars)
@@ -771,6 +1397,16 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .mail_read("/mail/calendars/events", calendar::events)
         .mail_read("/mail/calendars/events/{eventId}", calendar::event)
+        // Searching events: a POST only so its words travel in the body;
+        // passive when the panel searches again by itself (after a sync).
+        .mail_lookup("/mail/calendars/search", calendar::search)
+        // The Scheduling Assistant's busy times (see `calendar_freebusy`):
+        // asked of the person's own mail server, busy times only.
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/free-busy",
+            calendar_freebusy::free_busy,
+        )
         // Calendars, round two (see `calendar_write`): events written to the
         // calendars on the mail server, only the writable ones.
         .mail_read(
@@ -792,6 +1428,22 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/calendars/events/{eventId}/delete",
             calendar_write::delete_event,
         )
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/transfer",
+            calendar_write::transfer_event,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/split",
+            calendar_write::split_series,
+        )
+        .mail_read("/mail/calendars/transfers", calendar_write::open_transfers)
+        .mail(
+            Method::POST,
+            "/mail/calendars/transfers/{transferId}",
+            calendar_write::resolve_transfer,
+        )
         .mail_read("/mail/calendars/deleted", calendar_write::deleted_events)
         .mail(
             Method::POST,
@@ -809,6 +1461,64 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::POST,
             "/mail/calendars/reminders/state",
             calendar_write::set_reminder_state,
+        )
+        // Calendars subscribed by address and calendar files imported (see
+        // `calendar_subscribe`): read by this server, never the mail server.
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/calendars/subscriptions",
+            calendar_subscribe::subscribe,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/subscription/refresh",
+            calendar_subscribe::refresh,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/calendars/{calendarId}/subscription",
+            calendar_subscribe::update,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/calendars/{calendarId}/subscription",
+            calendar_subscribe::remove,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/subscription/restore",
+            calendar_subscribe::restore,
+        )
+        .mail_read(
+            "/mail/calendars/subscriptions/removed",
+            calendar_subscribe::removed,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/import",
+            calendar_subscribe::read_file,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/imports/{token}/preview",
+            calendar_subscribe::preview,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/imports/{token}/events",
+            calendar_subscribe::import_events,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/calendars/imports/{token}",
+            calendar_subscribe::forget_import,
+        )
+        // Export As Calendar File (see `calendar_export`): a download made
+        // from the stored copy.
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/export",
+            calendar_export::export_calendar,
         )
         // Calendars, round three (see `calendar_meeting`): answers to
         // meetings, invitations in mail.
@@ -838,6 +1548,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/messages/{messageId}/invitation/remove",
             calendar_meeting::invitation_remove,
         )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/add",
+            calendar_meeting::invitation_add,
+        )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         // Drafts saved on the server (see `drafts`).
         .mail(
@@ -861,9 +1576,181 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             drafts::open_draft,
         )
         .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/draft/choose",
+            drafts::choose_draft_copy,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/draft/save-to-sent",
+            drafts::save_draft_to_sent,
+        )
+        .mail(
             Method::GET,
             "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
             send::sent_copy,
+        )
+        // Signatures and templates (see `signatures`).
+        .mail(Method::GET, "/mail/signatures", signatures::list_signatures)
+        .mail(
+            Method::POST,
+            "/mail/signatures",
+            signatures::create_signature,
+        )
+        .mail(
+            Method::GET,
+            "/mail/signatures/{signatureId}",
+            signatures::get_signature,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/signatures/{signatureId}",
+            signatures::save_signature,
+        )
+        .mail(
+            Method::POST,
+            "/mail/signatures/{signatureId}/remove",
+            signatures::remove_signature,
+        )
+        .mail(
+            Method::POST,
+            "/mail/signatures/{signatureId}/restore",
+            signatures::restore_signature,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/signature-defaults",
+            signatures::set_signature_defaults,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/signature-settings",
+            signatures::set_signature_settings,
+        )
+        .mail(Method::GET, "/mail/templates", signatures::list_templates)
+        .mail(Method::POST, "/mail/templates", signatures::create_template)
+        .mail(
+            Method::GET,
+            "/mail/templates/{templateId}",
+            signatures::get_template,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/templates/{templateId}",
+            signatures::save_template,
+        )
+        .mail(
+            Method::GET,
+            "/mail/templates/{templateId}/files/{fileId}",
+            signatures::template_file,
+        )
+        .mail(
+            Method::POST,
+            "/mail/templates/{templateId}/remove",
+            signatures::remove_template,
+        )
+        .mail(
+            Method::POST,
+            "/mail/templates/{templateId}/restore",
+            signatures::restore_template,
+        )
+        // Send Later and Snooze (see `later`). Before the flag and move
+        // routes: the route sweep in `tests/mail.rs` snoozes a message of
+        // its own before the folder's messages are moved.
+        .mail(Method::GET, "/mail/scheduled", later::list_scheduled)
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/scheduled",
+            later::schedule_send,
+        )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/{scheduledId}/pause",
+            later::pause_scheduled,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/scheduled/{scheduledId}/time",
+            later::reschedule_send,
+        )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/{scheduledId}/send-now",
+            later::send_now,
+        )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/{scheduledId}/keep-as-draft",
+            later::keep_as_draft,
+        )
+        .mail(
+            Method::POST,
+            "/mail/scheduled/resume-held",
+            later::resume_held,
+        )
+        .mail(Method::GET, "/mail/snoozed", later::list_snoozed)
+        .mail(
+            Method::POST,
+            "/mail/folders/{folderId}/snooze",
+            later::snooze,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/snoozed/{snoozeId}/time",
+            later::snooze_time,
+        )
+        .mail(Method::POST, "/mail/snoozed/{snoozeId}/wake", later::wake)
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/snoozed-folder",
+            later::get_snoozed_folder,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/accounts/{accountId}/snoozed-folder",
+            later::set_snoozed_folder,
+        )
+        // Tags on mail (see `mail_tags`). Before the flag and move routes: the
+        // route sweep in `tests/mail.rs` tags a message before it is moved, and
+        // removes a tag from the list before restoring it.
+        .mail(Method::GET, "/mail/tags", mail_tags::list_tags)
+        .mail(Method::POST, "/mail/tags", mail_tags::create_tag)
+        .mail(Method::POST, "/mail/tags/adopt", mail_tags::adopt_tag)
+        .mail(
+            Method::POST,
+            "/mail/tags/common",
+            mail_tags::add_common_tags,
+        )
+        .mail(Method::PUT, "/mail/tags/{tagId}", mail_tags::change_tag)
+        .mail(
+            Method::GET,
+            "/mail/tags/{tagId}/conversations",
+            mail_tags::tag_conversations,
+        )
+        .mail(
+            Method::GET,
+            "/mail/tags/{tagId}/places",
+            mail_tags::tag_places,
+        )
+        .mail(
+            Method::POST,
+            "/mail/tags/{tagId}/remove",
+            mail_tags::remove_tag,
+        )
+        .mail(
+            Method::POST,
+            "/mail/tags/{tagId}/restore",
+            mail_tags::restore_tag,
+        )
+        .mail(
+            Method::GET,
+            "/mail/folders/{folderId}/tag-rules",
+            mail_tags::folder_tag_rules,
+        )
+        .mail(
+            Method::POST,
+            "/mail/folders/{folderId}/tags",
+            mail_tags::tag_mail,
         )
         // Changing mail (see `mail_actions`). Last in the table: the route sweep in
         // `tests/mail.rs` moves a message with the move route.
@@ -954,6 +1841,7 @@ async fn guard(
         Access::PendingSignIn => two_step::authorize(&state, &mut req).await,
         Access::SignedIn => auth::authorize(&state, &mut req, false).await,
         Access::Administrator => auth::authorize(&state, &mut req, true).await,
+        Access::Device => devices::authorize(&state, &mut req).await,
         Access::Mail => {
             let passive = idle.passive_for(&req);
             mail::authorize(&state, &mut req, passive).await
@@ -1138,6 +2026,13 @@ impl Modify for SecuritySchemes {
             ))),
         );
         c.add_security_scheme(
+            "device",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "Authorization",
+                "`Bearer <deviceToken>`: the device token a linked desktop app got once from `POST /device-links/{requestId}/poll`. Only the `/device/` routes accept it.",
+            ))),
+        );
+        c.add_security_scheme(
             "csrf",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "X-CSRF-Token",
@@ -1173,6 +2068,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         setup::create_session,
         setup::get_session,
         setup::detect_mail_server,
+        setup::look_up_mail_settings,
         setup::test_sso,
         setup::complete,
         auth::methods,
@@ -1189,6 +2085,24 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         two_step::new_recovery_codes,
         two_step::finish,
         two_step::cancel,
+        passkeys::sign_in_begin,
+        passkeys::sign_in_finish,
+        passkeys::second_step_begin,
+        passkeys::second_step_finish,
+        passkeys::set_up_begin,
+        passkeys::set_up_finish,
+        passkeys::list,
+        passkeys::register_begin,
+        passkeys::register_finish,
+        passkeys::rename,
+        passkeys::remove,
+        passkeys::password_change_review,
+        passkeys::confirm_begin,
+        passkeys::confirm_finish,
+        passkeys::admin_get,
+        passkeys::admin_put,
+        passkeys::admin_person_keys,
+        passkeys::admin_remove,
         account::security,
         account::confirm,
         account::start_setup,
@@ -1220,6 +2134,68 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sso_admin::add_person,
         sso_admin::cancel_person,
         admin::audit_log,
+        mailcow::get_status,
+        mailcow::test_connection,
+        mailcow::put_connection,
+        mailcow::put_changes_allowed,
+        mailcow::remove_connection,
+        mailcow::get_overview,
+        mailcow::get_mailboxes,
+        mailcow::get_aliases,
+        mailcow::get_domains,
+        mailcow::get_app_passwords,
+        mailcow::get_quarantine,
+        mailcow::get_queue,
+        mailcow::get_log,
+        mailcow::get_changes,
+        mailcow::add_mailbox,
+        mailcow::set_mailbox_state,
+        mailcow::edit_mailbox,
+        mailcow::set_protocols,
+        mailcow::password_link,
+        mailcow::withdraw_password_link,
+        mailcow::add_alias,
+        mailcow::edit_alias,
+        mailcow::set_alias_state,
+        mailcow::create_app_password,
+        mailcow::set_app_password_state,
+        mailcow::release_quarantine,
+        mailcow::retry_queue,
+        mailcow::check_link,
+        mailcow::set_password,
+        password_links::status,
+        password_links::make,
+        password_links::withdraw,
+        password_links::check,
+        password_links::set,
+        password_links::notice,
+        password_links::dismiss_notice,
+        people::people,
+        people::add_person,
+        people::person,
+        people::block,
+        people::unblock,
+        people::mailcow_block,
+        people::mailcow_allow,
+        people::devices,
+        people::lock_device,
+        people::unlock_device,
+        people::unlink_device,
+        devices::own_devices,
+        links::get_mailbox,
+        links::link_mailbox,
+        links::replace_password,
+        links::unlink_mailbox,
+        links::sign_in_methods,
+        links::sso_link,
+        links::sso_unlink,
+        devices::create,
+        devices::poll,
+        devices::get_request,
+        devices::approve,
+        devices::deny,
+        devices::check_in,
+        devices::sign_in_request,
         mail::accounts,
         mail::folders,
         mail::sync_account,
@@ -1230,10 +2206,63 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_html::message_document,
         mail_html::message_document_with_images,
         mail_images::load_images,
+        mail_pictures::pictures,
+        mail_pictures::picture,
+        mail_pictures::picture_archive,
+        mail_pictures::trust_sender,
+        mail_pictures::trusted_senders,
+        mail_pictures::remove_trusted_sender,
         mail::search,
+        mail_search::search_server,
+        mail_search::open_server_hit,
+        mail_search::list_saved_searches,
+        mail_search::create_saved_search,
+        mail_search::change_saved_search,
+        mail_search::remove_saved_search,
+        mail_search::restore_saved_search,
         mail_actions::set_flags,
         mail_actions::move_messages,
+        signatures::list_signatures,
+        signatures::create_signature,
+        signatures::get_signature,
+        signatures::save_signature,
+        signatures::remove_signature,
+        signatures::restore_signature,
+        signatures::set_signature_defaults,
+        signatures::set_signature_settings,
+        signatures::list_templates,
+        signatures::create_template,
+        signatures::get_template,
+        signatures::save_template,
+        signatures::template_file,
+        signatures::remove_template,
+        signatures::restore_template,
+        later::list_scheduled,
+        later::schedule_send,
+        later::pause_scheduled,
+        later::reschedule_send,
+        later::send_now,
+        later::keep_as_draft,
+        later::resume_held,
+        later::list_snoozed,
+        later::snooze,
+        later::wake,
+        later::snooze_time,
+        later::get_snoozed_folder,
+        later::set_snoozed_folder,
+        mail_tags::list_tags,
+        mail_tags::create_tag,
+        mail_tags::adopt_tag,
+        mail_tags::add_common_tags,
+        mail_tags::change_tag,
+        mail_tags::tag_conversations,
+        mail_tags::tag_places,
+        mail_tags::remove_tag,
+        mail_tags::restore_tag,
+        mail_tags::folder_tag_rules,
+        mail_tags::tag_mail,
         download::attachment,
+        download::attachment_archive,
         send::limits,
         send::send,
         send::sent_copy,
@@ -1241,6 +2270,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         drafts::set_drafts_folder,
         drafts::save_draft,
         drafts::open_draft,
+        drafts::choose_draft_copy,
+        drafts::save_draft_to_sent,
         sync_settings::get_sync_settings,
         sync_settings::put_sync_settings,
         sync_settings::sync_status,
@@ -1265,27 +2296,56 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts_write::deleted_contacts,
         contacts_write::restore_contacts,
         contacts_write::export_contacts,
+        contacts_lists::create_list,
+        contacts_lists::update_list,
+        contacts_lists::copy_list,
+        contacts_lists::undo_list_change,
+        contacts_lists::contact_lists,
+        contacts_merge::contact_duplicates,
+        contacts_merge::hide_duplicates,
+        contacts_merge::merge_preview,
+        contacts_merge::merge_contacts,
+        contacts_merge::finish_merge,
+        contacts_merge::undo_merge,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,
         calendar::set_shown,
         calendar::events,
         calendar::event,
+        calendar::search,
+        calendar_freebusy::free_busy,
         calendar_write::event_editor,
         calendar_write::create_event,
         calendar_write::update_event,
         calendar_write::delete_event,
+        calendar_write::transfer_event,
+        calendar_write::split_series,
+        calendar_write::open_transfers,
+        calendar_write::resolve_transfer,
         calendar_write::deleted_events,
         calendar_write::restore_events,
         calendar_write::calendar_settings,
         calendar_write::set_calendar_settings,
         calendar_write::reminders,
         calendar_write::set_reminder_state,
+        calendar_subscribe::subscribe,
+        calendar_subscribe::refresh,
+        calendar_subscribe::update,
+        calendar_subscribe::remove,
+        calendar_subscribe::restore,
+        calendar_subscribe::removed,
+        calendar_subscribe::read_file,
+        calendar_subscribe::preview,
+        calendar_subscribe::import_events,
+        calendar_subscribe::forget_import,
+        calendar_export::export_calendar,
         calendar_meeting::event_answer,
         calendar_meeting::message_invitation,
         calendar_meeting::invitation_answer,
         calendar_meeting::invitation_update,
         calendar_meeting::invitation_remove,
+        calendar_meeting::invitation_add,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),
@@ -1295,6 +2355,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
+        (name = "devices", description = "Linking a desktop app to this server (decision 18 of People And Devices) and what a linked app asks: its check-in and signing in again. See docs/desktop-link.md."),
         (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving, sending and drafts; no message is deleted permanently, except WeMailIt's own replaced copy of a draft and a draft once its message was sent and saved in Sent), contacts and calendars (a deleted contact or event is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
     )
 )]

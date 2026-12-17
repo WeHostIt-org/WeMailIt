@@ -70,6 +70,20 @@ function write(composer: HTMLElement, { to, subject, body }: Record<string, stri
   }
 }
 
+/**
+ * Waits until the composer has the server's message limits (Attach then states them). Send
+ * pressed before they come is refused with "Try again in a moment", so every Send here
+ * waits for them first; on a busy machine they can come after the composer is shown.
+ */
+async function limitsLoaded(composer: HTMLElement) {
+  await waitFor(() => {
+    expect(within(composer).getByRole("button", { name: "Attach" })).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Attach Files: up to /),
+    );
+  });
+}
+
 const ctrlS = (composer: HTMLElement) => {
   fireEvent.keyDown(composer, { key: "s", code: "KeyS", ctrlKey: true });
 };
@@ -195,6 +209,7 @@ describe("saving a draft", () => {
     ctrlS(composer);
     await within(composer).findByRole("button", { name: /^Saved To Drafts/ });
     const { messageId, draftId } = savedCopy(fake);
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     const toast = (await screen.findByText("Message Sent")).closest(".toast") as HTMLElement;
     expect(toast).toHaveTextContent("Its draft was removed from Drafts.");
@@ -212,6 +227,7 @@ describe("saving a draft", () => {
       to: ["bea@example.net"],
     });
     const composer = await editStoredDraft("Budget");
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     await screen.findByText("Message Sent");
     const [request] = fake.sent("/mail/accounts/a1/send") as SendRequestWire[];
@@ -482,6 +498,7 @@ describe("round one fixes", () => {
     expect(within(composer).getByText("plan.pdf")).toBeInTheDocument();
     expect(within(composer).getByText(/Not In Drafts Any More/)).toBeInTheDocument();
     // Send does not go out without it.
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     expect(await within(composer).findByText(/^Nothing was sent\. plan\.pdf/)).toBeInTheDocument();
     expect(fake.sent("/mail/accounts/a1/send")).toHaveLength(0);
@@ -669,7 +686,7 @@ describe("a draft changed or removed elsewhere", () => {
     expect([...fake.savedDrafts(OWNER).values()].map((d) => d.text)).toEqual(["Text, changed"]);
   });
 
-  it("keeps both copies when another tab saved a newer one, and opens the other copy", async () => {
+  it("keeps both copies when another tab saved a newer one, and Keep Both leaves them", async () => {
     const fake = await openServerMail();
     const composer = await newMessage();
     write(composer, { subject: "Plans", body: "Text from here" });
@@ -683,7 +700,10 @@ describe("a draft changed or removed elsewhere", () => {
     });
     write(composer, { body: "Text from here, changed" });
     ctrlS(composer);
-    expect(await within(composer).findByText("A Newer Copy Was Found")).toBeInTheDocument();
+    // Round two's banner (drafts round two has its own tests in draftsRoundTwo.test.tsx).
+    expect(
+      await within(composer).findByText("This Draft Changed On Another Device"),
+    ).toBeInTheDocument();
     // Both are in Drafts; this one is a separate draft now.
     const saved = [...fake.savedDrafts(OWNER).values()];
     expect(saved.map((d) => d.text).sort()).toEqual([
@@ -691,15 +711,12 @@ describe("a draft changed or removed elsewhere", () => {
       "Text from here, changed",
     ]);
     expect(new Set(saved.map((d) => d.draftId)).size).toBe(2);
-    fireEvent.click(within(composer).getByRole("button", { name: "Open The Other Copy" }));
-    // The Drafts folder, with the other copy shown.
-    expect(await screen.findByRole("heading", { name: /^Drafts/ })).toBeInTheDocument();
-    const list = await screen.findByRole("listbox", { name: "Conversations" });
+    fireEvent.click(within(composer).getByRole("button", { name: "Keep Both" }));
     await waitFor(() => {
-      expect(within(list).getByRole("option", { selected: true })).toBeInTheDocument();
+      expect(within(composer).queryByText("This Draft Changed On Another Device")).toBeNull();
     });
-    const reader = await screen.findByRole("article");
-    expect(await within(reader).findByText(/Text from another tab/)).toBeInTheDocument();
+    expect(fake.savedDrafts(OWNER).size).toBe(2);
+    expect(fake.exchanges.some((e) => e.path.endsWith("/draft/choose"))).toBe(false);
     expect(other.messageId).toMatch(/^m-draft-/);
   });
 });
@@ -711,6 +728,7 @@ describe("a draft that was sent", () => {
     write(composer, { to: "bea@example.net", subject: "Plans", body: "Text" });
     ctrlS(composer);
     await within(composer).findByRole("button", { name: /^Saved To Drafts/ });
+    await limitsLoaded(composer);
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
   }
 
@@ -752,8 +770,8 @@ describe("a draft that was sent", () => {
     fireEvent.click(row);
     const reader = await screen.findByRole("article");
     expect(within(reader).getByText("Sent, But The Copy In Sent Is Missing")).toBeInTheDocument();
-    // Save To Sent comes in a later round.
-    expect(within(reader).queryByRole("button", { name: "Save To Sent" })).toBeNull();
+    // Round two: Save To Sent (its states are in draftsRoundTwo.test.tsx).
+    expect(within(reader).getByRole("button", { name: "Save To Sent" })).toBeInTheDocument();
   });
 });
 

@@ -5,16 +5,43 @@ import type {
   Conversation,
   ConversationQuery,
   ConversationSelection,
+  FolderTagRules,
   MailboxOverview,
+  Tag,
   Message,
   ImagesFetchedBy,
   MessageBody,
   RemoteImages,
   MoveDestination,
+  OpenedServerHitWire,
+  OpenServerHitParamsWire,
+  SavedSearchListWire,
+  SavedSearchQueryWire,
+  SavedSearchWire,
   SearchQuery,
   SearchResults,
+  ServerSearchParamsWire,
+  ServerSearchWire,
 } from "./model.ts";
-import type { ReadOptions, SaveOutcome } from "../api/types.ts";
+import type {
+  FrameOptions,
+  PictureListWire,
+  ReadOptions,
+  SaveAgain,
+  SaveAllOutcome,
+  SaveAttachmentsProgressWire,
+  SaveAttachmentsWire,
+  SaveOutcome,
+  TrustedSenderWire,
+} from "../api/types.ts";
+
+/**
+ * Save All for attachments: the web's ZIP was handed to the browser (`leftOut`: the
+ * attachments, by id, that could not be read and are not in it), or the desktop app saved
+ * each file into a folder (`result`: which saved and which did not).
+ */
+export type SaveAllAttachmentsOutcome =
+  { kind: "downloaded"; leftOut: string[] } | { kind: "saved"; result: SaveAttachmentsWire };
 
 /**
  * Where the mail view gets its data.
@@ -55,6 +82,30 @@ export interface MailSource {
    */
   search?(query: SearchQuery): Promise<SearchResults>;
 
+  /**
+   * Search On The Mail Server (design/mockups/search.html D22): one account, only when the
+   * person asks. Throws an error whose message can be shown as it is. Sources without it
+   * do not offer the button.
+   */
+  searchServer?(params: ServerSearchParamsWire): Promise<ServerSearchWire>;
+
+  /**
+   * Opens a mail-server hit that is not downloaded yet (D22): one message fetched and
+   * stored as a sync stores it. Answers its message and conversation.
+   */
+  openServerHit?(params: OpenServerHitParamsWire): Promise<OpenedServerHitWire>;
+
+  /**
+   * Saved searches (D24): on the server for the web, on the computer for the desktop app.
+   * Sources without them show no Saved Searches.
+   */
+  savedSearches?(): Promise<SavedSearchListWire>;
+  createSavedSearch?(name: string, query: SavedSearchQueryWire): Promise<SavedSearchWire>;
+  renameSavedSearch?(savedSearchId: string, name: string): Promise<SavedSearchWire>;
+  /** Removed from the list, kept for Undo; no mail is touched. */
+  removeSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
+  restoreSavedSearch?(savedSearchId: string): Promise<SavedSearchWire>;
+
   /** The messages of one conversation, oldest first (`options`: as for `getOverview`). */
   getMessages(conversationId: string, options?: ReadOptions): Promise<Message[]>;
 
@@ -93,6 +144,66 @@ export interface MailSource {
   saveAttachment?(messageId: string, attachmentId: string): Promise<SaveOutcome>;
 
   /**
+   * Pictures in mail (design/mockups/pictures-in-mail.html). The address of the frame
+   * document as asked for: with the pictures Load Images fetched, Show Large Pictures,
+   * Show Pictures Sent Inside (Junk). null: the source cannot serve one. Sources without it
+   * show no picture actions.
+   */
+  frameSrc?(messageId: string, options: FrameOptions): string | null;
+
+  /** The pictures sent inside a message, and what Always Load can do for its sender. */
+  getPictures?(messageId: string): Promise<PictureListWire>;
+
+  /**
+   * One picture as a `data:` URL the page can show: its type comes from its own bytes
+   * (PNG, JPEG, GIF or WebP only); anything else is refused. Throws an error whose message
+   * can be shown as it is.
+   */
+  pictureData?(messageId: string, index: number): Promise<string>;
+
+  /**
+   * Saves one picture as it came: the browser's download (`downloaded`), or the desktop
+   * app's Save dialog (`saved` / `cancelled`).
+   */
+  savePicture?(
+    messageId: string,
+    index: number,
+    fileName: string,
+  ): Promise<SaveOutcome | "downloaded">;
+
+  /** Save All: a ZIP on the web (`downloaded`), a folder the person chooses on the desktop. */
+  saveAllPictures?(messageId: string): Promise<SaveAllOutcome | { outcome: "downloaded" }>;
+
+  /**
+   * How Save All for attachments works here: one ZIP the browser saves (`zip`, the web), or
+   * a folder the person chooses with each file saved into it (`folder`, the desktop app).
+   * Absent: the source cannot (sample data), and Save All stays "Not Available Yet".
+   */
+  readonly saveAllAttachmentsBy?: "zip" | "folder";
+
+  /**
+   * Save All for attachments (design/mockups/calendar-export-save-all.html, views 3 and 4).
+   * `again` (desktop only): Try Again for the files not saved last time, into the same
+   * folder or another one. Throws an error whose message can be shown as it is.
+   */
+  saveAllAttachments?(messageId: string, again?: SaveAgain): Promise<SaveAllAttachmentsOutcome>;
+
+  /** The desktop app's Save All while it runs (for the bar and the list). */
+  saveAllAttachmentsProgress?(messageId: string): Promise<SaveAttachmentsProgressWire>;
+
+  /** Stop: the file being written is finished; the rest are not started. */
+  stopSavingAttachments?(messageId: string): Promise<boolean>;
+
+  /** Always Load From This Sender (the address is taken from the message itself). */
+  trustSender?(messageId: string): Promise<TrustedSenderWire>;
+
+  /** The senders whose remote images always load (Settings → Mail). */
+  trustedSenders?(): Promise<TrustedSenderWire[]>;
+
+  /** Stops loading remote images by themselves from a sender. */
+  removeTrustedSender?(senderId: string): Promise<void>;
+
+  /**
    * Marks the selected conversations' messages in their folder read or unread, flagged or
    * not (only the named ones change). Throws an error whose message can be shown as it is.
    * Sources without it leave Flag and Mark Read "Not Available Yet" and never mark mail
@@ -116,6 +227,23 @@ export interface MailSource {
     selection: ConversationSelection,
     destination: MoveDestination,
   ): Promise<ActionOutcome>;
+
+  /**
+   * Tags (design/mockups/tags.html): puts one of the person's tags on the selected
+   * conversations' messages in their folder, or takes it off. Only that tag's keyword
+   * changes. Throws an error whose message can be shown as it is (a folder that keeps no new
+   * tags, a read-only folder…). Sources without it show tags without changing them.
+   */
+  setTag?(selection: ConversationSelection, tagId: string, add: boolean): Promise<ActionOutcome>;
+
+  /** What is known of whether a folder keeps new tags (D8). */
+  tagRules?(folderId: string): Promise<FolderTagRules>;
+
+  /**
+   * Creates a tag from the tag list (Create Tag “…”): the new tag, after which the overview
+   * lists it. Throws an error whose message can be shown as it is.
+   */
+  createTag?(name: string): Promise<Tag>;
 
   /**
    * The most messages one flag change or move may cover (the engine's limit). Sources

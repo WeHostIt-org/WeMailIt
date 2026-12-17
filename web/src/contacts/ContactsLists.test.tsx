@@ -41,7 +41,9 @@ function show(client: ContactsClient, over: Partial<Props> = {}) {
   return { sent };
 }
 
-const rows = () => screen.queryAllByRole("option");
+// The rows by their role attribute: a role query computes every element's accessibility,
+// which over the 500-row list below takes most of a second per call.
+const rows = () => Array.from(document.querySelectorAll('[role="option"]'));
 const nameOf = (r: Element) =>
   r.querySelector(".c-row-name-text")?.textContent ?? r.querySelector(".c-row-name")?.textContent;
 const rowNames = () => rows().map(nameOf);
@@ -91,26 +93,20 @@ describe("Contacts round three: lists", () => {
     );
     expect(await screen.findByText("No Lists Here")).toBeTruthy();
     expect(
-      screen.getByText("Lists are made in SOGo for now; WeMailIt shows them and sends to them."),
+      screen.getByText("Make one with New List, or choose people and use Add To List."),
     ).toBeTruthy();
   });
 
-  it("opens a list read-only: its members, a plain address, one not found, Edit List off", async () => {
+  it("opens a list: its members, a plain address, one not found, and Edit List", async () => {
     const { client } = await signedIn();
     show(client);
     fireEvent.click(await screen.findByText("Design Team"));
     const card = await screen.findByRole("article", { name: "Design Team" });
     expect(within(card).getByText("List · 3 Members")).toBeTruthy();
-    expect(within(card).getByText("Read Only In This Version")).toBeTruthy();
-    // Edit List is there but off, and says why to screen readers.
+    expect(within(card).queryByText(/Read Only/)).toBeNull();
     const edit = within(card).getByRole("button", { name: "Edit List" });
-    expect(edit).toHaveAttribute("aria-disabled", "true");
-    // (Shown on hover and focus.)
-    const tip = within(card).getByRole("tooltip", { hidden: true });
-    expect(tip).toHaveTextContent("Lists Are Read-Only In This Version");
-    expect(edit.getAttribute("aria-describedby")).toBe(tip.id);
-    fireEvent.click(edit);
-    expect(screen.queryByRole("region", { name: "Contact Editor" })).toBeNull();
+    expect(edit).not.toBeDisabled();
+    expect(edit).not.toHaveAttribute("aria-disabled");
     // The members, as text.
     const members = within(card).getByRole("region", { name: "Members" });
     expect(within(members).getByRole("button", { name: /Mira Okafor/ })).toBeTruthy();
@@ -331,14 +327,24 @@ describe("Contacts round three: lists", () => {
       },
     };
     const { sent } = show(many);
-    await screen.findByText("Book Club");
+    await screen.findByText("Zed 500");
     fireEvent.click(rowOf("Book Club"));
     fireEvent.keyDown(rowOf("Book Club"), { key: "a", ctrlKey: true });
+    // With over 500 rows in the document, every query here is kept to the chosen card:
+    // role and text queries over the whole list cost seconds on a busy machine.
+    const card = () => {
+      const c = document.querySelector("article.c-card");
+      if (!(c instanceof HTMLElement)) throw new Error("no chosen card");
+      expect(c).toHaveAccessibleName(/Contacts Chosen$/);
+      return c;
+    };
+    const mailAll = () => within(card()).getByRole("button", { name: /^New Message To All/ });
     const text =
       "A new message can be started from at most 500 chosen contacts and lists. Choose fewer, or write to a list instead.";
     // Said on the chosen card before anything is clicked…
+    expect(within(card()).getByText(text)).toBeTruthy();
     expect(screen.getAllByText(text)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: /^New Message To All/ }));
+    fireEvent.click(mailAll());
     // …and again when it is.
     await waitFor(() => {
       expect(screen.getAllByText(text).length).toBeGreaterThan(1);
@@ -347,9 +353,11 @@ describe("Contacts round three: lists", () => {
     expect(sent).toEqual([]);
     // Without the list (people only, nothing asked of the server): stopped the same way.
     fireEvent.click(rowOf("Book Club"), { ctrlKey: true });
-    fireEvent.click(screen.getByRole("button", { name: /^New Message To All/ }));
+    fireEvent.click(mailAll());
     expect(sent).toEqual([]);
-  });
+    // Over 500 rows are rendered, and every choice renders them again: about 1 s on an
+    // idle machine, several times that on a busy one, so this one test has more time.
+  }, 15_000);
 
   it("has no New Message To List without an account to send from", async () => {
     const { client } = await signedIn();
@@ -359,7 +367,7 @@ describe("Contacts round three: lists", () => {
     expect(within(card).queryByRole("button", { name: "New Message To List" })).toBeNull();
   });
 
-  it("chosen with people, a list is written to as its members and cannot be deleted", async () => {
+  it("chosen with people, a list is written to as its members and can be deleted with them", async () => {
     const { client } = await signedIn();
     const { sent } = show(client);
     await screen.findByText("Book Club");
@@ -370,17 +378,9 @@ describe("Contacts round three: lists", () => {
         "Lists are written to as their members: each address once on the message, and never your own.",
       ),
     ).toBeTruthy();
-    const del = screen.getByRole("button", { name: "Delete 2 Contacts…" });
-    expect(del).toBeDisabled();
-    expect(del).toHaveAttribute("title", "Lists Are Read-Only In This Version");
-    expect(
-      screen.getByText(
-        "Lists are read-only in this version: change them in SOGo. Choose people only to delete them.",
-      ),
-    ).toBeTruthy();
-    // The Delete key does nothing to a list.
-    fireEvent.keyDown(rowOf("Book Club"), { key: "Delete" });
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete 2 Contacts…" })).not.toBeDisabled();
+    // A list among them: Add To List is not offered (a list is not put inside a list).
+    expect(screen.queryByRole("button", { name: "Add To List…" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^New Message To All/ }));
     await waitFor(() => {
       expect(sent).toHaveLength(1);

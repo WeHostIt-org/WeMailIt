@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { ThemePreference } from "../../preferences/preferences.ts";
 import { SignInCard } from "../../signin/SignInCard.tsx";
+import { SignInFramePreview } from "../../signin/SignInFrame.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { languageLabel, THEME_LABELS } from "../languages.ts";
 import { PanelHead } from "../PanelHead.tsx";
@@ -315,9 +316,9 @@ export function ReviewStep({
             <h2 id="preview-title">Sign-In Page Preview</h2>
             <span>Updates with your choices</span>
           </div>
-          <div className="preview-frame">
+          <SignInFramePreview>
             <SignInCard methods={previewMethods(state)} host={host} mode="preview" />
-          </div>
+          </SignInFramePreview>
         </aside>
       </div>
     </section>

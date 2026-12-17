@@ -18,6 +18,7 @@ import type {
   MyAnswer,
   OccurrenceWire,
 } from "../api/types.ts";
+import { MoreMenu, type MoreItem } from "../contacts/MoreMenu.tsx";
 import { withoutHidden } from "../contacts/names.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
@@ -60,6 +61,7 @@ import {
   withLinks,
   type Placed,
 } from "./calendarModel.ts";
+import { isGhost, type GridMarks } from "./eventMoves.ts";
 
 /** The marks after an event's title: repeats (changed: with a dot), read only. */
 function Marks({ o }: { o: OccurrenceWire }) {
@@ -90,24 +92,98 @@ export interface EventButtons {
   onOpen: (o: OccurrenceWire, focusId: string) => void;
   onFocusId: (id: string) => void;
   onRove: (e: KeyboardEvent, id: string) => void;
+  /** Moving events (EventMove.tsx): absent where events cannot be changed. */
+  drag?: DragHooks | undefined;
+}
+
+/** What the grids need of the move controller (`useEventMoves`). */
+export interface DragHooks {
+  marks: GridMarks;
+  pointer: (
+    o: OccurrenceWire,
+    resize?: boolean,
+  ) => {
+    onPointerDown: (e: PointerEvent<HTMLElement>) => void;
+    onPointerMove: (e: PointerEvent<HTMLElement>) => void;
+    onPointerUp: (e: PointerEvent<HTMLElement>) => void;
+    onPointerCancel: () => void;
+  };
+  /** A click right after a drag: true (it is not an open). */
+  consumeClick: () => boolean;
+  /** A key while `o` moves with the keys: true when the move used it. */
+  keyDown: (e: KeyboardEvent, o: OccurrenceWire) => boolean;
+  /** M: `o` moves with the keys. */
+  startKeys: (o: OccurrenceWire) => boolean;
+}
+
+/** The classes of an event while one moves: its ghost, the event moving, saving. */
+function dragLooks(b: EventButtons, o: OccurrenceWire): string {
+  const m = b.drag?.marks;
+  if (!m) return "";
+  if (isGhost(o)) return " ghost";
+  if (m.moving !== o.key) return "";
+  return m.saving ? " moving saving" : " moving";
 }
 
 function evProps(b: EventButtons, o: OccurrenceWire, id: string) {
+  const drag = b.drag;
+  if (isGhost(o))
+    // The event's old place while it moves: drawn, not a button of its own.
+    return {
+      type: "button" as const,
+      tabIndex: -1,
+      "aria-hidden": true,
+      disabled: true,
+    };
   return {
     type: "button" as const,
     "data-focus-id": id,
-    tabIndex: b.tabStop === id ? 0 : -1,
+    "data-key": o.key,
+    tabIndex: b.tabStop === id || drag?.marks.moving === o.key ? 0 : -1,
     "aria-pressed": b.openKey === o.key,
+    ...(drag ? drag.pointer(o) : {}),
     onClick: () => {
+      if (drag?.consumeClick()) return;
       b.onOpen(o, id);
     },
     onFocus: () => {
       b.onFocusId(id);
     },
     onKeyDown: (e: KeyboardEvent) => {
+      if (dragKey(b, e, o)) return;
       b.onRove(e, id);
     },
   };
+}
+
+/** The move's keys on an event (M, and the keys while it moves): true when used. */
+function dragKey(b: EventButtons, e: KeyboardEvent, o: OccurrenceWire): boolean {
+  const drag = b.drag;
+  if (!drag) return false;
+  const m = (e.key === "m" || e.key === "M") && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const used = drag.keyDown(e, o) || (m && !e.shiftKey && drag.startKeys(o));
+  if (used) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  return used;
+}
+
+/** The tip beside the event moving ("Wed 2 Dec · 14:30 – 15:30"). */
+function DragTip({ b, o }: { b: EventButtons; o: OccurrenceWire }) {
+  const m = b.drag?.marks;
+  if (!m || m.moving !== o.key || isGhost(o)) return null;
+  if (m.saving)
+    return (
+      <span className="ev-tip" aria-hidden="true">
+        Saving…
+      </span>
+    );
+  return m.tip ? (
+    <span className="ev-tip" aria-hidden="true">
+      {m.tip}
+    </span>
+  ) : null;
 }
 
 // ------------------------------------------------------------------------ pieces
@@ -362,6 +438,8 @@ export function CalendarsList({
   busy,
   onShown,
   idBase,
+  menuFor,
+  phone = false,
 }: {
   accounts: PaneAccount[];
   syncs: Record<string, CalendarSyncWire>;
@@ -369,6 +447,9 @@ export function CalendarsList({
   busy: ReadonlySet<string>;
   onShown: (cal: CalendarWire, shown: boolean) => void;
   idBase: string;
+  /** The "…" menu of a calendar (Import, Refresh Now, Remove…); none: no "…". */
+  menuFor?: ((cal: CalendarWire) => MoreItem[]) | undefined;
+  phone?: boolean;
 }) {
   return (
     <div className="cal-list" role="group" aria-label="Calendars">
@@ -395,8 +476,15 @@ export function CalendarsList({
                 {a.calendars.map((c) => {
                   const id = `${idBase}-cal-${c.id}`;
                   const name = clean(c.name) || "Calendar";
+                  const sub = c.subscription ?? null;
+                  const items = menuFor?.(c) ?? [];
                   return (
-                    <li key={c.id} className={`cal-row ${colorClass(c.colorIndex)}`}>
+                    <li
+                      key={c.id}
+                      className={`cal-row ${colorClass(c.colorIndex)}`}
+                      // An event dropped here moves to this calendar (Ctrl: is copied).
+                      data-cal-drop={c.id}
+                    >
                       <input
                         type="checkbox"
                         id={id}
@@ -408,20 +496,45 @@ export function CalendarsList({
                       />
                       <label htmlFor={id}>
                         <bdi>{name}</bdi>
-                        {c.readOnly && <span className="visually-hidden">, Read Only</span>}
+                        {sub ? (
+                          <span className="visually-hidden">, Subscribed, Read Only</span>
+                        ) : (
+                          c.readOnly && <span className="visually-hidden">, Read Only</span>
+                        )}
                         {failed.has(c.id) && (
                           <span className="visually-hidden">, Not Synced Last Time</span>
                         )}
+                        {sub?.failingSince != null && (
+                          <span className="visually-hidden">, Not Refreshed</span>
+                        )}
                       </label>
                       {busy.has(c.id) && <Icon name="loader" size="sm" className="spin ro" />}
-                      {failed.has(c.id) && (
-                        <span className="ro warn" title="Not Synced Last Time">
+                      {(failed.has(c.id) || sub?.failingSince != null) && (
+                        <span
+                          className="ro warn"
+                          title={
+                            sub?.failingSince != null
+                              ? clean(sub.problemMessage) || "Not Refreshed"
+                              : "Not Synced Last Time"
+                          }
+                        >
                           <Icon name="alert" size="sm" />
                         </span>
                       )}
-                      {c.readOnly && (
-                        <span className="ro" title="Read Only">
-                          <Icon name="lock" size="sm" />
+                      {sub ? (
+                        <span className="ro" title={`Subscribed: ${clean(sub.host)} · Read Only`}>
+                          <Icon name="link" size="sm" />
+                        </span>
+                      ) : (
+                        c.readOnly && (
+                          <span className="ro" title="Read Only">
+                            <Icon name="lock" size="sm" />
+                          </span>
+                        )
+                      )}
+                      {items.length > 0 && (
+                        <span className="cal-row-more">
+                          <MoreMenu label={`More For ${name}`} items={items} phone={phone} />
                         </span>
                       )}
                     </li>
@@ -548,6 +661,7 @@ export function TimeGrid({
             className={phone ? "p-allday-list" : "ad-grid"}
             role="group"
             aria-label="All-Day Events"
+            data-drop-days={days.map(dayKey).join(",")}
           >
             {lanes.map((l) => {
               const info = cals.get(l.occ.calendarId);
@@ -561,7 +675,7 @@ export function TimeGrid({
               return (
                 <button
                   key={l.occ.key}
-                  className={`ad-ev ${colorClass(info?.cal.colorIndex)}${looks(l.occ)}`}
+                  className={`ad-ev ${colorClass(info?.cal.colorIndex)}${looks(l.occ)}${dragLooks(buttons, l.occ)}`}
                   style={pos}
                   aria-label={eventLabel(l.occ, info, hour12)}
                   {...evProps(buttons, l.occ, id)}
@@ -570,6 +684,7 @@ export function TimeGrid({
                     <bdi>{titleOf(l.occ)}</bdi>
                   </span>
                   <Marks o={l.occ} />
+                  <DragTip b={buttons} o={l.occ} />
                 </button>
               );
             })}
@@ -614,6 +729,8 @@ export function TimeGrid({
               <div
                 key={dayKey(d)}
                 className={weekend(d) ? "tg-day weekend" : "tg-day"}
+                data-drop-day={dayKey(d)}
+                data-drop-kind="time"
                 role="group"
                 aria-label={`${longDate(d)}${list.length === 0 ? ", No Timed Events" : ""}`}
               >
@@ -677,13 +794,19 @@ function TimedEvent({
   };
   const time = timeText(new Date(o.start * 1000), hour12);
   const where = clean(o.location);
+  const drag = buttons.drag;
   return (
     <button
-      className={`ev ${colorClass(info?.cal.colorIndex)}${looks(o)}${short ? " short" : ""}`}
+      className={`ev ${colorClass(info?.cal.colorIndex)}${looks(o)}${short ? " short" : ""}${dragLooks(buttons, o)}`}
       style={style}
       aria-label={eventLabel(o, info, hour12)}
       {...evProps(buttons, o, p.id)}
     >
+      {drag && !isGhost(o) && !o.readOnly && (
+        // Its end, dragged: a longer or shorter event (Shift with Up or Down, by keys).
+        <span className="ev-grip" aria-hidden="true" {...drag.pointer(o, true)} />
+      )}
+      <DragTip b={buttons} o={o} />
       <span className="ev-t">
         <span className="nm">
           <bdi>{titleOf(o)}</bdi>
@@ -772,6 +895,7 @@ export function MonthGrid({
                 <div
                   role="gridcell"
                   key={dayKey(d)}
+                  data-drop-day={dayKey(d)}
                   className={["mc", out ? "out" : "", today ? "today" : ""]
                     .filter(Boolean)
                     .join(" ")}
@@ -799,13 +923,14 @@ export function MonthGrid({
                     return (
                       <button
                         key={o.key}
-                        className={`mchip ${colorClass(info?.cal.colorIndex)}${looks(o)}${allDay ? " allday" : ""}`}
+                        className={`mchip ${colorClass(info?.cal.colorIndex)}${looks(o)}${allDay ? " allday" : ""}${dragLooks(buttons, o)}`}
                         aria-label={eventLabel(o, info, hour12)}
                         {...evProps(buttons, o, id)}
                         // One day in the Tab order at a time: the day the arrows are on,
                         // with its events after it. Arrows on an event move between days.
-                        tabIndex={inTabOrder ? 0 : -1}
+                        tabIndex={inTabOrder || buttons.drag?.marks.moving === o.key ? 0 : -1}
                         onKeyDown={(e) => {
+                          if (dragKey(buttons, e, o)) return;
                           key(e, d);
                         }}
                       >
@@ -979,7 +1104,13 @@ export interface DetailsAnswer {
   busy: boolean;
   /** Why the buttons are off (offline…), or null. */
   disabled: string | null;
-  onAnswer: (answer: AnswerChoice) => void;
+  /**
+   * Meetings D3: the event does not name your address among its people. Your account's own
+   * address, offered under Answer As…; the answer buttons show only once it is chosen.
+   */
+  answerAs?: string | null;
+  /** `asSelf`: sent only after Answer As… was chosen. */
+  onAnswer: (answer: AnswerChoice, asSelf: boolean) => void;
 }
 
 /** Round three: Remove From Calendar of an event its organizer cancelled. */
@@ -1042,6 +1173,38 @@ export function EventDetails({
   useEffect(() => {
     if (removeAsking) removeYes.current?.focus();
   }, [removeAsking]);
+  // Meetings D3: Answer As…, chosen on purpose for this event only.
+  // Kept per occurrence: another event starts without the choice and with the menu shut.
+  const [asChosenFor, setAsChosenFor] = useState<string | null>(null);
+  const [asMenuFor, setAsMenuFor] = useState<string | null>(null);
+  const asChosen = asChosenFor === occ.key;
+  const asMenu = asMenuFor === occ.key;
+  const asWrap = useRef<HTMLDivElement>(null);
+  const asButton = useRef<HTMLButtonElement>(null);
+  const asItem = useRef<HTMLButtonElement>(null);
+  const firstAnswer = useRef<HTMLButtonElement>(null);
+  const chosenNow = useRef(false);
+
+  useEffect(() => {
+    if (asMenu) asItem.current?.focus();
+  }, [asMenu]);
+  useEffect(() => {
+    if (asChosen && chosenNow.current) {
+      chosenNow.current = false;
+      firstAnswer.current?.focus();
+    }
+  }, [asChosen]);
+  // The menu closes on a press outside it.
+  useEffect(() => {
+    if (!asMenu) return;
+    const away = (e: globalThis.PointerEvent) => {
+      if (asWrap.current && !asWrap.current.contains(e.target as Node)) setAsMenuFor(null);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+    };
+  }, [asMenu]);
   const readOnly = event?.readOnly ?? occ.readOnly;
   const status = event?.status ?? occ.status;
   const changed = event?.changed ?? occ.changed;
@@ -1084,31 +1247,102 @@ export function EventDetails({
   const organizerWho = event?.organizer
     ? clean(event.organizer.name) || clean(event.organizer.address) || "the organizer"
     : "the organizer";
+  const asAddress = answer?.answerAs ? clean(answer.answerAs) : "";
+  /** Not named among the people and Answer As… not chosen yet: no answer buttons. */
+  const asFirst = asAddress !== "" && !asChosen;
   const answerGroup = answer ? (
     <div className={phone ? "det-answer det-answer--bar" : "det-answer"}>
       <span className="q" id={`${labelId}-ans`}>
         Your Answer
       </span>
-      <div className="answer" role="group" aria-labelledby={`${labelId}-ans`}>
-        {ANSWER_BUTTONS.map((b) => (
+      {asFirst ? (
+        <div className="menu-wrap" ref={asWrap}>
           <button
-            key={b.answer}
             type="button"
             className="btn btn-secondary"
-            aria-pressed={answer.value === b.answer}
-            disabled={answer.busy || answer.disabled !== null}
+            ref={asButton}
+            aria-haspopup="menu"
+            aria-expanded={asMenu}
+            aria-controls={asMenu ? `${labelId}-as` : undefined}
             aria-describedby={`${labelId}-ans-h`}
+            disabled={answer.busy || answer.disabled !== null}
             onClick={() => {
-              answer.onAnswer(b.answer);
+              setAsMenuFor((o) => (o === occ.key ? null : occ.key));
             }}
           >
-            <Icon name={b.icon} size="sm" />
-            {b.label}
+            Answer As…
+            <Icon name="chevronDown" size="sm" />
           </button>
-        ))}
-      </div>
+          {asMenu && (
+            <div
+              className="menu"
+              role="menu"
+              id={`${labelId}-as`}
+              aria-label="Answer As"
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                e.preventDefault();
+                e.stopPropagation();
+                setAsMenuFor(null);
+                asButton.current?.focus();
+              }}
+              onBlur={(e) => {
+                if (!asWrap.current?.contains(e.relatedTarget)) setAsMenuFor(null);
+              }}
+            >
+              <button
+                type="button"
+                className="menu-item"
+                role="menuitem"
+                ref={asItem}
+                onClick={() => {
+                  setAsMenuFor(null);
+                  chosenNow.current = true;
+                  setAsChosenFor(occ.key);
+                }}
+              >
+                <bdi className="menu-item__label">{asAddress}</bdi>
+                <span className="help">You</span>
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="answer" role="group" aria-labelledby={`${labelId}-ans`}>
+          {ANSWER_BUTTONS.map((b, i) => (
+            <button
+              key={b.answer}
+              type="button"
+              className="btn btn-secondary"
+              ref={i === 0 ? firstAnswer : undefined}
+              aria-pressed={answer.value === b.answer}
+              disabled={answer.busy || answer.disabled !== null}
+              aria-describedby={`${labelId}-ans-h`}
+              onClick={() => {
+                answer.onAnswer(b.answer, asAddress !== "" && asChosen);
+              }}
+            >
+              <Icon name={b.icon} size="sm" />
+              {b.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {asAddress !== "" && asChosen && (
+        <span className="help">
+          You Answer As <bdi>{asAddress}</bdi>
+        </span>
+      )}
       <span className="help" id={`${labelId}-ans-h`}>
-        {answer.disabled ?? (
+        {answer.disabled ??
+          (asFirst ? (
+            <>
+              Your address is not among the people invited: this reached you through a list or
+              another address. Answering as yourself adds you to the organizer&apos;s list as a
+              person they did not invite.
+            </>
+          ) : null)}
+        {answer.disabled === null && !asFirst && (
           <>
             {event?.repliesBy === "wemailit" ? "WeMailIt" : "Your calendar server"} sends your
             answer to <bdi>{organizerWho}</bdi>.
