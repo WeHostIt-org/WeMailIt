@@ -1,0 +1,1244 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Mailcow Administration Tidy-Up Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Copied from mailcow-control.html; same names and values as vacation-reply.html, drafts.html and
+   people-and-devices.html (web/src/styles/tokens.css, WeManageIt
+   "Graphite"). Tokens added for these screens are grouped under
+   "Mailcow Control (new)" and, in the second :root block, "Mailcow Tidy (new)"; "Mockup-only" ones belong to the review strip,
+   the notes and the drawn phones, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  /* Status */
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --z-dialog: 30;
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+  --settings-nav-w: 184px;
+  --dialog-w: 440px;
+  --dialog-wide-w: 580px;
+  --spin-duration: 900ms;
+  --switch-w: 32px;
+  --switch-h: 18px;
+  --switch-knob: 12px;
+  --size-num-w: 88px;
+  --toast-w: 460px;
+  --z-toast: 6;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* Mailcow Control (new) */
+  --mc-page-max: 1440px;        /* was 1120px (D16): lists, tables and logs use wide windows */
+  --mc-list-w: 360px;           /* the list column beside the detail panel */
+  --mc-stat-min: 168px;         /* overview tiles */
+  --mc-meter-h: 6px;            /* quota bars */
+  --mc-meter-w: 96px;
+  --mc-key-w: 280px;
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: not-allowed; color: var(--color-text-faint); }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, pre { margin: var(--space-0); }
+a { color: var(--color-accent-text); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); color: var(--color-danger); background: var(--color-surface-raised); }
+.btn-danger:hover:not(:disabled) { background: var(--color-danger-soft); }
+.btn-danger:disabled { border-color: var(--color-border); color: var(--color-text-faint); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field.narrow { max-width: var(--field-max); }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input, .select { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input:disabled, .select:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); border-style: dashed; }
+.input.num { width: var(--size-num-w); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.why { font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); display: flex; gap: var(--space-2); align-items: flex-start; }
+.why .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.check .help { grid-column: 2; margin-top: var(--space-1); }
+.check input:disabled + label { color: var(--color-text-faint); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p, .callout p + ul { margin-top: var(--space-3); }
+.callout ul { list-style: disc; padding-left: var(--space-8); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); }
+.callout.warn > .icon, .callout.warn strong { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon, .callout.ok strong { color: var(--color-success); }
+.callout.accent { background: var(--color-accent-soft); border-color: var(--color-accent-soft); }
+
+/* Mockup strip, stage, views, notes (as vacation-reply.html) */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); }
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+
+/* Administration shell (as people-and-devices.html) */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before { content: ""; position: absolute; left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4); width: var(--stripe-width); border-radius: var(--radius-pill); background: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); container: page / inline-size; }
+.side-layout { display: grid; grid-template-columns: var(--settings-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.side-nav { position: sticky; top: var(--space-0); }
+.side-nav .sub-head { padding: var(--space-0) var(--space-4); margin-top: var(--space-6); }
+.side-nav .sub-head:first-child { margin-top: var(--space-0); }
+.side-nav ul { display: grid; gap: var(--space-1); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item .nav-l { flex: 1; }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.page-inner { max-width: var(--mc-page-max); min-width: 0; }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-4) var(--space-6); }
+.page-head > div:first-child { flex: 1; min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); display: flex; align-items: center; gap: var(--space-5); flex-wrap: wrap; }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-7); display: grid; gap: var(--space-7); }
+@container page (max-width: 820px) {
+  .side-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+  .side-nav { position: static; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .side-nav .sub-head { display: none; }
+  .side-nav ul { display: contents; }
+  .side-nav .nav-item { width: auto; border: var(--border-width) solid var(--color-border); }
+}
+.set-card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); min-width: 0; }
+.set-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-6) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.set-card-head h2, .set-card-head h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.set-card-head .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.set-card-head .spacer { flex: 1; }
+.set-card-body { padding: var(--space-7); display: grid; gap: var(--space-6); }
+
+/* =====================================================================
+   MAILCOW TIDY (this mockup). Everything below proposes the new shell of
+   Administration → Mail Server → Mailcow. Values are tokens only; the
+   @container widths are written out because container queries cannot
+   read custom properties (900px = --mc-narrow, 600px = the phone width
+   the settings pages already use, 760px = --mc-split-min).
+   ===================================================================== */
+:root {
+  /* Mailcow Tidy (new) */
+  --mc-tab-h: 40px;             /* text tabs on the divider baseline (WeManageIt TabStrip) */
+  --mc-facts-w: 340px;          /* the panel beside Needs Attention */
+  --mc-log-time-w: 8ch;         /* the time column of a log line */
+  --mc-split-min: 760px;        /* below this the list and the detail take turns */
+  --mc-narrow: 900px;
+  --mc-state-edge: 45%;         /* how much of the state colour its border takes (WeManageIt state surface) */
+  /* Mockup-only */
+  --mock-tablet-w: 820px;
+  --mock-phone-w: 390px;
+  --mock-frame-pad: 24px;
+}
+
+/* ---------- Mockup frame: one app window at the chosen width ---------- */
+body[data-w="desktop"] .frame-wrap { padding: var(--space-0); }
+.frame-wrap { height: 100%; display: flex; justify-content: center; padding: var(--mock-frame-pad); background: var(--color-surface-sunken); overflow: hidden; }
+.frame { container: frame / inline-size; width: 100%; height: 100%; background: var(--color-bg-app); overflow: hidden; }
+body[data-w="tablet"] .frame { width: var(--mock-tablet-w); border: var(--border-width) dashed var(--color-border-strong); border-radius: var(--radius-lg); }
+body[data-w="phone"] .frame { width: var(--mock-phone-w); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); }
+.view.fill .view-main { overflow: hidden; }
+.frame .shell { min-width: var(--space-0); min-height: var(--space-0); }
+.menu-btn { display: none; }
+
+/* ---------- Page: scrolls (Overview) or fills the window (lists, logs) ---------- */
+.mc { min-width: var(--space-0); max-width: var(--mc-page-max); display: flex; flex-direction: column; container: mc / inline-size; }
+.page.fill { overflow: hidden; display: flex; flex-direction: column; padding-bottom: var(--space-9); }
+.page.fill > .side-layout { flex: 1; min-height: var(--space-0); align-items: stretch; }
+.page.fill .mc { min-height: var(--space-0); }
+.mc-main { margin-top: var(--space-7); display: flex; flex-direction: column; gap: var(--space-7); }
+.page.fill .mc-main { flex: 1; min-height: var(--space-0); }
+.grow { display: flex; flex-direction: column; }
+.page.fill .grow { flex: 1; min-height: var(--space-0); }
+.grow > .scroll { overflow: auto; }
+.page.fill .grow > .scroll { flex: 1; min-height: var(--space-0); }
+
+/* ---------- Header (D1) ---------- */
+.mc .crumbs { margin: var(--space-0) var(--space-0) var(--space-2); }
+.mc-head { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-4) var(--space-7); }
+.mc-head > div:first-child { flex: 1 1 var(--field-max); min-width: var(--space-0); }
+.mc-head .lede { margin-top: var(--space-2); font-size: var(--font-size-sm); }
+.mc-head .tag { vertical-align: middle; }
+.mc-acts { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+
+/* ---------- Safety state line (D7 to D10) ---------- */
+.state { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); margin-top: var(--space-6); padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.state > .icon { color: var(--color-text-muted); }
+.state p { flex: 1 1 calc(var(--field-max) / 2); min-width: var(--space-0); }
+.state b { font-weight: var(--font-weight-semibold); }
+.state.warn { background: var(--color-warning-soft); border-color: color-mix(in srgb, var(--color-warning-text) var(--mc-state-edge), var(--color-warning-soft)); color: var(--color-warning-text); }
+.state.warn > .icon { color: var(--color-warning-text); }
+.state.warn .btn-secondary { border-color: var(--color-warning-text); color: var(--color-warning-text); background: transparent; }
+.state.bad { background: var(--color-danger-soft); border-color: color-mix(in srgb, var(--color-danger) var(--mc-state-edge), var(--color-danger-soft)); }
+.state.bad > .icon, .state.bad b { color: var(--color-danger); }
+
+/* ---------- Tabs: one row, never wraps (D2, D3, D6) ---------- */
+.tabs { position: relative; margin-top: var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); }
+.tabs-list { display: flex; overflow-x: auto; scrollbar-width: none; scroll-behavior: smooth; }
+.tabs-list::-webkit-scrollbar { display: none; }
+.tab { flex: none; display: inline-flex; align-items: center; gap: var(--space-3); height: var(--mc-tab-h); padding: var(--space-0) var(--space-5); margin-bottom: calc(-1 * var(--border-width)); border-bottom: var(--border-width-strong) solid transparent; font-size: var(--font-size-sm); color: var(--color-text-muted); white-space: nowrap; }
+.tab:first-child { padding-left: var(--space-0); }
+.tab:hover { color: var(--color-text); }
+.tab[aria-selected="true"] { color: var(--color-accent-text); border-bottom-color: var(--color-accent); font-weight: var(--font-weight-semibold); }
+.tab .count { font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-3); border-radius: var(--radius-pill); background: var(--color-surface-sunken); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.tabs-chev { position: absolute; top: var(--space-0); bottom: var(--border-width); width: var(--control-h); display: grid; place-items: center; background: var(--color-bg-app); color: var(--color-text-muted); }
+.tabs-chev:hover { color: var(--color-text); }
+.tabs-chev.before { left: var(--space-0); border-right: var(--border-width) solid var(--color-divider); }
+.tabs-chev.after { right: var(--space-0); border-left: var(--border-width) solid var(--color-divider); }
+
+/* ---------- Cards: one heading pattern, one left edge (D11 to D13) ---------- */
+.card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); min-width: var(--space-0); overflow: hidden; }
+.card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-4) var(--space-6); padding: var(--space-6) var(--space-7); }
+.card-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.card-desc { margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.head-act { display: flex; align-items: center; gap: var(--space-4); }
+.head-act .search { width: var(--mc-key-w); }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-6); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.toolbar .search { flex: 1 1 var(--field-sm); max-width: var(--field-max); }
+.card-foot { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.card-foot .icon { margin-top: var(--space-1); }
+.card-foot code { font-size: var(--font-size-xs); }
+.search { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-surface-raised); color: var(--color-text-muted); }
+.search input { border: var(--space-0); background: transparent; flex: 1; min-width: var(--space-0); font-size: var(--font-size-sm); color: var(--color-text); }
+.search input:focus { outline: none; }
+.search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+
+/* ---------- Tables (D14, D15, D30, D31) ---------- */
+table.t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.t th, .t td { text-align: left; vertical-align: middle; padding: var(--row-pad-y) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.t th:first-child, .t td:first-child { padding-left: var(--space-7); }
+.t th:last-child, .t td:last-child { padding-right: var(--space-7); }
+.t thead th { position: sticky; top: var(--space-0); z-index: 1; font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); background: var(--color-surface-sunken); border-top: var(--border-width) solid var(--color-divider); white-space: nowrap; }
+.t tbody th { font-weight: var(--font-weight-semibold); }
+.t .sub { display: block; margin-top: var(--space-1); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.t .nowrap { white-space: nowrap; }
+.t .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.t tbody tr:hover td, .t tbody tr:hover th { background: var(--color-surface-hover); }
+.quota { display: inline-flex; align-items: center; gap: var(--space-4); white-space: nowrap; }
+.meter { display: inline-block; width: var(--mc-meter-w); height: var(--mc-meter-h); border-radius: var(--radius-pill); background: var(--color-surface-sunken); overflow: hidden; flex: none; }
+.meter > i { display: block; height: 100%; min-width: var(--mc-meter-h); background: var(--color-accent); border-radius: var(--radius-pill); }
+.meter.warn > i { background: var(--color-warning-text); }
+.meter.full { display: block; width: 100%; }
+
+/* ---------- Overview (D19, D20) ---------- */
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.metric { padding: var(--space-6) var(--space-7); border-left: var(--border-width) solid var(--color-divider); min-width: var(--space-0); display: grid; gap: var(--space-3); align-content: start; }
+.metric:first-child { border-left: var(--space-0); }
+.metric dt { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.metric dd { margin: var(--space-0); display: grid; gap: var(--space-3); }
+.metric .v { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
+.metric .s { font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ov-cols { display: grid; grid-template-columns: minmax(0, 1fr) var(--mc-facts-w); gap: var(--space-7); align-items: start; }
+.attn li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-5); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.attn li > .icon { color: var(--color-accent-text); }
+.attn li b { font-weight: var(--font-weight-semibold); }
+.all-clear { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.all-clear > .icon { color: var(--color-success); }
+.all-clear b { display: block; font-weight: var(--font-weight-semibold); }
+.all-clear span span { color: var(--color-text-muted); }
+.left-list { display: grid; gap: var(--space-5); padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.left-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.left-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.left-list b { font-weight: var(--font-weight-medium); }
+.left-list .s { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+
+/* ---------- Mailboxes: list and detail (D21 to D25) ---------- */
+.ld { display: grid; grid-template-columns: var(--mc-list-w) minmax(0, 1fr); gap: var(--space-7); align-items: start; }
+.page.fill .ld { flex: 1; min-height: var(--space-0); align-items: stretch; }
+.ld .toolbar { display: grid; }
+.ld .toolbar .search { max-width: none; }
+.mb-rows { border-top: var(--border-width) solid var(--color-divider); }
+.mb-row { width: 100%; display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); align-items: start; padding: var(--row-pad-y) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); text-align: left; }
+.mb-row:hover { background: var(--color-surface-hover); }
+.mb-row[aria-current="true"] { background: var(--color-surface-selected); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.mb-row .avatar { margin-top: var(--space-1); }
+.mb-main { display: grid; gap: var(--space-1); min-width: var(--space-0); }
+.mb-l1 { display: flex; align-items: center; gap: var(--space-3); min-width: var(--space-0); }
+.mb-l1 .nm { flex: 1; min-width: var(--space-0); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-ad, .mb-l3 { font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mb-l3 { display: flex; align-items: center; gap: var(--space-3); }
+.mb-l3 .meter { width: calc(var(--mc-meter-w) / 2); }
+.mb-l3 .dot::before { content: "·"; }
+.mb-l3 .none { color: var(--color-text-faint); }
+.mb-l3 > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.back-row { display: none; padding: var(--space-5) var(--space-7) var(--space-0); }
+.det-head { display: flex; align-items: center; gap: var(--space-6); flex-wrap: wrap; padding: var(--space-6) var(--space-7); }
+.det-head .t { flex: 1; min-width: var(--space-0); }
+.det-head h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.det-head .ad { margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.det-head .tags { display: flex; gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-3); }
+.det-sec { display: grid; gap: var(--space-5); padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.det-sec h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.det-sec .acts { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-4) var(--space-7); font-size: var(--font-size-sm); line-height: var(--line-height-body); align-items: center; }
+.kv dt { color: var(--color-text-muted); }
+.kv dd { margin: var(--space-0); overflow-wrap: anywhere; }
+
+/* ---------- Logs (D26 to D29) ---------- */
+.log { background: var(--color-bg-app); border-top: var(--border-width) solid var(--color-divider); padding: var(--space-4) var(--space-0); font-family: var(--font-mono); font-size: var(--font-size-xs); line-height: var(--line-height-body); }
+.log-line { display: grid; grid-template-columns: var(--mc-log-time-w) var(--icon-sm) minmax(0, 1fr); column-gap: var(--space-4); padding: var(--space-0) var(--space-7); }
+.log-line:hover { background: var(--color-surface-hover); }
+.log-line .t { color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.log-line .m { white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-line .icon { margin-top: var(--space-1); }
+.log-line.w { color: var(--color-warning-text); }
+.log-line.e { color: var(--color-danger); }
+
+/* ---------- Narrow: the admin navigation is a row of links (as built) ---------- */
+@container page (max-width: 820px) {
+  .page.fill > .side-layout { grid-template-rows: auto minmax(0, 1fr); }
+}
+@container mc (max-width: 900px) {
+  .ov-cols { grid-template-columns: minmax(0, 1fr); }
+}
+/* List and detail take turns below --mc-split-min (D25) */
+@container mc (max-width: 760px) {
+  .ld { grid-template-columns: minmax(0, 1fr); }
+  .ld[data-open] .ld-list, .ld:not([data-open]) .ld-det { display: none; }
+  .back-row { display: block; }
+  .ld .toolbar { display: flex; }
+  .ld .toolbar .search { max-width: var(--field-max); }
+}
+/* Phone width: the page scrolls, never a box inside it (D18) */
+@container mc (max-width: 560px) {
+  .metrics { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .metric { border-left: var(--space-0); border-top: var(--border-width) solid var(--color-divider); padding: var(--space-6); }
+  .metric.quota { grid-column: 1 / -1; order: -1; border-top: var(--space-0); }
+  .metric.pr { border-left: var(--border-width) solid var(--color-divider); }
+  .card-head { grid-template-columns: minmax(0, 1fr); padding: var(--space-6); }
+  .head-act .search { width: 100%; }
+  .head-act { flex-wrap: wrap; }
+  .toolbar, .card-foot, .det-sec, .det-head, .attn li, .all-clear, .left-list { padding-left: var(--space-6); padding-right: var(--space-6); }
+  .attn li { grid-template-columns: auto minmax(0, 1fr); }
+  .attn li > .link-btn { grid-column: 2; }
+  .mb-row { padding-left: var(--space-6); padding-right: var(--space-6); }
+  .back-row { padding-left: var(--space-6); }
+  .log-line { grid-template-columns: minmax(0, 1fr); padding: var(--space-2) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); }
+  .log-line .icon, .log-line > span:empty { display: none; }
+  .log-line.w .m::before { content: "Warning: "; font-weight: var(--font-weight-semibold); }
+  .t thead { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); }
+  table.t, .t tbody, .t tr, .t td, .t tbody th { display: block; }
+  .t tr { display: grid; gap: var(--space-3); padding: var(--space-5) var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+  .t td, .t tbody th, .t td:first-child, .t th:first-child, .t td:last-child { padding: var(--space-0); border: var(--space-0); }
+  .t td[data-label]::before { content: attr(data-label); display: block; font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-1); }
+  .kv { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .kv dd + dt { margin-top: var(--space-4); }
+}
+@container frame (max-width: 600px) {
+  .frame .shell { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "page"; }
+  .frame .rail { display: none; }
+  .menu-btn { display: inline-grid; }
+  .page, .page.fill { display: block; overflow-y: auto; padding: var(--space-6) var(--gutter-touch) var(--space-9); }
+  .page.fill .grow > .scroll, .grow > .scroll { overflow: visible; }
+  .tabs { position: sticky; top: calc(-1 * var(--space-6)); z-index: 2; background: var(--color-bg-app); }
+  .tab { height: var(--touch-min); }
+  .mc-acts { width: 100%; }
+}
+
+/* ---------- Decisions page ---------- */
+.ref { max-width: var(--reader-max); padding: var(--space-9) var(--space-10) var(--space-10); counter-reset: d; }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { max-width: none; }
+.ref-block { margin-top: var(--space-9); }
+.ref-block h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-5); }
+.ref .decisions { counter-reset: none; }
+.ref .decisions li::before { content: "D" counter(d) ". "; }
+.ref .notes-list { margin-top: var(--space-4); }
+.tag-beh { background: var(--color-accent-soft); color: var(--color-accent-text); }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.9-2.9 3-4.4 5.5-4.4s4.6 1.5 5.5 4.4"/><circle cx="16.5" cy="8.5" r="2.6"/><path d="M15.5 13.6c2.3-.2 4.2 1.1 5 3.9"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1H10"/></symbol>
+    <symbol id="i-at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M15.5 12v1.3a2.6 2.6 0 0 0 5.2 0V12a8.7 8.7 0 1 0-3.4 6.9"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.5 5.3 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.3-3.5-8.5s1.2-6.1 3.5-8.5z"/></symbol>
+    <symbol id="i-quarantine" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z"/><path d="M12 8.5v4.5M12 15.8v.1"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 12h11M11 7.5l4.5 4.5-4.5 4.5"/><path d="M19.5 5v14"/></symbol>
+    <symbol id="i-log" viewBox="0 0 24 24"><rect x="4.5" y="3.5" width="15" height="17" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4"/><path d="M12 8v4.5l3 1.5"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 16a8 8 0 1 1 16 0"/><path d="m12 16 3.5-5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8"/><path d="M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.5l7 3 3 7z"/><path d="m10.5 13.5 4-4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  </defs>
+</svg>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+  </defs>
+</svg>
+
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="overview" aria-pressed="true">1 Overview</button>
+    <button type="button" data-view="mailboxes" aria-pressed="false">2 Mailboxes</button>
+    <button type="button" data-view="logs" aria-pressed="false">3 Logs</button>
+    <button type="button" data-view="changes" aria-pressed="false">4 Changes</button>
+    <button type="button" data-view="domains" aria-pressed="false">5 A Table Tab</button>
+    <button type="button" data-view="decisions" aria-pressed="false">6 Decisions</button>
+  </div>
+  <div class="segmented" role="group" aria-label="Width" id="widthSwitch">
+    <button type="button" data-w="desktop" aria-pressed="true">Desktop</button>
+    <button type="button" data-w="tablet" aria-pressed="false">Tablet</button>
+    <button type="button" data-w="phone" aria-pressed="false">Phone</button>
+  </div>
+  <label class="strip-check">Mailcow State
+    <select class="select" id="modeSwitch" style="width:auto">
+      <option value="rw">Changes Allowed</option>
+      <option value="off">View Only</option>
+      <option value="ro">View Only: Read-Only Key</option>
+      <option value="recovery">Recovery Session</option>
+      <option value="refused">Mailcow Refused The Key</option>
+    </select>
+  </label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to Mailcow; every name, address and log line is fictional.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="true" aria-label="Dark Theme" title="Toggle Dark Theme"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg></button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- 1 Overview -->
+  <section class="view fill" data-view="overview" aria-label="Overview">
+    <div class="view-main"><div class="frame-wrap"><div class="frame" data-frame="overview"></div></div></div>
+    <aside class="notes" aria-labelledby="n-ov-h">
+      <h2 class="notes-h" id="n-ov-h">About This View</h2>
+      <p class="notes-p">The shell every Mailcow tab shares, shown on Overview: breadcrumb, header, the safety state line, the tab row, then the tab's content. Switch Width in the strip to see tablet and phone; switch Mailcow State to see each safety state.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l">Needs Attention</span>
+          <div class="segmented" role="group" aria-label="Needs Attention" id="attnSwitch">
+            <button type="button" data-attn="none" aria-pressed="true">Nothing</button>
+            <button type="button" data-attn="some" aria-pressed="false">Three Items</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">What Changed From The Screenshot</h3>
+        <ul class="notes-list">
+          <li><b>Tabs</b>: nine text tabs in one row (was ten with icons, wrapping Connection onto a second line). Connection is a header button; More In Mailcow is the panel beside Needs Attention. Too narrow, the row scrolls sideways with chevrons.</li>
+          <li><b>Changes Allowed</b>: one slim line under the header (was a tall banner with the button on its own line). The tag beside the title is gone while the line shows.</li>
+          <li><b>Stat cards</b>: one strip of five measurements divided by rules (was seven cards with Last Contact orphaned on a second row). Version and last contact are in the meta line already.</li>
+          <li><b>Needs Attention</b>: title over its description (was "Needs Attention  From what Mailcow reported" on one baseline).</li>
+          <li><b>Width</b>: the page may grow to 1440px, so wide windows are used.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>D1</b>–<b>D10</b>, <b>D16</b>, <b>D19</b>, <b>D20</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- 2 Mailboxes -->
+  <section class="view fill" data-view="mailboxes" aria-label="Mailboxes" hidden>
+    <div class="view-main"><div class="frame-wrap"><div class="frame" data-frame="mailboxes"></div></div></div>
+    <aside class="notes" aria-labelledby="n-mb-h">
+      <h2 class="notes-h" id="n-mb-h">About This View</h2>
+      <p class="notes-p">The list and the selected mailbox, both filling the window to its bottom edge. Only the rows and the detail scroll; the header, state line and tabs stay put. Click a row.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">What Changed From The Screenshot</h3>
+        <ul class="notes-list">
+          <li><b>No short box</b>: the list was capped at 560px with its own scrollbar and a blank page under it. It now reaches the bottom of the window; on a phone the page itself scrolls.</li>
+          <li><b>Rows</b>: always three lines at the same height. Line three holds the quota and the person on one line; the bar only shows when there is a limit ("0 MB of No Limit" with an empty bar is gone).</li>
+          <li><b>One left edge</b>: avatars, the search and the card title all start 16px inside the card.</li>
+          <li><b>Count</b>: "22 mailboxes in 3 domains, read 22:47" is the card's description, not a footer.</li>
+          <li><b>Tablet and phone</b>: the list fills the width; a mailbox opens in its place with Back To Mailboxes.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>D17</b>, <b>D18</b>, <b>D21</b>–<b>D25</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- 3 Logs -->
+  <section class="view fill" data-view="logs" aria-label="Logs" hidden>
+    <div class="view-main"><div class="frame-wrap"><div class="frame" data-frame="logs"></div></div></div>
+    <aside class="notes" aria-labelledby="n-lg-h">
+      <h2 class="notes-h" id="n-lg-h">About This View</h2>
+      <p class="notes-p">The log fills the card down to the bottom of the window. Lines wrap under their message, so nothing scrolls sideways. Switch the source with the buttons in the card.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">What Changed From The Screenshot</h3>
+        <ul class="notes-list">
+          <li><b>Height</b>: was a 420px box inside the card, with its own two scrollbars and blank page below. Now the lines use every row the window has.</li>
+          <li><b>Long lines</b>: wrap with the time in its own column (was one line each, cut at the box edge, with a sideways scrollbar).</li>
+          <li><b>No box in a box</b>: the inner border is gone; the lines sit on the page's background tone inside the card.</li>
+          <li><b>Warnings</b>: an icon as well as colour (on a phone, the word "Warning").</li>
+          <li><b>Source buttons</b>: short names; what each holds is said in the card foot.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>D17</b>, <b>D26</b>–<b>D29</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- 4 Changes -->
+  <section class="view fill" data-view="changes" aria-label="Changes" hidden>
+    <div class="view-main"><div class="frame-wrap"><div class="frame" data-frame="changes"></div></div></div>
+    <aside class="notes" aria-labelledby="n-ch-h">
+      <h2 class="notes-h" id="n-ch-h">About This View</h2>
+      <p class="notes-p">The audit list of changes made through WeMailIt, in the shared table card.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">What Changed From The Screenshot</h3>
+        <ul class="notes-list">
+          <li><b>Title</b>: "Changes Made Through WeMailIt" with "Every change and attempt, newest first." under it (was beside it on one baseline).</li>
+          <li><b>Alignment</b>: the When column starts at the title's left edge (was 4px further left than the title); the Result column ends at the card's right padding.</li>
+          <li><b>Rows</b>: "Key value not recorded" sits under the change it explains, in What; Result holds only the badge, so rows line up.</li>
+          <li><b>Foot note</b>: a card foot with an icon, same padding as the head.</li>
+          <li><b>Height</b>: the card fills the window; the column heads stay visible while the rows scroll.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>D11</b>–<b>D15</b>, <b>D30</b>, <b>D31</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- 5 Domains -->
+  <section class="view fill" data-view="domains" aria-label="A Table Tab" hidden>
+    <div class="view-main"><div class="frame-wrap"><div class="frame" data-frame="domains"></div></div></div>
+    <aside class="notes" aria-labelledby="n-dm-h">
+      <h2 class="notes-h" id="n-dm-h">About This View</h2>
+      <p class="notes-p">Domains, as the example of a read-only table tab. Aliases, App Passwords, Quarantine and Mail Queue use the same card: title and description, search or actions at the right of the head, a toolbar row if the tab has filters, the table, the card foot.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">The Shared Card</h3>
+        <ul class="notes-list">
+          <li><b>Head</b>: title (15px semibold), description under it (12.5px muted); actions at the right.</li>
+          <li><b>Table</b>: column heads as on People, first column at the title's edge, rows centred, a second line only where a value has one.</li>
+          <li><b>Foot</b>: where the numbers come from and when they were read.</li>
+          <li><b>Phone</b>: rows stack, label above value, as People does.</li>
+        </ul>
+      </div>
+      <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>D12</b>–<b>D15</b>, <b>D30</b>, <b>D31</b>.</p></div>
+    </aside>
+  </section>
+
+  <!-- 6 Decisions -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Recommendations For Approval</h1>
+        <p class="lede">Approve as a whole ("all as recommended") or by number ("all except D5"). Items tagged Behaviour change how something works or where it is found; everything else changes appearance only. Nothing here adds a feature, deletes anything in Mailcow or shows a secret.</p>
+
+        <div class="ref-block">
+          <h2>Header And Tabs</h2>
+          <ol class="decisions">
+            <li><b>Header.</b> Breadcrumb, title, one meta line and the actions at the right, spaced as the other Administration pages, so Mailcow looks like People and Single Sign-On.</li>
+            <li><b>One row of text tabs.</b> Tabs lose their icons and never wrap; too narrow, the row scrolls sideways with a chevron at each end (as WeManageIt), so nothing lands alone on a second line.</li>
+            <li><b>Counts only when there is something.</b> The badge shows for Mailboxes 22 and Domains 3, not for a 0, so the row is shorter and the numbers that matter stand out.</li>
+            <li><b>Connection in the header.</b> <span class="tag tag-beh sec">Behaviour</span> Connection leaves the tab row for a header button that opens the same page with Back To Mailcow; it is setup, not a view of Mailcow.</li>
+            <li><b>More In Mailcow on Overview.</b> <span class="tag tag-beh sec">Behaviour</span> The list of what is left to Mailcow's admin page becomes a panel beside Needs Attention instead of a tab of its own; nine tabs remain.</li>
+            <li><b>Tabs work as tabs.</b> <span class="tag tag-beh sec">Behaviour</span> Left and Right arrows, Home and End move between tabs and the open tab scrolls into view, as tabs do elsewhere.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>The Safety State</h2>
+          <ol class="decisions">
+            <li><b>One slim line.</b> The tall Changes Allowed banner becomes a one-line state under the header, in the same place on every tab, warning tint and border, Turn Off Changes at its right; still impossible to miss, no longer pushing every tab down.</li>
+            <li><b>Said once.</b> The Changes Allowed tag beside the title goes while the line shows; View Only and Read-Only Key use the same line in the neutral tone with Allow Changes or Replace Key.</li>
+            <li><b>Shorter sentence.</b> The line says "Each change asks first and is listed under Changes. Nothing is deleted from here."; the full list of what can change moves to Connection, beside the switch.</li>
+            <li><b>Errors keep their full words.</b> Mailcow Refused The Saved Key takes the same slot in the danger tone with its whole explanation and Open Connection; Recovery Session uses the line in the warning tone.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Text And Spacing</h2>
+          <ol class="decisions">
+            <li><b>Card headings as in the rest of the app.</b> Title (15px semibold) with its description on its own line under it, never beside it on the same baseline.</li>
+            <li><b>One left edge.</b> Card title, toolbar, table first column, list rows, log lines and foot notes all start 16px inside the card.</li>
+            <li><b>Foot notes as a card foot.</b> Divider above, info icon, 12.5px muted text, the same padding as the head, instead of small grey text floating under a table.</li>
+            <li><b>Second lines under what they explain.</b> "Key value not recorded" goes under the change in What; Result holds only its badge, so rows keep one height.</li>
+            <li><b>Table rows.</b> 10px top and bottom, centred, column heads stay visible while rows scroll; a row only grows when a value has a second line.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Using The Space</h2>
+          <ol class="decisions">
+            <li><b>Wider page.</b> The Mailcow page may grow to 1440px (was 1120px) so lists, tables and logs use wide windows.</li>
+            <li><b>Lists, tables and logs fill the window.</b> <span class="tag tag-beh sec">Behaviour</span> Every tab but Overview fills down to the window's bottom edge and only the card's contents scroll; the fixed 560px list and 420px log boxes go.</li>
+            <li><b>No box scrolling on a phone.</b> <span class="tag tag-beh sec">Behaviour</span> At phone width the page scrolls and the tab row sticks to the top; nothing scrolls inside a box.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Overview</h2>
+          <ol class="decisions">
+            <li><b>Metric strip, no orphan.</b> Seven stat cards become one panel of five measurements divided by rules (Mailboxes, Domains, Quota Used, Mail Queue, Quarantine); version and last contact are already in the meta line. On a phone Quota Used takes the first row and the rest sit two by two.</li>
+            <li><b>Needs Attention as a list.</b> One row per item with its icon, the words and the action at the right; with nothing to report, a check icon, "Nothing Needs Attention" and when Mailcow was read.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Mailboxes</h2>
+          <ol class="decisions">
+            <li><b>Three even lines per row.</b> Name with its state tags at the right, the address, then quota and person on one line; long text ends in "…" and is complete in the detail.</li>
+            <li><b>Quota bar only with a limit.</b> "No Limit" mailboxes say "0 MB, No Limit" without an empty bar.</li>
+            <li><b>Person wording.</b> "No WeMailIt Person" becomes "No Person Linked" in muted text; linked mailboxes show the person's name.</li>
+            <li><b>Count in the heading.</b> "22 mailboxes in 3 domains, read 22:47" becomes the card's description; Add Mailbox stays the one cyan button.</li>
+            <li><b>Narrow windows take turns.</b> <span class="tag tag-beh sec">Behaviour</span> Below 760px of page the list fills the width and a mailbox opens in its place with Back To Mailboxes (search, filter and scroll kept), instead of the detail stacked under a short list.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Logs</h2>
+          <ol class="decisions">
+            <li><b>Log fills the card.</b> The lines reach the bottom of the window, without the box border inside the card (the card is the frame), on the page's background tone.</li>
+            <li><b>Long lines wrap.</b> <span class="tag tag-beh sec">Behaviour</span> Lines wrap under their message with the time in its own column, so there is no sideways scrolling.</li>
+            <li><b>Warnings say so.</b> Warning and error lines get an icon as well as colour (the word "Warning" on a phone).</li>
+            <li><b>Short source names.</b> Postfix, Dovecot, Spam Filter, Mailcow API; what each holds is said in the card foot with the line count and read time.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Changes And Other Table Tabs</h2>
+          <ol class="decisions">
+            <li><b>One table card.</b> Changes, Domains, Aliases, App Passwords, Quarantine and Mail Queue share it: title and description, search or actions at the right of the head, the table, the card foot.</li>
+            <li><b>Phone tables stack.</b> At phone width each row becomes a block with the label above each value, as People already does.</li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>Real widths with 22 or more mailboxes and real Mailcow log lines: the drawing uses fictional ones of similar length.</li>
+            <li>Whether 1440px (D16) is too wide for Overview on very large screens; a lower value only changes one token.</li>
+            <li>D4 changes the address of Connection to a sub-page of Mailcow; any saved link to the old tab would need to keep working.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. Based on design/mockups/mailcow-control.html (approved) and the owner's screenshots of the built pages.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Borrowed From WeManageIt</h3>
+        <ul class="notes-list">
+          <li><b>Resource header</b>: breadcrumb, title, one meta line, actions at the right.</li>
+          <li><b>TabStrip</b>: text tabs on a divider baseline, one row, chevrons when it overflows.</li>
+          <li><b>Metric strip</b>: measurements divided by rules, not a wall of cards; two columns on narrow screens.</li>
+          <li><b>State surface</b>: a notice is a tint plus a border in the state colour, with an icon and words.</li>
+          <li><b>Attention list</b>, <b>facts panel beside the main panel</b>, <b>flush tables</b> (the panel is the frame), <b>stacked cells</b> and the <b>log as a data grid</b> on the canvas tone.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>Graphite tokens only; WeManageIt's layout, not its colours or fonts.</li>
+          <li>Title Case for titles and buttons; one cyan button per view at most.</li>
+          <li>No new features; nothing is deleted in Mailcow; no key or password is shown.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function btn(label, cls, ic, extra) { return '<button type="button" class="btn ' + cls + '"' + (extra || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  function tag(t, cls) { return '<span class="tag' + (cls ? ' ' + cls : '') + '">' + t + '</span>'; }
+
+  var HOST = 'mail.example.com';
+  var S = { view: 'overview', w: 'desktop', mode: 'rw', attn: 'none', sel: 'aly', open: false, log: 'postfix' };
+
+  /* ---------- Data (fictional) ---------- */
+  var MB = [
+    ['aly', 'Aly Moreno', 'aly@example.com', 0, null, null, 1, []],
+    ['panel', 'AMP Panel Account', 'panel@example.com', 0, null, null, 5, []],
+    ['acc', 'Accounts Desk', 'accounts@example.org', 0, 1024, null, 2, []],
+    ['auth', 'Auth Staff', 'auth@example.org', 0, 1024, null, 3, []],
+    ['autumn', 'Autumn Slyte', 'autumn@example.com', 212, 5120, 'Autumn Slyte', 4, []],
+    ['billing', 'Billing', 'billing@example.net', 38, 2048, null, 2, ['Turned Off']],
+    ['dana', 'Dana Ortiz', 'dana@example.com', 4790, 5120, 'Dana Ortiz', 1, ['Near Quota']],
+    ['info', 'Info', 'info@example.com', 1, null, null, 6, []],
+    ['lee', 'Lee Chen', 'lee.chen@example.com', 860, 5120, 'Lee Chen', 3, ['Sign-In Blocked']],
+    ['noah', 'Noah Berg', 'noah.berg@example.com', 1290, 10240, 'Noah Berg', 4, []],
+    ['ops', 'Operations Alerts And Monitoring Notices', 'operations-alerts-and-monitoring@example.org', 3, 1024, null, 5, []],
+    ['ravi', 'Ravi Patel', 'ravi@example.net', 120, 5120, 'Ravi Patel', 1, []],
+    ['support', 'Support', 'support@example.com', 64, 2048, null, 2, []],
+    ['zoe', 'Zoe Hart', 'zoe@example.com', 15, 5120, 'Zoe Hart', 3, []]
+  ];
+  function size(mb) { return mb >= 1024 ? (Math.round(mb / 102.4) / 10) + ' GB' : mb + ' MB'; }
+  function initials(n) { var p = n.split(' '); return (p[0][0] + (p[1] ? p[1][0] : '')).toUpperCase(); }
+
+  var LOGS = {
+    postfix: [
+      ['22:45:40', '', 'postfix/smtps/smtpd: disconnect from unknown[198.51.100.58] commands=0/0'],
+      ['22:45:40', '', 'postfix/smtps/smtpd: NOQUEUE: lost connection after CONNECT from unknown[198.51.100.58]'],
+      ['22:45:39', '', 'postfix/smtps/smtpd: Anonymous TLS connection established from unknown[198.51.100.58]: TLSv1.3 with cipher TLS_AES_256_GCM_SHA384 (256/256 bits) key-exchange X25519 server-signature RSA-PSS (2048 bits) server-digest SHA256'],
+      ['22:45:38', '', 'postfix/smtps/smtpd: connect from unknown[198.51.100.58]'],
+      ['22:43:45', '', 'postfix/anvil: statistics: max cache size 3 at Dec 17 22:38:06'],
+      ['22:43:45', '', 'postfix/anvil: statistics: max connection count 1 for (smtps:203.0.113.36) at Dec 17 22:37:23'],
+      ['22:40:25', '', 'postfix/smtps/smtpd: disconnect from unknown[203.0.113.30] ehlo=1 auth=0/1 quit=1 commands=2/3'],
+      ['22:40:25', 'w', 'postfix/smtps/smtpd: warning: unknown[203.0.113.30]: SASL LOGIN authentication failed: (reason unavailable), sasl_username=support@example.com'],
+      ['22:40:22', '', 'postfix/smtps/smtpd: Anonymous TLS connection established from unknown[203.0.113.30] to ' + HOST + ': TLSv1.3 with cipher TLS_AES_256_GCM_SHA384 (256/256 bits) key-exchange X25519'],
+      ['22:40:22', '', 'postfix/smtps/smtpd: connect from unknown[203.0.113.30]'],
+      ['22:38:06', '', 'postfix/submission/smtpd: disconnect from vps-1.example.net[192.0.2.195] ehlo=2 starttls=1 quit=1 commands=4'],
+      ['22:38:06', '', 'postfix/submission/smtpd: Anonymous TLS connection established from vps-1.example.net[192.0.2.195] to ' + HOST + ': TLSv1.3 with cipher TLS_AES_256_GCM_SHA384 (256/256 bits)'],
+      ['22:38:06', '', 'postfix/submission/smtpd: connect from vps-1.example.net[192.0.2.195]'],
+      ['22:37:34', '', 'postfix/smtps/smtpd: disconnect from unknown[203.0.113.213] ehlo=1 auth=0/1 quit=1 commands=2/3'],
+      ['22:37:34', 'w', 'postfix/smtps/smtpd: warning: unknown[203.0.113.213]: SASL LOGIN authentication failed: (reason unavailable), sasl_username=support@example.com'],
+      ['22:37:31', '', 'postfix/smtps/smtpd: Anonymous TLS connection established from unknown[203.0.113.213] to ' + HOST + ': TLSv1.3 with cipher TLS_AES_256_GCM_SHA384 (256/256 bits)'],
+      ['22:37:31', '', 'postfix/smtps/smtpd: connect from unknown[203.0.113.213]'],
+      ['22:36:11', '', 'postfix/anvil: statistics: max cache size 2 at Dec 17 22:32:48'],
+      ['22:31:02', '', 'postfix/qmgr: 4F2A11C0021: from=<lee.chen@example.com>, size=18342, nrcpt=1 (queue active)'],
+      ['22:31:03', '', 'postfix/smtp: 4F2A11C0021: to=<sam@example.net>, relay=mx.example.net[198.51.100.10]:25, delay=0.9, delays=0.1/0/0.4/0.4, dsn=2.0.0, status=sent (250 2.0.0 Ok: queued as 9B1C)'],
+      ['22:31:03', '', 'postfix/qmgr: 4F2A11C0021: removed'],
+      ['22:28:40', 'e', 'postfix/smtp: connect to mx.example.org[192.0.2.44]:25: Connection timed out'],
+      ['22:28:40', '', 'postfix/smtp: 7C11A2D0040: to=<ops@example.org>, relay=none, delay=30, status=deferred (connect to mx.example.org[192.0.2.44]:25: Connection timed out)'],
+      ['22:25:12', '', 'postfix/postscreen: CONNECT from [203.0.113.77]:51322 to [192.0.2.1]:25'],
+      ['22:25:12', '', 'postfix/postscreen: PASS OLD [203.0.113.77]:51322'],
+      ['22:25:13', '', 'postfix/smtpd: connect from mail.example.net[203.0.113.77]'],
+      ['22:25:14', '', 'postfix/cleanup: 1D0B3C00A1: message-id=<20261217222513.1D0B3@example.net>'],
+      ['22:25:14', '', 'postfix/qmgr: 1D0B3C00A1: from=<news@example.net>, size=42210, nrcpt=1 (queue active)'],
+      ['22:25:15', '', 'postfix/lmtp: 1D0B3C00A1: to=<zoe@example.com>, relay=dovecot:24, delay=1.2, status=sent (250 2.0.0 <zoe@example.com> Saved)']
+    ],
+    dovecot: [
+      ['22:46:02', '', 'dovecot: imap-login: Login: user=<dana@example.com>, method=PLAIN, rip=192.0.2.12, lip=192.0.2.1, mpid=4122, TLS'],
+      ['22:44:51', 'w', 'dovecot: auth: passwd-file(support@example.com,203.0.113.30): Password mismatch'],
+      ['22:41:10', '', 'dovecot: imap(lee.chen@example.com): Disconnected: Logged out in=412 out=18820'],
+      ['22:39:33', '', 'dovecot: lmtp(zoe@example.com): msgid=<20261217223931.AB12@example.net>: saved mail to INBOX']
+    ],
+    rspamd: [
+      ['22:45:02', '', 'rspamd_task_write_log: id: <a1b2@example.net>, qid: <1D0B3C00A1>, ip: 203.0.113.77, from: <news@example.net>, (default: F (no action): [1.20/15.00])'],
+      ['22:33:19', 'w', 'rspamd_task_write_log: id: <x9@example.org>, ip: 198.51.100.200, from: <offers@example.org>, (default: T (add header): [7.10/15.00]) [BAYES_SPAM(3.00)]']
+    ],
+    api: [
+      ['22:47:01', '', 'GET /api/v1/get/mailbox/all 200 (WeMailIt)'],
+      ['22:47:01', '', 'GET /api/v1/get/domain/all 200 (WeMailIt)'],
+      ['22:42:10', '', 'GET /api/v1/get/status/version 200 (WeMailIt)']
+    ]
+  };
+  var LOG_SRC = [['postfix', 'Postfix', 'Postfix: sending and receiving mail.'], ['dovecot', 'Dovecot', 'Dovecot: sign-in and mailboxes.'], ['rspamd', 'Spam Filter', 'Spam filter (Rspamd): the score each message got.'], ['api', 'Mailcow API', 'Mailcow API: requests to Mailcow, WeMailIt\'s included.']];
+
+  var CHANGES = [
+    ['Today, 22:42', 'admin@example.com', 'Turned on "Let WeMailIt Change Things In Mailcow"', '', 'on'],
+    ['Today, 22:42', 'admin@example.com', 'Saved the Mailcow connection for https://' + HOST + ' with a new key', 'Key value not recorded', 'on'],
+    ['Today, 22:42', 'admin@example.com', 'Tested the connection to https://' + HOST, '', 'on'],
+    ['Today, 21:15', 'admin@example.com', 'Blocked sign-in for lee.chen@example.com', '', 'on'],
+    ['Today, 21:02', 'admin@example.com', 'Changed the quota of dana@example.com from 2 GB to 5 GB', '', 'on'],
+    ['Yesterday, 18:30', 'admin@example.com', 'Added the alias sales@example.com, delivering to dana@example.com', '', 'on'],
+    ['Yesterday, 18:29', 'admin@example.com', 'Tried to add the alias sales@example.com', 'Mailcow said: alias already exists', 'bad'],
+    ['15 Dec, 09:12', 'admin@example.com', 'Released a quarantined message for info@example.com', 'Subject not recorded', 'on']
+  ];
+
+  var DOMAINS = [
+    ['example.com', '2 domain aliases', 13, 50, 12, 20480],
+    ['example.org', 'No domain aliases', 5, 20, 1, 10240],
+    ['example.net', '1 domain alias', 4, 10, 1, 20480]
+  ];
+
+  /* ---------- Shell ---------- */
+  function rail() {
+    var items = [['i-mail', 'Mail'], ['i-calendar', 'Calendar'], ['i-contacts', 'Contacts'], ['i-tasks', 'Tasks'], ['i-notes', 'Notes']];
+    return '<nav class="rail" aria-label="Modules"><span class="rail-logo">' + icon('i-logo') + '</span><ul>' + items.map(function (i) { return '<li><button type="button" class="rail-btn" aria-label="' + i[1] + '">' + icon(i[0], 'lg') + '</button></li>'; }).join('') + '</ul><span class="rail-spacer"></span><button type="button" class="rail-btn" aria-current="page" aria-label="Administration">' + icon('i-settings', 'lg') + '</button></nav>';
+  }
+  function topbar() {
+    return '<header class="topbar"><button type="button" class="icon-btn menu-btn" aria-label="Menu">' + icon('i-menu') + '</button><span class="title">Administration</span><span class="spacer"></span><button type="button" class="account-btn" aria-label="Account"><span class="avatar av-1">AD</span></button></header>';
+  }
+  function sideNav() {
+    var g = [['People', [['i-people', 'People'], ['i-laptop', 'Devices']]], ['Sign-In', [['i-shield', 'Two-Step Verification'], ['i-key', 'Single Sign-On']]], ['Mail Server', [['i-server', 'Mailcow', 1], ['i-settings', 'General']]]];
+    return '<nav class="side-nav" aria-label="Administration">' + g.map(function (x) { return '<h3 class="sub-head">' + x[0] + '</h3><ul>' + x[1].map(function (p) { return '<li><button type="button" class="nav-item"' + (p[2] ? ' aria-current="page"' : '') + '>' + icon(p[0], 'sm') + '<span class="nav-l">' + p[1] + '</span></button></li>'; }).join('') + '</ul>'; }).join('') + '</nav>';
+  }
+  function head() {
+    return '<p class="crumbs">Administration · Mail Server</p><div class="mc-head"><div><h1 class="page-title">Mailcow</h1><p class="lede">' + HOST + ' · Mailcow 2026-11b · Last contact 4 minutes ago</p></div><div class="mc-acts">' +
+      btn('Refresh', 'btn-secondary', 'i-refresh') + btn('Connection', 'btn-secondary', 'i-link') + '<a class="btn btn-ghost" href="#" onclick="return false">' + icon('i-external', 'sm') + 'Open Mailcow Admin Page</a></div></div>';
+  }
+  function state() {
+    var m = S.mode;
+    if (m === 'rw') return '<div class="state warn" role="status">' + icon('i-alert') + '<p><b>Changes Allowed.</b> Each change asks first and is listed under Changes. Nothing is deleted from here.</p>' + btn('Turn Off Changes', 'btn-secondary') + '</div>';
+    if (m === 'off') return '<div class="state" role="status">' + icon('i-eye') + '<p><b>View Only.</b> WeMailIt reads from Mailcow and changes nothing.</p>' + btn('Allow Changes', 'btn-secondary') + '</div>';
+    if (m === 'ro') return '<div class="state" role="status">' + icon('i-eye') + '<p><b>View Only: Read-Only Key.</b> The saved key can read but not change.</p>' + btn('Replace Key', 'btn-secondary') + '</div>';
+    if (m === 'recovery') return '<div class="state warn" role="status">' + icon('i-lock') + '<p><b>Recovery Session.</b> You can view Mailcow and reset the password of a person who is not an administrator. Sign in normally to make other changes.</p></div>';
+    return '<div class="state bad" role="alert">' + icon('i-alert') + '<p><b>Mailcow Refused The Saved Key.</b> The key may have been deleted or changed in Mailcow. WeMailIt does not try it again by itself, so Mailcow does not block this server. Test it again or replace it under Connection.</p>' + btn('Open Connection', 'btn-secondary') + '</div>';
+  }
+  var TABS = [['overview', 'Overview'], ['mailboxes', 'Mailboxes', 22], ['aliases', 'Aliases', 0], ['domains', 'Domains', 3], ['apppw', 'App Passwords', 0], ['quarantine', 'Quarantine', 0], ['queue', 'Mail Queue', 0], ['logs', 'Logs'], ['changes', 'Changes']];
+  function tabs(cur) {
+    return '<div class="tabs"><button type="button" class="tabs-chev before" aria-label="Earlier Tabs" tabindex="-1" hidden>' + icon('i-chevron-left', 'sm') + '</button><div class="tabs-list" role="tablist" aria-label="Mailcow">' +
+      TABS.map(function (t) { var on = t[0] === cur; return '<button type="button" role="tab" class="tab" data-tab="' + t[0] + '" aria-selected="' + on + '" tabindex="' + (on ? 0 : -1) + '">' + t[1] + (t[2] ? '<span class="count"><span class="visually-hidden">(</span>' + t[2] + '<span class="visually-hidden">)</span></span>' : '') + '</button>'; }).join('') +
+      '</div><button type="button" class="tabs-chev after" aria-label="More Tabs" tabindex="-1" hidden>' + icon('i-chevron-right', 'sm') + '</button></div>';
+  }
+  function shell(cur, inner, fill) {
+    return '<div class="shell">' + rail() + topbar() + '<div class="page' + (fill ? ' fill' : '') + '"><div class="side-layout">' + sideNav() + '<div class="mc">' + head() + state() + tabs(cur) + '<div class="mc-main">' + inner + '</div></div></div></div></div>';
+  }
+  function cardHead(title, desc, act) {
+    return '<div class="card-head"><div><h2 class="card-title">' + title + '</h2>' + (desc ? '<p class="card-desc">' + desc + '</p>' : '') + '</div>' + (act ? '<div class="head-act">' + act + '</div>' : '') + '</div>';
+  }
+  function foot(text) { return '<p class="card-foot">' + icon('i-info', 'sm') + '<span>' + text + '</span></p>'; }
+  function search(ph) { return '<label class="search">' + icon('i-search', 'sm') + '<input type="search" placeholder="' + ph + '" aria-label="' + ph + '"></label>'; }
+
+  /* ---------- 1 Overview ---------- */
+  function overview() {
+    var metrics = [
+      ['', 'i-mail', 'Mailboxes', '22', 'All allowed to sign in'],
+      ['pr', 'i-globe', 'Domains', '3', 'All on'],
+      ['quota', 'i-gauge', 'Quota Used', '14 MB', '<span class="meter full"><i style="width:2%"></i></span>Of 50 GB given to domains'],
+      ['', 'i-queue', 'Mail Queue', '0', 'Nothing waiting'],
+      ['pr', 'i-quarantine', 'Quarantine', '0', 'Held in the last 7 days']
+    ];
+    var strip = '<section class="card" aria-label="Mailcow At A Glance"><dl class="metrics">' + metrics.map(function (m) { return '<div class="metric ' + m[0] + '"><dt>' + icon(m[1], 'sm') + m[2] + '</dt><dd><span class="v">' + m[3] + '</span><span class="s">' + m[4] + '</span></dd></div>'; }).join('') + '</dl></section>';
+    var attn = S.attn === 'none'
+      ? '<div class="all-clear">' + icon('i-check-circle', 'lg') + '<span><b>Nothing Needs Attention</b><span>Mailcow reported no problems at 22:47.</span></span></div>'
+      : '<ul class="attn">' +
+        '<li>' + icon('i-gauge') + '<span><b>dana@example.com</b> is at 94% of its 5 GB quota.</span><button type="button" class="link-btn">Open Mailbox</button></li>' +
+        '<li>' + icon('i-queue') + '<span><b>1 message</b> is waiting in the mail queue; the oldest since 22:28.</span><button type="button" class="link-btn">Open Mail Queue</button></li>' +
+        '<li>' + icon('i-people') + '<span><b>1 WeMailIt person</b> has no Mailcow mailbox (Sam Rivera).</span><button type="button" class="link-btn">Open People</button></li></ul>';
+    var left = [['i-trash', 'Deleting', 'Mailboxes, domains, aliases, app passwords, mail'], ['i-globe', 'Domain Settings', 'Adding domains, limits, relay'], ['i-key', 'DKIM Keys', 'Signing keys'], ['i-refresh', 'Sync Jobs', 'Copying mail in from other servers'], ['i-quarantine', 'Spam Filter Settings', 'Allow and block lists'], ['i-people', 'Administrators And API Keys', 'Including the key WeMailIt uses'], ['i-server', 'Updates And Backups', 'On the Mailcow server itself']];
+    var cols = '<div class="ov-cols"><section class="card">' + cardHead('Needs Attention', 'From what Mailcow reported.') + attn + '</section>' +
+      '<section class="card">' + cardHead('Done In Mailcow\'s Admin Page', 'Not in WeMailIt in this version. Use Open Mailcow Admin Page above.') + '<ul class="left-list">' + left.map(function (l) { return '<li>' + icon(l[0], 'sm') + '<span><b>' + l[1] + '</b><span class="s">' + l[2] + '</span></span></li>'; }).join('') + '</ul></section></div>';
+    return shell('overview', strip + cols, false);
+  }
+
+  /* ---------- 2 Mailboxes ---------- */
+  function mbRow(m) {
+    var limit = m[4], used = m[3];
+    var q = limit ? '<span class="meter' + (used / limit > 0.9 ? ' warn' : '') + '"><i style="width:' + Math.max(1, Math.round(used / limit * 100)) + '%"></i></span><span>' + size(used) + ' of ' + size(limit) + '</span>' : '<span>' + size(used) + ', No Limit</span>';
+    var who = m[5] ? '<span>' + esc(m[5]) + '</span>' : '<span class="none">No Person Linked</span>';
+    return '<li><button type="button" class="mb-row" data-mb="' + m[0] + '" aria-current="' + (S.sel === m[0]) + '"><span class="avatar av-' + m[6] + '" aria-hidden="true">' + initials(m[1]) + '</span><span class="mb-main"><span class="mb-l1"><span class="nm">' + esc(m[1]) + '</span>' + m[7].map(function (t) { return tag(t, t === 'Near Quota' ? 'tag-warn' : t === 'Sign-In Blocked' ? 'tag-bad' : ''); }).join('') + '</span><span class="mb-ad">' + esc(m[2]) + '</span><span class="mb-l3">' + q + '<span class="dot" aria-hidden="true"></span>' + who + '</span></span></button></li>';
+  }
+  function mbDetail(m) {
+    var rw = S.mode === 'rw';
+    var dis = rw ? '' : ' disabled';
+    var limit = m[4];
+    return '<div class="det-head"><span class="avatar av-' + m[6] + '" aria-hidden="true">' + initials(m[1]) + '</span><div class="t"><h2>' + esc(m[1]) + '</h2><p class="ad">' + esc(m[2]) + '</p><div class="tags">' + (m[7].length ? m[7].map(function (t) { return tag(t, t === 'Near Quota' ? 'tag-warn' : t === 'Sign-In Blocked' ? 'tag-bad' : ''); }).join('') : tag('Can Sign In', 'tag-on')) + '</div></div></div>' +
+      '<div class="det-sec"><h3>Details</h3><dl class="kv"><dt>Domain</dt><dd>' + m[2].split('@')[1] + '</dd><dt>Quota</dt><dd>' + (limit ? '<span class="quota"><span class="meter"><i style="width:' + Math.max(1, Math.round(m[3] / limit * 100)) + '%"></i></span>' + size(m[3]) + ' of ' + size(limit) + '</span>' : size(m[3]) + ', No Limit') + '</dd><dt>Last Sign-In</dt><dd>Today, 21:10 (IMAP)</dd><dt>Created</dt><dd>3 March 2026</dd></dl></div>' +
+      '<div class="det-sec"><h3>WeMailIt Person</h3><p class="help">' + (m[5] ? esc(m[5]) + ' reads this mailbox in WeMailIt.' : 'No person is linked. People are linked to mailboxes under People.') + '</p><div class="acts">' + btn(m[5] ? 'Open In People' : 'Open People', 'btn-secondary', 'i-people') + '</div></div>' +
+      '<div class="det-sec"><h3>Sign-In</h3><p class="help">Blocking sign-in keeps every message and lets mail keep arriving.</p><div class="acts">' + btn('Block Sign-In', 'btn-secondary', 'i-lock', dis) + btn('Change Quota', 'btn-secondary', 'i-pen', dis) + '</div>' + (rw ? '' : '<p class="why">' + icon('i-info', 'sm') + '<span>Changes are off. Allow them in the line above.</span></p>') + '</div>' +
+      '<div class="det-sec"><h3>Turn Off</h3><p class="help">Turn Off Mailbox stops sign-in and refuses new mail, and keeps every message. Deleting a mailbox is done in Mailcow\'s admin page.</p><div class="acts">' + btn('Turn Off Mailbox', 'btn-secondary', 'i-power', dis) + '</div></div>';
+  }
+  function mailboxes() {
+    var cur = MB.filter(function (m) { return m[0] === S.sel; })[0] || MB[0];
+    var list = '<section class="card grow ld-list" aria-label="Mailboxes">' + cardHead('Mailboxes', '22 mailboxes in 3 domains, read 22:47.', S.mode === 'rw' ? btn('Add Mailbox', 'btn-primary', 'i-plus') : '') +
+      '<div class="toolbar">' + search('Search Mailboxes') + '<div class="segmented" role="group" aria-label="Show"><button type="button" aria-pressed="true">All</button><button type="button" aria-pressed="false">Sign-In Blocked</button><button type="button" aria-pressed="false">Turned Off</button><button type="button" aria-pressed="false">Near Quota</button></div></div>' +
+      '<ul class="scroll mb-rows">' + MB.map(mbRow).join('') + '</ul></section>';
+    var det = '<section class="card grow ld-det" aria-label="' + esc(cur[1]) + '"><div class="back-row"><button type="button" class="link-btn" data-back>' + icon('i-chevron-left', 'sm') + 'Back To Mailboxes</button></div><div class="scroll">' + mbDetail(cur) + '</div></section>';
+    return shell('mailboxes', '<div class="ld"' + (S.open ? ' data-open' : '') + '>' + list + det + '</div>', true);
+  }
+
+  /* ---------- 3 Logs ---------- */
+  function logs() {
+    var src = LOG_SRC.filter(function (l) { return l[0] === S.log; })[0];
+    var lines = LOGS[S.log].map(function (l) { return '<div class="log-line ' + l[1] + '"><span class="t">' + l[0] + '</span>' + (l[1] === 'w' ? icon('i-alert', 'sm') : l[1] === 'e' ? icon('i-x', 'sm') : '<span></span>') + '<span class="m">' + esc(l[2]) + '</span></div>'; }).join('');
+    var c = '<section class="card grow" aria-label="Logs">' + cardHead('Logs', 'Read-only. Logs contain addresses: only administrators see them.', btn('Refresh', 'btn-secondary', 'i-refresh')) +
+      '<div class="toolbar"><div class="segmented" role="group" aria-label="Log">' + LOG_SRC.map(function (l) { return '<button type="button" data-log="' + l[0] + '" aria-pressed="' + (S.log === l[0]) + '">' + l[1] + '</button>'; }).join('') + '</div>' + search('Search These Lines') + '</div>' +
+      '<div class="scroll log" role="log" aria-label="Log Lines">' + lines + '</div>' + foot(src[2] + ' Last 100 lines, read 22:48. Nothing is stored in WeMailIt.') + '</section>';
+    return shell('logs', c, true);
+  }
+
+  /* ---------- 4 Changes ---------- */
+  function changes() {
+    var c = '<section class="card grow" aria-label="Changes Made Through WeMailIt">' + cardHead('Changes Made Through WeMailIt', 'Every change and attempt, newest first.', search('Search Changes')) +
+      '<div class="scroll"><table class="t"><thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Result</th></tr></thead><tbody>' +
+      CHANGES.map(function (x) { return '<tr><td class="nowrap" data-label="When">' + x[0] + '</td><td data-label="Who">' + x[1] + '</td><td data-label="What">' + esc(x[2]) + (x[3] ? '<span class="sub">' + esc(x[3]) + '</span>' : '') + '</td><td data-label="Result">' + (x[4] === 'on' ? tag('Done', 'tag-on') : tag('Refused', 'tag-bad')) + '</td></tr>'; }).join('') +
+      '</tbody></table></div>' + foot('Kept in WeMailIt\'s audit log (<code>mailcow.*</code> events) as long as the rest of it. Password and key values are never recorded.') + '</section>';
+    return shell('changes', c, true);
+  }
+
+  /* ---------- 5 Domains ---------- */
+  function domains() {
+    var c = '<section class="card grow" aria-label="Domains">' + cardHead('Domains', 'Read-only in WeMailIt. Domains are added and changed in Mailcow\'s admin page.', search('Search Domains')) +
+      '<div class="scroll"><table class="t"><thead><tr><th scope="col">Domain</th><th scope="col">Mailboxes</th><th scope="col">Quota Used</th><th scope="col">State</th></tr></thead><tbody>' +
+      DOMAINS.map(function (d) { return '<tr><th scope="row">' + d[0] + '<span class="sub">' + d[1] + '</span></th><td class="num" data-label="Mailboxes">' + d[2] + ' of ' + d[3] + '</td><td data-label="Quota Used"><span class="quota"><span class="meter"><i style="width:' + Math.max(1, Math.round(d[4] / d[5] * 100)) + '%"></i></span>' + size(d[4]) + ' of ' + size(d[5]) + '</span></td><td data-label="State">' + tag('On', 'tag-on') + '</td></tr>'; }).join('') +
+      '</tbody></table></div>' + foot('Read from Mailcow at 22:47.') + '</section>';
+    return shell('domains', c, true);
+  }
+
+  var RENDER = { overview: overview, mailboxes: mailboxes, logs: logs, changes: changes, domains: domains };
+
+  function chevrons() {
+    $$('.tabs').forEach(function (t) {
+      var l = $('.tabs-list', t), b = $('.tabs-chev.before', t), a = $('.tabs-chev.after', t);
+      if (!l || !l.offsetParent) return;
+      var end = l.scrollWidth - l.clientWidth;
+      b.hidden = !(l.scrollLeft > 1);
+      a.hidden = !(l.scrollLeft < end - 1);
+    });
+  }
+  function bindTabs(root) {
+    $$('.tabs-list', root).forEach(function (l) {
+      l.addEventListener('scroll', chevrons, { passive: true });
+      var sel = $('[aria-selected="true"]', l);
+      if (sel) l.scrollLeft = Math.max(0, sel.offsetLeft - l.clientWidth / 2 + sel.offsetWidth / 2);
+    });
+  }
+  function render() {
+    var f = $('.frame[data-frame="' + S.view + '"]');
+    if (f && RENDER[S.view]) { f.innerHTML = RENDER[S.view](); bindTabs(f); }
+    requestAnimationFrame(chevrons);
+  }
+  function show(view) {
+    S.view = view;
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === view)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== view; });
+    render();
+  }
+
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('button[data-view]'); if (b) show(b.getAttribute('data-view')); });
+  $('#widthSwitch').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-w]'); if (!b) return;
+    S.w = b.getAttribute('data-w'); document.body.setAttribute('data-w', S.w);
+    $$('#widthSwitch button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    render();
+  });
+  $('#modeSwitch').addEventListener('change', function (e) { S.mode = e.target.value; render(); });
+  $('#attnSwitch').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-attn]'); if (!b) return;
+    S.attn = b.getAttribute('data-attn');
+    $$('#attnSwitch button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+    render();
+  });
+  $('#themeToggle').addEventListener('click', function () {
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+    this.setAttribute('aria-pressed', String(!dark));
+    $('use', this).setAttribute('href', dark ? '#i-moon' : '#i-sun');
+  });
+  $('#stage').addEventListener('click', function (e) {
+    var t = e.target.closest('[data-tab]');
+    if (t) { var v = t.getAttribute('data-tab'); if (RENDER[v]) show(v); else { t.title = 'Not drawn in this mockup: it uses the table card of view 5.'; } return; }
+    var r = e.target.closest('[data-mb]');
+    if (r) { S.sel = r.getAttribute('data-mb'); S.open = true; render(); return; }
+    if (e.target.closest('[data-back]')) { S.open = false; render(); return; }
+    var lg = e.target.closest('[data-log]');
+    if (lg) { S.log = lg.getAttribute('data-log'); render(); return; }
+    var ch = e.target.closest('.tabs-chev');
+    if (ch) { var l = $('.tabs-list', ch.parentNode); l.scrollBy({ left: (ch.classList.contains('after') ? 1 : -1) * l.clientWidth * 0.6 }); }
+  });
+  $('#stage').addEventListener('keydown', function (e) {
+    var t = e.target.closest('[role="tab"]'); if (!t) return;
+    var all = $$('[role="tab"]', t.parentNode), i = all.indexOf(t), n = -1;
+    if (e.key === 'ArrowRight') n = (i + 1) % all.length; else if (e.key === 'ArrowLeft') n = (i - 1 + all.length) % all.length; else if (e.key === 'Home') n = 0; else if (e.key === 'End') n = all.length - 1;
+    if (n < 0) return;
+    e.preventDefault();
+    var v = all[n].getAttribute('data-tab');
+    if (RENDER[v]) { show(v); var nt = $('.frame[data-frame="' + v + '"] [data-tab="' + v + '"]'); if (nt) nt.focus(); } else all[n].focus();
+  });
+  window.addEventListener('resize', chevrons);
+
+  document.body.setAttribute('data-w', S.w);
+  var start = (location.hash || '').slice(1);
+  show(RENDER[start] || start === 'decisions' ? start : 'overview');
+})();
+</script>
+</body>
+</html>
