@@ -1267,6 +1267,8 @@ function SyncCard({
 }) {
   const nosuch = people.filter((p) => p.mailbox === "no_such_mailbox");
   const orphans = sync.withoutAccount;
+  // Mailcow often gives no creation date: no column of "Unknown" for every row.
+  const anyDate = orphans.some((o) => o.createdAt !== null);
   return (
     <section className="set-card" aria-labelledby="sy-h">
       <header className="set-head">
@@ -1307,11 +1309,11 @@ function SyncCard({
             <p className="help sso-empty">Every mailbox has a WeMailIt account.</p>
           ) : (
             <div className="table-scroll">
-              <table className="people" aria-labelledby="sy-h">
+              <table className="people orphan-list" aria-labelledby="sy-h">
                 <thead>
                   <tr>
                     <th scope="col">Mailbox</th>
-                    <th scope="col">In Mailcow Since</th>
+                    {anyDate && <th scope="col">In Mailcow Since</th>}
                     <th scope="col" className="act">
                       <span className="visually-hidden">Action</span>
                     </th>
@@ -1331,9 +1333,11 @@ function SyncCard({
                           </span>
                         </span>
                       </td>
-                      <td data-label="In Mailcow Since">
-                        {o.createdAt === null ? "Unknown" : formatWhen(o.createdAt, nowMs)}
-                      </td>
+                      {anyDate && (
+                        <td data-label="In Mailcow Since" className="since">
+                          {o.createdAt === null ? "Unknown" : formatWhen(o.createdAt, nowMs)}
+                        </td>
+                      )}
                       <td className="act">
                         {onAdd && (
                           <button

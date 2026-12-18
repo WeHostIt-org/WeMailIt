@@ -724,7 +724,8 @@
 
 /* HTML mail: the server's sanitised document in a sandboxed frame. Mail is designed for
    a light page, so the frame stays light in the dark theme too. No script sizes it: it
-   has a fixed height, scrolls inside, and can be dragged taller. */
+   has a set least height, grows into the pane's free room (below), scrolls inside, and
+   can be dragged taller. */
 .mail-frame {
   display: block;
   width: 100%;
@@ -735,6 +736,43 @@
   background: var(--color-mail-frame-bg);
   resize: vertical;
   overflow: auto;
+}
+
+/* The conversation fills the reading pane down to the reply box, and a shown HTML
+   message's frame takes the room left over: no empty band under a short conversation.
+   Its height above stays the least it has; a long conversation scrolls as before. Only
+   sizes change: nothing measures the document inside the frame. On a phone the frame
+   keeps its own height (layout/narrow.css). */
+.reader:not(.reader--phone) .reader-scroll:has(> .reader-inner) {
+  display: flex;
+  flex-direction: column;
+}
+
+.reader:not(.reader--phone) .reader-scroll > .reader-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  width: 100%;
+}
+
+.reader:not(.reader--phone) .reader-inner > .thread {
+  flex: 1 0 auto;
+}
+
+.reader:not(.reader--phone) .thread > .mail:has(> .mail-body > .mail-frame) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+
+.reader:not(.reader--phone) .mail > .mail-body:has(> .mail-frame) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+
+.reader:not(.reader--phone) .mail-body > .mail-frame {
+  flex: 1 0 auto;
 }
 
 .mail-frame:focus-visible {

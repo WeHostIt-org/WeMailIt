@@ -124,6 +124,14 @@
   white-space: normal;
 }
 
+.orphan-list .pm {
+  overflow-wrap: anywhere;
+}
+
+.orphan-list .person .avatar {
+  flex: none;
+}
+
 .people .num {
   font-variant-numeric: tabular-nums;
 }
@@ -451,6 +459,105 @@
 
   .people .act .row-acts {
     justify-content: flex-start;
+  }
+
+  /* The card's action goes under its title, so the title keeps the width and the reason
+     a greyed button gives sits left-aligned below the button. */
+  .admin-people .set-head {
+    grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+    row-gap: var(--space-5);
+  }
+
+  .admin-people .set-head > .set-icon {
+    display: grid;
+  }
+
+  .admin-people .set-head > .head-act {
+    grid-column: 2;
+    justify-self: start;
+    justify-items: start;
+  }
+
+  .admin-people .head-act > .why {
+    margin: var(--space-0);
+  }
+
+  /* A stacked row is one card: hover and selection tint the row, not each cell (the
+     gaps between the cells would otherwise show as stripes). */
+  .people-list tr.clickable:hover td,
+  .people-list tr.selected td {
+    background: none;
+  }
+
+  .people-list tr.clickable:hover {
+    background: var(--color-surface-hover);
+  }
+
+  .people-list tr.selected {
+    background: var(--color-surface-selected);
+  }
+
+  /* Label beside its value, the values in one column. */
+  .people-list td[data-label] {
+    display: grid;
+    grid-template-columns: var(--field-sm) minmax(0, 1fr);
+    column-gap: var(--space-4);
+    align-items: baseline;
+  }
+
+  .people-list td[data-label] > .tags {
+    display: flex;
+  }
+
+  .people-list td[data-label] > .tag {
+    justify-self: start;
+  }
+
+  .people-list td[data-label]::before {
+    margin-bottom: var(--space-0);
+  }
+
+  /* Mailboxes without an account: the mailbox, and Add Person beside it. */
+  .orphan-list thead {
+    position: absolute;
+    width: var(--border-width);
+    height: var(--border-width);
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  table.orphan-list,
+  .orphan-list tbody {
+    display: block;
+  }
+
+  .orphan-list tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-3) var(--space-5);
+    align-items: center;
+    padding: var(--space-5) var(--space-7);
+    border-top: var(--border-width) solid var(--color-divider);
+  }
+
+  .orphan-list td,
+  .orphan-list td:first-child,
+  .orphan-list .act {
+    display: block;
+    width: auto;
+    padding: var(--space-0);
+    border: none;
+  }
+
+  .orphan-list .since {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+  }
+
+  .orphan-list .since::before {
+    content: attr(data-label) " ";
   }
 
   .people-list td[data-label]::before,

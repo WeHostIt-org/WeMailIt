@@ -161,6 +161,9 @@ describe("administration: people", () => {
     click("Show", sync);
     const orphans = within(sync).getByRole("table");
     expect(within(orphans).getByText("mailbox@example.test")).toBeVisible();
+    // Mailcow gave no creation dates: no column of "Unknown" for every row.
+    expect(within(orphans).queryByRole("columnheader", { name: "In Mailcow Since" })).toBeNull();
+    expect(within(orphans).queryByText("Unknown")).toBeNull();
     expect(within(sync).getByText(/Single Sign-On Person \(sso@example.test\)/)).toBeVisible();
     click("Add Person mailbox@example.test", sync);
     const dialog = await screen.findByRole("dialog", { name: "Add Mailbox Person?" });
@@ -657,6 +660,32 @@ describe("administration: people, risky paths", () => {
     const block = within(p).getByRole("button", { name: "Block Person" });
     expect(block).toBeDisabled();
     expect(block).toHaveAccessibleDescription(message);
+  });
+
+  it("shows In Mailcow Since when Mailcow gives a date for some mailbox", async () => {
+    await openPeople((fake) => {
+      const read = fake.people.people.bind(fake.people);
+      vi.spyOn(fake.people, "people").mockImplementation(async () => {
+        const page = await read();
+        if (!page.sync) return page;
+        const [first, ...rest] = page.sync.withoutAccount;
+        if (!first) return page;
+        return {
+          ...page,
+          sync: {
+            ...page.sync,
+            withoutAccount: [{ ...first, createdAt: Date.now() / 1000 - 86400 * 400 }, ...rest],
+          },
+        };
+      });
+    });
+    const sync = screen.getByRole("region", { name: "Sync With Mailcow" });
+    click("Show", sync);
+    const orphans = within(sync).getByRole("table");
+    expect(within(orphans).getByRole("columnheader", { name: "In Mailcow Since" })).toBeVisible();
+    expect(within(orphans).getAllByText("Unknown")).toHaveLength(
+      within(orphans).getAllByRole("row").length - 2,
+    );
   });
 
   it("says when Sync Now fails, and marks it busy while it reads", async () => {
